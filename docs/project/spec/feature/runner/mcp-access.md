@@ -523,12 +523,13 @@ decides whether the login is kept. The link works for one day, and a new
 request replaces one still open. When the company is signed in, or a return is
 being completed, the command says so and makes no link.
 
-**Who requests and ends it.** The administrator of the environment that holds
-the company home: outside any session, in a session without a company
-assignment, or in a session of that company while it serves no speaker. While
-a member is being served, the request and the removal are refused, workspace
-administrators included, naming this door; a failed speaker lookup refuses
-them too. A session of another company is refused.
+**Who requests, ends and inspects it.** The administrator of the environment
+that holds the company home: outside any session, in a session without a
+company assignment, or in a session of that company while it serves no speaker.
+While a member is being served, the request and the removal are refused,
+workspace administrators included, naming this door; a failed speaker lookup
+refuses them too. `list` then shows the member's servers without the state of
+the company's own login. A session of another company is refused.
 
 **The account.** At an OpenID Provider the link names the declared account
 (`login_hint`) and asks for consent (`prompt=consent`), so that the right
@@ -537,7 +538,10 @@ kept only when the address established under Exchange and who signed in equals
 the declared account, without regard to case. Another account closes the
 sign-in as `refused` and nothing of it is kept. An answer that limits the
 access token's life and carries no refresh token closes it as `failed`, naming
-the missing offline access: such a login could not serve unattended work.
+the missing offline access: such a login could not serve unattended work. A
+link answers to the account it was made for. When another account is declared
+before its return is exchanged, the sign-in closes as `cancelled` and its code
+is never exchanged.
 
 **Completion.** No call waits for this sign-in. The computer's runner
 completes it after the command has returned; a later command that needs the
@@ -552,9 +556,10 @@ another `url` is.
 **Asking for consent.** When a session's call is refused because the company
 has no usable login, the runner asks for operator attention once
 (`project/instrukt/spec/feature/runner/anomaly-notification`), naming the
-company, the server and the command. Further refused calls ask nothing more
-until the company has signed in and its login has ended again. A renewal that
-fails while the login is kept asks for nothing.
+company, the server and the command. One need lasts from the last completed
+sign-in until the next one: further refused calls, new links and links that
+were given up ask nothing more. A renewal that fails while the login is kept
+asks for nothing.
 
 **Status.** For such a server `instrukt mcp list` shows one of: signed in, with
 the account, when it signed in and when it was last renewed; a sign-in
@@ -845,14 +850,18 @@ failed one does not keep a removed login.
 
 <!-- planned:company-mcp-oauth -->
 
-An authorization server can answer one revocation by ending every token the
-same account granted the same client. Two logins on this computer share a
-grant when they have the same authorization server and client identifier and
-the same account, or when the account of either is unknown, as the machine
-operator's is. What was obtained for a company's own login, kept or rejected,
-is discarded without a revocation request while it shares a grant with any
-other login still kept, and so is any other login while it shares one with a
-company's own. A command that ends a login this way says that the
+An authorization server can answer one revocation by ending everything the
+same account granted, for other clients of the same provider project too. No
+client identifier shows which clients share a project. So two logins on this
+computer count as sharing a grant when they have the same authorization server
+and the same account, whatever their clients are. An unknown account counts as
+the same, as the machine operator's is. A sign-in whose return is being
+exchanged counts as a login. What was obtained for a company's own login, kept
+or rejected, is discarded without a revocation request while it shares a grant
+with any other login kept here, and so is any other login while it shares one
+with a company's own. A rejected token is judged by the account it was found to
+belong to, not by the account expected. When the other logins cannot be read,
+no request is sent. A command that ends a login this way says that the
 authorization server was not asked and that the account's holder can end the
 access there.
 

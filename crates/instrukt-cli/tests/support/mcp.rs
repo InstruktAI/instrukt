@@ -363,6 +363,7 @@ struct OAuthState {
     revoked_tokens: std::collections::BTreeSet<String>,
     revoked_refresh_tokens: Vec<String>,
     revocations: Vec<(String, String)>,
+    revocation_ends_account: bool,
     auth_code_exchanges: usize,
     refresh_exchanges: usize,
     userinfo_calls: usize,
@@ -435,6 +436,7 @@ impl FakeOAuthMcp {
             revoked_tokens: std::collections::BTreeSet::new(),
             revoked_refresh_tokens: Vec::new(),
             revocations: Vec::new(),
+            revocation_ends_account: false,
             auth_code_exchanges: 0,
             refresh_exchanges: 0,
             userinfo_calls: 0,
@@ -737,7 +739,21 @@ impl FakeOAuthMcp {
                         if let Some(tok) = params.get("token") {
                             let hint = params.get("token_type_hint").cloned().unwrap_or_default();
                             let mut s = state.lock().unwrap();
-                            s.refresh_tokens.remove(tok);
+                            let account = s
+                                .refresh_tokens
+                                .remove(tok)
+                                .or_else(|| s.tokens.get(tok).cloned());
+                            if s.revocation_ends_account {
+                                s.refresh_tokens
+                                    .retain(|_, holder| Some(&*holder) != account.as_ref());
+                                let ended: Vec<String> = s
+                                    .tokens
+                                    .iter()
+                                    .filter(|(_, holder)| Some(*holder) == account.as_ref())
+                                    .map(|(token, _)| token.clone())
+                                    .collect();
+                                s.revoked_tokens.extend(ended);
+                            }
                             s.revoked_refresh_tokens.push(tok.clone());
                             s.revocations.push((tok.clone(), hint));
                         }
@@ -1208,6 +1224,12 @@ impl FakeOAuthMcp {
 
     pub fn set_refresh_error(&self, err: Option<(u16, String)>) {
         self.state.lock().unwrap().refresh_error = err;
+    }
+
+    /// One revocation ends every token its account granted, through whichever
+    /// client, as an authorization server that keeps grants per project does.
+    pub fn end_the_account_on_revocation(&self) {
+        self.state.lock().unwrap().revocation_ends_account = true;
     }
 
     pub fn revocations(&self) -> Vec<(String, String)> {

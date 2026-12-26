@@ -9,7 +9,9 @@ use std::path::Path;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
 use crate::common;
-use crate::fixtures::conversing::{COMPANY, Company, patch_company, wait, wait_for_binding};
+use crate::fixtures::conversing::{
+    COMPANY, Company, company_home, patch_company, wait, wait_for_binding,
+};
 use crate::fixtures::documented;
 use crate::fixtures::event_transport::Computer;
 use crate::fixtures::mcp::{FakeMcp, FakeOAuthMcp, Flaw, OAuthMcpOptions};
@@ -5216,4 +5218,374 @@ fn dynamic_registration_sends_configured_scopes_and_rerotates_on_scope_change() 
         .unwrap();
     assert_ne!(hret2, hret1);
     assert_eq!(hscopes2.as_deref(), Some("all openid extra:scope"));
+}
+
+/// The account a company designates to sign in for itself.
+const DESIGNATED: &str = "operations@example.com";
+
+/// A company whose members converse, whose work events start, and whose
+/// servers `archive` and `drive` one provider signs in to. That provider ends
+/// everything an account granted when one of its tokens is revoked.
+struct Connected {
+    // Fields drop in this order: the receiver works inside the company's home.
+    oauth: FakeOAuthMcp,
+    _receiver: Receiver,
+    company: Company,
+    cluster: NatsServer,
+    home: std::path::PathBuf,
+    /// Steven's conversation with the company agent.
+    steven: String,
+}
+
+impl Connected {
+    fn start(account: &str) -> Self {
+        let cluster = NatsServer::new();
+        let env = TestEnv::new();
+        let declared = cluster.declaration(&env, None);
+        let company = Company::on(env, "", &declared, "");
+        let machine = machine_id(&company.env);
+        let receiver = Receiver::start_for_env(&company.env, &machine, true);
+        let oauth = FakeOAuthMcp::start(OAuthMcpOptions {
+            name: "archive".into(),
+            registration_supported: true,
+            pkce_s256_supported: true,
+            iss_parameter_supported: false,
+            openid_provider: true,
+            signed_return_supported: true,
+            id_token_algs: None,
+            ema_jwt_bearer_supported: false,
+            expected_client: None,
+        });
+        oauth.end_the_account_on_revocation();
+        let reactions = documented::project(
+            &company.env,
+            "reactions-docs",
+            &[(
+                "docs/domain/reactions/procedure/company.md",
+                documented::snippet(
+                    "procedure",
+                    "Company response",
+                    "Handle company facts.",
+                    "subscription_home: company\nsubscriptions: [example.changed]\n",
+                    &[],
+                    "Reconcile company facts.\n",
+                ),
+            )],
+        );
+        documented::sync(&company.env, &reactions);
+        let home = company.env.instrukt_home().join("companies").join(COMPANY);
+        company.runtime.flag("lifecycle", true);
+        let mut connected = Self {
+            company,
+            cluster,
+            _receiver: receiver,
+            oauth,
+            home,
+            steven: String::new(),
+        };
+        connected.declare(COMPANY, account);
+        connected.company.run();
+        connected
+            .company
+            .slack
+            .direct("D1", "USTEVEN", "Check the archive");
+        connected.steven = connected.company.session();
+        wait_for_binding(&connected.company.env, &connected.steven);
+        connected
+    }
+
+    fn declare(&self, company: &str, account: &str) {
+        let server = |name: &str| {
+            format!(
+                "  {name}:\n    url: '{}'\n    description: The company's {name}\n    speaker_login: sign-in\n    sign_in: {{company_account: {account}}}\n",
+                self.oauth.mcp_url
+            )
+        };
+        patch_company(
+            &self.company.env,
+            company,
+            &format!("mcp:\n{}{}", server("archive"), server("drive")),
+        );
+    }
+
+    fn env(&self) -> &TestEnv {
+        &self.company.env
+    }
+
+    /// The runner completes a return on its minute; a tick stands in for it.
+    fn tick(&self) {
+        self.env().run(&self.env().path(""), ["tick"]).success();
+    }
+
+    /// The thread an event for `company` started, which nobody addresses.
+    fn work_for(&self, company: &str) -> String {
+        let id = format!("fact-{company}");
+        let event = serde_json::json!({
+            "id": id,
+            "type": "example.changed",
+            "source": machine_id(self.env()),
+            "subject": format!("inbound_source:erp:company:{company}"),
+            "home": format!("company:{company}"),
+            "home_owner": "unresolved",
+            "time": "2026-11-05T00:00:00Z",
+            "data": {},
+        });
+        self.cluster.publish(
+            EventScope::Local.subject(),
+            &id,
+            event.to_string().as_bytes(),
+        );
+        self.tick();
+        let target: String = self
+            .db()
+            .query_row(
+                "SELECT target FROM standing_deliveries WHERE event_id=?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        instrukt_core::ids::SessionRef::parse(&target)
+            .unwrap()
+            .id
+            .to_string()
+    }
+
+    fn db(&self) -> instrukt_core::state_db::rusqlite::Connection {
+        instrukt_core::state_db::rusqlite::Connection::open(
+            self.env().instrukt_home().join("state/instrukt.db"),
+        )
+        .unwrap()
+    }
+
+    fn whoami(&self, session: &str, server: &str) -> assert_cmd::assert::Assert {
+        mcp(
+            self.env(),
+            session,
+            &["call", server, "whoami", "--json", "{}"],
+        )
+    }
+
+    fn stevens(&self, server: &str) -> assert_cmd::assert::Assert {
+        mcp_in(
+            self.env(),
+            &self.home,
+            &self.steven,
+            &["call", server, "whoami", "--json", "{}"],
+        )
+    }
+
+    /// `instrukt mcp` as the administrator of this computer, outside any session.
+    fn administrator(&self, args: &[&str]) -> assert_cmd::assert::Assert {
+        self.env()
+            .instrukt(&self.env().path(""))
+            .arg("mcp")
+            .args(args)
+            .assert()
+    }
+
+    fn requested_link(&self, company: &str, server: &str) -> String {
+        let shown = self
+            .administrator(&["sign-in", server, "--company", company, "--company-login"])
+            .success();
+        common::stdout(&shown).lines().last().unwrap().to_owned()
+    }
+
+    fn connect(&self, company: &str, server: &str, account: &str) {
+        let link = self.requested_link(company, server);
+        assert_eq!(self.oauth.approve_fragment_return(&link, account).0, 200);
+        self.tick();
+    }
+
+    /// The state `instrukt mcp list` shows of a company's own login.
+    fn login_state(&self, company: &str, server: &str) -> serde_json::Value {
+        let listed = self
+            .administrator(&["list", "--company", company, "--json"])
+            .success();
+        let servers: serde_json::Value = serde_json::from_str(&common::stdout(&listed)).unwrap();
+        servers
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == server)
+            .unwrap()["company_login"]
+            .clone()
+    }
+
+    fn requests_for_attention(&self) -> Vec<String> {
+        let db = self.db();
+        let mut rows = db
+            .prepare(
+                "SELECT json_extract(payload, '$.summary') FROM events
+                 WHERE name = 'instrukt.operator.attention_requested' ORDER BY seq",
+            )
+            .unwrap();
+        rows.query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+}
+
+// spec: project/instrukt/spec/feature/runner/mcp-access UC-MA24
+#[test]
+fn an_administrator_connects_a_company_with_its_designated_account() {
+    let mut c = Connected::start(DESIGNATED);
+    approve_company_call(&c.company, &c.oauth, &c.home, &c.steven, "archive");
+    c.company.kill_runner();
+    let work = c.work_for(COMPANY);
+
+    // A member's conversation is no place to request it, an administrator's included.
+    let refused = mcp_in(
+        c.env(),
+        &c.home,
+        &c.steven,
+        &["sign-in", "archive", "--company-login"],
+    )
+    .failure();
+    insta::assert_snapshot!(common::stderr(&refused), @"instrukt: this session is serving Steven <steven@example.com>; company acme's own login is requested and ended by the administrator of this computer, outside a member's conversation");
+
+    // Someone opens the link while signed in with an account of their own.
+    let link = c.requested_link(COMPANY, "archive");
+    let asked: std::collections::BTreeMap<_, _> = url::Url::parse(&link)
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect();
+    assert_eq!(asked["login_hint"], DESIGNATED);
+    assert_eq!(asked["prompt"], "consent");
+    assert_eq!(c.login_state(COMPANY, "archive")["state"], "pending");
+    c.oauth.approve_fragment_return(&link, "steven@example.com");
+    c.tick();
+    insta::assert_json_snapshot!(c.login_state(COMPANY, "archive"), @r#"
+    {
+      "state": "needed",
+      "command": "instrukt mcp sign-in archive --company acme --company-login",
+      "last_sign_in": {
+        "ended": "refused",
+        "cause": "the account that signed in is not operations@example.com"
+      }
+    }
+    "#);
+    c.whoami(&work, "archive").failure();
+    assert!(common::stdout(&c.stevens("archive").success()).contains("steven@example.com"));
+
+    // Sent to a member, the link serves whoever holds the designated account.
+    let skip = c.company.slack.posts().len();
+    let sent = c
+        .administrator(&[
+            "sign-in",
+            "archive",
+            "--company",
+            COMPANY,
+            "--company-login",
+            "--connector",
+            "slack",
+            "--to",
+            "steven@example.com",
+        ])
+        .success();
+    insta::assert_snapshot!(common::stdout(&sent), @"Sent steven@example.com a link to connect acme to archive. It works for one day.");
+    let told = c.company.slack.posts()[skip].text.clone().unwrap();
+    let (words, link) = told.rsplit_once(' ').unwrap();
+    insta::assert_snapshot!(words, @"Connect acme to archive here. Sign in with operations@example.com. The link works for one day:");
+    let skip = c.company.slack.posts().len();
+    assert_eq!(c.oauth.approve_fragment_return(link, DESIGNATED).0, 200);
+    c.tick();
+    let told = c.company.slack.posts().split_off(skip);
+    assert_eq!(told.len(), 1);
+    insta::assert_snapshot!(told[0].text.as_deref().unwrap(), @"acme is now connected to archive.");
+
+    let state = c.login_state(COMPANY, "archive");
+    assert_eq!(state["state"], "signed_in");
+    assert_eq!(state["account"], DESIGNATED);
+    assert!(common::stdout(&c.whoami(&work, "archive").success()).contains(DESIGNATED));
+    let again = c
+        .administrator(&[
+            "sign-in",
+            "archive",
+            "--company",
+            COMPANY,
+            "--company-login",
+        ])
+        .success();
+    insta::assert_snapshot!(common::stdout(&again), @"acme is already signed in to archive. No link was made.");
+}
+
+// spec: project/instrukt/spec/feature/runner/mcp-access UC-MA25
+#[test]
+fn unattended_work_stays_connected_until_the_company_must_sign_in_again() {
+    let mut c = Connected::start(DESIGNATED);
+    c.company.kill_runner();
+    let work = c.work_for(COMPANY);
+    c.connect(COMPANY, "archive", DESIGNATED);
+    c.whoami(&work, "archive").success();
+
+    c.oauth.expire_all_tokens();
+    assert!(common::stdout(&c.whoami(&work, "archive").success()).contains(DESIGNATED));
+    assert_eq!(c.oauth.refresh_exchanges(), 1);
+    assert_eq!(c.requests_for_attention(), Vec::<String>::new());
+
+    // The provider ends the grant: refused, and the operator hears of it once,
+    // also when a link was requested and given up in between.
+    c.oauth.expire_all_tokens();
+    c.oauth
+        .set_refresh_error(Some((400, "invalid_grant".into())));
+    let refused = c.whoami(&work, "archive").failure();
+    insta::assert_snapshot!(common::stderr(&refused), @"instrukt: the call is refused: company acme is not signed in to MCP server `archive`, and nobody is asking; an administrator requests a sign-in link with `instrukt mcp sign-in archive --company acme --company-login`");
+    c.requested_link(COMPANY, "archive");
+    c.whoami(&work, "archive").failure();
+    c.administrator(&[
+        "sign-out",
+        "archive",
+        "--company",
+        COMPANY,
+        "--company-login",
+    ])
+    .success();
+    c.whoami(&work, "archive").failure();
+    insta::assert_snapshot!(c.requests_for_attention().join("\n"), @"Company acme needs to sign in to MCP server `archive`. Request a link with `instrukt mcp sign-in archive --company acme --company-login`.");
+
+    c.oauth.set_refresh_error(None);
+    c.connect(COMPANY, "archive", DESIGNATED);
+    assert!(common::stdout(&c.whoami(&work, "archive").success()).contains(DESIGNATED));
+}
+
+// spec: project/instrukt/spec/feature/runner/mcp-access UC-MA26
+#[test]
+fn ending_a_companys_own_login_leaves_every_other_login_working() {
+    const OTHER: &str = "globex";
+    const SHARED: &str = "steven@example.com";
+    let mut c = Connected::start(SHARED);
+    for server in ["archive", "drive"] {
+        approve_company_call(&c.company, &c.oauth, &c.home, &c.steven, server);
+    }
+    c.company.kill_runner();
+    let env = c.env();
+    company_home(env, OTHER, "xapp-2", "xoxb-2", "{}");
+    c.declare(OTHER, SHARED);
+    let (work, elsewhere) = (c.work_for(COMPANY), c.work_for(OTHER));
+    for (company, server) in [(COMPANY, "archive"), (COMPANY, "drive"), (OTHER, "archive")] {
+        c.connect(company, server, SHARED);
+    }
+
+    let ended = c
+        .administrator(&[
+            "sign-out",
+            "archive",
+            "--company",
+            COMPANY,
+            "--company-login",
+        ])
+        .success();
+    insta::assert_snapshot!(common::stdout(&ended), @"
+    Signed out.
+    The login is gone from this computer. The authorization server was not asked to end the access for archive, because that could end another login kept here. The account's holder can end it there.
+    ");
+
+    c.whoami(&work, "archive").failure();
+    assert_eq!(c.login_state(COMPANY, "archive")["state"], "needed");
+    c.whoami(&work, "drive").success();
+    c.stevens("archive").success();
+    c.stevens("drive").success();
+    c.whoami(&elsewhere, "archive").success();
 }

@@ -107,10 +107,11 @@ the conversation (`project/instrukt/spec/domain/runner`).
 When a company's own signed-in MCP login needs consent, as
 `project/instrukt/spec/feature/runner/mcp-access` decides, the runner records a
 session-less `OperatorAttentionRequested` occurrence on the local stream with
-`home` set to the company. Its episode names the company, the server and that
-login's current generation, so every session that meets the same need shares
-one occurrence. The summary holds the company, the server and the command to
-run. Delivery follows explicit operator attention.
+`home` set to the company. Its episode names the company, the server and the
+last sign-in that completed for that login, or that none has. Every session
+that meets the same need therefore shares one occurrence, and a link made or
+given up in between starts no new one. The summary holds the company, the
+server and the command to run. Delivery follows explicit operator attention.
 
 <!-- /planned:company-mcp-oauth -->
 

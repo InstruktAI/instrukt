@@ -5,13 +5,14 @@ use std::process::ExitCode;
 
 use crate::{context::Ctx, wiring};
 use instrukt_core::ids::ProjectSlug;
-use instrukt_runner::mcp::{self, Caller, Origin, Visible};
+use instrukt_runner::mcp::{self, Caller, CompanyLoginState, Listed, Origin, Visible};
 use jiff::Timestamp;
 
 #[derive(Debug, clap::Args)]
 pub struct McpArgs {
     /// The local operator, outside any session: see what that company's
-    /// sessions see.
+    /// sessions see. A session without a company assignment names here the
+    /// company whose own login it lists, requests or ends.
     #[arg(long, global = true, value_name = "NAME")]
     company: Option<String>,
     #[command(subcommand)]
@@ -60,15 +61,21 @@ enum Command {
         json: bool,
     },
     /// Send a person their own link to sign in to a company server, as a direct
-    /// message. The link is never shown here.
+    /// message, or with --company-login request the link that signs the company
+    /// itself in.
     SignIn {
         name: String,
-        /// The member to send it to. Omit to send it to whoever is asking.
+        /// The member to send it to. Omit to send it to whoever is asking, or
+        /// with --company-login to show the link here.
         #[arg(long, value_name = "EMAIL")]
         to: Option<String>,
-        /// Local operator only (outside any session), with --company: the connector to reach them through.
+        /// Outside a company conversation, with --company: the connector to reach them through.
         #[arg(long, requires = "to", value_name = "NAME")]
         connector: Option<String>,
+        /// Sign in the company itself, with the account its `sign_in.company_account`
+        /// names, for work that nobody asks for.
+        #[arg(long)]
+        company_login: bool,
     },
     /// Clear a named machine login or a company speaker's logins and cancel pending sign-in.
     SignOut {
@@ -77,6 +84,9 @@ enum Command {
         /// Local operator only (outside any session): email address to sign out.
         #[arg(long)]
         email: Option<String>,
+        /// End the company's own login instead of a person's.
+        #[arg(long, conflicts_with = "email")]
+        company_login: bool,
     },
 }
 
@@ -208,6 +218,44 @@ pub fn run(args: McpArgs, ctx: &mut Ctx, caller: Caller) -> anyhow::Result<ExitC
             name,
             to,
             connector,
+            company_login: true,
+        } => {
+            let (company, link) = access.company_sign_in(&name, |company| {
+                to.as_deref()
+                    .map(|email| {
+                        wiring::sign_in_recipient(
+                            ctx,
+                            caller.session.as_ref(),
+                            Some(company),
+                            connector.as_deref(),
+                            email,
+                        )
+                    })
+                    .transpose()
+            })?;
+            let outcome = match link {
+                mcp::SignInLink::Presented(link) => format!(
+                    "Open this single-use link and sign in with the account {company} declares for {name}. It works for one day.\n{link}"
+                ),
+                mcp::SignInLink::Sent => format!(
+                    "Sent {} a link to connect {company} to {name}. It works for one day.",
+                    to.as_deref().unwrap_or_default()
+                ),
+                mcp::SignInLink::Completing => {
+                    format!("The sign-in of {company} to {name} is just being completed.")
+                }
+                mcp::SignInLink::AlreadySignedIn => {
+                    format!("{company} is already signed in to {name}. No link was made.")
+                }
+            };
+            ctx.out.line(&outcome)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::SignIn {
+            name,
+            to,
+            connector,
+            company_login: false,
         } => {
             let person = to
                 .as_deref()
@@ -223,7 +271,7 @@ pub fn run(args: McpArgs, ctx: &mut Ctx, caller: Caller) -> anyhow::Result<ExitC
                 .transpose()?;
             let whom = to.as_deref().unwrap_or("the person asking");
             let outcome = match access.sign_in(&name, person)? {
-                mcp::SignInLink::Sent => {
+                mcp::SignInLink::Sent | mcp::SignInLink::Presented(_) => {
                     format!("Sent {whom} a link to sign in to {name}. It works for one day.")
                 }
                 mcp::SignInLink::Completing => {
@@ -236,10 +284,24 @@ pub fn run(args: McpArgs, ctx: &mut Ctx, caller: Caller) -> anyhow::Result<ExitC
             ctx.out.line(&outcome)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::SignOut { name, email } => {
+        Command::SignOut {
+            name,
+            email,
+            company_login,
+        } => {
             let server = name.as_deref().map(ProjectSlug::parse).transpose()?;
-            access.sign_out(server.as_ref(), email)?;
+            let ended = if company_login {
+                access.company_sign_out(server.as_ref())?
+            } else {
+                access.sign_out(server.as_ref(), email)?
+            };
             ctx.out.line("Signed out.")?;
+            if !ended.access_kept_at_provider.is_empty() {
+                ctx.out.line(&format!(
+                    "The login is gone from this computer. The authorization server was not asked to end the access for {}, because that could end another login kept here. The account's holder can end it there.",
+                    ended.access_kept_at_provider.join(", ")
+                ))?;
+            }
             Ok(ExitCode::SUCCESS)
         }
         Command::List { json } => {
@@ -324,18 +386,19 @@ fn prompt(ctx: &mut Ctx, consent: mcp::Consent, json: bool) -> anyhow::Result<Ex
     ctx.out.could_not("MCP sign-in required")
 }
 
-fn list(
-    ctx: &mut Ctx,
-    entries: Vec<(Visible, Option<mcp::ServerRegistrationHint>)>,
-    json: bool,
-) -> anyhow::Result<ExitCode> {
+fn list(ctx: &mut Ctx, entries: Vec<Listed>, json: bool) -> anyhow::Result<ExitCode> {
     let declared = |visible: &Visible| match &visible.origin {
         Origin::Machine => "this computer".to_owned(),
         Origin::Company(company) => format!("company {company}"),
     };
     if json {
         let mut servers = Vec::with_capacity(entries.len());
-        for (visible, hint) in entries {
+        for Listed {
+            visible,
+            registration: hint,
+            company_login,
+        } in entries
+        {
             let mut entry = serde_json::json!({
                 "name": visible.server.name.as_str(),
                 "description": visible.server.description,
@@ -363,13 +426,21 @@ fn list(
                     }
                 }
             }
+            if let Some(login) = company_login {
+                entry["company_login"] = serde_json::to_value(login)?;
+            }
             servers.push(entry);
         }
         ctx.out.json(&servers)?;
     } else if entries.is_empty() {
         ctx.out.line("No MCP server is declared for this caller.")?;
     } else {
-        for (visible, hint) in entries {
+        for Listed {
+            visible,
+            registration: hint,
+            company_login,
+        } in entries
+        {
             let extra = match hint {
                 Some(mcp::ServerRegistrationHint::Initialized {
                     client_id,
@@ -390,7 +461,43 @@ fn list(
                 visible.server.description,
                 declared(&visible)
             ))?;
+            if let Some(login) = company_login {
+                ctx.out.line(&format!("  {}", company_login_line(&login)))?;
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn company_login_line(login: &mcp::CompanyLoginStatus) -> String {
+    let state = match &login.state {
+        CompanyLoginState::SignedIn {
+            account,
+            signed_in_at,
+            renewed_at,
+        } => {
+            let renewed = renewed_at
+                .as_deref()
+                .map(|at| format!(", last renewed {at}"))
+                .unwrap_or_default();
+            format!("company login: signed in as {account} since {signed_in_at}{renewed}")
+        }
+        CompanyLoginState::Pending { expires_at } => {
+            format!("company login: sign-in pending, its link works until {expires_at}")
+        }
+        CompanyLoginState::Needed { command } => {
+            format!("company login: sign-in needed, request a link with `{command}`")
+        }
+    };
+    match &login.last_sign_in {
+        Some(last) => {
+            let cause = last
+                .cause
+                .as_deref()
+                .map(|cause| format!(": {cause}"))
+                .unwrap_or_default();
+            format!("{state}; the latest sign-in ended as {}{cause}", last.ended)
+        }
+        None => state,
+    }
 }
