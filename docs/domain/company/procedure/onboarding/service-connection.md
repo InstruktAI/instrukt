@@ -266,8 +266,8 @@ gitignored, owner-only `secrets.env` on this computer.
       returned catalog proves the address and non-speaker login. For a server
       with `sign_in.company_account`, first request the company's link with
       `instrukt mcp sign-in` (`-h` for its company form) and pass it to the
-      person holding that account, or have it sent to them; `instrukt mcp
-      list --company <name>` shows when the company is signed in. A server whose
+      person holding that account, or have it sent to them; `instrukt mcp list`
+      for that company shows when it is signed in. A server whose
       calls carry only a speaker's login is proven by that person's first
       request to the company's agent.
 
@@ -371,7 +371,7 @@ gitignored, owner-only `secrets.env` on this computer.
 - **The company's own sign-in is needed again.** The operator is asked for
   attention with the command to run. Request a new link with it and have the
   designated account sign in. Where the last attempt used another account,
-  `instrukt mcp list --company <name>` says so.
+  `instrukt mcp list` for that company says so.
 - **The company's designated account changes.** Declare the new account through
   steps 5 to 9 and request a link for it. The earlier account's login is no
   longer used.

@@ -354,7 +354,7 @@ a longer wait ends with a new client (Recovery).
 - **The company's own login ended at Google.** Google can end every sign-in an
   account gave the company's Cloud project at once, for example when its holder
   removes the app from the account. Request the company's link again for each
-  server that `instrukt mcp list --company <company>` shows as needing one.
+  server that `instrukt mcp list` for that company shows as needing one.
 
 <!-- /planned:company-mcp-oauth -->
 

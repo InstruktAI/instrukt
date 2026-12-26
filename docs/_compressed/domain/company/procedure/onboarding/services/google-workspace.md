@@ -1,5 +1,5 @@
 ---
-source_sha256: 8bb71740ba9fbc4125ec8d49c9f4a6e7b56275558531a3fc81cf4678d7297144
+source_sha256: 741e2cce756959c520f33d08aae682f7b178f937e6ea9db242c191ee47ebbf62
 model: claude-opus-5-6
 ---
 - Required reads = [company/procedure/onboarding/services/overview](overview.md).
@@ -69,5 +69,5 @@ gcloud model-armor floorsettings update \
 - Model Armor blocks ordinary work -> read which filter matched with person who saw it; filter confidence level changed only with company owner's agreement; NEVER switch screening off (step 4).
 - calls refused for quota -> Google quota per project and product (https://developers.google.com/workspace/guides/quota-usage-tiers); company project owner asks Google for more, no other company affected.
 - wrong Google account -> end sign-in per service-connection (`instrukt mcp sign-out`), sign in again with account matching canonical messaging email.
-- company's own login ended at Google -> Google can end every sign-in an account gave company's Cloud project at once (e.g. holder removes app from account): request company's link again for each server `instrukt mcp list --company <company>` shows as needing one.
+- company's own login ended at Google -> Google can end every sign-in an account gave company's Cloud project at once (e.g. holder removes app from account): request company's link again for each server `instrukt mcp list` for that company shows as needing one.
 - signed in but cannot view or change file, event or space -> Google enforces per-account sharing; route adjustment to area owner in company knowledge.

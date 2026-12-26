@@ -1,5 +1,5 @@
 ---
-source_sha256: 836be29f10f7244837349a433cf8aaf6b07c80ac4257fd52857ed5a24d260876
+source_sha256: d1e1989f0a72149e6f8ee2de220e4c66761d73ba25a11fe88b7f9af6e37d51bb
 model: claude-opus-5-6
 ---
 ## Required reads
@@ -57,7 +57,7 @@ model: claude-opus-5-6
 - `instrukt config patch --company <name>` writes config only and runs no git commands.
 - MUST once validation (step 8) succeeds stage and commit worktree changes via `instrukt repo commit` (`pre-commit` renders/stages `AGENTS.md`; use `--exempt` for validated config-only commits per `general/policy/commits`, normal review when paired with `docs/`), push branch, and open PR for integration onto `main` -- NEVER commit or push directly to `main` in serving checkout; runner admits company config strictly from committed `main`, wait for integration (or report open PR to admin for merge) before live proof.
 10. Prove
-- MUST once integrated on `main`: operator outside session runs `instrukt mcp list --company <name>` and if company login or open access exists `instrukt mcp list-tools <server> --company <name>`; returned catalog proves address and non-speaker login; server with `sign_in.company_account` -> first request company's link with `instrukt mcp sign-in` (`-h` for its company form), pass it to person holding that account | have it sent to them, `instrukt mcp list --company <name>` shows when company is signed in; speaker-only server proven by person's first request to company agent.
+- MUST once integrated on `main`: operator outside session runs `instrukt mcp list --company <name>` and if company login or open access exists `instrukt mcp list-tools <server> --company <name>`; returned catalog proves address and non-speaker login; server with `sign_in.company_account` -> first request company's link with `instrukt mcp sign-in` (`-h` for its company form), pass it to person holding that account | have it sent to them, `instrukt mcp list` for that company shows when it is signed in; speaker-only server proven by person's first request to company agent.
 - MUST company-bound admin caller run `instrukt mcp list`; `instrukt mcp list-tools <server>` in that conversation carries admin's own speaker login (one-time sign-in for admin on `speaker_login: sign-in`), proves address and admin access, never company login.
 - MUST call declaration connected only on returned catalog or proven tool call (`general/principle/grounding`).
 11. Offer ready-to-enable service routines
@@ -74,6 +74,6 @@ model: claude-opus-5-6
 - MUST call refusal naming missing value/client/acceptance -> store value (step 7) | correct declaration from schema and service docs (steps 4 to 6) | put acceptance to operator (step 6), have operator list again.
 - MUST stored login refusal -> holder gives operator new value (step 7); wrong, expired or insufficient rights.
 - MUST signed-in login refusal -> report service reason as given; never store signed-in login value; person signs out in company agent conversation | operator at own terminal uses `instrukt mcp sign-out --company <name> --email <address> <server>` (`instrukt mcp sign-out -h`); next request signs person in again; login rights granted by service.
-- MUST company's own sign-in needed again (operator is asked for attention with command to run) -> request new link with it, designated account signs in; last attempt used another account -> `instrukt mcp list --company <name>` says so.
+- MUST company's own sign-in needed again (operator is asked for attention with command to run) -> request new link with it, designated account signs in; last attempt used another account -> `instrukt mcp list` for that company says so.
 - MUST company's designated account changes -> declare new account through steps 5 to 9 and request link for it; earlier account's login no longer used.
 - MUST service no longer answers as company -> rerun steps 3 to 10 for service -- docs may name new address/login mode.
