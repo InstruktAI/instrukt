@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use instrukt_connector::{ConversationDisplay, Incoming, Sender};
 use instrukt_core::config::{Admitted, AgentSelection, Agents, COMPANY_AGENT_ROLE, SessionScope};
 use instrukt_core::home::Home;
-use instrukt_core::ids::{RoleName, RunId, SessionRef, SnippetId};
+use instrukt_core::ids::{ProjectSlug, RoleName, RunId, SessionRef, SnippetId};
 use instrukt_core::index::{GlobalIndex, IndexEntry, RoleProcedure};
 use instrukt_core::state_db::rusqlite::params;
 use instrukt_runner::keyed::{self, RuntimeInvocation};
@@ -332,19 +332,18 @@ pub(super) struct DeliveryContext<'a> {
     pub session_attribution: Option<&'a dyn instrukt_runner::interfaces::SessionAttribution>,
 }
 
-fn role_choices(
+pub(super) fn role_choices(
     admitted: &Admitted,
-    c: &Conversation,
+    company: &ProjectSlug,
+    role: &RoleName,
 ) -> Result<Vec<AgentSelection>, ConversationError> {
-    let company = &admitted
-        .company(&c.company)
-        .ok_or_else(|| {
-            ConversationError::Refused(format!("company {} is not admitted", c.company))
-        })?
+    let config = &admitted
+        .company(company)
+        .ok_or_else(|| ConversationError::Refused(format!("company {company} is not admitted")))?
         .config;
     Ok(admitted
         .agents()
-        .select(Some(c.role.as_str()), company.profiles()?.as_deref())?)
+        .select(Some(role.as_str()), config.profiles()?.as_deref())?)
 }
 
 /// Continues `run`, the last one of conversation `c`, on what its role starts
@@ -368,7 +367,7 @@ pub(super) fn continue_on_next_choice(
     adapter.verify_thread_project(&home.company_dir(&c.company), thread, Some(&c.semantic_key))?;
     let selection = instrukt_runner::agents::select(
         home,
-        &role_choices(admitted, c)?,
+        &role_choices(admitted, &c.company, &c.role)?,
         adapter.last_snapshot().as_ref().map(|s| &s.snapshot),
         now,
     )?;
@@ -397,7 +396,7 @@ pub(super) fn start_conversation_session(
     } = *ctx;
     let state = RunnerState::new(home);
     let invocation = RuntimeInvocation::acquire(home, LOCK_WAIT)?;
-    let choices = role_choices(admitted, c)?;
+    let choices = role_choices(admitted, &c.company, &c.role)?;
     let mut request = match &c.request {
         Some(raw) => serde_json::from_str::<RuntimeStart>(raw)?,
         None => {
@@ -677,7 +676,7 @@ pub(super) fn execute_succeed(
         None => keyed::request(home, adapter, &c.semantic_key)?,
     };
     let original = request.clone();
-    request.candidates = Some(role_choices(admitted, c)?);
+    request.candidates = Some(role_choices(admitted, &c.company, &c.role)?);
     request.title = display_title_for(state, c)?;
     let session = c.session.as_ref().ok_or_else(|| {
         ConversationError::Refused("successor has no owner-retained native ID".into())

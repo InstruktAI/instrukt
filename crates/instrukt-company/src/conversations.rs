@@ -8,6 +8,7 @@
 //! Company inbound conversation traffic stays strictly isolated from general
 //! event procedure subscriptions (`UC-CV5`).
 
+mod _administration;
 mod _attachments;
 mod _availability;
 mod _binding;
@@ -38,6 +39,7 @@ pub mod envelopes {
     };
 }
 
+pub use _administration::{AdministrationThread, hand_to_administration};
 pub use _availability::{
     INTAKE_INTERVAL, NOTICE_AFTER, Notice, NoticeStep, Unfinished, effective_since, notice_step,
     notices, unfinished,

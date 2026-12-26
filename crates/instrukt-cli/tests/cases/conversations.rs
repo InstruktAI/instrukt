@@ -6,6 +6,7 @@
 use crate::common;
 use crate::fixtures::conversing::{COMPANY, Company, patch_company, wait, wait_for_binding};
 use crate::fixtures::documented;
+use crate::fixtures::mcp::FakeMcp;
 use crate::fixtures::slack::Fate;
 use common::clock::OperatorClock;
 use instrukt_company::conversations::{self, FailureStatus, STANDARD_ERROR_REPLY};
@@ -5851,4 +5852,161 @@ fn waiting_session_delivers_and_settles_while_prolonged_running_wait_surfaces_to
         c.conversations().conversations
     );
     assert_eq!(notices(&c, steven), 0);
+}
+
+// spec: project/instrukt/spec/feature/company/conversations UC-CV34
+#[test]
+fn an_administrators_typed_request_runs_beside_the_conversation_with_their_own_access() {
+    const STEVEN: &str = "steven-erp-login";
+    const ANNA: &str = "anna-erp-login";
+    const ACME: &str = "acme-erp-login";
+    const OPERATOR: &str = "operator-hosting-login";
+    let erp = FakeMcp::start("erp", &[(STEVEN, "steven"), (ANNA, "anna"), (ACME, "acme")]);
+    let hosting = FakeMcp::start("hosting", &[(OPERATOR, "operator")]);
+    let mut c = Company::on(
+        common::TestEnv::new(),
+        ", history: false",
+        &format!(
+            "mcp: {{hosting: {{url: '{}', description: The hosting account, login: '${{OPERATOR_HOSTING}}'}}}}\n",
+            hosting.url
+        ),
+        "",
+    );
+    for (scope, reference, login) in [
+        (None, "OPERATOR_HOSTING", OPERATOR),
+        (Some(COMPANY), "STEVEN_ERP", STEVEN),
+        (Some(COMPANY), "ANNA_ERP", ANNA),
+        (Some(COMPANY), "ACME_ERP", ACME),
+    ] {
+        let mut set = c.env.instrukt(c.env.home());
+        set.args(["secrets", "set", reference]);
+        if let Some(company) = scope {
+            set.args(["--company", company]);
+        }
+        set.write_stdin(login).assert().success();
+    }
+    patch_company(
+        &c.env,
+        COMPANY,
+        &format!(
+            "members:\n  steven: {{name: Steven Example, email: steven@example.com, credentials: {{erpnext: '${{STEVEN_ERP}}'}}}}\n  anna: {{name: Anna, email: anna@example.com, credentials: {{erpnext: '${{ANNA_ERP}}'}}}}\nmcp:\n  erpnext: {{url: '{}', description: The company's records, credential: erpnext, login: '${{ACME_ERP}}'}}\n",
+            erp.url
+        ),
+    );
+    let run_in = |c: &Company, session: &str, args: &[&str]| {
+        c.env
+            .instrukt(c.env.home())
+            .env("T3CODE_THREAD_ID", c.runtime.native_id(session))
+            .args(args)
+            .assert()
+    };
+    // Whose login a call to `server` carries when `session` makes it.
+    let login = |c: &Company, session: &str, server: &str| {
+        let stand_in = if server == "erpnext" { &erp } else { &hosting };
+        let before = stand_in.received().len();
+        run_in(
+            c,
+            session,
+            &["mcp", "call", server, "whoami", "--json", "{}"],
+        )
+        .success();
+        let mut logins = stand_in.received()[before..]
+            .iter()
+            .map(|request| request.authorization.clone().unwrap())
+            .collect::<Vec<_>>();
+        logins.dedup();
+        logins
+    };
+    let servers = |c: &Company, session: &str| {
+        let listed = common::stdout(&run_in(c, session, &["mcp", "list", "--json"]).success());
+        serde_json::from_str::<Vec<serde_json::Value>>(&listed)
+            .unwrap()
+            .into_iter()
+            .map(|server| server["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // The private thread that took the running turn's typed messages over.
+    let hand_over = |c: &Company, session: &str| {
+        let answer =
+            common::stdout(&run_in(c, session, &["company", "administer", "--json"]).success());
+        let opened: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        opened["session"]
+            .as_str()
+            .unwrap()
+            .parse::<instrukt_core::ids::SessionRef>()
+            .unwrap()
+            .id
+            .to_string()
+    };
+
+    // Steven's request is being worked on when the administrator types one of
+    // their own, which makes T3 start the running turn over.
+    c.run();
+    let asked = c
+        .slack
+        .mention("C1", "USTEVEN", "<@UAGENT> Book the open invoice", None);
+    let conversation = c.session();
+    wait_for_binding(&c.env, &conversation);
+    let first = "Raise the storage of the acme server to 200 GB.";
+    c.runtime.types_over(&conversation, first);
+
+    let private = hand_over(&c, &conversation);
+    assert_eq!(hand_over(&c, &conversation), private);
+    assert_eq!(c.sessions().len(), 2);
+    // The assignment, then the request as it was typed, once.
+    assert_eq!(c.runtime.message_count(&private), 2);
+    assert_eq!(c.runtime.message(&private, 1), first);
+    assert_eq!(servers(&c, &private), ["hosting"]);
+    assert_eq!(login(&c, &private, "hosting"), [OPERATOR]);
+
+    // Steven's turn is still Steven's, and so is the one that goes on with it.
+    assert_eq!(servers(&c, &conversation), ["erpnext"]);
+    assert_eq!(login(&c, &conversation, "erpnext"), [STEVEN]);
+    c.reply(&conversation, None, "Booked.");
+    c.kill_runner();
+    c.runtime.goes_on(&conversation);
+    assert_eq!(login(&c, &conversation, "erpnext"), [STEVEN]);
+    assert_eq!(servers(&c, &conversation), ["erpnext"]);
+
+    // What the private thread finds out stays there.
+    let conversation_inputs = c.runtime.message_count(&conversation);
+    c.runtime
+        .finish(&private, "idle", "The server now has 200 GB.");
+    assert_eq!(c.runtime.message_count(&conversation), conversation_inputs);
+
+    // Typed while nothing else runs, a request goes the same way.
+    c.runtime.set_status(&conversation, "idle");
+    let second = "And restart it tonight.";
+    c.runtime.types(&conversation, second);
+    assert_eq!(hand_over(&c, &conversation), private);
+    assert_eq!(c.runtime.input_log(&private).matches(first).count(), 1);
+    assert_eq!(c.runtime.input_log(&private).matches(second).count(), 1);
+
+    // A schedule's prompt and another thread's message are not handed over.
+    for author in [
+        serde_json::json!({"createdBy":"user","creationSource":"web","scheduledTaskId":"nightly"}),
+        serde_json::json!({"createdBy":"agent","creationSource":"mcp","senderThreadId":"other"}),
+    ] {
+        c.runtime.set_status(&conversation, "idle");
+        c.runtime
+            .records(&conversation, "Remove the server.", &author);
+        run_in(&c, &conversation, &["company", "administer"]).failure();
+        assert_eq!(login(&c, &conversation, "erpnext"), [ACME]);
+        assert_eq!(servers(&c, &conversation), ["erpnext"]);
+    }
+    assert!(!c.runtime.input_log(&private).contains("Remove the server."));
+    assert_eq!(c.sessions().len(), 2);
+
+    // Anna writes next and is served as herself.
+    c.runtime.set_status(&conversation, "idle");
+    let inputs = c.runtime.message_count(&conversation);
+    c.run();
+    c.slack
+        .mention("C1", "UANNA", "<@UAGENT> And mine?", Some(&asked));
+    wait("Anna's delivered message", || {
+        c.runtime.message_count(&conversation) == inputs + 1
+    });
+    assert_eq!(login(&c, &conversation, "erpnext"), [ANNA]);
+    assert_eq!(servers(&c, &conversation), ["erpnext"]);
+    assert_eq!(c.answer_bodies(), ["Booked."]);
 }

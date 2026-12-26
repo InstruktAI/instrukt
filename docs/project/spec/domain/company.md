@@ -203,6 +203,15 @@ snapshot, rather than opening conversation tables. This boundary follows
     rollover flag atomically once the successor generation is adopted and
     leaving the prior thread as history
     (`project/instrukt/spec/feature/work/state-database`).
+
+- What the environment's administrator types into a conversation's thread is
+    carried to a private thread that holds no company assignment
+    (`project/instrukt/spec/feature/company/conversations`). Company decides
+    from `runtime`'s typed inputs of the active turn alone and keeps no record
+    of its own: runner's keyed start holds the thread's binding, and the
+    idempotent send of each input is keyed by that input's own identity.
+
+
 - **Identifier:** Company, connector name and conversation identity (or shared
   company binding).
 - **Lifecycle:** The first addressed message from an admitted sender starts the

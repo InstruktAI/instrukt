@@ -540,8 +540,8 @@ fn text(
     ))
 }
 
-fn provenance(message: &Value) -> Result<MessageProvenance, SourceError> {
-    let role = message_role(message)?;
+/// Who authored a native message, from the fields T3 stamps on it.
+fn authorship(role: Role, message: &Value) -> Authorship {
     let operational = role == Role::System
         || [
             "notification",
@@ -553,29 +553,35 @@ fn provenance(message: &Value) -> Result<MessageProvenance, SourceError> {
         .iter()
         .any(|field| !message[*field].is_null())
         || message["workflowScript"] == true;
-    let authorship = if operational {
-        Authorship::Operational
-    } else {
-        match (
-            role,
-            message["createdBy"].as_str(),
-            message["creationSource"].as_str(),
-        ) {
-            (Role::User, Some("user"), Some("web" | "mobile")) => Authorship::DirectHuman,
-            (
-                Role::User,
-                Some("user" | "agent" | "system"),
-                Some("mcp" | "provider" | "server"),
-            )
-            | (Role::User, Some("agent" | "system"), Some("web" | "mobile")) => {
-                Authorship::Automation
-            }
-            (Role::Assistant, Some("agent"), Some("provider" | "server" | "mcp")) => {
-                Authorship::Agent
-            }
-            _ => Authorship::Unknown,
-        }
-    };
+    if operational {
+        return Authorship::Operational;
+    }
+    match (
+        role,
+        message["createdBy"].as_str(),
+        message["creationSource"].as_str(),
+    ) {
+        (Role::User, Some("user"), Some("web" | "mobile")) => Authorship::DirectHuman,
+        (Role::User, Some("user" | "agent" | "system"), Some("mcp" | "provider" | "server"))
+        | (Role::User, Some("agent" | "system"), Some("web" | "mobile")) => Authorship::Automation,
+        (Role::Assistant, Some("agent"), Some("provider" | "server" | "mcp")) => Authorship::Agent,
+        _ => Authorship::Unknown,
+    }
+}
+
+/// Whether the owner typed this native user message when it was sent. T3
+/// stamps a schedule's prompt with its creator's fields and a guest's message
+/// with those of the owner who passed it on. Both record that a person took
+/// part, which [`authorship`] keeps, and neither is the owner typing.
+pub(crate) fn typed_by_owner(message: &Value) -> bool {
+    authorship(Role::User, message) == Authorship::DirectHuman
+        && message["scheduledTaskId"].is_null()
+        && message["context"]["guest"].is_null()
+}
+
+fn provenance(message: &Value) -> Result<MessageProvenance, SourceError> {
+    let role = message_role(message)?;
+    let authorship = authorship(role, message);
     let input = if role == Role::User {
         Some(
             InputId::parse(

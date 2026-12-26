@@ -103,6 +103,13 @@ Standing, general and unassigned callers can signal without either binding
 | Installation and runner | `installation-read`, `installation-write`, `runner-execute` | `ticks status`, `install --check`, `fleet members`, `fleet check-removal`; `install` convergence/withdrawal; `run`, `tick`, hook workers, blueprint workers and the internal webhook receiver execute their declared work. Internal entry paths retain object checks and receive no caller-selected role bypass. |
 
 
+
+`company administer` is `company-reply` as well: from the caller's own company
+conversation it hands what a person typed there to that conversation's private
+administrative thread. The object check is that typed message in the running
+turn (`project/instrukt/spec/feature/company/conversations`).
+
+
 Review evidence and pull-request co-review belong to the Evidence family:
 `instrukt review record`, `instrukt review exempt`, `instrukt review reply` and
 `instrukt review owner-approve` are `stamp`, and `instrukt review show` and

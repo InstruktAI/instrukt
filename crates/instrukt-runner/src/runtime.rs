@@ -7,10 +7,11 @@ pub use instrukt_runtime::{
     DeliveryRealization, DispatchError, ExecutionRootCause, ExecutionRootMode, ExecutionRootStatus,
     InputObservation, InputState, LaunchInteractionMode, LaunchRuntimeMode, NativeActivity,
     NativeCause, NativeDiagnostic, NativeLaunch, ObservedSnapshot, ObservedTurn, OpeningInput,
-    Presence, ProviderFacts, ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, Readiness, ReportedModel,
-    ResolvedLaunchModes, RuntimeAdapter, RuntimeError, RuntimeFactory, RuntimeRegistry,
-    RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread, ThreadLifecycle,
-    TurnFile, TurnState, UsageWindow, WorktreeRequest, diagnose, reference,
+    OpeningText, Presence, ProviderFacts, ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, Readiness,
+    ReportedModel, ResolvedLaunchModes, RuntimeAdapter, RuntimeError, RuntimeFactory,
+    RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread,
+    ThreadLifecycle, TurnFile, TurnState, TypedInput, UsageWindow, WorktreeRequest, diagnose,
+    reference,
 };
 pub use instrukt_runtime::{cold_text, purge};
 

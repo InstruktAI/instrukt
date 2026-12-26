@@ -267,6 +267,7 @@ pub fn base_descriptor(path: &[&str]) -> Option<CommandDescriptor> {
         ["company", "list"] => D::excluded(A::ConfigRead, Quiet, true).untraced(),
         ["company", "reply"] => D::write(A::CompanyReply, G::CompanyReply).opening(Quiet),
         ["company", "status"] => D::write(A::CompanyReply, G::CompanyStatus).opening(Quiet),
+        ["company", "administer"] => D::write(A::CompanyReply, G::CompanyAdminister).opening(Quiet),
         ["company", "message"] => D::write(A::CompanyReply, G::CompanyMessage).opening(Quiet),
         ["company", "scheduled", "list"] => {
             D::write(A::CompanyReply, G::CompanyScheduledList).opening(Quiet)

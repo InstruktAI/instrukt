@@ -5,12 +5,14 @@ use std::path::PathBuf;
 
 use instrukt_core::ids::{InputId, RunId, SessionRef};
 use instrukt_runtime::{
-    ActiveTurn, InputObservation, InputState, NativeActivity, ObservedTurn, OpeningInput, Presence,
-    RuntimeError, SendEvidence, SessionState, Thread, TurnState,
+    ActiveTurn, InputObservation, InputState, NativeActivity, ObservedTurn, OpeningInput,
+    OpeningText, Presence, RuntimeError, SendEvidence, SessionState, Thread, TurnState, TypedInput,
 };
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
+
+use crate::_t3_conversations::typed_by_owner;
 
 /// A thread's status as T3 spells it in `t3 thread show`, `t3 thread list`, and family shells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -321,6 +323,11 @@ struct ProjectionMessage {
     text: String,
     #[serde(default)]
     run_id: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    /// The fields T3 records about the message's author.
+    #[serde(flatten)]
+    native: Value,
 }
 
 #[derive(Deserialize)]
@@ -364,39 +371,116 @@ impl ProjectionRun {
     }
 }
 
-/// The input of the run at the start of the chain `run` continues; `None`
-/// for a run that continues none.
-fn continued_input(
-    runs: &[ProjectionRun],
+/// The person's and other senders' messages of `run`, oldest first.
+fn run_inputs<'a>(
+    messages: &'a [ProjectionMessage],
+    run: &ProjectionRun,
+) -> Result<Vec<(Option<Timestamp>, &'a ProjectionMessage)>, RuntimeError> {
+    let mut inputs = messages
+        .iter()
+        .filter(|message| message.role == "user" && message.run_id.as_deref() == Some(&run.id))
+        .map(|message| {
+            Ok((
+                parse_opt_timestamp(message.created_at.as_deref(), "message createdAt")?,
+                message,
+            ))
+        })
+        .collect::<Result<Vec<_>, RuntimeError>>()?;
+    inputs.sort_by_key(|(created, _)| *created);
+    Ok(inputs)
+}
+
+/// The input that began `run`. A message that makes T3 start a running turn
+/// over takes the opening's place in `userMessageId`. What began the run is
+/// then its one message from before the run was requested, since everything
+/// that joins a run is created after that.
+fn opening_input_id(
+    messages: &[ProjectionMessage],
     run: &ProjectionRun,
 ) -> Result<Option<InputId>, RuntimeError> {
-    if run.continued_run().is_none() {
-        return Ok(None);
+    let named = run.user_message_id.as_deref();
+    let Some(requested) = parse_opt_timestamp(run.requested_at.as_deref(), "requestedAt")? else {
+        return parse_input_id(named);
+    };
+    let inputs = run_inputs(messages, run)?;
+    if let Some((_, opening)) = inputs
+        .iter()
+        .find(|(created, _)| created.is_some_and(|created| created <= requested))
+    {
+        return parse_input_id(Some(&opening.id));
     }
+    // The opening lies outside what T3 returned. A name that proves to be a
+    // later message identifies whoever joined, not whose work this is.
+    let replaced = inputs.iter().any(|(created, message)| {
+        Some(message.id.as_str()) == named && created.is_some_and(|created| created > requested)
+    });
+    if replaced {
+        Ok(None)
+    } else {
+        parse_input_id(named)
+    }
+}
+
+/// `run` and every run it continues, latest first.
+fn continuation_chain<'a>(
+    runs: &'a [ProjectionRun],
+    run: &'a ProjectionRun,
+) -> Result<Vec<&'a ProjectionRun>, RuntimeError> {
+    let mut chain = vec![run];
     let mut origin = run;
-    // A chain is never longer than the runs it is made of.
-    for _ in runs {
-        let Some(earlier) = origin.continued_run() else {
-            return parse_input_id(origin.user_message_id.as_deref());
-        };
+    while let Some(earlier) = origin.continued_run() {
+        // A chain is never longer than the runs it is made of.
+        if chain.len() > runs.len() {
+            return Err(obs("a run continues itself"));
+        }
         origin = runs
             .iter()
             .find(|candidate| candidate.id == earlier)
             .ok_or_else(|| obs("a continued run is missing from the projection"))?;
+        chain.push(origin);
     }
-    match origin.continued_run() {
-        None => parse_input_id(origin.user_message_id.as_deref()),
-        Some(_) => Err(obs("a run continues itself")),
+    Ok(chain)
+}
+
+/// The input of the run at the start of the chain `run` continues; `None`
+/// for a run that continues none.
+fn continued_input(
+    env: &ProjectionEnvelope,
+    run: &ProjectionRun,
+) -> Result<Option<InputId>, RuntimeError> {
+    match continuation_chain(&env.runs, run)?.as_slice() {
+        [_, .., first] => opening_input_id(&env.messages, first),
+        _ => Ok(None),
     }
 }
 
+/// What a person typed into the thread over the whole chain `run` continues,
+/// oldest first.
+fn typed_inputs(
+    env: &ProjectionEnvelope,
+    run: &ProjectionRun,
+) -> Result<Vec<TypedInput>, RuntimeError> {
+    let mut typed = Vec::new();
+    for run in continuation_chain(&env.runs, run)?.into_iter().rev() {
+        for (_, message) in run_inputs(&env.messages, run)? {
+            if typed_by_owner(&message.native)
+                && let Ok(text) = OpeningText::try_from(message.text.clone())
+                && let Some(input_id) = parse_input_id(Some(&message.id))?
+            {
+                typed.push(TypedInput { input_id, text });
+            }
+        }
+    }
+    Ok(typed)
+}
+
 fn decode_observed_turn(
-    runs: &[ProjectionRun],
+    env: &ProjectionEnvelope,
     run: &ProjectionRun,
 ) -> Result<ObservedTurn, RuntimeError> {
     let run_id =
         RunId::parse(&run.id).map_err(|e| obs(format!("invalid projection run id: {e}")))?;
-    let input_id = parse_input_id(run.user_message_id.as_deref())?;
+    let input_id = opening_input_id(&env.messages, run)?;
     let started_at = parse_opt_timestamp(run.started_at.as_deref(), "startedAt")?;
     let completed_at = parse_opt_timestamp(run.completed_at.as_deref(), "completedAt")?;
     let requested_at = parse_opt_timestamp(run.requested_at.as_deref(), "requestedAt")?;
@@ -436,7 +520,7 @@ fn decode_observed_turn(
     Ok(ObservedTurn {
         run_id,
         input_id,
-        continues: continued_input(runs, run)?,
+        continues: continued_input(env, run)?,
         state,
     })
 }
@@ -684,7 +768,7 @@ pub(crate) fn decode_projection(
     let ordered_runs = sorted_runs(&env.runs);
     let mut recent_turns = Vec::with_capacity(ordered_runs.len());
     for run in &ordered_runs {
-        recent_turns.push(decode_observed_turn(&env.runs, run)?);
+        recent_turns.push(decode_observed_turn(&env, run)?);
     }
 
     let pending_requests = projection_pending_requests(&env);
@@ -701,8 +785,8 @@ pub(crate) fn decode_projection(
             if let Some(started_at) = started_at {
                 let run_id = RunId::parse(&run.id)
                     .map_err(|e| obs(format!("invalid active run id: {e}")))?;
-                let input_id = parse_input_id(run.user_message_id.as_deref())?;
-                let continues = continued_input(&env.runs, run)?;
+                let input_id = opening_input_id(&env.messages, run)?;
+                let continues = continued_input(&env, run)?;
                 let origin = continues.as_ref().or(input_id.as_ref());
                 let opening_input = opening_input_for(&env.messages, origin);
                 Some(ActiveTurn {
@@ -711,6 +795,7 @@ pub(crate) fn decode_projection(
                     continues,
                     started_at,
                     opening_input,
+                    typed: typed_inputs(&env, run)?,
                 })
             } else {
                 None
@@ -894,16 +979,19 @@ pub(crate) fn decode_send_from_projection(
 
 fn message_input_state(
     msg: &ProjectionMessage,
-    runs: &[ProjectionRun],
+    env: &ProjectionEnvelope,
 ) -> Result<InputState, RuntimeError> {
     let mut state = InputState::Accepted;
     if let Some(run_id) = msg.run_id.as_deref().filter(|s| !s.is_empty())
-        && let Some(run) = runs.iter().find(|r| r.id == run_id)
+        && let Some(run) = env.runs.iter().find(|r| r.id == run_id)
     {
         // T3 appends steering messages before its steer effect runs. The run's
-        // earlier start proves entry only for its opening userMessageId, and
-        // cancelled/failed queued runs without a parseable startedAt stay Accepted.
-        if run.user_message_id.as_deref() == Some(msg.id.as_str())
+        // earlier start proves entry only for what began it, and for a message
+        // T3 started it over with, which it then names in userMessageId.
+        // Cancelled/failed queued runs without a parseable startedAt stay Accepted.
+        let opening = opening_input_id(&env.messages, run)?;
+        if (run.user_message_id.as_deref() == Some(msg.id.as_str())
+            || opening.is_some_and(|opening| opening.as_str() == msg.id))
             && !run.status.is_prestart()
             && let Some(started) = run.started_at.as_deref().filter(|s| !s.is_empty())
         {
@@ -935,7 +1023,7 @@ pub(crate) fn decode_input_observation(
         .find(|m| m.role == "user" && m.text == text);
     let (state, reference) = match found {
         Some(msg) => (
-            message_input_state(msg, &env.runs)?,
+            message_input_state(msg, &env)?,
             msg.run_id.clone().filter(|s| !s.is_empty()),
         ),
         None => (InputState::Unknown, None),
@@ -1064,6 +1152,113 @@ mod tests {
             thread.recent_turns[1].state,
             TurnState::Active { .. }
         ));
+    }
+
+    fn typed(id: &str, text: &str, run: &str, at: &str) -> Value {
+        json!({"id": id, "role": "user", "text": text, "runId": run, "createdAt": at,
+               "createdBy": "user", "creationSource": "web"})
+    }
+
+    fn sent(id: &str, text: &str, run: &str, at: &str) -> Value {
+        json!({"id": id, "role": "user", "text": text, "runId": run, "createdAt": at,
+               "createdBy": "agent", "creationSource": "mcp"})
+    }
+
+    fn typed_ids(turn: &ActiveTurn) -> Vec<&str> {
+        turn.typed
+            .iter()
+            .map(|input| input.input_id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_typed_message_that_starts_the_running_turn_over_leaves_it_its_opening_input() {
+        let mut proj = base_projection();
+        let opening = sent("cmd-2", "second turn", "run-2", "2026-11-28T10:00:00Z");
+        let steer = typed("typed-1", "check it", "run-2", "2026-11-28T10:00:30Z");
+        for user_message_id in ["cmd-2", "typed-1"] {
+            proj["runs"][1]["userMessageId"] = json!(user_message_id);
+            // The order T3 returns messages in decides nothing.
+            proj["messages"] = json!([steer.clone(), opening.clone()]);
+            let thread = decode_pair(proj.clone(), base_family("running")).unwrap();
+            let active = thread.active_turn().unwrap();
+            assert_eq!(active.origin().map(InputId::as_str), Some("cmd-2"));
+            assert_eq!(
+                active.opening_input,
+                OpeningInput::from_text(Some("second turn"))
+            );
+            assert_eq!(typed_ids(active), ["typed-1"]);
+            assert!(!active.begun_by_typing());
+            assert_eq!(
+                thread.recent_turns[1]
+                    .input_id
+                    .as_ref()
+                    .map(InputId::as_str),
+                Some("cmd-2")
+            );
+            let now: Timestamp = "2026-11-28T10:01:00Z".parse().unwrap();
+            let seen =
+                decode_input_observation(proj.clone(), &session(), "second turn", now).unwrap();
+            assert_eq!(seen.state, InputState::Consumed);
+        }
+
+        // Without the opening message, the later one is not taken for it.
+        proj["messages"] = json!([steer]);
+        let thread = decode_pair(proj, base_family("running")).unwrap();
+        let active = thread.active_turn().unwrap();
+        assert_eq!(active.origin(), None);
+        assert_eq!(active.opening_input, OpeningInput::Unavailable);
+    }
+
+    #[test]
+    fn a_continuation_keeps_the_origin_and_everything_typed_over_its_chain() {
+        let mut proj = base_projection();
+        proj["runs"][0]["userMessageId"] = json!("typed-1");
+        proj["runs"][1]["restartContinuationOfRunId"] = json!("run-1");
+        proj["messages"] = json!([
+            sent("cmd-1", "first turn", "run-1", "2026-11-28T09:50:00Z"),
+            typed("typed-1", "check it", "run-1", "2026-11-28T09:50:30Z"),
+            {"id": "cmd-2", "role": "user", "text": "continue", "runId": "run-2",
+             "createdAt": "2026-11-28T10:00:00Z", "createdBy": "system",
+             "creationSource": "server"},
+            typed("typed-2", "and that", "run-2", "2026-11-28T10:00:30Z"),
+        ]);
+        let thread = decode_pair(proj, base_family("running")).unwrap();
+        let active = thread.active_turn().unwrap();
+        assert_eq!(active.origin().map(InputId::as_str), Some("cmd-1"));
+        assert_eq!(typed_ids(active), ["typed-1", "typed-2"]);
+    }
+
+    #[test]
+    fn only_what_the_owner_types_in_a_client_counts_as_typed() {
+        let at = "2026-11-28T10:00:00Z";
+        let with = |field: &str, value: Value| {
+            let mut message = typed("cmd-2", "second turn", "run-2", at);
+            message[field] = value;
+            message
+        };
+        let typed_by = |message: Value| {
+            let mut proj = base_projection();
+            proj["messages"][1] = message;
+            let thread = decode_pair(proj, base_family("running")).unwrap();
+            thread.active_turn().unwrap().begun_by_typing()
+        };
+        assert!(typed_by(typed("cmd-2", "second turn", "run-2", at)));
+        assert!(typed_by(with("creationSource", json!("mobile"))));
+        for other in [
+            sent("cmd-2", "second turn", "run-2", at),
+            json!({"id": "cmd-2", "role": "user", "text": "second turn", "runId": "run-2"}),
+            with("creationSource", json!("mcp")),
+            with("createdBy", json!("agent")),
+            with("scheduledTaskId", json!("task-1")),
+            with("context", json!({"guest": {"name": "Guest"}})),
+            with("senderThreadId", json!("thread-2")),
+            with("linkedSender", json!({"environmentId": "other"})),
+            with("notification", json!({"source": "task"})),
+            with("workflowScript", json!(true)),
+        ] {
+            assert!(!typed_by(other.clone()), "{other}");
+        }
     }
 
     #[test]

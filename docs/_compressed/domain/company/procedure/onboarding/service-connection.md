@@ -1,5 +1,5 @@
 ---
-source_sha256: d1e1989f0a72149e6f8ee2de220e4c66761d73ba25a11fe88b7f9af6e37d51bb
+source_sha256: 10b1923f7fd0acd9b14d6b7aab22db29bc4856b732614f9b3b4e05dbdce0f66e
 model: claude-opus-5-6
 ---
 ## Required reads
@@ -63,6 +63,9 @@ model: claude-opus-5-6
 11. Offer ready-to-enable service routines
 - MUST after connecting service whose domain is published on this computer query deterministic catalog via `instrukt docs index --areas procedure --domain <service-domain>` (or `instrukt docs index --areas procedure` to check available domains); when ready-to-enable routines exist (including advisory `default_schedule` / `default_catch_up` or `default_subscriptions` metadata), present in plain business words with safe default cadences or event triggers and note clearly unattended automated routines use company's own login (step 6) rather than a person's sign-in (`speaker_login: sign-in`).
 - NEVER pre-activate routines automatically; if operator or verified admin chooses any routines, inspect `instrukt config schema --company <name> procedures`, patch `timezone` (when needed) and chosen `procedures.<key>` entries via `instrukt config patch --company <name>` (pointing `procedures.<key>.procedure` directly at shared domain procedure out of box or layering `visibility: local` override under `docs/project/procedure/` when custom rules requested), validate, and commit via step 8-9 worktree flow.
+- access for administering a service (platform operator only) = operator also administers service itself beyond what member's or company's own login may do -> MUST declare it once more among MCP servers in global layer of computer that is to hold that access, with `instrukt config schema` and `instrukt config patch`; company with computer of its own keeps it there.
+- whose account that is and what it may reach = its holder's decision, taken before it is declared.
+- first call from session outside company presents sign-in link where service has OAuth sign-in; no company conversation is offered this declaration or its login (`company/procedure/administration`).
 12. Report
 - MUST give each service outcome: connected with server name and tool count | declared awaiting person's first request (or one-time vendor admin trust), with how login obtained | declared unproven with failure as given | not connectable with why, along with any out-of-the-box routines offered or enabled in step 11.
 - MUST company-bound admin caller use company's words, NEVER disclose host internals or secrets.
