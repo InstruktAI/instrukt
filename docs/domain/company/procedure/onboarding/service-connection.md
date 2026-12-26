@@ -263,15 +263,14 @@ gitignored, owner-only `secrets.env` on this computer.
 
     **Access for administering a service (platform operator only).** When the
     operator also administers the service itself, beyond what a member's or
-    the company's own login may do, declare it once more in the global layer
-    of the computer that is to hold that access: `instrukt config schema
-    --global mcp`, then `instrukt config patch --global`. Whose account that
-    is and what it may reach is for its holder to decide before you declare
-    it; a company with a computer of its own keeps it there. The first call
-    from a session outside the company presents the sign-in link where the
-    service has OAuth sign-in. No company conversation is offered this
-    declaration or its login
-    (`company/procedure/administration`).
+    the company's own login may do, declare it once more among the MCP
+    servers in the global layer of the computer that is to hold that access,
+    with `instrukt config schema` and `instrukt config patch`. Whose account
+    that is and what it may reach is for its holder to decide before you
+    declare it; a company with a computer of its own keeps it there. The
+    first call from a session outside the company presents the sign-in link
+    where the service has OAuth sign-in. No company conversation is offered
+    this declaration or its login (`company/procedure/administration`).
 
 <!-- /planned:environment-administrative-access -->
 
