@@ -73,7 +73,7 @@ list_tree_nul() {
 
 make_list_tmp() {
     local base=${run_root:-${TMPDIR:-/tmp}}
-    if [[ ! -d $base ]]; then
+    if [[ ! -d $base || ! -w $base ]]; then
         base=${TMPDIR:-/tmp}
     fi
     mktemp "$base/list.XXXXXX"
@@ -381,14 +381,14 @@ validate_tar_safety() {
         kind=${line:0:1}
         case $kind in
             - | d) ;;
-            *) fail "refusing unsafe archive entry type '$kind' in $archive" ;;
+            *) fail 'refusing unsafe archive entry type in package archive' ;;
         esac
     done < <(tar -tvzf "$archive")
     while IFS= read -r path; do
         [[ -n $path ]] || continue
-        [[ $path != /* ]] || fail "refusing absolute path '$path' in $archive"
+        [[ $path != /* ]] || fail 'refusing absolute path entry in package archive'
         case "/$path/" in
-            */../*) fail "refusing path traversal '$path' in $archive" ;;
+            */../*) fail 'refusing path traversal entry in package archive' ;;
         esac
     done < <(tar -tzf "$archive")
 }
@@ -619,6 +619,16 @@ emit_redacted_alert() {
     fi
 }
 
+record_reported_invocation() {
+    [[ -n ${INVOCATION_ID:-} ]] || return 0
+    mkdir -p "$etc_dir" || return 1
+    chmod 0700 "$etc_dir" || return 1
+    local tmp="$etc_dir/.last-reported-invocation.tmp.$$"
+    printf '%s\n' "$INVOCATION_ID" >"$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 0600 "$tmp" || { rm -f "$tmp"; return 1; }
+    mv -f "$tmp" "$etc_dir/last-reported-invocation" || { rm -f "$tmp"; return 1; }
+}
+
 install_units() {
     local timeout_sec=$1 on_boot=$2 on_active=$3 on_cal=$4
     local svc="$systemd_dir/$unit_base.service"
@@ -636,13 +646,34 @@ install_units() {
     if [[ -f $tmr ]]; then cp -p "$tmr" "$tmr_bak" || { rm -f "$svc_bak"; return 1; }; had_tmr=true; fi
 
     restore_unit_backups() {
+        local ok=true
         rm -f "$svc_tmp" "$tmr_tmp"
-        if [[ $had_svc == true ]]; then mv -f "$svc_bak" "$svc" 2>/dev/null || true; else rm -f "$svc" "$svc_bak"; fi
-        if [[ $had_tmr == true ]]; then mv -f "$tmr_bak" "$tmr" 2>/dev/null || true; else rm -f "$tmr" "$tmr_bak"; fi
-        systemctl daemon-reload >/dev/null 2>&1 || true
+        if [[ $had_svc == true ]]; then
+            mv -f "$svc_bak" "$svc" >/dev/null 2>&1 || ok=false
+        else
+            rm -f "$svc" "$svc_bak" >/dev/null 2>&1 || ok=false
+        fi
+        if [[ $had_tmr == true ]]; then
+            mv -f "$tmr_bak" "$tmr" >/dev/null 2>&1 || ok=false
+        else
+            rm -f "$tmr" "$tmr_bak" >/dev/null 2>&1 || ok=false
+        fi
+        if ! systemctl daemon-reload >/dev/null 2>&1; then
+            ok=false
+        fi
+        [[ $ok == true ]]
     }
 
-    cat >"$svc_tmp" <<EOF || { restore_unit_backups; return 1; }
+    fail_install_units() {
+        if restore_unit_backups; then
+            warn_err 'failed installing or reloading systemd units; prior units restored'
+            return 1
+        fi
+        warn_err 'failed installing systemd units and could not verify prior unit restoration'
+        return 2
+    }
+
+    cat >"$svc_tmp" <<EOF || { fail_install_units; return $?; }
 [Unit]
 Description=Company guest application ${company}/${app}
 After=network-online.target
@@ -665,7 +696,7 @@ Environment=INSTRUKT_APP_LOCK_WAIT_SEC=${lock_wait_sec}
 ExecStart=${script_path} run --company ${company} --app ${app}
 ExecStopPost=${script_path} report-service-failure --company ${company} --app ${app}
 EOF
-    chmod 0644 "$svc_tmp" || { restore_unit_backups; return 1; }
+    chmod 0644 "$svc_tmp" || { fail_install_units; return $?; }
 
     {
         printf '[Unit]\nDescription=Schedule for company guest application %s/%s\n\n[Timer]\n' "$company" "$app"
@@ -675,13 +706,12 @@ EOF
             printf 'OnActiveSec=%s\nOnUnitActiveSec=%s\n' "$on_boot" "$on_active"
         fi
         printf '\n[Install]\nWantedBy=timers.target\n'
-    } >"$tmr_tmp" || { restore_unit_backups; return 1; }
-    chmod 0644 "$tmr_tmp" || { restore_unit_backups; return 1; }
+    } >"$tmr_tmp" || { fail_install_units; return $?; }
+    chmod 0644 "$tmr_tmp" || { fail_install_units; return $?; }
 
     if ! mv -f "$svc_tmp" "$svc" || ! mv -f "$tmr_tmp" "$tmr" || ! systemctl daemon-reload >/dev/null 2>&1; then
-        restore_unit_backups
-        warn_err 'failed installing or reloading systemd units'
-        return 1
+        fail_install_units
+        return $?
     fi
     rm -f "$svc_bak" "$tmr_bak"
 }
@@ -820,17 +850,22 @@ except subprocess.TimeoutExpired:
 
 record_adapter_failure() {
     local record_standing=$1 cmd=$2 fclass=$3 ver=$4 sha=$5 stale_sec=$6 pkg=$7 rc=$8
-    local prev_sv=0
-    prev_sv=$(read_standing_state_ver) || prev_sv=0
+    local prev_sv gen=0
     if [[ $record_standing == true ]]; then
-        write_standing "$cmd" failed "$fclass" "$ver" "$sha" "$prev_sv" "$stale_sec" false "$pkg" || {
-            warn_err 'failed writing standing.json'
-            return 1
-        }
-        if [[ $cmd == run ]]; then
-            local gen
+        if prev_sv=$(read_standing_state_ver); then
+            write_standing "$cmd" failed "$fclass" "$ver" "$sha" "$prev_sv" "$stale_sec" false "$pkg" || {
+                warn_err 'failed writing standing.json'
+                return 1
+            }
             gen=$(jq -r '.last_success_generation // 0' "$standing_file")
+        else
+            warn_err 'preserving unavailable standing.json compatibility metadata without overwriting'
+            fclass=state_error
+            rc=40
+        fi
+        if [[ $cmd == run ]]; then
             emit_redacted_alert "$fclass" false "$gen" || return 1
+            record_reported_invocation || true
         fi
     fi
     return "$rc"
@@ -881,6 +916,10 @@ invoke_release() {
         record_adapter_failure "$record_standing" "$cmd" state_error "$ver" "$active_sha" "$stale_sec" "$pkg" 40
         return $?
     }
+    if [[ $record_standing == true ]] && ! read_standing_state_ver >/dev/null; then
+        record_adapter_failure "$record_standing" "$cmd" state_error "$ver" "$active_sha" "$stale_sec" "$pkg" 40
+        return $?
+    fi
 
     make_ephemeral || { warn_err 'failed creating ephemeral execution directory'; return 1; }
     local key_file="$ephemeral_dir/local.key"
@@ -1086,27 +1125,33 @@ invoke_release() {
         fi
     fi
 
-    local standing_sv prev_sv=0
+    local standing_sv="" standing_writable=true
     if [[ $state_committed == true ]]; then
         standing_sv=$state_ver
-    else
-        prev_sv=$(read_standing_state_ver) || prev_sv=0
-        standing_sv=$prev_sv
+    elif ! standing_sv=$(read_standing_state_ver); then
+        warn_err 'preserving unavailable standing.json compatibility metadata without overwriting'
+        standing_writable=false
+        failure_class=state_error
+        retryable=false
+        rc=40
     fi
 
     if [[ $record_standing == true ]]; then
-        if ! write_standing "$cmd" "$outcome" "$failure_class" "$ver" "$active_sha" "$standing_sv" "$stale_sec" false "$pkg"; then
-            warn_err 'failed writing standing.json'
-            cleanup_tmp
-            return 1
+        local gen=0
+        if [[ $standing_writable == true ]]; then
+            if ! write_standing "$cmd" "$outcome" "$failure_class" "$ver" "$active_sha" "$standing_sv" "$stale_sec" false "$pkg"; then
+                warn_err 'failed writing standing.json'
+                cleanup_tmp
+                return 1
+            fi
+            gen=$(jq -r '.last_success_generation // 0' "$standing_file")
         fi
         if [[ $cmd == run && $rc -ne 0 ]]; then
-            local gen
-            gen=$(jq -r '.last_success_generation // 0' "$standing_file")
             if ! emit_redacted_alert "$failure_class" "$retryable" "$gen"; then
                 cleanup_tmp
                 return 1
             fi
+            record_reported_invocation || true
         fi
     fi
 
@@ -1303,9 +1348,15 @@ activate_release() {
         fi
     fi
 
-    if ! install_units "$timeout_sec" "$on_boot" "$on_active" "$on_cal"; then
+    local iu_rc=0
+    install_units "$timeout_sec" "$on_boot" "$on_active" "$on_cal" || iu_rc=$?
+    if [[ $iu_rc -ne 0 ]]; then
         rm -rf "$migrated_stage"
-        restore_prior_timer_and_fail "failed installing systemd units for $rel_id"
+        if [[ $iu_rc -eq 1 ]]; then
+            restore_prior_timer_and_fail "failed installing systemd units for $rel_id"
+        fi
+        [[ $remove_on_fail != true ]] || remove_dir_force "$target_dir"
+        fail "failed installing systemd units for $rel_id and could not confirm prior unit restoration; timer left quiesced for recovery"
     fi
 
     local final_state_ver=$cur_state_ver
@@ -1327,13 +1378,16 @@ activate_release() {
     fi
     atomic_symlink "$target_dir" "$install_dir/current"
     write_deployed_record "$pkg" "$ver" "$sha" "$rel_id" "$enabled"
+    # Persist compatibility standing (quiesced: true) BEFORE enabling timer so an enable failure
+    # never leaves a migrated state paired with the pre-migration schema version.
+    write_standing "$cmd_name" ok none "$ver" "$sha" "$final_state_ver" "$stale_sec" true "$pkg"
 
     if [[ $enabled == true ]]; then
-        systemctl enable --now "$unit_base.timer" || fail "failed enabling $unit_base.timer after switching $rel_id"
+        systemctl enable --now "$unit_base.timer" ||
+            fail "failed enabling $unit_base.timer after switching $rel_id; timer remains quiesced with recorded state schema v$final_state_ver"
         write_standing "$cmd_name" ok none "$ver" "$sha" "$final_state_ver" "$stale_sec" false "$pkg"
     else
         verify_units_quiesced
-        write_standing "$cmd_name" ok none "$ver" "$sha" "$final_state_ver" "$stale_sec" true "$pkg"
     fi
 }
 
@@ -1548,6 +1602,13 @@ cmd_rollback() {
 cmd_report_service_failure() {
     local svc_res=${SERVICE_RESULT:-}
     [[ -n $svc_res && $svc_res != success ]] || return 0
+    if [[ -n ${INVOCATION_ID:-} && -f "$etc_dir/last-reported-invocation" && ! -L "$etc_dir/last-reported-invocation" ]]; then
+        local reported_id
+        reported_id=$(<"$etc_dir/last-reported-invocation")
+        if [[ $reported_id == "$INVOCATION_ID" ]]; then
+            return 0
+        fi
+    fi
     local fclass=runtime_error retryable=false
     if [[ $svc_res == timeout ]]; then
         fclass='timeout'
@@ -1555,15 +1616,10 @@ cmd_report_service_failure() {
     fi
     local gen=0
     if [[ -f $standing_file && ! -L $standing_file ]]; then
-        local last_out
-        last_out=$(jq -r '.last_outcome // ""' "$standing_file" 2>/dev/null || true)
         gen=$(jq -r '.last_success_generation // 0' "$standing_file" 2>/dev/null || echo 0)
-        # Ordinary non-zero exit-code from invoke_release already updated standing and emitted its specific failure_class alert.
-        if [[ $svc_res == exit-code && $last_out == failed ]]; then
-            return 0
-        fi
     fi
-    emit_redacted_alert "$fclass" "$retryable" "$gen"
+    emit_redacted_alert "$fclass" "$retryable" "$gen" || return 1
+    record_reported_invocation || true
 }
 
 cmd_quiesce() {
