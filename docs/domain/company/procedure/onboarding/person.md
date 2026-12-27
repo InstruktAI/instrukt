@@ -88,13 +88,20 @@ An example, for someone who starts at a company that has automatic hours:
 3. **Know who you are talking to.** Read what the company's knowledge says about their work
    and who they go to for what, which services they use, and which published procedures have
    something for them to set up.
-4. **Say hello, with the sign-in link right behind it.** Send your first message, then
+4. **Say hello.** Send your first message. If there is no service to sign in to,
+   go to personal setup in step 5. Otherwise send the link with
    `instrukt mcp sign-in <server> --to <email>`: it puts the link in the same direct message,
    and the link works for a day. Someone with more services gets the next link after the
    first one is done.
-5. **Go on when they answer.** After "done", see that it worked with `instrukt mcp list-tools
-   <server>`, and say so. Then each thing that is theirs to set up, one by one, as the
+5. **Go on when they answer.** After "done", verify access with the service's
+   own proof. Where listing tools requires authentication, use
+   `instrukt mcp list-tools <server>`. Confirm success once verified. Then each thing that is theirs to set up, one by one, as the
    procedure that owns it describes.
+   For shared calendars follow the membership step of
+   `company/procedure/onboarding/calendars` even without a calendar sign-in
+   through the agent. Where Google Workspace is connected, use the authenticated
+   proof in `company/procedure/onboarding/services/google-workspace` before
+   reporting success because its tool list is public.
 6. **Close it.** Name the work channel for being ill or late, and invite their questions and
    suggestions. Say who you pass things on to.
 7. **Tell whoever asked.** Say who was welcomed, and for anyone who was not, what is missing

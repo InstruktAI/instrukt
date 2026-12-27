@@ -278,7 +278,11 @@ onboarded company runs step 12, then step 7, then step 11.
    events status` reports both the loopback receiver and the outbound tunnel
    ready (`ready: true`) without disclosing credentials alongside the live
    external HTTPS endpoint proof.
-6. **Connect the services.** For each service the company uses that needs
+6. **Connect the services.** For shared calendar publication, discover the
+   company calendar onboarding procedure through `instrukt docs index` and
+   follow it for setup and access checks. Include the calendar provider in
+   the MCP steps below only when conversational access is agreed.
+   For each service the company uses that needs
    setting up for the company first, run that service's own procedure. Then
    discover and run the company domain's service-connection procedure (and any
    matching service-specific guide discovered via `instrukt docs index` for the

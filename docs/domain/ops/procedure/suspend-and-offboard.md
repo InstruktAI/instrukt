@@ -34,6 +34,9 @@ credential remains behind.
 ### Route A — Suspend (billing pause or incident containment, lossless)
 
 1. **Stop live traffic without deleting state.**
+   - Stop and disable any external calendar publisher and preserve its state.
+     Tell the owner that existing provider copies remain visible under current
+     sharing. On resume, recheck access and reconcile missed changes.
    - Inside the guest, stop and disable the `instrukt` runner service (and its
      OS boot/wake-up registrations), the agent runtime service, and any
      managed `cloudflared` tunnel so connectors and public endpoints stop
@@ -56,6 +59,10 @@ credential remains behind.
 1. **Verify explicit authorization and deliver final customer export.**
    - Confirm explicit operator authorization for `<key>` before destroying any
      asset (`general/policy/human-contract`).
+   - Stop calendar publication before export. After confirmed export receipt
+     and before ending logins or destroying the guest, follow the company
+     calendar retirement procedure found via `instrukt docs index`. Verify
+     the agreed disposition of provider copies and dedicated grants.
    - Quiesce the guest's `instrukt` runner, agent runtime, and tunnel so no new
      writes arrive during export.
    - Deliver the final export of the customer's git repositories and any

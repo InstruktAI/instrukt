@@ -41,6 +41,9 @@ Move one hosted company cleanly from a source host box to a destination host box
      process runs) so source and destination guests never attach concurrently
      to the same Cloudflare Tunnel and reboots cannot restart the source tunnel.
 
+   - Stop and disable any external calendar publisher too. Confirm it is idle
+     and account for its configuration, state and credential recovery separately
+     from the home backup. Keep it disabled on both sides until cutover.
 3. **Finalize git work and capture the quiesced source state (from the single cut point).**
    - **Final git check (both modes):** With the source guest stopped from making new writes, inspect `~/.instrukt/companies/<key>/` and every repository under `projects/`. Commit and push any wanted work (or confirm with the company owner what uncommitted work may be discarded), and record all repository remote URLs and HEAD commits.
    - **Same-backend clone mode:** Export the quiesced guest image from the stopped source host box, import it onto the destination host box while keeping its runner and runtime services stopped/disabled (verify isolation rules on the destination host box per `ops/procedure/hosting` Step 3), then proceed to Step 5.
@@ -74,6 +77,10 @@ Move one hosted company cleanly from a source host box to a destination host box
      destination's tunnel service first before re-enabling the source guest's
      tunnel service.
 
+   - Before enabling publication on the destination alone, verify the source
+     stays disabled and recheck identity, access and preview through the
+     company calendar procedure found via `instrukt docs index`. Reconcile
+     missed changes. Apply the same single-writer rule on rollback.
 6. **Verify transferred state and live operation, then retire the source guest.**
    - Inspect transferred state on the destination guest before retiring the source: confirm prior runtime threads/projects are visible in the runtime UI, `instrukt status` is clean, and repository HEADs match Step 3.
    - Prove at least one live company interaction on the destination guest (connector answer + tool call under a member's own login).

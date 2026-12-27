@@ -1,6 +1,6 @@
 ---
-source_sha256: 741e2cce756959c520f33d08aae682f7b178f937e6ea9db242c191ee47ebbf62
-model: claude-opus-5-6
+source_sha256: 256293bf4473b003378b83a9f898d78be7568aae054db153bf7bafc0647e799c
+model: gpt-6.3-astra
 ---
 - Required reads = [company/procedure/onboarding/services/overview](overview.md).
 - goal = Google Workspace services the platform operator and company owner agreed, over Google's hosted MCP servers via `company/procedure/onboarding/service-connection`, each person own Google Workspace account matching canonical messaging email, `speaker_login: sign-in`.
@@ -10,6 +10,11 @@ model: claude-opus-5-6
 - of security measures Google user data policy requires (https://developers.google.com/workspace/workspace-api-user-data-developer-policy), two fall to this setup: prompts and responses screened against prompt injection (step 4, Model Armor in company project); OAuth access and refresh tokens encrypted at rest (instrukt's to provide).
 - MUST before step 9 confirm installed instrukt's own documentation (`instrukt docs`) states stored sign-ins encrypted at rest -- declaring a server lets a person's first request start a sign-in; until confirmed do steps 1-8 and 11, report gap at once as unfinished requirement via `general/policy/onboarding`, leave steps 9, 10, 12 until confirmed; Google deletes OAuth client unused six months -> longer wait ends with new client (Recovery).
 - preconditions = service-connection preconditions with platform operator running this procedure (company client `sign_in.client` and its secrets operator-only there); company has Google Workspace | Cloud Identity organization (Internal audience requires); agreement on which services allowed is on record, Developer Preview services (Classroom, Universal Search) not offered; company Workspace administrators reachable, the one with Service Settings administrator privilege and the one with Security administrator privilege (may be same person), and someone who can create a Cloud project in company organization and administer service usage (`roles/serviceusage.serviceUsageAdmin`) and Model Armor floor settings (`roles/modelarmor.floorSettingsAdmin`) on it; company `ingress.url` = HTTPS on a domain name, not raw IP, top-level domain on public suffix list -- Google refuses other return addresses (https://support.google.com/cloud/answer/15549257); each person holds Google Workspace account in company organization under canonical messaging email.
+- shared calendar publication (`company/procedure/onboarding/calendars`) independent; MCP setup only for agreed agent access.
+- MUST use authorized owner inventory alongside Google Calendar tools (owned/subscribed list), verify data owner separately from owner-role managers, create via Calendar API as intended company data owner, check group permissions separately from individual subscription per Google sharing model.
+- MUST use publisher provisioning procedure for separate company-controlled offline grant, prepare destinations and minimum scopes for holder, separate sharing administration from routine event writes, guide holder through provider consent -> resume on verified account, encrypted grant storage and successful refresh after expiry.
+- PREFER separate company Cloud project for publisher -- Google project-wide revocation.
+- MUST before grant replacement/revocation check other affected clients for account; lost renewal -> repeat consent, prove refreshed call and check independent connections still work.
 ## Steps
 1. MUST read agreed list from record; resolve each service from https://developers.google.com/workspace/guides/configure-mcp-servers and https://developers.google.com/workspace/guides/mcp-server-tools (own endpoints, scopes, tool status). MCP service name = server host; address = `https://<MCP service>/mcp/v1self` (variant for clients without MCP elicitation; instrukt MCP client announces no support for it); People has none, address `https://people.googleapis.com/mcp/v1`.
 - Gmail = `gmailmcp.googleapis.com`, product API `gmail.googleapis.com`.

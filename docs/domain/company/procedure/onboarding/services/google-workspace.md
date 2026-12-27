@@ -57,6 +57,31 @@ once as an unfinished requirement through the procedure's reporting route
 confirmed. Google deletes an OAuth client that stays unused for six months, so
 a longer wait ends with a new client (Recovery).
 
+### Shared calendar publication
+
+For `company/procedure/onboarding/calendars`, apply this section independently.
+The MCP setup below applies only to agreed agent access.
+
+- Use the authorized owner's inventory alongside Google's
+  [Calendar tools](https://developers.google.com/workspace/guides/mcp-server-tools).
+  The caller's calendar list covers owned and subscribed calendars. Verify
+  the data owner separately from managers with the owner role. Use the
+  [Calendar API](https://developers.google.com/workspace/calendar/api/v3/reference/calendars/insert)
+  as the intended company data owner for creation. Check group permissions and
+  individual subscription separately under Google's
+  [sharing model](https://developers.google.com/workspace/calendar/api/concepts/sharing).
+- Use the publisher's provisioning procedure for a separate company-controlled
+  offline grant. Prepare the required destinations and minimum
+  [scopes](https://developers.google.com/workspace/calendar/api/auth) for the
+  account holder. Keep sharing administration separate from routine event writes.
+  Have the holder complete the provider consent screen and resume on verified
+  account, encrypted grant storage and a successful refresh after expiry.
+- Prefer a separate company Cloud project for the publisher. Before replacing
+  or revoking a grant, check other clients affected for that account under
+  [Google's project-wide revocation rules](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke).
+  Repeat consent on lost renewal, then prove a refreshed call and check
+  independent connections still work.
+
 ## Preconditions
 
 - The preconditions of
