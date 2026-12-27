@@ -48,11 +48,16 @@ pub(crate) fn standing(evidence: &TodoEvidence, observed: &Observations) -> Opti
     }
 }
 
-/// Whether the todo's work has gone back to preparation: it has build
-/// evidence, and its latest preparation evidence is later in the record's
-/// order than its latest build evidence. A kickback is neither, and its
-/// reason is never read.
+/// Whether the todo's work has gone back to preparation: no execution claim
+/// is held on it, it has build evidence, and its latest preparation evidence
+/// is later in the record's order than its latest build evidence. A kickback
+/// is neither, and its reason is never read.
 fn back_to_preparation(evidence: &TodoEvidence) -> bool {
+    // The session holding the claim may be building with no role attempt
+    // open, so preparation evidence written meanwhile ends nothing.
+    if evidence.claim.is_some() {
+        return false;
+    }
     let build = evidence
         .stamps
         .iter()
