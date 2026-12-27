@@ -43,7 +43,7 @@ use crate::connector_host::declared_values;
 
 use super::_binding::{
     current_push_registration_from_home, provider_conversation, resolve_persisted_reply_reference,
-    verify_binding_registration,
+    resolve_personal_reply_reference, verify_binding_registration,
 };
 use super::_delivery_identity::create_post_origin;
 use super::_speaker::{
@@ -87,7 +87,12 @@ const REPLY_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(5);
 /// Origin classification for an explicit reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ReplyOrigin {
-    AddressedTurn { message: String },
+    AddressedTurn {
+        message: String,
+        /// The speaker's provider identity, when the provider reports them as
+        /// a workspace administrator.
+        administrator: Option<String>,
+    },
     DirectOrCrossConversation,
 }
 
@@ -123,6 +128,9 @@ pub struct ExplicitReply<'a> {
     pub meter: &'a instrukt_outside::CallMeter,
     pub requested_conversation: Option<&'a str>,
     pub text: &'a str,
+    /// Whether the administrator speaking in this turn is also sent the link
+    /// to the calling session's thread, in a private message.
+    pub thread_link: bool,
     pub now: Timestamp,
 }
 
@@ -353,8 +361,10 @@ fn resolve_reply_origin(
             {
                 Ok(ReplyOrigin::DirectOrCrossConversation)
             } else {
+                let speaker = active.speaker;
                 Ok(ReplyOrigin::AddressedTurn {
                     message: active.message,
+                    administrator: speaker.identity.filter(|_| speaker.is_admin),
                 })
             }
         }
@@ -505,7 +515,7 @@ fn record_posted_reply(settlement: PostedSettlement<'_>) -> Result<(), Conversat
         receipts,
         now,
     } = settlement;
-    let ReplyOrigin::AddressedTurn { message } = origin else {
+    let ReplyOrigin::AddressedTurn { message, .. } = origin else {
         return Ok(());
     };
     let replied_at = receipts
@@ -536,6 +546,95 @@ fn record_posted_reply(settlement: PostedSettlement<'_>) -> Result<(), Conversat
     Ok(())
 }
 
+/// The private message that gives an administrator the link to a session's
+/// thread.
+struct PrivateThreadLink {
+    recipient: String,
+    text: String,
+    reply_reference: Option<String>,
+}
+
+/// Settle everything the private link message needs before anything is posted:
+/// an administrator speaking in the running turn, the runtime's link, and the
+/// verified personal destination a push connector requires.
+fn prepare_thread_link(
+    home: &Home,
+    caller: &SessionRef,
+    adapter: &dyn RuntimeAdapter,
+    binding: &ConversationBinding,
+    origin: &ReplyOrigin,
+    registration: Option<&str>,
+) -> Result<PrivateThreadLink, ConversationError> {
+    let ReplyOrigin::AddressedTurn {
+        administrator: Some(recipient),
+        ..
+    } = origin
+    else {
+        return Err(ConversationError::Refused(
+            "nothing was posted: the thread link goes only to a workspace administrator whose message is being answered in this conversation".into(),
+        ));
+    };
+    let link = adapter.thread_link(caller)?.ok_or_else(|| {
+        ConversationError::Refused(
+            "nothing was posted: the runtime has no link for this thread".into(),
+        )
+    })?;
+    let reply_reference = personal_reply_reference(
+        home,
+        &binding.company,
+        &binding.connector,
+        recipient,
+        registration,
+    )
+    .map_err(undelivered_link)?;
+    Ok(PrivateThreadLink {
+        recipient: recipient.clone(),
+        text: format!("Here is the link to my thread, where you can continue with me: {link}"),
+        reply_reference,
+    })
+}
+
+fn undelivered_link(cause: String) -> ConversationError {
+    ConversationError::Refused(format!(
+        "nothing was posted: the private message with the thread link was not sent: {cause}"
+    ))
+}
+
+/// The verified personal destination of `recipient` that a push connector's
+/// `registration` requires; none for a connector without a registration.
+fn personal_reply_reference(
+    home: &Home,
+    company: &ProjectSlug,
+    connector: &str,
+    recipient: &str,
+    registration: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(registration) = registration else {
+        return Ok(None);
+    };
+    resolve_personal_reply_reference(home, company, connector, recipient, registration)
+        .map_err(|err| err.to_string())?
+        .map(Some)
+        .ok_or_else(|| {
+            "no verified personal conversation exists for this recipient under the current registration"
+                .to_owned()
+        })
+}
+
+/// Send `recipient` a private message, which never accompanies a later
+/// message to the agent.
+fn send_private_message(
+    connector: &dyn Connector,
+    recipient: &str,
+    text: &str,
+    context: RequestContext<'_>,
+) -> Result<(), String> {
+    instrukt_outside::runtime::block_on(connector.direct_message(recipient, text, context))
+        .map_err(|err| err.to_string())?
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
+
 /// Send an explicit reply from an active company conversation session directly
 /// through the bound connector, verbatim and split to the connector's declared
 /// message character limit, then record short post-effect settlement in
@@ -550,6 +649,7 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
         meter,
         requested_conversation,
         text,
+        thread_link,
         now,
     } = request;
     let Some(binding) = conversation_binding(home, caller).map_err(StateError::from)? else {
@@ -568,7 +668,7 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
     let target = validate_target_conversation(home, &binding, requested_conversation)?;
     let origin = resolve_reply_origin(home, caller, &binding, &target, adapter)?;
     let exact_message = match &origin {
-        ReplyOrigin::AddressedTurn { message } => Some(message.as_str()),
+        ReplyOrigin::AddressedTurn { message, .. } => Some(message.as_str()),
         ReplyOrigin::DirectOrCrossConversation => None,
     };
     let reply_ref = match current_reg.as_deref() {
@@ -582,6 +682,18 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
         )?),
         None => None,
     };
+    let private_link = thread_link
+        .then(|| {
+            prepare_thread_link(
+                home,
+                caller,
+                adapter,
+                &binding,
+                &origin,
+                current_reg.as_deref(),
+            )
+        })
+        .transpose()?;
     let connector = open_connector_for_binding(
         home,
         &binding,
@@ -604,6 +716,16 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
         session: caller,
         answer_back: false,
     };
+    // Before the reply, so that no reply announces a link that was not sent.
+    if let Some(link) = &private_link {
+        send_private_message(
+            connector.as_ref(),
+            &link.recipient,
+            &link.text,
+            RequestContext::new(current_reg.as_deref(), link.reply_reference.as_deref()),
+        )
+        .map_err(undelivered_link)?;
+    }
     let context = RequestContext::new(current_reg.as_deref(), reply_ref.as_deref());
     let receipts = post_direct_pieces_with_check(
         connector.as_ref(),
@@ -838,28 +960,18 @@ pub fn send_sign_in_direct_message(request: SignInDirectMessageRequest<'_>) -> R
     } = request;
     let current_reg = current_push_registration_from_home(home, company, connector_name)
         .map_err(|err| err.to_string())?;
-    let reply_ref = match current_reg.as_deref() {
-        Some(reg) => {
-            if conversation.starts_with("push:") {
-                verify_binding_registration(conversation, Some(reg))
-                    .map_err(|err| err.to_string())?;
-            }
-            let resolved = super::_binding::resolve_personal_reply_reference(
-                home,
-                company,
-                connector_name,
-                recipient,
-                reg,
-            )
-            .map_err(|err| err.to_string())?
-            .ok_or_else(|| {
-                "no verified personal conversation exists for this recipient under the current registration"
-                    .to_owned()
-            })?;
-            Some(resolved)
-        }
-        None => None,
-    };
+    if let Some(reg) = current_reg.as_deref()
+        && conversation.starts_with("push:")
+    {
+        verify_binding_registration(conversation, Some(reg)).map_err(|err| err.to_string())?;
+    }
+    let reply_ref = personal_reply_reference(
+        home,
+        company,
+        connector_name,
+        recipient,
+        current_reg.as_deref(),
+    )?;
     let gate = gate.unwrap_or_else(|| {
         Gate::new(
             Arc::new(move || now),
@@ -877,12 +989,10 @@ pub fn send_sign_in_direct_message(request: SignInDirectMessageRequest<'_>) -> R
         gate,
     )
     .map_err(|err| err.to_string())?;
-    instrukt_outside::runtime::block_on(connector.direct_message(
+    send_private_message(
+        connector.as_ref(),
         recipient,
         text,
         RequestContext::new(current_reg.as_deref(), reply_ref.as_deref()),
-    ))
-    .map_err(|err| err.to_string())?
-    .map(|_| ())
-    .map_err(|err| err.to_string())
+    )
 }

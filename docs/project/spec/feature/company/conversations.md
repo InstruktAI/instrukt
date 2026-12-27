@@ -355,6 +355,20 @@ handling preserve that same audience (`sdlc/policy/security-awareness`).
   pre-effect local outbox rows. Its own output is the posted reply summary
   (company, connector, conversation, turn, and piece count), never the reply
   text.
+<!-- planned:company-admin-conversation-link -->
+- **Thread link for an administrator (`--thread-link`):** With this flag,
+  `instrukt company reply` also gives the person speaking in the running
+  addressed turn the runtime's link to the agent's own thread. Only a speaker
+  the provider reports as a workspace administrator is eligible, in a direct
+  message and a channel alike. The link goes to that person in a private
+  message, so it appears neither in a shared conversation nor in what later
+  messages bring the agent; the reply text goes to the conversation as usual.
+  The private message goes out first, so no reply announces a link that was
+  not sent. When the turn has no eligible speaker, the runtime supplies no
+  link, or the private message cannot be delivered, the command is refused and
+  no reply is posted. Whether the person can open the thread is decided where
+  the link leads.
+<!-- /planned:company-admin-conversation-link -->
 - **Optional curated progress (`instrukt company status`):** Admitted under the
   same active-binding, scope, and capability checks as `instrukt company reply`
   while an addressed turn is active — failing closed with a refusal or lookup
@@ -1027,6 +1041,21 @@ Then nothing more is posted and the agent learns that the conversation has begun
 And the same holds for a member who wrote to the agent first
 ```
 
+<!-- planned:company-admin-conversation-link -->
+### UC-CV36: Get the link to the agent's thread as an administrator
+
+```gherkin
+Given a workspace administrator asked a company's agent something in a channel
+And the agent answered that it cannot do this here and offered the link to its thread
+When the administrator accepts in a few words
+Then the administrator receives the link in a private message
+And the channel shows the agent's reply without the link
+When a colleague who is not an administrator asks for the link in the same conversation
+Then nobody is sent it and no reply claims it was sent
+```
+
+<!-- /planned:company-admin-conversation-link -->
+
 
 
 ## Known caveats
@@ -1039,11 +1068,20 @@ And the same holds for a member who wrote to the agent first
   access and rate limits are its only limits.
 - A turn that failed may already have acted; its message is delivered again
   within the retry bound and the agent checks before acting again.
+<!-- planned-change:company-admin-conversation-link -->
 - `instrukt company reply` posts only explicit replies into a conversation its
   binding already admits; direct outreach to another member or reachable channel
   uses `instrukt company message` strictly within the session's own company and
   connector. The direct messages instrukt sends about a person's sign-ins remain
   instrukt's own, not the agent's.
+<!-- change:company-admin-conversation-link -->
+- `instrukt company reply` posts only explicit replies into a conversation its
+  binding already admits; direct outreach to another member or reachable channel
+  uses `instrukt company message` strictly within the session's own company and
+  connector. The direct messages instrukt sends about a person's sign-ins, and
+  the private message that carries a thread link, remain instrukt's own, not
+  the agent's.
+<!-- /planned-change:company-admin-conversation-link -->
 - An answer can be passed on only to a session that the runtime of the
   person's own conversation can reach. A question asked from another runtime
   environment is marked the same way, but its answer cannot be brought back.
