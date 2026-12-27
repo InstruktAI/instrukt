@@ -1274,62 +1274,67 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
             .status
             .success()
     );
+    // Read the independent symlink target and deployed.json before checking status.
+    let expected_same_rel = std::fs::read_link(f.env.path("install-root/acme/sync-app/current"))?
+        .file_name()
+        .context("expected symlink basename")?
+        .to_string_lossy()
+        .into_owned();
+    let initial_rel = format!("1.0.0-{}", &sha_v1[..12]);
+    assert_ne!(expected_same_rel, initial_rel);
+    let dep_same: serde_json::Value = serde_json::from_slice(&std::fs::read(
+        f.env.path("etc-root/acme/sync-app/deployed.json"),
+    )?)?;
+    assert_eq!(dep_same["release_id"], expected_same_rel);
     let st_same: serde_json::Value = serde_json::from_slice(
         &f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?
             .stdout,
     )?;
-    let same_rel = st_same["current_release"]
-        .as_str()
-        .context("expected same-pin current_release")?;
-    assert!(
-        same_rel.starts_with(&format!("1.0.0-{}-g", &sha_v1[..12])),
-        "expected same-pin generation release id, got {same_rel}"
-    );
+    assert_eq!(st_same["current_release"], expected_same_rel);
     assert_eq!(st_same["release_selector"], "readable");
-    assert_eq!(st_same["standing"]["active_release"], same_rel);
     assert_eq!(st_same["standing"]["active_version"], "1.0.0");
     assert_eq!(st_same["timer_active"], true);
     assert_eq!(st_same["timer_enabled"], true);
 
     // Simulate non-traversable 0750 root:<app-user> install_dir seen by the non-root company account:
-    // status must report the exact same-pin release id via standing.json (both JSON and text) while
-    // distinguishing an unreadable selector from an absent release when standing.json is absent.
+    // status reads guest-local deployed.json (not backed-up standing.json) for the exact same-pin
+    // release id, and reports unreadable (never absent/none) if deployed.json is missing.
     let app_install_dir = f.env.path("install-root/acme/sync-app");
     let standing_path = f
         .env
         .instrukt_home()
         .join("companies/acme/.instrukt/apps/sync-app/standing.json");
-    let saved_standing = std::fs::read(&standing_path)?;
+    let saved_v1_standing = std::fs::read(&standing_path)?;
+    let deployed_path = f.env.path("etc-root/acme/sync-app/deployed.json");
+    let saved_deployed = std::fs::read(&deployed_path)?;
     std::fs::set_permissions(&app_install_dir, std::fs::Permissions::from_mode(0o000))?;
-    let st_unreadable_json_out =
+    let st_deployed_rec_json_out =
         f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?;
-    let st_unreadable_txt_out =
+    let st_deployed_rec_txt_out =
         f.guest_app(&["status", "--company", "acme", "--app", "sync-app"])?;
-    std::fs::remove_file(&standing_path)?;
-    let st_no_standing_json_out =
+    std::fs::remove_file(&deployed_path)?;
+    let st_no_dep_json_out =
         f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?;
-    let st_no_standing_txt_out =
-        f.guest_app(&["status", "--company", "acme", "--app", "sync-app"])?;
-    std::fs::write(&standing_path, &saved_standing)?;
+    let st_no_dep_txt_out = f.guest_app(&["status", "--company", "acme", "--app", "sync-app"])?;
+    std::fs::write(&deployed_path, &saved_deployed)?;
     std::fs::set_permissions(&app_install_dir, std::fs::Permissions::from_mode(0o750))?;
 
-    assert!(st_unreadable_json_out.status.success());
-    let st_unreadable_json: serde_json::Value =
-        serde_json::from_slice(&st_unreadable_json_out.stdout)?;
-    assert_eq!(st_unreadable_json["current_release"], same_rel);
-    assert_eq!(st_unreadable_json["release_selector"], "unreadable");
+    assert!(st_deployed_rec_json_out.status.success());
+    let st_deployed_rec_json: serde_json::Value =
+        serde_json::from_slice(&st_deployed_rec_json_out.stdout)?;
+    assert_eq!(st_deployed_rec_json["current_release"], expected_same_rel);
+    assert_eq!(st_deployed_rec_json["release_selector"], "deployed_record");
     assert_eq!(
-        text(&st_unreadable_txt_out.stdout).trim(),
+        text(&st_deployed_rec_txt_out.stdout).trim(),
         format!(
-            "company=acme app=sync-app release={same_rel} release_selector=unreadable timer_active=true timer_enabled=true"
+            "company=acme app=sync-app release={expected_same_rel} release_selector=deployed_record timer_active=true timer_enabled=true"
         )
     );
-    let st_no_standing_json: serde_json::Value =
-        serde_json::from_slice(&st_no_standing_json_out.stdout)?;
-    assert_eq!(st_no_standing_json["current_release"], "");
-    assert_eq!(st_no_standing_json["release_selector"], "unreadable");
+    let st_no_dep_json: serde_json::Value = serde_json::from_slice(&st_no_dep_json_out.stdout)?;
+    assert_eq!(st_no_dep_json["current_release"], "");
+    assert_eq!(st_no_dep_json["release_selector"], "unreadable");
     assert_eq!(
-        text(&st_no_standing_txt_out.stdout).trim(),
+        text(&st_no_dep_txt_out.stdout).trim(),
         "company=acme app=sync-app release=unreadable release_selector=unreadable timer_active=true timer_enabled=true"
     );
     assert!(f.start_service_unit("acme", "sync-app")?.status.success());
@@ -1602,6 +1607,66 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
             .status
             .success()
     );
+
+    // In-place backup restore interval: after quiescing and restoring the historical v1.0.0
+    // standing.json while v3.0.0 remains the local installed release, non-root status MUST still
+    // report the v3.0.0 local executable (from guest-local deployed.json) rather than historical
+    // standing.json, and then report v1.0.0 once executable rollback completes.
+    let expected_v3_rel = std::fs::read_link(f.env.path("install-root/acme/sync-app/current"))?
+        .file_name()
+        .context("expected v3 symlink basename")?
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        f.guest_app(&["quiesce", "--company", "acme", "--app", "sync-app"])?
+            .status
+            .success()
+    );
+    std::fs::write(&standing_path, &saved_v1_standing)?;
+    std::fs::set_permissions(&app_install_dir, std::fs::Permissions::from_mode(0o000))?;
+    let st_restore_interval_json_out =
+        f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?;
+    let st_restore_interval_txt_out =
+        f.guest_app(&["status", "--company", "acme", "--app", "sync-app"])?;
+    std::fs::set_permissions(&app_install_dir, std::fs::Permissions::from_mode(0o750))?;
+    let st_restore_interval_json: serde_json::Value =
+        serde_json::from_slice(&st_restore_interval_json_out.stdout)?;
+    assert_eq!(st_restore_interval_json["current_release"], expected_v3_rel);
+    assert_eq!(
+        st_restore_interval_json["release_selector"],
+        "deployed_record"
+    );
+    assert_eq!(
+        st_restore_interval_json["standing"]["active_version"],
+        "1.0.0"
+    );
+    insta::assert_snapshot!(
+        text(&st_restore_interval_txt_out.stdout)
+            .trim()
+            .replace(&expected_v3_rel, "<v3-rel>"),
+        @"company=acme app=sync-app release=<v3-rel> release_selector=deployed_record timer_active=false timer_enabled=false"
+    );
+    let rb_after_restore = f.guest_app(&[
+        "rollback",
+        "--company",
+        "acme",
+        "--app",
+        "sync-app",
+        "--to",
+        &expected_same_rel,
+    ])?;
+    assert!(
+        rb_after_restore.status.success(),
+        "{}",
+        text(&rb_after_restore.stderr)
+    );
+    std::fs::set_permissions(&app_install_dir, std::fs::Permissions::from_mode(0o000))?;
+    let st_post_rb_json_out =
+        f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?;
+    std::fs::set_permissions(&app_install_dir, std::fs::Permissions::from_mode(0o750))?;
+    let st_post_rb_json: serde_json::Value = serde_json::from_slice(&st_post_rb_json_out.stdout)?;
+    assert_eq!(st_post_rb_json["current_release"], expected_same_rel);
+    assert_eq!(st_post_rb_json["release_selector"], "deployed_record");
 
     // Offline python-wheelhouse: external URL AND pre-existing venv/ rejected; clean wheelhouse deploys & runs.
     f.init_and_load_creds("acme", "whl-app", "erp-whl", "grant-whl")?;
@@ -2224,13 +2289,15 @@ fn two_synthetic_companies_stay_isolated_and_recover_state_and_credentials_via_h
             .guest_app(&["status", "--company", "alpha", "--app", "cal-pub", "--json"])?
             .stdout,
     )?;
-    let expected_rebuilt_rel = format!("1.0.0-{}", &sha_r[..12]);
+    let expected_rebuilt_rel =
+        std::fs::read_link(alpha_rebuilt.env.path("install-root/alpha/cal-pub/current"))?
+            .file_name()
+            .context("expected rebuilt symlink basename")?
+            .to_string_lossy()
+            .into_owned();
+    assert_eq!(expected_rebuilt_rel, format!("1.0.0-{}", &sha_r[..12]));
     assert_eq!(post_dep_json["current_release"], expected_rebuilt_rel);
     assert_eq!(post_dep_json["release_selector"], "readable");
-    assert_eq!(
-        post_dep_json["standing"]["active_release"],
-        expected_rebuilt_rel
-    );
 
     let rebuilt_cursor: serde_json::Value = serde_json::from_slice(&std::fs::read(
         alpha_rebuilt

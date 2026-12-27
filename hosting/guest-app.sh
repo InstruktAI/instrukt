@@ -179,6 +179,20 @@ fix_company_owner_tree() {
     fi
 }
 
+fix_root_company_group() {
+    local target=$1
+    if id -u "$company_user" >/dev/null 2>&1; then
+        chown "root:$company_group" "$target" || return 1
+    fi
+}
+
+ensure_etc_dir() {
+    mkdir -p "$etc_dir"
+    chmod 0711 "$etc_root" "$etc_root/$company"
+    fix_root_company_group "$etc_dir"
+    chmod 0710 "$etc_dir"
+}
+
 run_as_company() {
     local base_path="${PATH:-/usr/local/bin:/usr/bin:/bin}"
     if id -u "$company_user" >/dev/null 2>&1; then
@@ -575,7 +589,7 @@ read_standing_state_ver() {
 
 write_standing() {
     local command=$1 outcome=$2 failure_class=$3 active_ver=$4 active_sha=$5 state_ver=$6
-    local stale_sec=$7 quiesced=$8 pkg=$9 active_rel=${10}
+    local stale_sec=$7 quiesced=$8 pkg=$9
     local now prev_succ prev_gen last_succ last_gen tmp_file
     now=$(date +%s) || return 1
     prev_succ=null
@@ -598,7 +612,6 @@ write_standing() {
         --arg company "$company" \
         --arg app "$app" \
         --arg pkg "$pkg" \
-        --arg rel "$active_rel" \
         --arg ver "$active_ver" \
         --arg sha "$active_sha" \
         --argjson state_ver "$state_ver" \
@@ -615,7 +628,6 @@ write_standing() {
             company: $company,
             app: $app,
             package: $pkg,
-            active_release: $rel,
             active_version: $ver,
             active_sha256: $sha,
             state_schema_version: $state_ver,
@@ -863,11 +875,11 @@ except subprocess.TimeoutExpired:
 }
 
 record_adapter_failure() {
-    local record_standing=$1 cmd=$2 fclass=$3 ver=$4 sha=$5 stale_sec=$6 pkg=$7 rc=$8 rel_id=$9
+    local record_standing=$1 cmd=$2 fclass=$3 ver=$4 sha=$5 stale_sec=$6 pkg=$7 rc=$8
     local prev_sv gen=0
     if [[ $record_standing == true ]]; then
         if prev_sv=$(read_standing_state_ver); then
-            write_standing "$cmd" failed "$fclass" "$ver" "$sha" "$prev_sv" "$stale_sec" false "$pkg" "$rel_id" || {
+            write_standing "$cmd" failed "$fclass" "$ver" "$sha" "$prev_sv" "$stale_sec" false "$pkg" || {
                 warn_err 'failed writing standing.json'
                 return 1
             }
@@ -891,8 +903,6 @@ invoke_release() {
     local release_dir=$1 cmd=$2 record_standing=$3 extra_arg=${4:-} stage_state_out=${5:-}
     local manifest="$release_dir/app-package.json"
     local meta="$release_dir/release.meta.json"
-    local rel_id
-    rel_id=$(basename -- "$release_dir")
     validate_package_manifest "$manifest" || return 1
     if ! jq -e --arg cmd "$cmd" '.commands | any(. == $cmd)' "$manifest" >/dev/null; then
         warn_err "release does not declare command '$cmd'"
@@ -931,11 +941,11 @@ invoke_release() {
     active_sha=$(jq -r '.sha256 // ""' "$meta")
 
     recover_interrupted_state || {
-        record_adapter_failure "$record_standing" "$cmd" state_error "$ver" "$active_sha" "$stale_sec" "$pkg" 40 "$rel_id"
+        record_adapter_failure "$record_standing" "$cmd" state_error "$ver" "$active_sha" "$stale_sec" "$pkg" 40
         return $?
     }
     if [[ $record_standing == true ]] && ! read_standing_state_ver >/dev/null; then
-        record_adapter_failure "$record_standing" "$cmd" state_error "$ver" "$active_sha" "$stale_sec" "$pkg" 40 "$rel_id"
+        record_adapter_failure "$record_standing" "$cmd" state_error "$ver" "$active_sha" "$stale_sec" "$pkg" 40
         return $?
     fi
 
@@ -955,13 +965,13 @@ invoke_release() {
     if ! decrypt_local_age_key "$key_file"; then
         rm -f "$key_file"
         cleanup_tmp
-        record_adapter_failure "$record_standing" "$cmd" auth_error "$ver" "$active_sha" "$stale_sec" "$pkg" 30 "$rel_id"
+        record_adapter_failure "$record_standing" "$cmd" auth_error "$ver" "$active_sha" "$stale_sec" "$pkg" 30
         return $?
     fi
     if ! ensure_no_symlink_tree "$creds_dir"; then
         rm -f "$key_file"
         cleanup_tmp
-        record_adapter_failure "$record_standing" "$cmd" auth_error "$ver" "$active_sha" "$stale_sec" "$pkg" 30 "$rel_id"
+        record_adapter_failure "$record_standing" "$cmd" auth_error "$ver" "$active_sha" "$stale_sec" "$pkg" 30
         return $?
     fi
 
@@ -975,14 +985,14 @@ invoke_release() {
                 rm -f "$key_file"
                 warn_err "failed decrypting credential slot '$slot'"
                 cleanup_tmp
-                record_adapter_failure "$record_standing" "$cmd" auth_error "$ver" "$active_sha" "$stale_sec" "$pkg" 30 "$rel_id"
+                record_adapter_failure "$record_standing" "$cmd" auth_error "$ver" "$active_sha" "$stale_sec" "$pkg" 30
                 return $?
             fi
         elif [[ $required == true ]]; then
             rm -f "$key_file"
             warn_err "missing required encrypted credential slot '$slot'"
             cleanup_tmp
-            record_adapter_failure "$record_standing" "$cmd" auth_error "$ver" "$active_sha" "$stale_sec" "$pkg" 30 "$rel_id"
+            record_adapter_failure "$record_standing" "$cmd" auth_error "$ver" "$active_sha" "$stale_sec" "$pkg" 30
             return $?
         fi
     done < <(jq -r --slurpfile mf "$manifest" '
@@ -995,7 +1005,7 @@ invoke_release() {
     if ! copy_state_tree "$state_dir" "$work_state"; then
         warn_err 'failed copying durable state into ephemeral workspace'
         cleanup_tmp
-        record_adapter_failure "$record_standing" "$cmd" state_error "$ver" "$active_sha" "$stale_sec" "$pkg" 40 "$rel_id"
+        record_adapter_failure "$record_standing" "$cmd" state_error "$ver" "$active_sha" "$stale_sec" "$pkg" 40
         return $?
     fi
 
@@ -1157,7 +1167,7 @@ invoke_release() {
     if [[ $record_standing == true ]]; then
         local gen=0
         if [[ $standing_writable == true ]]; then
-            if ! write_standing "$cmd" "$outcome" "$failure_class" "$ver" "$active_sha" "$standing_sv" "$stale_sec" false "$pkg" "$rel_id"; then
+            if ! write_standing "$cmd" "$outcome" "$failure_class" "$ver" "$active_sha" "$standing_sv" "$stale_sec" false "$pkg"; then
                 warn_err 'failed writing standing.json'
                 cleanup_tmp
                 return 1
@@ -1181,8 +1191,7 @@ invoke_release() {
 }
 
 init_local_age_custody() {
-    mkdir -p "$etc_dir"
-    chmod 0700 "$etc_dir"
+    ensure_etc_dir
     if ! id -u "$app_user" >/dev/null 2>&1; then
         useradd --system --no-create-home --shell /usr/sbin/nologin "$app_user"
         printf '%s\n' "$app_user" >"$etc_dir/managed-user"
@@ -1205,7 +1214,9 @@ init_local_age_custody() {
     rm -f "$tmp_key"
     printf '%s\n' "$local_pub" >"$etc_dir/local.pub"
     printf '%s\n' "$recovery_recipient" >"$etc_dir/recovery.pub"
-    chmod 0644 "$etc_dir/local.pub" "$etc_dir/recovery.pub"
+    fix_root_company_group "$etc_dir/local.pub"
+    fix_root_company_group "$etc_dir/recovery.pub"
+    chmod 0640 "$etc_dir/local.pub" "$etc_dir/recovery.pub"
 }
 
 cmd_init_custody() {
@@ -1291,8 +1302,7 @@ cmd_recover_credentials() {
 
 write_deployed_record() {
     local pkg=$1 ver=$2 sha=$3 rel_id=$4 enabled=$5
-    mkdir -p "$etc_dir"
-    chmod 0700 "$etc_dir"
+    ensure_etc_dir
     jq -n \
         --arg company "$company" \
         --arg app "$app" \
@@ -1303,7 +1313,8 @@ write_deployed_record() {
         --argjson enabled "$enabled" \
         '{company: $company, app: $app, package: $pkg, version: $ver, sha256: $sha, release_id: $rel, enabled: $enabled}' \
         >"$etc_dir/deployed.json.tmp.$$"
-    chmod 0600 "$etc_dir/deployed.json.tmp.$$"
+    fix_root_company_group "$etc_dir/deployed.json.tmp.$$"
+    chmod 0640 "$etc_dir/deployed.json.tmp.$$"
     mv -f "$etc_dir/deployed.json.tmp.$$" "$etc_dir/deployed.json"
 }
 
@@ -1402,17 +1413,17 @@ activate_release() {
     write_deployed_record "$pkg" "$ver" "$sha" "$rel_id" "$enabled"
     # Persist compatibility standing (quiesced: true) BEFORE enabling timer so an enable failure
     # never leaves a migrated state paired with the pre-migration schema version.
-    write_standing "$cmd_name" ok none "$ver" "$sha" "$final_state_ver" "$stale_sec" true "$pkg" "$rel_id"
+    write_standing "$cmd_name" ok none "$ver" "$sha" "$final_state_ver" "$stale_sec" true "$pkg"
 
     if [[ $enabled == true ]]; then
         if ! systemctl enable --now "$unit_base.timer" >/dev/null 2>&1; then
             if quiesce_and_confirm; then
                 fail "failed enabling $unit_base.timer after switching $rel_id; timer confirmed quiesced with recorded state schema v$final_state_ver"
             fi
-            write_standing "$cmd_name" failed runtime_error "$ver" "$sha" "$final_state_ver" "$stale_sec" false "$pkg" "$rel_id" || true
+            write_standing "$cmd_name" failed runtime_error "$ver" "$sha" "$final_state_ver" "$stale_sec" false "$pkg" || true
             fail "failed enabling $unit_base.timer after switching $rel_id and could not confirm timer quiesced (unresolved recovery; recorded state schema v$final_state_ver)"
         fi
-        write_standing "$cmd_name" ok none "$ver" "$sha" "$final_state_ver" "$stale_sec" false "$pkg" "$rel_id"
+        write_standing "$cmd_name" ok none "$ver" "$sha" "$final_state_ver" "$stale_sec" false "$pkg"
     else
         verify_units_quiesced
     fi
@@ -1692,12 +1703,16 @@ cmd_status() {
     elif [[ -d $install_dir && ! -x $install_dir ]] ||
         [[ -d "$install_root/$company" && ! -x "$install_root/$company" ]] ||
         [[ -d $install_root && ! -x $install_root ]]; then
-        # Non-root company account cannot traverse 0750 root:<app-user> install_dir; keep isolation
-        # intact while distinguishing an unreadable selector from an absent release and reporting
-        # the exact deployed release identity recorded in company-readable standing.json.
-        release_selector="unreadable"
-        if [[ $standing != null ]]; then
-            current_rel=$(jq -r 'if (.active_release | type == "string") then .active_release else "" end' <<<"$standing")
+        # Non-root company account cannot traverse 0750 root:<app-user> install_dir; read the
+        # guest-local deployed.json (outside ~/.instrukt/, never reverted by home backup restore)
+        # instead of historical standing.json, keeping app isolation intact.
+        if [[ -f "$etc_dir/deployed.json" && -r "$etc_dir/deployed.json" && ! -L "$etc_dir/deployed.json" ]]; then
+            current_rel=$(jq -r 'if (type == "object" and (.release_id | type == "string")) then .release_id else "" end' "$etc_dir/deployed.json" 2>/dev/null || true)
+        fi
+        if [[ -n $current_rel ]]; then
+            release_selector="deployed_record"
+        else
+            release_selector="unreadable"
         fi
     fi
     local display_rel
