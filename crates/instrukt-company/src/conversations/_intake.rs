@@ -1,7 +1,7 @@
 //! Wire payload for inbound company conversation messages, deterministic
 //! JetStream message identity, connector demand discovery, and display titles.
 use instrukt_connector::{Attachment, ConnectorError, ConversationDisplay, Incoming};
-use instrukt_core::config::{Admitted, ConfigError, DeclaredConnector};
+use instrukt_core::config::{Admitted, ConfigError, DeclaredConnector, SessionScope};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_runner::interfaces::ConversationPublisher;
@@ -81,8 +81,9 @@ pub(crate) fn retain_incoming(
 /// nor a connector-supplied fallback label is available.
 const FALLBACK_CONVERSATION_LABEL: &str = "conversation";
 
+/// The label that tells a conversation apart within its company's project. The
+/// project names the company, so the title does not.
 pub(super) fn conversation_title(
-    company: &str,
     display: Option<&ConversationDisplay>,
     fallback_label: Option<&str>,
     text: &str,
@@ -90,7 +91,7 @@ pub(super) fn conversation_title(
 ) -> String {
     match display {
         Some(ConversationDisplay::Direct(name)) => {
-            format!("{company} · DM with {name}")
+            format!("DM {name}")
         }
         Some(ConversationDisplay::Channel(channel)) => {
             if !text.trim().is_empty() {
@@ -99,7 +100,7 @@ pub(super) fn conversation_title(
                 let shortened = words.len() > 8 || preview.chars().count() > 80;
                 let preview = preview.chars().take(80).collect::<String>();
                 format!(
-                    "{company} · #{channel} · \"{preview}{}\"",
+                    "#{channel} · \"{preview}{}\"",
                     if shortened { "…" } else { "" }
                 )
             } else if !attachments.is_empty() {
@@ -119,20 +120,27 @@ pub(super) fn conversation_title(
                 let shortened = fallback.chars().count() > 80;
                 let preview = fallback.chars().take(80).collect::<String>();
                 format!(
-                    "{company} · #{channel} · \"{preview}{}\"",
+                    "#{channel} · \"{preview}{}\"",
                     if shortened { "…" } else { "" }
                 )
             } else {
-                format!("{company} · #{channel} · \"\"")
+                format!("#{channel} · \"\"")
             }
         }
-        None => {
-            let label = fallback_label
-                .map(str::trim)
-                .filter(|label| !label.is_empty())
-                .unwrap_or(FALLBACK_CONVERSATION_LABEL);
-            format!("{company} · {label}")
-        }
+        None => fallback_label
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .unwrap_or(FALLBACK_CONVERSATION_LABEL)
+            .to_owned(),
+    }
+}
+
+/// The title of a binding that has none recorded: the connector's name for the
+/// session a whole company shares, a neutral label for one conversation.
+pub(super) fn default_binding_title(scope: SessionScope, connector: &str) -> String {
+    match scope {
+        SessionScope::Company => connector.to_owned(),
+        SessionScope::Conversation => conversation_title(None, None, "", &[]),
     }
 }
 
@@ -193,27 +201,24 @@ mod tests {
         let display = ConversationDisplay::Channel("ops".into());
         let cases = [
             conversation_title(
-                "acme",
                 Some(&display),
                 Some("Slack thread"),
                 "Please review the Q4 numbers",
                 &[attachment("voice.m4a", "audio/mp4")],
             ),
             conversation_title(
-                "acme",
                 Some(&display),
                 Some("Slack thread"),
                 "   ",
                 &[attachment("clip.ogg", "audio/ogg; codecs=opus")],
             ),
             conversation_title(
-                "acme",
                 Some(&display),
                 Some("Slack thread"),
                 "",
                 &[attachment("invoice\n2026.pdf", "application/pdf")],
             ),
-            conversation_title("acme", Some(&display), Some("Slack thread"), "", &[]),
+            conversation_title(Some(&display), Some("Slack thread"), "", &[]),
         ];
         insta::assert_snapshot!("channel-conversation-titles", cases.join("\n"));
     }
@@ -221,18 +226,18 @@ mod tests {
     #[test]
     fn fallback_titles_use_connector_label_or_neutral_default() {
         let cases = [
-            conversation_title("acme", None, Some("Teams chat"), "", &[]),
-            conversation_title("acme", None, Some("Slack thread"), "", &[]),
-            conversation_title("acme", None, None, "", &[]),
-            conversation_title("acme", None, Some("   "), "", &[]),
+            conversation_title(None, Some("Teams chat"), "", &[]),
+            conversation_title(None, Some("Slack thread"), "", &[]),
+            conversation_title(None, None, "", &[]),
+            conversation_title(None, Some("   "), "", &[]),
         ];
         insta::assert_snapshot!(
             cases.join("\n"),
             @"
-        acme · Teams chat
-        acme · Slack thread
-        acme · conversation
-        acme · conversation
+        Teams chat
+        Slack thread
+        conversation
+        conversation
         "
         );
     }

@@ -191,6 +191,18 @@ pub(super) const SCHEMA: Schema = Schema {
             "ALTER TABLE mcp_logins ADD COLUMN account TEXT;
              ALTER TABLE mcp_sign_ins ADD COLUMN account TEXT;",
         ),
+        // Version 73: a conversation's title no longer starts with its company,
+        // which the project it is listed in already names, and a direct message
+        // reads `DM <name>`. Every earlier title was written with the company
+        // prefix, and a direct message's as `DM with <name>`.
+        Migration::Sql(
+            "UPDATE connected_conversations
+             SET display_title = substr(display_title, length(company || ' · ') + 1)
+             WHERE substr(display_title, 1, length(company || ' · ')) = company || ' · ';
+             UPDATE connected_conversations
+             SET display_title = 'DM ' || substr(display_title, length('DM with ') + 1)
+             WHERE substr(display_title, 1, length('DM with ')) = 'DM with ';",
+        ),
     ],
 };
 

@@ -13,6 +13,7 @@ use jiff::{SignedDuration, Timestamp};
 use super::_binding::{
     company_scope_conversation, company_sentinel_for_storage_conversation, semantic_company_key,
 };
+use super::_intake::default_binding_title;
 use super::{ConversationError, LOG_TARGET};
 
 /// Lifecycle state of one addressed turn attempt in `conversation_turns`.
@@ -379,7 +380,6 @@ pub(super) fn set_binding_display_title(
     title: &str,
     has_display: bool,
     default_title: &str,
-    company_title: &str,
 ) -> Result<(), StateError> {
     match c.session_scope {
         SessionScope::Conversation => exec(
@@ -390,7 +390,7 @@ pub(super) fn set_binding_display_title(
         SessionScope::Company => exec(
             state,
             "UPDATE connected_conversations SET display_title=?4 WHERE company=?1 AND connector=?2 AND conversation=?3 AND session_scope='company' AND display_title IS NULL",
-            params![c.company.as_str(), c.connector, c.conversation, company_title],
+            params![c.company.as_str(), c.connector, c.conversation, default_binding_title(c.session_scope, &c.connector)],
         ),
     }
     .map(|_| ())
