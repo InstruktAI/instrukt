@@ -69,6 +69,15 @@ A connector also names the files an addressed message carried and fetches one
 of them when asked; what reaches the agent of a voice message or another file
 is `project/instrukt/spec/feature/company/message-attachments`.
 
+<!-- planned:company-edited-mentions -->
+A connector also reports an edit it receives of a person's message: when the
+edit was made and whether the edited message addresses the agent. When asked,
+it tells whether a message was the latest one a person had written in its
+conversation at the time of its edit. It answers no when the provider or the
+access already granted cannot establish that. Each kind states what it
+receives and what it can establish.
+<!-- /planned:company-edited-mentions -->
+
 ### The session bound to a conversation
 
 - A conversation is identified by company, connector, and provider conversation
@@ -298,6 +307,48 @@ Presence and automatic native succession rules still apply.
     when the addressed turn reaches a non-active state (`waiting`,
     `input-ready`, `failed`, or `gone`) or when a successor generation replaces
     the session.
+
+<!-- planned:company-edited-mentions -->
+### An edited message
+
+An accepted instruction never changes. The agent works from the text it was
+given, and no later edit replaces that text, adds to it or starts it again.
+
+An edit can bring in a message the agent was never given. The message is
+accepted when the edited text addresses the agent and nobody, its own writer
+included, had written in its conversation between the message and the edit. A
+reply in a thread is judged by that thread alone, whatever happens in the
+channel or in other threads. A message at the top of a channel is judged by the
+other messages at the top and by the replies under it, and not by other
+threads. Posts by the agent or another app do not count. The sender is admitted
+as for a new message, and the refusal for someone who is not answered is the
+same. The edited text is then one addressed message with one turn. It carries
+the time the message was written and takes its place in the conversation at the
+time of the edit.
+
+Every other edit that concerns the agent gets one fixed reply in the
+conversation. No session starts or wakes for it.
+
+| The edited message | The reply |
+| --- | --- |
+| The agent already received it | The original message was received; send corrections as a new message. |
+| It newly addresses the agent, and it is not established as the latest | Mention the agent in a new message. |
+
+An edit that does not address the agent, of a message the agent never
+received, gets nothing. Neither does an edit under `admit: public_visitors`.
+
+A message gets at most one such reply, however often it is edited and across
+restarts of the runner. The reply waits for the turn that is running in the
+conversation. It is one post. A post the provider makes wait is made when the
+wait is over; one that fails otherwise is not repeated.
+
+What the agent received is known from the recorded turns
+(`project/instrukt/spec/feature/work/state-database`), so the rules above hold
+as long as the message's turn is kept. When turns of the conversation's session
+have been removed and the message could be one of them, it counts as not
+established as the latest: the person is asked for a new mention and nothing
+runs twice.
+<!-- /planned:company-edited-mentions -->
 
 ### Who is answered
 
@@ -603,6 +654,7 @@ agent does for the person is `company/procedure/onboarding/person`.
 A person in a conversation hears about their request and their own world, never
 about instrukt's internals:
 
+<!-- planned-change:company-edited-mentions -->
 | Moment | What the person sees |
 | --- | --- |
 | Their message is admitted | The calm working status indication. |
@@ -613,6 +665,20 @@ about instrukt's internals:
 | The turn exhausts retries on crash or finishes idle without replying | A standard user-facing error reply in the conversation with zero internal diagnostics. |
 | A service of theirs is unreachable or refuses, inside a turn | The agent says so in its reply (`company/procedure/assistance`). |
 | They are not one of the company's own | The fixed reply above. |
+<!-- change:company-edited-mentions -->
+| Moment | What the person sees |
+| --- | --- |
+| Their message is admitted | The calm working status indication. |
+| The agent works on it, however long | The calm working status indication, or a short curated progress update if the agent published one via `instrukt company status`. |
+| A failure shows the agent cannot work on it | The indication that the assistant is temporarily unavailable and the message is saved, from the next status pass after its no-work interval opens. |
+| The agent has been unable to work on it for one minute | The waiting person's mention followed by the fixed notice that the assistant is temporarily unavailable, the message is saved and no resend is needed. One best-effort attempt per person and conversation outage. |
+| The agent answers | The agent's explicit reply; the person never repeats their message. |
+| The turn exhausts retries on crash or finishes idle without replying | A standard user-facing error reply in the conversation with zero internal diagnostics. |
+| A service of theirs is unreachable or refuses, inside a turn | The agent says so in its reply (`company/procedure/assistance`). |
+| They are not one of the company's own | The fixed reply above. |
+| They edit a message the agent already received | One fixed reply saying the original message was received and corrections need a new message. |
+| They edit an earlier message to address the agent and it is not taken up | One fixed reply asking them to mention the agent in a new message. |
+<!-- /planned-change:company-edited-mentions -->
 
 Nothing else is posted: no part names, no causes inside instrukt or the runtime,
 no error codes.
@@ -1028,6 +1094,29 @@ And the same holds for a member who wrote to the agent first
 ```
 
 
+
+<!-- planned:company-edited-mentions -->
+### UC-CV36: Bring in the agent by editing the message just written
+
+```gherkin
+Given a member has written a message in a connected channel without addressing the agent
+And nobody has written in that conversation since
+When the member edits the message so that it addresses the agent
+Then the agent receives the edited message once and answers in that conversation
+But when someone else wrote there before the edit
+Then the member gets one fixed reply asking them to mention the agent in a new message
+And nothing reaches the agent
+```
+
+### UC-CV37: Learn that a correction needs a new message
+
+```gherkin
+Given the agent has received a member's message
+When the member edits that message more than once
+Then the member gets one fixed reply saying that corrections need a new message
+And the agent works only from the message as it received it
+```
+<!-- /planned:company-edited-mentions -->
 
 ## Known caveats
 

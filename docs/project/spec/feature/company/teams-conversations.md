@@ -55,6 +55,30 @@ an administrator. Team ownership and installation consent confer no such
 authority. An unavailable check leaves standing unresolved
 (`sdlc/policy/security-awareness`).
 
+<!-- planned:company-edited-mentions -->
+Teams reports an edit of a message as a message update of type `editMessage`,
+in personal chat and, under the installed consent, for every message in the
+group chat or team. The connector reports it as an edit
+(`project/instrukt/spec/feature/company/conversations`), with the time of the
+update. In a shared space it addresses the bot when the update mentions the
+bot; an update without that mention is passed on without its text. A restored
+message is no edit, and it starts nothing.
+
+To tell whether an edited message was the latest in its conversation, the
+connector reads the discussion it already has consent for: the group chat, the
+channel thread of a reply, or for a post at the top of a channel the replies
+under it and the channel's posts. It counts what people wrote between the
+message and its edit. A deleted message counts for nothing. An edited post that
+is missing from the posts read counts as not established. In personal chat it
+holds no consent to read the chat, so it cannot establish this.
+
+The agent receives the text of the update it accepted. When Microsoft's record
+of an addressed message shows an edit, the connector keeps the text from the
+notification, so a later edit changes neither the request nor whether it is
+delivered. An edited message does not count as newly addressed among earlier
+messages, where it can still contribute its text.
+<!-- /planned:company-edited-mentions -->
+
 The connector supplies earlier discussion from the consented group chat or
 channel thread, including messages without a mention. It preserves speakers,
 addressing and authorship evidence and supplies the context limit. Reading
@@ -107,6 +131,14 @@ or installed conversations. Schema inspection and validation are local.
   one team lookup when needed, one read per addressed record or discussion
   page fetched and one per selected speaker who needs enrichment. Personal
   chat needs no history read.
+<!-- planned:company-edited-mentions -->
+- **Edited messages.** An edit that mentions the bot, of a message the agent
+  never received, adds one read per page of the group chat or thread. A post at
+  the top of a channel adds one team lookup when needed, one page of channel
+  posts and one read per page of its replies. Reading stops after the page
+  bound for discussion. Every other edit costs no read.
+<!-- /planned:company-edited-mentions -->
+
 - **Files.** Count one call per drive, folder or item lookup and per page of
   roster, permissions, site group or directory membership. Count each
   association and access recheck again. A personal lookup by relative path
@@ -135,6 +167,22 @@ messages so each bot post carries structured authorship evidence readable back
 through Microsoft Graph; Adaptive Card `TextBlock` elements support a narrower
 Markdown subset than personal chat (for example, no arbitrary HTML or complex
 nested tables) and enforce a fixed card payload size ceiling.
+
+<!-- planned:company-edited-mentions -->
+An edited message has these limits:
+
+- Microsoft documents the message update without showing its text or mentions.
+  An update without them counts as one that does not mention the bot.
+- In personal chat an edit of a message the agent never received always leads
+  to the request for a new message, because the connector cannot establish that
+  it was the latest.
+- Microsoft orders a channel's posts by the latest activity in each thread. The
+  connector reads the first 50. In a channel where more than 50 threads were
+  active since the message was written, a later post can be missed.
+- The files of an accepted message come from Microsoft's current record. A file
+  that a later edit removed is not available.
+- An edit Teams fails to deliver is not read back later.
+<!-- /planned:company-edited-mentions -->
 
 ## Use cases
 
@@ -175,3 +223,17 @@ And a full tenant member belongs to that group without owning the team
 When the member addresses the Teams bot
 Then the connector identifies that speaker as a company administrator
 ```
+
+<!-- planned:company-edited-mentions -->
+### UC-TM5: Mention the bot in a message already sent
+
+```gherkin
+Given a member's reply is the last message in a Teams channel thread and does not mention the bot
+And people keep writing in other threads of that channel
+When the member edits the reply to mention the bot
+Then the agent receives the edited reply and answers in that thread
+When the member then edits the mention out again
+Then one fixed reply in that thread says that corrections need a new message
+And nothing more reaches the agent
+```
+<!-- /planned:company-edited-mentions -->
