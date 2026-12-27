@@ -246,6 +246,8 @@ fn init_home(
 struct StubConnectorRecorder {
     answers: Mutex<Vec<(String, String, Option<String>)>>,
     dms: Mutex<Vec<(String, Option<String>)>>,
+    /// Whether the directory reports every sender as an administrator.
+    administrator: std::sync::atomic::AtomicBool,
 }
 
 static RECORDERS: std::sync::OnceLock<
@@ -301,7 +303,7 @@ impl Connector for RecordingTeamsConnector {
         Admission::Admitted(Sender {
             name: "Ada".to_owned(),
             email: Some("ada@acme.example".to_owned()),
-            is_admin: false,
+            is_admin: self.recorder.administrator.load(Ordering::SeqCst),
         })
     }
     async fn capture(
@@ -558,6 +560,7 @@ fn send_reply(
         meter: &CallMeter::new(),
         requested_conversation,
         text,
+        thread_link: false,
         now,
     })
 }
@@ -1734,6 +1737,7 @@ fn explicit_reply_stops_between_pieces_when_registration_changes_and_does_not_se
         meter: &CallMeter::new(),
         requested_conversation: None,
         text: "firstpiece secondpiece 3rd",
+        thread_link: false,
         now,
     })
     .err()
@@ -1758,6 +1762,94 @@ fn explicit_reply_stops_between_pieces_when_registration_changes_and_does_not_se
             .iter()
             .any(|c| c.company == "acme" && c.connector == "teams" && c.pending_messages == 1),
         "partial failed reply must NOT settle turn: {status:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn thread_link_goes_only_to_the_administrators_verified_personal_conversation() -> TestResult {
+    let (_root, home, _acme) = init_home(TENANT_A, APP_A, None)?;
+    let (rec_id, rec) = register_recorder();
+    rec.administrator.store(true, Ordering::SeqCst);
+    let reg = reg_for(TENANT_A, APP_A);
+    let adapter = Arc::new(FakeRuntimeAdapter::new(FakeRuntimeConfig {
+        thread_link: Some("https://example.test/threads/1".into()),
+        ..FakeRuntimeConfig::default()
+    }));
+    let now: Timestamp = "2026-12-01T10:00:00Z".parse()?;
+    let deliver = |conversation: &str, is_direct: bool| -> Result<String, Box<dyn Error>> {
+        let reference = make_envelope(
+            &reg,
+            conversation,
+            now,
+            r#"{"serviceUrl":"https://smba.trafficmanager.net/emea/"}"#,
+        )?;
+        let message = make_incoming(
+            conversation,
+            "m-1",
+            "oid-ada",
+            is_direct,
+            &reg,
+            &reference,
+            now,
+        );
+        deliver_incoming(&home, &rec_id, Arc::clone(&adapter), message, now)?;
+        Ok(reference)
+    };
+    let shared = deliver("19:group@thread.v2", false)?;
+    let session = created_sessions(&adapter)[0].clone();
+    let input = adapter.created_command_ids.lock().unwrap()[0].clone();
+    let answer_with_link = || {
+        let mut running = adapter.read_state(&session)?;
+        running.lifecycle = instrukt_runner::runtime::ThreadLifecycle::from_observation(
+            instrukt_runner::runtime::SessionState::Running,
+            instrukt_runner::runtime::Presence::Present,
+            Some(instrukt_runner::runtime::ActiveTurn {
+                run_id: instrukt_core::ids::RunId::parse("run-1")?,
+                input_id: Some(instrukt_core::ids::InputId::parse(&input)?),
+                continues: None,
+                started_at: now,
+                opening_input: instrukt_runner::runtime::OpeningInput::Unavailable,
+                typed: Vec::new(),
+            }),
+        )?;
+        *adapter.override_thread.lock().unwrap() = Some(running);
+        let sent = send_explicit_reply(ExplicitReply {
+            home: &home,
+            caller: &session,
+            adapter: adapter.as_ref(),
+            builders: &reply_builders(),
+            env_lookup: &|key| (key == "TEST_RECORDER_ID").then(|| rec_id.clone()),
+            meter: &CallMeter::new(),
+            requested_conversation: None,
+            text: "I sent you the link.",
+            thread_link: true,
+            now,
+        });
+        *adapter.override_thread.lock().unwrap() = None;
+        Ok::<_, Box<dyn Error>>(sent)
+    };
+
+    let refused = answer_with_link()?
+        .err()
+        .ok_or("expected a refusal without a personal conversation")?;
+    insta::assert_snapshot!(refused.to_string(), @"conversation: nothing was posted: the private message with the thread link was not sent: no verified personal conversation exists for this recipient under the current registration");
+    assert!(rec.dms.lock().unwrap().is_empty());
+    assert!(rec.answers.lock().unwrap().is_empty());
+
+    let personal = deliver("a:1dm-ada", true)?;
+    answer_with_link()??;
+    assert_eq!(
+        *rec.dms.lock().unwrap(),
+        [("oid-ada".to_owned(), Some(personal))]
+    );
+    assert_eq!(
+        *rec.answers.lock().unwrap(),
+        [(
+            "19:group@thread.v2".to_owned(),
+            "I sent you the link.".to_owned(),
+            Some(shared)
+        )]
     );
     Ok(())
 }

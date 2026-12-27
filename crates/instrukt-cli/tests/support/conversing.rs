@@ -684,6 +684,15 @@ impl Company {
             .success();
     }
 
+    /// Replies while acting as `session`, giving the person who is speaking
+    /// the link to the agent's thread.
+    pub fn thread_link_cmd(&self, session: &str, text: &str) -> assert_cmd::Command {
+        let mut cmd = self.env.instrukt(&self.env.path(""));
+        cmd.env("T3CODE_THREAD_ID", self.runtime.native_id(session))
+            .args(["company", "reply", "--thread-link", "--text", text]);
+        cmd
+    }
+
     /// Lists full workspace members via `instrukt company members`.
     pub fn members_cmd(&self, session: Option<&str>, json: bool) -> assert_cmd::Command {
         let here = self.env.path("");
