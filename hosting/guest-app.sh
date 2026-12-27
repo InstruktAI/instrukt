@@ -199,7 +199,7 @@ ensure_locked() {
         fix_company_owner "$lock_file"
     fi
     if has flock; then
-        exec env INSTRUKT_APP_LOCKED_FILE="$lock_file" flock -w "$lock_wait_sec" "$lock_file" "$BASH" "$script_path" "$@"
+        exec env INSTRUKT_APP_LOCKED_FILE="$lock_file" flock -E 75 -w "$lock_wait_sec" "$lock_file" "$BASH" "$script_path" "$@"
     elif has python3; then
         exec env INSTRUKT_APP_LOCKED_FILE="$lock_file" python3 -c '
 import errno, fcntl, os, sys, time
@@ -375,22 +375,36 @@ validate_package_manifest() {
 }
 
 validate_tar_safety() {
-    local archive=$1 line path kind
+    local archive=$1 tv_list tz_list line path kind rc=0 err_msg=""
+    tv_list=$(make_list_tmp) || fail 'failed preparing archive inspection'
+    tz_list=$(make_list_tmp) || { rm -f "$tv_list"; fail 'failed preparing archive inspection'; }
+    if ! tar -P -tvzf "$archive" >"$tv_list" 2>/dev/null || ! tar -P -tzf "$archive" >"$tz_list" 2>/dev/null; then
+        rm -f "$tv_list" "$tz_list"
+        fail 'failed inspecting package archive'
+    fi
     while IFS= read -r line; do
         [[ -n $line ]] || continue
         kind=${line:0:1}
         case $kind in
             - | d) ;;
-            *) fail 'refusing unsafe archive entry type in package archive' ;;
+            *) err_msg='refusing unsafe archive entry type in package archive'; rc=1; break ;;
         esac
-    done < <(tar -tvzf "$archive")
-    while IFS= read -r path; do
-        [[ -n $path ]] || continue
-        [[ $path != /* ]] || fail 'refusing absolute path entry in package archive'
-        case "/$path/" in
-            */../*) fail 'refusing path traversal entry in package archive' ;;
-        esac
-    done < <(tar -tzf "$archive")
+    done <"$tv_list"
+    if [[ $rc -eq 0 ]]; then
+        while IFS= read -r path; do
+            [[ -n $path ]] || continue
+            if [[ $path == /* ]]; then
+                err_msg='refusing absolute path entry in package archive'
+                rc=1
+                break
+            fi
+            case "/$path/" in
+                */../*) err_msg='refusing path traversal entry in package archive'; rc=1; break ;;
+            esac
+        done <"$tz_list"
+    fi
+    rm -f "$tv_list" "$tz_list"
+    [[ $rc -eq 0 ]] || fail "$err_msg"
 }
 
 validate_wheelhouse_bundle() {
@@ -617,16 +631,6 @@ emit_redacted_alert() {
         warn_err "failed recording redacted operator alert (episode=${episode})"
         return 1
     fi
-}
-
-record_reported_invocation() {
-    [[ -n ${INVOCATION_ID:-} ]] || return 0
-    mkdir -p "$etc_dir" || return 1
-    chmod 0700 "$etc_dir" || return 1
-    local tmp="$etc_dir/.last-reported-invocation.tmp.$$"
-    printf '%s\n' "$INVOCATION_ID" >"$tmp" || { rm -f "$tmp"; return 1; }
-    chmod 0600 "$tmp" || { rm -f "$tmp"; return 1; }
-    mv -f "$tmp" "$etc_dir/last-reported-invocation" || { rm -f "$tmp"; return 1; }
 }
 
 install_units() {
@@ -865,7 +869,6 @@ record_adapter_failure() {
         fi
         if [[ $cmd == run ]]; then
             emit_redacted_alert "$fclass" false "$gen" || return 1
-            record_reported_invocation || true
         fi
     fi
     return "$rc"
@@ -1151,7 +1154,6 @@ invoke_release() {
                 cleanup_tmp
                 return 1
             fi
-            record_reported_invocation || true
         fi
     fi
 
@@ -1286,29 +1288,24 @@ write_deployed_record() {
     mv -f "$etc_dir/deployed.json.tmp.$$" "$etc_dir/deployed.json"
 }
 
-verify_units_quiesced() {
+quiesce_and_confirm() {
     if [[ -e "$systemd_dir/$unit_base.timer" ]]; then
-        systemctl disable --now "$unit_base.timer" >/dev/null 2>&1 || fail "failed disabling $unit_base.timer"
+        systemctl disable --now "$unit_base.timer" >/dev/null 2>&1 || return 1
     fi
     if [[ -e "$systemd_dir/$unit_base.service" ]]; then
-        systemctl stop "$unit_base.service" >/dev/null 2>&1 || fail "failed stopping $unit_base.service"
+        systemctl stop "$unit_base.service" >/dev/null 2>&1 || return 1
     fi
     local t_act s_act t_en
     t_act=$(systemctl is-active "$unit_base.timer" 2>/dev/null || true)
     s_act=$(systemctl is-active "$unit_base.service" 2>/dev/null || true)
     t_en=$(systemctl is-enabled "$unit_base.timer" 2>/dev/null || true)
-    case $t_act in
-        inactive | dead | failed | not-found) ;;
-        *) fail "could not confirm $unit_base.timer inactive (got '${t_act:-unreadable}')" ;;
-    esac
-    case $s_act in
-        inactive | dead | failed | not-found) ;;
-        *) fail "could not confirm $unit_base.service inactive (got '${s_act:-unreadable}')" ;;
-    esac
-    case $t_en in
-        disabled | masked | static | not-found) ;;
-        *) fail "could not confirm $unit_base.timer disabled (got '${t_en:-unreadable}')" ;;
-    esac
+    case $t_act in inactive | dead | failed | not-found) ;; *) return 1 ;; esac
+    case $s_act in inactive | dead | failed | not-found) ;; *) return 1 ;; esac
+    case $t_en in disabled | masked | static | not-found) ;; *) return 1 ;; esac
+}
+
+verify_units_quiesced() {
+    quiesce_and_confirm || fail "could not confirm $unit_base inactive and disabled"
 }
 
 # Shared fail-closed activation transition for both deploy and rollback.
@@ -1328,7 +1325,10 @@ activate_release() {
         [[ $remove_on_fail != true ]] || remove_dir_force "$target_dir"
         if [[ $was_active == true ]]; then
             if ! systemctl enable --now "$unit_base.timer" >/dev/null 2>&1; then
-                fail "$reason; failed resuming prior timer (app remains quiesced for recovery)"
+                if quiesce_and_confirm; then
+                    fail "$reason; failed resuming prior timer (app confirmed quiesced for recovery)"
+                fi
+                fail "$reason; failed resuming prior timer and could not confirm timer quiesced (unresolved recovery required)"
             fi
         fi
         fail "$reason; running release unchanged"
@@ -1383,8 +1383,13 @@ activate_release() {
     write_standing "$cmd_name" ok none "$ver" "$sha" "$final_state_ver" "$stale_sec" true "$pkg"
 
     if [[ $enabled == true ]]; then
-        systemctl enable --now "$unit_base.timer" ||
-            fail "failed enabling $unit_base.timer after switching $rel_id; timer remains quiesced with recorded state schema v$final_state_ver"
+        if ! systemctl enable --now "$unit_base.timer" >/dev/null 2>&1; then
+            if quiesce_and_confirm; then
+                fail "failed enabling $unit_base.timer after switching $rel_id; timer confirmed quiesced with recorded state schema v$final_state_ver"
+            fi
+            write_standing "$cmd_name" failed runtime_error "$ver" "$sha" "$final_state_ver" "$stale_sec" false "$pkg" || true
+            fail "failed enabling $unit_base.timer after switching $rel_id and could not confirm timer quiesced (unresolved recovery; recorded state schema v$final_state_ver)"
+        fi
         write_standing "$cmd_name" ok none "$ver" "$sha" "$final_state_ver" "$stale_sec" false "$pkg"
     else
         verify_units_quiesced
@@ -1431,7 +1436,7 @@ cmd_deploy() {
     rm -rf "$stage_dir"
     mkdir -m 0750 "$stage_dir"
 
-    if ! tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$stage_dir" ||
+    if ! tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$stage_dir" >/dev/null 2>&1 ||
         ! validate_package_manifest "$stage_dir/app-package.json"; then
         remove_dir_force "$stage_dir"
         fail 'failed extracting or validating package manifest'
@@ -1600,17 +1605,23 @@ cmd_rollback() {
 }
 
 cmd_report_service_failure() {
-    local svc_res=${SERVICE_RESULT:-}
+    local svc_res=${SERVICE_RESULT:-} exit_st=${EXIT_STATUS:-}
     [[ -n $svc_res && $svc_res != success ]] || return 0
-    if [[ -n ${INVOCATION_ID:-} && -f "$etc_dir/last-reported-invocation" && ! -L "$etc_dir/last-reported-invocation" ]]; then
-        local reported_id
-        reported_id=$(<"$etc_dir/last-reported-invocation")
-        if [[ $reported_id == "$INVOCATION_ID" ]]; then
-            return 0
-        fi
-    fi
     local fclass=runtime_error retryable=false
-    if [[ $svc_res == timeout ]]; then
+    if [[ $svc_res == exit-code ]]; then
+        case $exit_st in
+            75)
+                # Lock wait timeout in ensure_locked occurred before invoke_release could alert.
+                fclass='timeout'
+                retryable=true ;;
+            1 | 10 | 20 | 30 | 40 | 124)
+                # invoke_release already recorded standing and emitted its classified alert.
+                return 0 ;;
+            *)
+                fclass=runtime_error
+                retryable=false ;;
+        esac
+    elif [[ $svc_res == timeout ]]; then
         fclass='timeout'
         retryable=true
     fi
@@ -1618,8 +1629,7 @@ cmd_report_service_failure() {
     if [[ -f $standing_file && ! -L $standing_file ]]; then
         gen=$(jq -r '.last_success_generation // 0' "$standing_file" 2>/dev/null || echo 0)
     fi
-    emit_redacted_alert "$fclass" "$retryable" "$gen" || return 1
-    record_reported_invocation || true
+    emit_redacted_alert "$fclass" "$retryable" "$gen"
 }
 
 cmd_quiesce() {
