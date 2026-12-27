@@ -610,6 +610,14 @@ knowledge and never published.
     commits a short local post-effect settlement write on `conversation_turns`
     in `state/instrukt.db` (`replied_at` and optional `provider_post_id`) while
     keeping active-turn speaker correlation intact until the turn exits.
+  - The thread link of the direct explicit reply operation
+    (`instrukt company reply --thread-link`), which takes the administrator
+    standing and provider identity recorded with the active addressed turn,
+    reads the calling session's link from `runtime`'s adapter, and delivers it
+    through `Connector::direct_message` before the reply is posted. It looks
+    nobody up, records nothing of its own, and for a connector requiring a
+    verified destination uses that person's own verified personal
+    conversation.
   - The curated turn status operation (`instrukt company status`), admitted
     under `company-reply`, which verifies an active addressed turn (Outcome 1)
     and target conversation binding (under `session_scope: company`, matching

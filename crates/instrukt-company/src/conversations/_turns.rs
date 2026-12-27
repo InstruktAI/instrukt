@@ -27,7 +27,7 @@ pub const EDIT_AFTER_ACCEPTANCE: &str =
     "I've already received your original message. Please send any corrections as a new message.";
 
 /// Fixed reply to an edit that newly addresses the agent on a message not
-/// established as the latest in its conversation (`UC-CV36`).
+/// established as the latest in its conversation (`UC-CV38`).
 pub const EDIT_NOT_LATEST: &str = "Please mention me in a new message so I can pick this up.";
 
 /// Fixed unavailable notice sentence posted after the waiting person's provider mention.
