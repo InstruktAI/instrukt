@@ -30,12 +30,12 @@ pub(crate) async fn latest_when_edited(
         )?;
         // Without its time, intake could not tell when the message was written.
         if message_time(message).is_none() {
-            return Ok(false);
+            return Err(ConnectorError::new("Teams message id without a time"));
         }
         let edited = Edited { message, edited_at };
-        let read = match &dest.target {
+        match &dest.target {
             // No consent covers reading a personal chat.
-            TeamsTarget::Personal { .. } => return Ok(false),
+            TeamsTarget::Personal { .. } => Ok(false),
             TeamsTarget::GroupChat { chat_id } => in_group_chat(inputs, chat_id, edited).await,
             TeamsTarget::Channel {
                 team_id,
@@ -51,13 +51,6 @@ pub(crate) async fn latest_when_edited(
                 };
                 in_channel(inputs, channel, thread_root_id, edited).await
             }
-        };
-        match read {
-            Err(error) if error.wait.is_none() => {
-                tracing::warn!(target: "instrukt_connector_teams", event = "connector_latest_unestablished", %error);
-                Ok(false)
-            }
-            read => read,
         }
     })
     .await
@@ -81,18 +74,17 @@ impl Edited<'_> {
         })
     }
 
-    /// Whether `listing`, in any order, holds the message and nothing a person
-    /// wrote between it and its edit.
-    fn is_latest_of(&self, listing: &[GraphChatMessage]) -> bool {
+    /// Whether `listing`, in any order, holds nothing a person wrote between
+    /// the message and its edit; an error when it does not hold the message.
+    fn is_latest_of(&self, listing: &[GraphChatMessage]) -> Result<bool, ConnectorError> {
         let written_at = listing
             .iter()
             .find(|item| item.id == self.message)
-            .and_then(|item| item.created_at);
-        written_at.is_some_and(|written_at| {
-            !self.overtaken_by(listing.iter().filter(|item| {
-                item.id != self.message && item.created_at.is_none_or(|at| at >= written_at)
-            }))
-        })
+            .and_then(|item| item.created_at)
+            .ok_or_else(not_listed)?;
+        Ok(!self.overtaken_by(listing.iter().filter(|item| {
+            item.id != self.message && item.created_at.is_none_or(|at| at >= written_at)
+        })))
     }
 }
 
@@ -121,9 +113,7 @@ async fn in_group_chat(
             })
             .await
             .map_err(unread)?;
-        let Some(page) = page else {
-            return Ok(false);
-        };
+        let page = page.ok_or_else(not_listed)?;
         let found = page.iter().position(|item| item.id == edited.message);
         if edited.overtaken_by(page.iter().take(found.unwrap_or(page.len()))) {
             return Ok(false);
@@ -159,7 +149,7 @@ async fn in_channel(
             .list_channel_messages(inputs.creds, team, channel.channel_id, CHAT_PAGE_SIZE)
             .await
             .map_err(connector_error)?;
-        if !edited.is_latest_of(&posts) {
+        if !edited.is_latest_of(&posts)? {
             return Ok(false);
         }
     }
@@ -179,11 +169,15 @@ async fn in_channel(
     })
     .await
     .map_err(unread)?;
-    Ok(if is_root {
-        !edited.overtaken_by(replies.iter())
+    if is_root {
+        Ok(!edited.overtaken_by(replies.iter()))
     } else {
         edited.is_latest_of(&replies)
-    })
+    }
+}
+
+fn not_listed() -> ConnectorError {
+    ConnectorError::new("the edited message is not among the messages read")
 }
 
 fn unread(error: PageLoopError<ProtocolError>) -> ConnectorError {

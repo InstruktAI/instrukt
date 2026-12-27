@@ -160,9 +160,9 @@ impl ConversationHandler {
                 .map_err(|error| KeyedOutcome::DeadLetter {
                     failure: error.to_string(),
                 })?;
-            let answer = match self.connectors.open(&admitted, k.company, k.connector) {
+            let error = match self.connectors.open(&admitted, k.company, k.connector) {
                 Ok(connector) => {
-                    connector
+                    match connector
                         .latest_when_edited(
                             &validated.provider_conversation,
                             k.message,
@@ -170,11 +170,15 @@ impl ConversationHandler {
                             validated.request_context(),
                         )
                         .await
+                    {
+                        Ok(latest) => return Ok(latest),
+                        Err(error) if error.wait.is_none() => {
+                            tracing::warn!(target: LOG_TARGET, event = "conversation_edit_latest_unestablished", company = %k.company, connector = k.connector, conversation = k.conversation, message = k.message, %error);
+                            return Ok(false);
+                        }
+                        Err(error) => error,
+                    }
                 }
-                Err(error) => Err(error),
-            };
-            let error = match answer {
-                Ok(latest) => return Ok(latest),
                 Err(error) => error,
             };
             let _ = record_waiting_failure(

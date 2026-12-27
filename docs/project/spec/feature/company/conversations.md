@@ -348,6 +348,10 @@ as long as the message's turn is kept. When turns of the conversation's session
 have been removed and the message could be one of them, it counts as not
 established as the latest: the person is asked for a new mention and nothing
 runs twice.
+
+When a read needed to establish this fails, stops at its bound or does not find
+the message, the operator log records it once, with the company, connector,
+conversation, message and cause. It never records what was written.
 <!-- /planned:company-edited-mentions -->
 
 ### Who is answered

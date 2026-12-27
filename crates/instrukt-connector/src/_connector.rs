@@ -162,8 +162,9 @@ pub trait Connector: Send + Sync {
     ) -> Result<AnswerReceipt, AnswerError>;
     /// Whether `message` is established as the latest message a person had
     /// written in `conversation` when it was edited at `edited_at`. `false`
-    /// also when the provider, or the access already granted, cannot establish
-    /// it; an error only when asking again can.
+    /// also when the access already granted never covers the question. An error
+    /// names why the reads did not answer it; only one with a wait is worth
+    /// asking again.
     async fn latest_when_edited(
         &self,
         _conversation: &str,

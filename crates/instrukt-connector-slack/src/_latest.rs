@@ -17,8 +17,8 @@ const MAX_PAGES: usize = 10;
 enum Span {
     /// Nobody wrote in it. `replied` is whether the message has replies.
     Quiet { replied: bool },
-    /// Somebody wrote in it, the message is gone, or the pages ran out.
-    Unestablished,
+    /// Somebody wrote in it.
+    Written,
 }
 
 pub(crate) async fn latest_when_edited(
@@ -27,25 +27,24 @@ pub(crate) async fn latest_when_edited(
     message: &str,
     edited_at: Timestamp,
 ) -> Result<bool, ConnectorError> {
-    match read(slack, conversation, message, edited_at).await {
-        Err(SlackError::Api { method, cause }) => {
-            tracing::warn!(target: crate::LOG_TARGET, event = "connector_latest_unestablished", company = %slack.api.company, connector = %slack.api.connector, %method, %cause);
-            Ok(false)
-        }
-        other => other.map_err(slack_failed),
-    }
+    let written = ts_micros(message)
+        .ok_or_else(|| ConnectorError::new("Slack message id without a valid time"))?;
+    read(
+        slack,
+        conversation,
+        message,
+        (written, edited_at.as_microsecond()),
+    )
+    .await
+    .map_err(slack_failed)
 }
 
 async fn read(
     slack: &Slack,
     conversation: &str,
     message: &str,
-    edited_at: Timestamp,
+    span: (i64, i64),
 ) -> Result<bool, SlackError> {
-    let Some(written) = ts_micros(message) else {
-        return Ok(false);
-    };
-    let span = (written, edited_at.as_microsecond());
     let me = slack.me().await?;
     let (channel, thread) = split_conversation(conversation);
     let listed = match thread {
@@ -53,16 +52,17 @@ async fn read(
         _ => scan(slack, &me, channel, None, span).await?,
     };
     Ok(match (listed, thread) {
-        (Span::Unestablished, _) => false,
+        (Span::Written, _) => false,
         (Span::Quiet { replied: true }, Some(root)) if root == message => {
-            scan(slack, &me, channel, Some(root), span).await? != Span::Unestablished
+            scan(slack, &me, channel, Some(root), span).await? != Span::Written
         }
         (Span::Quiet { .. }, _) => true,
     })
 }
 
 /// Read one listing of `channel`, the thread under `root` or the top level,
-/// from the message to its edit.
+/// from the message to its edit. A listing that ends without the message, or
+/// does not end within the page bound, is an error.
 async fn scan(
     slack: &Slack,
     me: &Me,
@@ -73,6 +73,10 @@ async fn scan(
     let method = match root {
         Some(_) => "conversations.replies",
         None => "conversations.history",
+    };
+    let unread = |cause: &str| SlackError::Api {
+        method: method.into(),
+        cause: cause.into(),
     };
     let (oldest, latest) = (slack_timestamp(written_at), slack_timestamp(edited_at));
     let mut cursor = None::<String>;
@@ -95,10 +99,7 @@ async fn scan(
         let page = body
             .get("messages")
             .and_then(Value::as_array)
-            .ok_or_else(|| SlackError::Api {
-                method: method.into(),
-                cause: "no messages".into(),
-            })?;
+            .ok_or_else(|| unread("no messages"))?;
         for item in page {
             let Some(at) = message_ts(item) else {
                 continue;
@@ -110,7 +111,7 @@ async fn scan(
                 && written(item)
                 && human_sender(item, me).is_some()
             {
-                return Ok(Span::Unestablished);
+                return Ok(Span::Written);
             }
         }
         cursor = body
@@ -119,13 +120,15 @@ async fn scan(
             .filter(|cursor| !cursor.is_empty())
             .map(str::to_owned);
         if cursor.is_none() {
-            return Ok(match replied {
-                Some(replied) if body["has_more"] != true => Span::Quiet { replied },
-                _ => Span::Unestablished,
-            });
+            if body["has_more"] == true {
+                return Err(unread("more messages without a cursor"));
+            }
+            return replied
+                .map(|replied| Span::Quiet { replied })
+                .ok_or_else(|| unread("the edited message is not in the listing"));
         }
     }
-    Ok(Span::Unestablished)
+    Err(unread("the listing is longer than the page bound"))
 }
 
 /// Whether `item` belongs to the listing's conversation: at the top level, a

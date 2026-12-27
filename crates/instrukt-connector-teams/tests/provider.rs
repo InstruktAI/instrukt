@@ -27,9 +27,9 @@ use aws_lc_rs::signature::KeyPair;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use instrukt_connector::{
-    Admission, Attachment, CallMode, ContextDecision, ContextSelector, Declared, EarlierFact, Edit,
-    IngressRoute, Kind, OriginEvidence, PermissionCheck, PostOrigin, ReplyReferenceEnvelope,
-    RequestContext, canonical_registration,
+    Admission, Attachment, CallMode, ConnectorError, ContextDecision, ContextSelector, Declared,
+    EarlierFact, Edit, IngressRoute, Kind, OriginEvidence, PermissionCheck, PostOrigin,
+    ReplyReferenceEnvelope, RequestContext, canonical_registration,
 };
 use instrukt_connector_teams::{
     API_URL_SETTING, IntakeError, IntakeOutcome, TEAMS, TeamsDestination, TeamsEndpoint,
@@ -1858,18 +1858,22 @@ impl DiscussionFixture {
 
     /// Whether the message written at 09:50 was the latest in the group chat
     /// at its edit, 09:59.
-    async fn latest_in_group(&self) -> Result<bool, Box<dyn std::error::Error>> {
+    async fn latest_in_group(
+        &self,
+    ) -> Result<Result<bool, ConnectorError>, Box<dyn std::error::Error>> {
         let registration = teams_reg();
         let envelope = Self::group_envelope()?;
         let context = RequestContext::new(Some(&registration), Some(&envelope));
         Ok(self
             .conn
             .latest_when_edited(GROUP, EDITED_ID, "2026-12-10T09:59:00Z".parse()?, context)
-            .await?)
+            .await)
     }
 
     /// The same for a post at the top of the channel.
-    async fn latest_in_channel(&self) -> Result<bool, Box<dyn std::error::Error>> {
+    async fn latest_in_channel(
+        &self,
+    ) -> Result<Result<bool, ConnectorError>, Box<dyn std::error::Error>> {
         let conversation = format!("{CHANNEL};messageid={EDITED_ID}");
         let registration = teams_reg();
         let envelope = Self::envelope(
@@ -1890,7 +1894,7 @@ impl DiscussionFixture {
                 "2026-12-10T09:59:00Z".parse()?,
                 context,
             )
-            .await?)
+            .await)
     }
 }
 
@@ -1921,7 +1925,7 @@ async fn an_edited_group_message_is_the_latest_when_only_the_bot_or_nobody_wrote
             "@odata.nextLink": format!("https://graph.microsoft.com/v1.0/chats/{}/messages?page=2", GROUP.replace(':', "%3A").replace('@', "%40"))
         })
     })?;
-    assert!(f.latest_in_group().await?);
+    assert_eq!(f.latest_in_group().await?, Ok(true));
     Ok(())
 }
 
@@ -1931,7 +1935,7 @@ async fn an_edited_group_message_is_not_the_latest_once_someone_wrote_after_it()
     let f = DiscussionFixture::start(
         |_url| json!({"value": [said("later", "09:55:00"), said(EDITED_ID, "09:50:00")]}),
     )?;
-    assert!(!f.latest_in_group().await?);
+    assert_eq!(f.latest_in_group().await?, Ok(false));
     Ok(())
 }
 
@@ -1944,7 +1948,7 @@ async fn an_edited_channel_post_is_the_latest_when_only_older_posts_surround_it(
         }
         json!({"value": [said("older", "09:40:00"), said(EDITED_ID, "09:50:00")]})
     })?;
-    assert!(f.latest_in_channel().await?);
+    assert_eq!(f.latest_in_channel().await?, Ok(true));
     Ok(())
 }
 
@@ -1957,7 +1961,7 @@ async fn an_edited_channel_post_is_not_the_latest_once_someone_posted_after_it()
         }
         json!({"value": [said(EDITED_ID, "09:50:00"), said("later", "09:55:00")]})
     })?;
-    assert!(!f.latest_in_channel().await?);
+    assert_eq!(f.latest_in_channel().await?, Ok(false));
     Ok(())
 }
 
@@ -1970,7 +1974,25 @@ async fn an_edited_channel_post_is_not_the_latest_once_someone_replied_to_it()
         }
         json!({"value": [said(EDITED_ID, "09:50:00")]})
     })?;
-    assert!(!f.latest_in_channel().await?);
+    assert_eq!(f.latest_in_channel().await?, Ok(false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_edited_group_message_missing_from_the_chat_is_an_error_that_is_not_waited_out()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = DiscussionFixture::start(|_url| json!({"value": []}))?;
+    let error = f.latest_in_group().await?.err();
+    assert_eq!(error.map(|error| error.wait), Some(None));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_edited_channel_post_missing_from_the_posts_read_is_an_error_that_is_not_waited_out()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = DiscussionFixture::start(|_url| json!({"value": [said("later", "09:55:00")]}))?;
+    let error = f.latest_in_channel().await?.err();
+    assert_eq!(error.map(|error| error.wait), Some(None));
     Ok(())
 }
 
