@@ -575,7 +575,7 @@ read_standing_state_ver() {
 
 write_standing() {
     local command=$1 outcome=$2 failure_class=$3 active_ver=$4 active_sha=$5 state_ver=$6
-    local stale_sec=$7 quiesced=$8 pkg=$9
+    local stale_sec=$7 quiesced=$8 pkg=$9 active_rel=${10}
     local now prev_succ prev_gen last_succ last_gen tmp_file
     now=$(date +%s) || return 1
     prev_succ=null
@@ -598,6 +598,7 @@ write_standing() {
         --arg company "$company" \
         --arg app "$app" \
         --arg pkg "$pkg" \
+        --arg rel "$active_rel" \
         --arg ver "$active_ver" \
         --arg sha "$active_sha" \
         --argjson state_ver "$state_ver" \
@@ -614,6 +615,7 @@ write_standing() {
             company: $company,
             app: $app,
             package: $pkg,
+            active_release: $rel,
             active_version: $ver,
             active_sha256: $sha,
             state_schema_version: $state_ver,
@@ -861,11 +863,11 @@ except subprocess.TimeoutExpired:
 }
 
 record_adapter_failure() {
-    local record_standing=$1 cmd=$2 fclass=$3 ver=$4 sha=$5 stale_sec=$6 pkg=$7 rc=$8
+    local record_standing=$1 cmd=$2 fclass=$3 ver=$4 sha=$5 stale_sec=$6 pkg=$7 rc=$8 rel_id=$9
     local prev_sv gen=0
     if [[ $record_standing == true ]]; then
         if prev_sv=$(read_standing_state_ver); then
-            write_standing "$cmd" failed "$fclass" "$ver" "$sha" "$prev_sv" "$stale_sec" false "$pkg" || {
+            write_standing "$cmd" failed "$fclass" "$ver" "$sha" "$prev_sv" "$stale_sec" false "$pkg" "$rel_id" || {
                 warn_err 'failed writing standing.json'
                 return 1
             }
@@ -889,6 +891,8 @@ invoke_release() {
     local release_dir=$1 cmd=$2 record_standing=$3 extra_arg=${4:-} stage_state_out=${5:-}
     local manifest="$release_dir/app-package.json"
     local meta="$release_dir/release.meta.json"
+    local rel_id
+    rel_id=$(basename -- "$release_dir")
     validate_package_manifest "$manifest" || return 1
     if ! jq -e --arg cmd "$cmd" '.commands | any(. == $cmd)' "$manifest" >/dev/null; then
         warn_err "release does not declare command '$cmd'"
@@ -927,11 +931,11 @@ invoke_release() {
     active_sha=$(jq -r '.sha256 // ""' "$meta")
 
     recover_interrupted_state || {
-        record_adapter_failure "$record_standing" "$cmd" state_error "$ver" "$active_sha" "$stale_sec" "$pkg" 40
+        record_adapter_failure "$record_standing" "$cmd" state_error "$ver" "$active_sha" "$stale_sec" "$pkg" 40 "$rel_id"
         return $?
     }
     if [[ $record_standing == true ]] && ! read_standing_state_ver >/dev/null; then
-        record_adapter_failure "$record_standing" "$cmd" state_error "$ver" "$active_sha" "$stale_sec" "$pkg" 40
+        record_adapter_failure "$record_standing" "$cmd" state_error "$ver" "$active_sha" "$stale_sec" "$pkg" 40 "$rel_id"
         return $?
     fi
 
@@ -951,13 +955,13 @@ invoke_release() {
     if ! decrypt_local_age_key "$key_file"; then
         rm -f "$key_file"
         cleanup_tmp
-        record_adapter_failure "$record_standing" "$cmd" auth_error "$ver" "$active_sha" "$stale_sec" "$pkg" 30
+        record_adapter_failure "$record_standing" "$cmd" auth_error "$ver" "$active_sha" "$stale_sec" "$pkg" 30 "$rel_id"
         return $?
     fi
     if ! ensure_no_symlink_tree "$creds_dir"; then
         rm -f "$key_file"
         cleanup_tmp
-        record_adapter_failure "$record_standing" "$cmd" auth_error "$ver" "$active_sha" "$stale_sec" "$pkg" 30
+        record_adapter_failure "$record_standing" "$cmd" auth_error "$ver" "$active_sha" "$stale_sec" "$pkg" 30 "$rel_id"
         return $?
     fi
 
@@ -971,14 +975,14 @@ invoke_release() {
                 rm -f "$key_file"
                 warn_err "failed decrypting credential slot '$slot'"
                 cleanup_tmp
-                record_adapter_failure "$record_standing" "$cmd" auth_error "$ver" "$active_sha" "$stale_sec" "$pkg" 30
+                record_adapter_failure "$record_standing" "$cmd" auth_error "$ver" "$active_sha" "$stale_sec" "$pkg" 30 "$rel_id"
                 return $?
             fi
         elif [[ $required == true ]]; then
             rm -f "$key_file"
             warn_err "missing required encrypted credential slot '$slot'"
             cleanup_tmp
-            record_adapter_failure "$record_standing" "$cmd" auth_error "$ver" "$active_sha" "$stale_sec" "$pkg" 30
+            record_adapter_failure "$record_standing" "$cmd" auth_error "$ver" "$active_sha" "$stale_sec" "$pkg" 30 "$rel_id"
             return $?
         fi
     done < <(jq -r --slurpfile mf "$manifest" '
@@ -991,7 +995,7 @@ invoke_release() {
     if ! copy_state_tree "$state_dir" "$work_state"; then
         warn_err 'failed copying durable state into ephemeral workspace'
         cleanup_tmp
-        record_adapter_failure "$record_standing" "$cmd" state_error "$ver" "$active_sha" "$stale_sec" "$pkg" 40
+        record_adapter_failure "$record_standing" "$cmd" state_error "$ver" "$active_sha" "$stale_sec" "$pkg" 40 "$rel_id"
         return $?
     fi
 
@@ -1153,7 +1157,7 @@ invoke_release() {
     if [[ $record_standing == true ]]; then
         local gen=0
         if [[ $standing_writable == true ]]; then
-            if ! write_standing "$cmd" "$outcome" "$failure_class" "$ver" "$active_sha" "$standing_sv" "$stale_sec" false "$pkg"; then
+            if ! write_standing "$cmd" "$outcome" "$failure_class" "$ver" "$active_sha" "$standing_sv" "$stale_sec" false "$pkg" "$rel_id"; then
                 warn_err 'failed writing standing.json'
                 cleanup_tmp
                 return 1
@@ -1338,6 +1342,9 @@ activate_release() {
     restore_prior_timer_and_fail() {
         local reason=$1
         [[ $remove_on_fail != true ]] || remove_dir_force "$target_dir"
+        if [[ ! -L "$install_dir/current" ]]; then
+            rmdir "$install_dir/releases" "$install_dir" 2>/dev/null || true
+        fi
         if [[ $was_active == true ]]; then
             if ! systemctl enable --now "$unit_base.timer" >/dev/null 2>&1; then
                 if quiesce_and_confirm; then
@@ -1395,17 +1402,17 @@ activate_release() {
     write_deployed_record "$pkg" "$ver" "$sha" "$rel_id" "$enabled"
     # Persist compatibility standing (quiesced: true) BEFORE enabling timer so an enable failure
     # never leaves a migrated state paired with the pre-migration schema version.
-    write_standing "$cmd_name" ok none "$ver" "$sha" "$final_state_ver" "$stale_sec" true "$pkg"
+    write_standing "$cmd_name" ok none "$ver" "$sha" "$final_state_ver" "$stale_sec" true "$pkg" "$rel_id"
 
     if [[ $enabled == true ]]; then
         if ! systemctl enable --now "$unit_base.timer" >/dev/null 2>&1; then
             if quiesce_and_confirm; then
                 fail "failed enabling $unit_base.timer after switching $rel_id; timer confirmed quiesced with recorded state schema v$final_state_ver"
             fi
-            write_standing "$cmd_name" failed runtime_error "$ver" "$sha" "$final_state_ver" "$stale_sec" false "$pkg" || true
+            write_standing "$cmd_name" failed runtime_error "$ver" "$sha" "$final_state_ver" "$stale_sec" false "$pkg" "$rel_id" || true
             fail "failed enabling $unit_base.timer after switching $rel_id and could not confirm timer quiesced (unresolved recovery; recorded state schema v$final_state_ver)"
         fi
-        write_standing "$cmd_name" ok none "$ver" "$sha" "$final_state_ver" "$stale_sec" false "$pkg"
+        write_standing "$cmd_name" ok none "$ver" "$sha" "$final_state_ver" "$stale_sec" false "$pkg" "$rel_id"
     else
         verify_units_quiesced
     fi
@@ -1663,28 +1670,56 @@ cmd_quiesce() {
 
 cmd_status() {
     require_tools jq
-    local timer_active=false
-    if has systemctl && systemctl is-active --quiet "$unit_base.timer" 2>/dev/null; then
-        timer_active=true
+    local timer_active=false timer_enabled=false
+    if has systemctl; then
+        if systemctl is-active --quiet "$unit_base.timer" 2>/dev/null; then
+            timer_active=true
+        fi
+        if [[ "$(systemctl is-enabled "$unit_base.timer" 2>/dev/null || true)" == enabled ]]; then
+            timer_enabled=true
+        fi
     fi
     local standing='null'
-    if [[ -f $standing_file && ! -L $standing_file ]]; then
+    if [[ -f $standing_file && ! -L $standing_file ]] && jq -e 'type == "object"' "$standing_file" >/dev/null 2>&1; then
         standing=$(cat "$standing_file")
     fi
-    local current_rel=""
+    local current_rel="" release_selector="absent"
     if [[ -L "$install_dir/current" ]]; then
         current_rel=$(basename -- "$(readlink "$install_dir/current")")
+        release_selector="readable"
+    elif [[ -e "$install_dir/current" ]]; then
+        release_selector="unreadable"
+    elif [[ -d $install_dir && ! -x $install_dir ]] ||
+        [[ -d "$install_root/$company" && ! -x "$install_root/$company" ]] ||
+        [[ -d $install_root && ! -x $install_root ]]; then
+        # Non-root company account cannot traverse 0750 root:<app-user> install_dir; keep isolation
+        # intact while distinguishing an unreadable selector from an absent release and reporting
+        # the exact deployed release identity recorded in company-readable standing.json.
+        release_selector="unreadable"
+        if [[ $standing != null ]]; then
+            current_rel=$(jq -r 'if (.active_release | type == "string") then .active_release else "" end' <<<"$standing")
+        fi
+    fi
+    local display_rel
+    if [[ -n $current_rel ]]; then
+        display_rel=$current_rel
+    elif [[ $release_selector == unreadable ]]; then
+        display_rel=unreadable
+    else
+        display_rel=none
     fi
     if [[ $json_out == true ]]; then
         jq -n \
             --arg company "$company" \
             --arg app "$app" \
             --arg current "$current_rel" \
+            --arg selector "$release_selector" \
             --argjson timer_active "$timer_active" \
+            --argjson timer_enabled "$timer_enabled" \
             --argjson standing "$standing" \
-            '{company: $company, app: $app, current_release: $current, timer_active: $timer_active, standing: $standing}'
+            '{company: $company, app: $app, current_release: $current, release_selector: $selector, timer_active: $timer_active, timer_enabled: $timer_enabled, standing: $standing}'
     else
-        say "company=$company app=$app release=${current_rel:-none} timer_active=$timer_active"
+        say "company=$company app=$app release=$display_rel release_selector=$release_selector timer_active=$timer_active timer_enabled=$timer_enabled"
     fi
 }
 

@@ -1278,8 +1278,60 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
         &f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?
             .stdout,
     )?;
+    let same_rel = st_same["current_release"]
+        .as_str()
+        .context("expected same-pin current_release")?;
+    assert!(
+        same_rel.starts_with(&format!("1.0.0-{}-g", &sha_v1[..12])),
+        "expected same-pin generation release id, got {same_rel}"
+    );
+    assert_eq!(st_same["release_selector"], "readable");
+    assert_eq!(st_same["standing"]["active_release"], same_rel);
     assert_eq!(st_same["standing"]["active_version"], "1.0.0");
     assert_eq!(st_same["timer_active"], true);
+    assert_eq!(st_same["timer_enabled"], true);
+
+    // Simulate non-traversable 0750 root:<app-user> install_dir seen by the non-root company account:
+    // status must report the exact same-pin release id via standing.json (both JSON and text) while
+    // distinguishing an unreadable selector from an absent release when standing.json is absent.
+    let app_install_dir = f.env.path("install-root/acme/sync-app");
+    let standing_path = f
+        .env
+        .instrukt_home()
+        .join("companies/acme/.instrukt/apps/sync-app/standing.json");
+    let saved_standing = std::fs::read(&standing_path)?;
+    std::fs::set_permissions(&app_install_dir, std::fs::Permissions::from_mode(0o000))?;
+    let st_unreadable_json_out =
+        f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?;
+    let st_unreadable_txt_out =
+        f.guest_app(&["status", "--company", "acme", "--app", "sync-app"])?;
+    std::fs::remove_file(&standing_path)?;
+    let st_no_standing_json_out =
+        f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?;
+    let st_no_standing_txt_out =
+        f.guest_app(&["status", "--company", "acme", "--app", "sync-app"])?;
+    std::fs::write(&standing_path, &saved_standing)?;
+    std::fs::set_permissions(&app_install_dir, std::fs::Permissions::from_mode(0o750))?;
+
+    assert!(st_unreadable_json_out.status.success());
+    let st_unreadable_json: serde_json::Value =
+        serde_json::from_slice(&st_unreadable_json_out.stdout)?;
+    assert_eq!(st_unreadable_json["current_release"], same_rel);
+    assert_eq!(st_unreadable_json["release_selector"], "unreadable");
+    assert_eq!(
+        text(&st_unreadable_txt_out.stdout).trim(),
+        format!(
+            "company=acme app=sync-app release={same_rel} release_selector=unreadable timer_active=true timer_enabled=true"
+        )
+    );
+    let st_no_standing_json: serde_json::Value =
+        serde_json::from_slice(&st_no_standing_json_out.stdout)?;
+    assert_eq!(st_no_standing_json["current_release"], "");
+    assert_eq!(st_no_standing_json["release_selector"], "unreadable");
+    assert_eq!(
+        text(&st_no_standing_txt_out.stdout).trim(),
+        "company=acme app=sync-app release=unreadable release_selector=unreadable timer_active=true timer_enabled=true"
+    );
     assert!(f.start_service_unit("acme", "sync-app")?.status.success());
 
     // Compatible upgrade with different schedule rotating oauth_grant during check,
@@ -2129,6 +2181,22 @@ fn two_synthetic_companies_stay_isolated_and_recover_state_and_credentials_via_h
         0
     );
 
+    // Before deploying on the rebuilt guest, status reports release=none / release_selector=absent
+    // even though restored standing.json carries the source guest's historical active_release.
+    let pre_dep_json: serde_json::Value = serde_json::from_slice(
+        &alpha_rebuilt
+            .guest_app(&["status", "--company", "alpha", "--app", "cal-pub", "--json"])?
+            .stdout,
+    )?;
+    assert_eq!(pre_dep_json["current_release"], "");
+    assert_eq!(pre_dep_json["release_selector"], "absent");
+    let pre_dep_txt =
+        alpha_rebuilt.guest_app(&["status", "--company", "alpha", "--app", "cal-pub"])?;
+    assert_eq!(
+        text(&pre_dep_txt.stdout).trim(),
+        "company=alpha app=cal-pub release=none release_selector=absent timer_active=false timer_enabled=false"
+    );
+
     let (arch_r, sha_r) =
         alpha_rebuilt.build_package_tarball("rebuilt", "1.0.0", 1, 1, &["check", "run"])?;
     alpha_rebuilt.write_declaration(
@@ -2150,6 +2218,18 @@ fn two_synthetic_companies_stay_isolated_and_recover_state_and_credentials_via_h
             .start_service_unit("alpha", "cal-pub")?
             .status
             .success()
+    );
+    let post_dep_json: serde_json::Value = serde_json::from_slice(
+        &alpha_rebuilt
+            .guest_app(&["status", "--company", "alpha", "--app", "cal-pub", "--json"])?
+            .stdout,
+    )?;
+    let expected_rebuilt_rel = format!("1.0.0-{}", &sha_r[..12]);
+    assert_eq!(post_dep_json["current_release"], expected_rebuilt_rel);
+    assert_eq!(post_dep_json["release_selector"], "readable");
+    assert_eq!(
+        post_dep_json["standing"]["active_release"],
+        expected_rebuilt_rel
     );
 
     let rebuilt_cursor: serde_json::Value = serde_json::from_slice(&std::fs::read(
