@@ -2202,10 +2202,10 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     assert_eq!(text(&run2.stderr), "");
 
     // Scheduled credential decryption failure through the same service unit also records a redacted alert
-    // and exits with reserved service code 66 (already reported), while manual mode preserves exit 30.
+    // and exits with reserved service code 86 (already reported), while manual mode preserves exit 30.
     std::fs::write(&f.host_cred_key, "corrupted-host-key\n")?;
     let dec_fail = f.start_service_unit("acme", "cal-pub")?;
-    assert_eq!(dec_fail.status.code(), Some(66));
+    assert_eq!(dec_fail.status.code(), Some(86));
     let dec_manual = f.guest_app(&["run", "--company", "acme", "--app", "cal-pub", "--manual"])?;
     assert_eq!(dec_manual.status.code(), Some(30));
     std::fs::write(&f.host_cred_key, "guest-host-key-v1\n")?;
@@ -2226,13 +2226,13 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
             .success()
     );
     let partial_run = f.start_service_unit("acme", "cal-pub")?;
-    assert_eq!(partial_run.status.code(), Some(66));
+    assert_eq!(partial_run.status.code(), Some(86));
     let partial_manual =
         f.guest_app(&["run", "--company", "acme", "--app", "cal-pub", "--manual"])?;
     assert_eq!(partial_manual.status.code(), Some(10));
 
     // Package exiting 75 (EX_TEMPFAIL) without valid result is classified as `runtime_error` by
-    // invoke_release and translated to 66 in --service mode, so ExecStopPost does NOT double-alert as `timeout`.
+    // invoke_release and translated to 86 in --service mode, so ExecStopPost does NOT double-alert as `timeout`.
     f.write_declaration(
         "acme",
         "cal-pub",
@@ -2257,7 +2257,7 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     )?;
     assert!(dep_75.status.success(), "{}", text(&dep_75.stderr));
     let pkg_75 = f.start_service_unit("acme", "cal-pub")?;
-    assert_eq!(pkg_75.status.code(), Some(66));
+    assert_eq!(pkg_75.status.code(), Some(86));
 
     // Real lock-wait timeout (exit 75 from ensure_locked BEFORE invoke_release) IS alerted as `timeout` by ExecStopPost.
     {
@@ -2290,6 +2290,23 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     std::fs::remove_file(f.env.path("install-root/acme/broken-svc/current"))?;
     let pre_alert_fail = f.start_service_unit("acme", "broken-svc")?;
     assert_eq!(pre_alert_fail.status.code(), Some(1));
+
+    // Native flock open failure (EX_NOINPUT=66) is NOT suppressed as already-reported.
+    let flock_ex_noinput = f.guest_app_with_env(
+        &[
+            "report-service-failure",
+            "--company",
+            "acme",
+            "--app",
+            "open-fail",
+        ],
+        &[("SERVICE_RESULT", "exit-code"), ("EXIT_STATUS", "66")],
+    )?;
+    assert!(
+        flock_ex_noinput.status.success(),
+        "{}",
+        text(&flock_ex_noinput.stderr)
+    );
     assert!(
         !f.env
             .path("etc-root/acme/cal-pub/last-reported-invocation")
@@ -2311,6 +2328,7 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     app.acme.cal-pub.runtime_error.0 | Guest application cal-pub for acme failed (runtime_error, retryable=false); inspect standing.json.
     app.acme.cal-pub.timeout.0 | Guest application cal-pub for acme failed (timeout, retryable=true); inspect standing.json.
     app.acme.broken-svc.runtime_error.0 | Guest application broken-svc for acme failed (runtime_error, retryable=false); inspect standing.json.
+    app.acme.open-fail.runtime_error.0 | Guest application open-fail for acme failed (runtime_error, retryable=false); inspect standing.json.
     "
     );
 
@@ -2325,6 +2343,7 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     insta::assert_snapshot!(
         delivered_normalized.trim(),
         @"
+    computer:<machine-id>
     computer:<machine-id>
     computer:<machine-id>
     computer:<machine-id>
@@ -2403,14 +2422,14 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     );
     assert!(run_fleet(&[])?.status.success());
     let alerts_after_stale = f.recorded_alerts()?;
-    assert_eq!(alerts_after_stale.len(), 7);
+    assert_eq!(alerts_after_stale.len(), 8);
     assert!(
-        alerts_after_stale[6]
+        alerts_after_stale[7]
             .0
             .starts_with("fleet.acme.app-cal-pub.")
     );
     insta::assert_snapshot!(
-        alerts_after_stale[6].1.as_str(),
+        alerts_after_stale[7].1.as_str(),
         @"Fleet check: guest acme application cal-pub is stale or inactive (never-succeeded)"
     );
 

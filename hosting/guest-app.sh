@@ -18,6 +18,14 @@ set -euo pipefail
 
 script_path=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")
 
+# Stateless ExecStart -> ExecStopPost exit-status partition:
+# - 75 (EX_TEMPFAIL): exclusive lock wait timeout in ensure_locked (-E 75 / python3 fallback).
+# - 86: --service mode confirmed that invoke_release/record_adapter_failure already emitted its
+#   redacted alert. Disjoint from shell/exec (0..2, 126..127), package codes (10..40), util-linux
+#   flock sysexits (64..78 incl. EX_NOINPUT=66), timeout (124), signals (128+), and systemd (200..243).
+readonly LOCK_TIMEOUT_EXIT=75
+readonly SERVICE_ALERT_REPORTED_EXIT=86
+
 say() { printf '%s\n' "$*"; }
 warn_err() { printf 'guest-app: %s\n' "$*" >&2; }
 fail() { warn_err "$*"; exit 1; }
@@ -199,11 +207,11 @@ ensure_locked() {
         fix_company_owner "$lock_file"
     fi
     if has flock; then
-        exec env INSTRUKT_APP_LOCKED_FILE="$lock_file" flock -E 75 -w "$lock_wait_sec" "$lock_file" "$BASH" "$script_path" "$@"
+        exec env INSTRUKT_APP_LOCKED_FILE="$lock_file" flock -E "$LOCK_TIMEOUT_EXIT" -w "$lock_wait_sec" "$lock_file" "$BASH" "$script_path" "$@"
     elif has python3; then
         exec env INSTRUKT_APP_LOCKED_FILE="$lock_file" python3 -c '
 import errno, fcntl, os, sys, time
-lock_path, wait_sec = sys.argv[1], int(sys.argv[2])
+lock_path, wait_sec, timeout_rc = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
 os.set_inheritable(fd, True)
 deadline = time.monotonic() + wait_sec
@@ -216,10 +224,10 @@ while True:
             raise
         if time.monotonic() >= deadline:
             sys.stderr.write("guest-app: timed out waiting for exclusive application lock\n")
-            sys.exit(75)
+            sys.exit(timeout_rc)
         time.sleep(0.05)
-os.execv(sys.argv[3], sys.argv[3:])
-' "$lock_file" "$lock_wait_sec" "$BASH" "$script_path" "$@"
+os.execv(sys.argv[4], sys.argv[4:])
+' "$lock_file" "$lock_wait_sec" "$LOCK_TIMEOUT_EXIT" "$BASH" "$script_path" "$@"
     else
         fail 'missing flock and python3 for exclusive locking'
     fi
@@ -870,7 +878,7 @@ record_adapter_failure() {
         if [[ $cmd == run ]]; then
             emit_redacted_alert "$fclass" false "$gen" || return 1
             if [[ ${service_mode:-false} == true ]]; then
-                return 66
+                return "$SERVICE_ALERT_REPORTED_EXIT"
             fi
         fi
     fi
@@ -1159,7 +1167,7 @@ invoke_release() {
             fi
             if [[ ${service_mode:-false} == true ]]; then
                 cleanup_tmp
-                return 66
+                return "$SERVICE_ALERT_REPORTED_EXIT"
             fi
         fi
     fi
@@ -1617,15 +1625,15 @@ cmd_report_service_failure() {
     local fclass=runtime_error retryable=false
     if [[ $svc_res == exit-code ]]; then
         case $exit_st in
-            66)
-                # --service mode exit 66 confirms invoke_release already emitted its classified alert.
+            "$SERVICE_ALERT_REPORTED_EXIT")
+                # --service mode exit 86 confirms invoke_release/record_adapter_failure already emitted its alert.
                 return 0 ;;
-            75)
+            "$LOCK_TIMEOUT_EXIT")
                 # Lock wait timeout in ensure_locked before invoke_release could execute.
                 fclass='timeout'
                 retryable=true ;;
             *)
-                # Unreported pre-alert failure in ExecStart (e.g., exit 1, 126, 127).
+                # Unreported pre-alert failure in ExecStart (incl. exit 1, flock EX_NOINPUT=66, 126, 127).
                 fclass=runtime_error
                 retryable=false ;;
         esac
