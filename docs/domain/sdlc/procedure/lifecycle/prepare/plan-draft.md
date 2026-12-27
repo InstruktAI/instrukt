@@ -270,8 +270,8 @@ Apply the release boundary before filing any child (`general/policy/human-contra
   `<slug>/work` or extracting a foundational technical seam (such as a runtime
   adapter capability or shared migration) into a prerequisite child todo while
   preserving the exact authorized outcome and cutover requires no human
-  release; group the parent and file the children directly with verbatim
-  constraints and origin pointer.
+  release; group the parent and file the children directly with the recorded
+  constraints and origin pointer unchanged.
 - **Product-scope or cutover splits on a `change` or `bug` (no approved `prd`)
   whose split alters user-visible commitments, delivery priority, or cutover
   behavior without human release:** stop without creating children and return
@@ -693,7 +693,7 @@ split preserving the same authorized outcome, a `feature` with an approved
   (loaded on demand in Step 2), one child per independently deliverable slice
   or foundational seam.
 - Treat the parent as a stateless holder once children group-reference it. Its retained input artifact is frozen source material; do not plan follow-up writes against the holder.
-- Each child's `input` copies the human's constraints and originating-conversation pointer verbatim (`general/policy/human-contract`) alongside the relevant subset of the parent's intent artifact and reviewer-approved architecture-snippet context.
+- Each child's `input` copies the recorded constraints and originating-conversation pointer unchanged (`general/policy/human-contract`) alongside the relevant subset of the parent's intent artifact and reviewer-approved architecture-snippet context.
 - Treat only the children as prepare/work targets. The parent is a holder and must not be prepared or worked as an implementation item.
 
 If a `change` or `bug` (no approved `prd`) requires a **product/scope split**
@@ -744,8 +744,8 @@ When dispatched as a separate specialist role:
 1. Atomic case:
    `instrukt todo artifacts read {slug} implementation-plan`.
 2. Authorized grouped case:
-   child todos carrying the human's constraints and originating-conversation
-   pointer verbatim, dependency links, and a stateless holder row with frozen
+   child todos carrying the recorded constraints and originating-conversation
+   pointer unchanged, dependency links, and a stateless holder row with frozen
    input only.
 3. Unreleased product/scope split case (`change` or `bug` where splitting alters
    delivered product scope without human release):
@@ -764,8 +764,8 @@ When dispatched as a separate specialist role:
    scope-and-size gate (`sdlc/policy/definition-of-ready`), apply step 2's
    release boundary and grouping rules — executing agent-owned technical seam
    splits directly, returning only unreleased product/scope splits on a `change`
-   or `bug` for human release, and copying the human's constraints and
-   originating-conversation pointer verbatim into every child.
+   or `bug` for human release, and copying the recorded constraints and
+   originating-conversation pointer unchanged into every child.
 3. If a file referenced in an upstream artifact does not exist, verify whether it should be
    created or whether the upstream artifact is stale.
 

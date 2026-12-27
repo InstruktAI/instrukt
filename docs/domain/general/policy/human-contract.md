@@ -35,16 +35,19 @@ description: How an agent understands what the human wants, what it decides on i
 - The session holding the human's conversation records their settled intent
   directly as an outcome, carrying the human's material constraints and the
   originating-conversation reference where the next agent will read it
-  (`general/principle/origin-routing`). Keep human-attended filing in an
+  (`general/principle/origin-routing`). The record states outcome and
+  constraints in the session's own words; what the human said stays in the
+  conversation, which the reference opens
+  (`system/policy/public-surface-privacy`). Keep human-attended filing in an
   eligible session holding that conversation rather than handing it off to a
   separate cold thread; when the current session cannot record or amend the
   filing, stop before writing, surface the ineligibility, and direct filing to
   an eligible human-attended session that preserves the origin. Work originated
   by an agent with no human lineage stays agent-originated and needs no human
   origin. When a later session splits already-recorded work into children, it
-  is a splitter, not the origin: every split piece carries the human's
-  constraints and originating-conversation pointer verbatim rather than hiding
-  them behind a parent holder reference.
+  is a splitter, not the origin: every split piece carries the recorded
+  constraints and originating-conversation pointer unchanged rather than
+  hiding them behind a parent holder reference.
 - When recorded intent with human lineage first enters work, the first
   non-author receiving session checks the recorded outcome, material
   constraints, and final direction once against the relevant turns of the
