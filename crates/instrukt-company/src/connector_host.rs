@@ -23,7 +23,8 @@ use instrukt_connector::{
     SecretResolver,
 };
 use instrukt_core::config::{
-    Admitted, AdmittedConversationRoute, AdmittedSecrets, Current, Env, connector_declaration,
+    Admitted, AdmittedConversationRoute, AdmittedSecrets, COMPANY_AGENT_ROLE, Current, Env,
+    connector_declaration,
 };
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
@@ -669,6 +670,33 @@ impl Inbox for HostInbox {
             return Ok(());
         }
         self.retain(incoming)
+    }
+
+    fn member_joined(&self, member: &str) -> Result<(), ConnectorError> {
+        let Connection {
+            home,
+            current,
+            connectors,
+            company,
+            key,
+            ..
+        } = self.connection.as_ref();
+        let admitted = current.get();
+        let declared = admitted
+            .company(company)
+            .and_then(|admitted| admitted.connectors.iter().find(|entry| &entry.key == key))
+            .ok_or_else(|| {
+                ConnectorError::new(format!(
+                    "company {company} declares no connector `{key}` that serves"
+                ))
+            })?;
+        // A further connector for another role reports the same person: only
+        // the company agent's own connector has them met.
+        if declared.role.as_str() != COMPANY_AGENT_ROLE {
+            return Ok(());
+        }
+        conversations::record_member_joined(home, company, key, member, connectors.now())
+            .map_err(|error| ConnectorError::new(error.to_string()))
     }
 
     fn connected(&self) {

@@ -69,6 +69,8 @@ readers retain unfamiliar kinds and identities unchanged.
 | `repository_ref` | Project and a ref it watches or owns, e.g. `acme/origin/main` |
 | `install` | Computer and installation number |
 | `release` | Repository and release version |
+| `conversation` | Company, connector and provider conversation, e.g. `acme/website/<conversation>` |
+| `member` | Company, connector and the person's provider id, e.g. `acme/slack/<provider id>` |
 
 | Kind | Identity |
 | --- | --- |

@@ -20,6 +20,7 @@ mod _envelopes;
 mod _ephemeral;
 mod _handler;
 mod _intake;
+mod _members;
 pub(crate) mod _outbound;
 mod _ports;
 mod _scheduled;
@@ -52,6 +53,7 @@ pub(crate) use _intake::retain_incoming;
 pub use _intake::{
     InboundConversationMessage, VisitorTrigger, admitted_demand, demand, message_id,
 };
+pub(crate) use _members::record_member_joined;
 pub use _outbound::{
     ExplicitReply, OutreachContext, OutreachRequest, OutreachTarget, PostedOutreach, PostedReply,
     SignInDirectMessageRequest, list_channels, list_members, send_explicit_reply, send_outreach,

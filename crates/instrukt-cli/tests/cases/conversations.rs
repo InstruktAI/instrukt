@@ -6010,3 +6010,39 @@ fn an_administrators_typed_request_runs_beside_the_conversation_with_their_own_a
     assert_eq!(servers(&c, &conversation), ["erpnext"]);
     assert_eq!(c.answer_bodies(), ["Booked."]);
 }
+
+// spec: project/instrukt/spec/feature/company/conversations UC-CV35
+#[test]
+fn a_first_message_reaches_only_a_member_no_conversation_has_begun_with() {
+    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    c.run();
+    c.first_message_cmd("anna@example.com", "Hello Anna, good to meet you.")
+        .assert()
+        .success();
+    let greeted = c.slack.posts();
+    assert_eq!(greeted.len(), 1);
+    assert_eq!(
+        greeted[0].markdown.as_deref(),
+        Some("Hello Anna, good to meet you.")
+    );
+
+    let again = c
+        .first_message_cmd("anna@example.com", "Hello again.")
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&again.get_output().stderr).trim(),
+        @"instrukt: conversation: nothing was posted: a conversation with anna@example.com has already begun"
+    );
+    c.slack.say("D_BRAM", "UBRAM", "Hi, I am new here.", None);
+    c.slack.set_dm_channel("UBRAM", "D_BRAM");
+    let after_theirs = c
+        .first_message_cmd("bram@example.com", "Hello Bram.")
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&after_theirs.get_output().stderr).trim(),
+        @"instrukt: conversation: nothing was posted: a conversation with bram@example.com has already begun"
+    );
+    assert_eq!(c.slack.posts(), greeted);
+}

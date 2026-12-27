@@ -41,6 +41,7 @@ connectors.slack (object, optional) — Each company's workspace has its own Sla
         bot_events:
           - app_mention
           - message.im
+          - team_join
       interactivity:
         is_enabled: false
       org_deploy_enabled: false

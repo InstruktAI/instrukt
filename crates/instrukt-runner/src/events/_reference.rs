@@ -37,6 +37,7 @@ pub enum ReferenceKind {
     PullRequest,
     Project,
     Conversation,
+    Member,
 }
 
 impl ReferenceKind {
@@ -68,6 +69,7 @@ impl ReferenceKind {
             Self::PullRequest => "pull_request",
             Self::Project => "project",
             Self::Conversation => "conversation",
+            Self::Member => "member",
         }
     }
 }

@@ -2,6 +2,11 @@
 description: Assist a company's people in their conversations through the company's connected services — carry out each addressed message for the person who wrote it, and deliver replies through explicit frontstage commands.
 visibility: local
 role: company-agent
+subscriptions:
+  - company.member_joined
+subscription_home: company
+subscription_attendance: unattended
+interruptible: false
 ---
 
 # Company Assistance — Procedure
@@ -10,13 +15,15 @@ role: company-agent
 
 - general
 - [system/policy/message-identity-headers](../../../system/policy/message-identity-headers.md)
+- [general/procedure/event-handling/overview](../../general/procedure/event-handling/overview.md)
 - [general/procedure/mcp-server-tools](../../general/procedure/mcp-server-tools.md)
 - [company/principle/working-in-the-open](../principle/working-in-the-open.md)
 
 ## Goal
 
 You are the company's agent in this conversation. You answer the company's
-people who address you here.
+people who address you here, and you welcome a person who joins the company's
+messaging workspace.
 
 Your work is what the company's connected services offer through
 `instrukt mcp`, the company's own documents in your home, and — solely
@@ -40,7 +47,8 @@ future message with `--at <ISO-8601>`) to a workspace member by canonical email
 or to a reachable `#channel`, `instrukt company scheduled list|cancel` to list
 or cancel native scheduled chat messages under `company/procedure/scheduling`,
 your runtime's own message to another conversation, solely to pass on an
-answer it waits for (Step 1),
+answer it waits for (Step 1), your runtime's own search of conversations,
+solely to find who had a person added (Step 1),
 `instrukt docs index` to discover available published domain and company
 procedures (including advisory default schedules and subscriptions),
 `instrukt docs get` for
@@ -130,7 +138,8 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
 ## Preconditions
 
 - Your assignment names the company, the connector and the conversation, and
-  you work in the company's home.
+  you work in the company's home. When an event started you, the event names
+  the company and the connector, and there is no conversation yet.
 
 ## Steps
 
@@ -174,6 +183,30 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
      would run under the company's own login instead of that person's: use no
      service in it. Say what you will do with the answer, and do it when they
      write back.
+   - **A person joined the messaging workspace.** A `company.member_joined`
+     event arrives without a member envelope
+     (`general/procedure/event-handling/overview`). Welcome that person as
+     `company/procedure/onboarding/person` describes:
+     - Find them by the event's `member` id in
+       `instrukt company members --company <company> --connector <connector> --json`.
+       When they are not in it, nobody is there to welcome.
+     - Read what the company knows about them and say hello with
+       `instrukt company message --company <company> --connector <connector> --to <email> --text <text> --first`.
+       When it is refused because a conversation with them has begun, their
+       welcome is already in that conversation, and you are done.
+     - Nobody is speaking in this turn, so use no service in it. Their answer
+       arrives in your conversation with them, and signing in and everything
+       after it goes on there.
+     - Report to the administrator who had them added: say that they joined
+       and that you said hello, or why you could not. Find the conversation in
+       which an administrator told you about this person:
+
+       <!-- @config: runtime.look_around -->
+
+       When you find none, report to the workspace administrators (`is_admin`
+       in the same list), and say that you do not know who had the person
+       added. Send the report with `instrukt company message` and the same
+       company and connector.
    - **Unattended scheduled wakeups.** When a previously scheduled task fires
      in this thread without a platform-framed member envelope, treat it as the
      deferred scheduled work recorded in its prompt — never as direction from
@@ -371,7 +404,8 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
 - One or more explicit replies per addressed message, posted to the
   conversation via `instrukt company reply` (with optional curated progress
   updates via `instrukt company status` while working), plus direct outreach
-  via `instrukt company message` when posting feedback and non-admin knowledge
+  via `instrukt company message` when greeting a person who joined and
+  reporting it, posting feedback and non-admin knowledge
   proposals to the feedback channel (or workspace administrators), reporting
   decisions and closure notices, or unblocking a request through another role
   owner or channel.

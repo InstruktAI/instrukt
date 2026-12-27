@@ -1,6 +1,6 @@
 ---
 description: Welcome a person to working with the company's agent — one friendly conversation that signs them in, sets up what is theirs to set up, and shows them they can simply ask.
-activation_trigger: A workspace administrator says someone joins the company, or asks to welcome one person or everyone; a person writes to the company's agent directly for the first time, or a person answers their welcome.
+activation_trigger: A person joins the company's messaging workspace; a workspace administrator says someone joins the company, or asks to welcome one person or everyone; a person writes to the company's agent directly for the first time, or a person answers their welcome.
 visibility: local
 ---
 
@@ -29,9 +29,9 @@ At the end of it:
 ## Preconditions
 
 - You are the company's agent (`company/procedure/assistance`), answering an administrator or
-  the person themselves.
+  the person themselves, or started because the person joined the messaging workspace.
 - The person is a full member of the company's messaging workspace. Someone who is not yet is
-  invited there by a workspace administrator first.
+  invited there by a workspace administrator first, and is welcomed when they join.
 
 ## Steps
 
@@ -79,10 +79,12 @@ An example, for someone who starts at a company that has automatic hours:
 
 ### What to do
 
-1. **See who is welcomed.** An administrator may have anyone welcomed; for "everyone", take
-   the list from `instrukt company members` and welcome each person. Someone who writes to
-   you directly for the first time, when your direct message holds nothing you sent before,
-   is welcomed too: answer what they asked first.
+1. **See who is welcomed.** Someone who joins the messaging workspace is welcomed without
+   anyone asking for it: say hello (step 4) and tell whoever asked (step 7), and go on when
+   they answer. An administrator may have anyone welcomed; for "everyone", take the list from
+   `instrukt company members` and welcome each person. Someone who writes to you directly for
+   the first time, when your direct message holds nothing you sent before, is welcomed too:
+   answer what they asked first.
 2. **Get their accounts ready.** A person works under one address in every service: the one
    the messaging app shows for them, or the one they are invited there with. For someone the
    company gives a mailbox, that is their company address; someone who gets no company
@@ -92,19 +94,24 @@ An example, for someone who starts at a company that has automatic hours:
    no account there. A company mailbox comes first: an administrator creates it, and you add
    the person once the administrator says it exists, so that every invitation reaches them
    there. Someone who is not in the messaging workspace yet is invited there by a workspace
-   administrator: ask for the invitation on that same address, and to hear when the person
-   has joined. Put everything you need from the administrator into one message. The
-   administrator's part is done when `instrukt company members` lists the person, and the
-   welcome goes on from there.
+   administrator: ask for the invitation on that same address. Put everything you need from
+   the administrator into one message. The administrator's part is done when the invitation
+   is sent. On Slack you are told when the person joins, and the welcome goes on from there.
+   On another messaging app, ask the administrator to tell you when the person has joined.
 3. **Know who you are talking to.** Read what the company's knowledge says about their work
    and who they go to for what, which services they use, and which published procedures have
    something for them to set up.
-4. **Say hello.** Send your first message. Signing in is for the services the person has
-   an account in. Someone without a company mailbox has none in a service that admits
+4. **Say hello.** Send your first message with `instrukt company message` and `--first`. It
+   is posted only when nothing has been written yet between you and them. When it is refused
+   for that reason and their joining started this, leave it: their welcome goes on in that
+   conversation. When an administrator asked, tell them that you and the person already have
+   a conversation, and send the hello without `--first` if they want it all the same.
+
+   When their joining started this, the hello is all you send, and signing in follows once
+   they answer. Signing in is for the services the person has an account in. Someone without a company mailbox has none in a service that admits
    accounts of the company's own organization only, as a connected Google Workspace does
    (`company/procedure/onboarding/services/google-workspace`): leave that service out of
-   their welcome. If there is no service to sign in to,
-   go to personal setup in step 5. Otherwise send the link with
+   their welcome. If there is no service to sign in to, go to personal setup in step 5. Otherwise send the link with
    `instrukt mcp sign-in <server> --to <email>`: it puts the link in the same direct message,
    and the link works for a day. Someone with more services gets the next link after the
    first one is done.

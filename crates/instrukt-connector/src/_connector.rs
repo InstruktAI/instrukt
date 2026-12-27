@@ -60,6 +60,11 @@ pub trait Inbox: Send + Sync {
     fn retain_pending(&self, incoming: Incoming) -> Result<(), ConnectorError> {
         self.retain(incoming)
     }
+    /// Record that `member`, a provider user identity that is one of the
+    /// company's own, joined; returns once that is durably recorded, so the
+    /// connector acknowledges its provider only afterwards. The same member
+    /// may be reported again.
+    fn member_joined(&self, member: &str) -> Result<(), ConnectorError>;
     /// The connection is up; an earlier unretained cause no longer holds.
     fn connected(&self);
     /// A message could not be retained and awaits the provider's retry.
@@ -215,6 +220,14 @@ pub trait Connector: Send + Sync {
         Err(TargetError::Provider(ConnectorError::new(
             "this connector does not support direct outreach",
         )))
+    }
+    /// Whether anything has been written in the direct conversation between
+    /// `recipient`, a resolved member's provider identity, and this app. An
+    /// error means the connector cannot tell.
+    async fn direct_conversation_begun(&self, _recipient: &str) -> Result<bool, ConnectorError> {
+        Err(ConnectorError::new(
+            "this connector cannot tell whether a direct conversation has begun",
+        ))
     }
     /// Whether this connector supports native scheduled chat messages.
     fn supports_scheduled_messages(&self) -> bool {

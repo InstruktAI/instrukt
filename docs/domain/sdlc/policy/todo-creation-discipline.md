@@ -167,8 +167,8 @@ once, deduplicated, while preserving the existing restoration obligation.
   carries its own prepare/work track):
   1. Read the parent's full authorized scope first; each child partitions the
      parent's existing scope without adding functional or business scope absent
-     from the parent, and copies the human's constraints and
-     originating-conversation pointer verbatim into its `input`
+     from the parent, and copies the recorded constraints and
+     originating-conversation pointer unchanged into its `input`
      (`general/policy/human-contract`).
   2. Create foundational or prerequisite children first and declare every
      dependent child's prerequisite ordering at creation time (grouping adds no
@@ -323,11 +323,13 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
 - **Every durable todo record honors public-surface privacy from its first
   write.** Keep slugs, titles, `input`, observations, comments, and artifacts
   within the destination's privacy boundary
-  (`system/policy/public-surface-privacy`). Account for eventual reflection
-  before creating even a held record. Route unsafe disclosures through
+  (`system/policy/public-surface-privacy`). A filing states the outcome and
+  constraints in the filer's words and points to the originating
+  conversation; what the human said there is never quoted into it. Account
+  for eventual reflection before creating even a held record. Route unsafe disclosures through
   `general/procedure/exposure-response` before filing.
 
-- **What a human asks for in their own words is authorized intent, not a defect
+- **What a human asks for themselves is authorized intent, not a defect
   claim.** It is filed by its content under the rest of this policy, and
   preparation recovers it from the creating session and never retires it for
   lacking defect evidence. A human's acknowledgement of an agent's proposal to
@@ -608,7 +610,7 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   `runtime.finish_thread` action under the finishing rule above.
 
 - **Only an agent-originated filing is the filer's to withdraw.** A filing that
-  carries a human's request in their own words is withdrawn only by that human,
+  carries a request a human made themselves is withdrawn only by that human,
   or on a settlement returned through an origin under **Coordinator pauses and
   retirements** below: abandoning an intended outcome is theirs
   (`general/policy/human-contract`). A human's acknowledgement of the agent's

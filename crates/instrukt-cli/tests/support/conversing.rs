@@ -306,6 +306,11 @@ pub fn slack_settings(members: &str, extra: &str) -> String {
 /// docs project keeps no history, so it adds no installation demand of
 /// its own to the computer.
 pub fn publish_company_procedure(env: &TestEnv) {
+    publish_company_procedure_answering(env, "");
+}
+
+/// The same procedure, also declaring `subscriptions` in its frontmatter.
+pub fn publish_company_procedure_answering(env: &TestEnv, subscriptions: &str) {
     let docs = documented::project(
         env,
         "assistance-docs",
@@ -323,7 +328,7 @@ pub fn publish_company_procedure(env: &TestEnv) {
                     "procedure",
                     "Company Assistance",
                     "Assist a company's people in their conversations.",
-                    "role: company-agent\n",
+                    &format!("role: company-agent\n{subscriptions}"),
                     &[],
                     "Carry out the message that addresses you.\n",
                 ),
@@ -594,6 +599,22 @@ impl Company {
             .count()
     }
 
+    /// Waits until published subscriptions are answered: their reader on a new
+    /// computer takes up only what is recorded after it is on the server.
+    pub fn wait_for_subscriptions(&self) {
+        let machine = self.env.instrukt_home().join("state/machine-id");
+        let nats = self.nats.as_ref().unwrap();
+        wait("the subscriptions' reader", || {
+            std::fs::read_to_string(&machine).is_ok_and(|computer| {
+                nats.reader(
+                    instrukt_runner::transport::EventScope::Local.stream(),
+                    &format!("procedure-activation-{}", computer.trim()),
+                )
+                .is_some()
+            })
+        });
+    }
+
     /// The agent sessions started so far.
     pub fn sessions(&self) -> Vec<String> {
         self.runtime.threads()
@@ -711,6 +732,13 @@ impl Company {
         if json {
             cmd.arg("--json");
         }
+        cmd
+    }
+
+    /// Sends a first message via `instrukt company message --first`.
+    pub fn first_message_cmd(&self, to: &str, text: &str) -> assert_cmd::Command {
+        let mut cmd = self.message_cmd(None, to, text, false);
+        cmd.args(["--first", "--company", COMPANY, "--connector", "slack"]);
         cmd
     }
 

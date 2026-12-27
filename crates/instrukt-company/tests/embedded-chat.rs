@@ -82,6 +82,10 @@ impl Inbox for RecordingInbox {
         Ok(())
     }
 
+    fn member_joined(&self, _member: &str) -> Result<(), ConnectorError> {
+        Ok(())
+    }
+
     fn connected(&self) {
         self.connected.fetch_add(1, Ordering::SeqCst);
     }

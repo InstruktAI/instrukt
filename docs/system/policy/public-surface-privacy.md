@@ -1,5 +1,5 @@
 ---
-description: Keep every durable repository surface free of environment-derived operational state and secrets, and keep public or shared surfaces free of PII, customer identity, and live external identifiers from the first write.
+description: Keep every durable repository surface free of environment-derived operational state, secrets and what a person said in conversation, and keep public or shared surfaces free of PII, customer identity, and live external identifiers from the first write.
 visibility: local
 ---
 
@@ -45,6 +45,16 @@ visibility: local
   excluding secrets, private platform topology, and machine-local operational
   state. Never copy company-private facts into a public or cross-customer
   shared repository or tracker.
+- **Leave what a person said in the conversation.**
+  A durable repository surface states what was decided: the outcome and its
+  constraints in the writer's own words, with a reference to the conversation
+  that an authorized reader can open. It never reproduces what a person said
+  in a conversation, as a quotation, an excerpt or words attributed to them,
+  on a public or a private surface and whatever the statement says. Text the
+  person wrote or approved as the work itself, such as the wording of a
+  product or a document, is the work's content and stays. A record kept on
+  the computer that is never reflected to a repository or tracker is not such
+  a surface.
 - **Protect the first write.**
   Git history, pushed branches, pull-request refs, and reflected issue or
   artifact revisions retain earlier versions even after a later cleanup.
@@ -83,6 +93,10 @@ visibility: local
 - Runtime identity belongs to the live discovery surface; copying hostnames,
   paths, or topology into durable repository content leaks private
   infrastructure and produces stale guidance.
+- A person speaks in a conversation to the agent in front of them, often
+  thinking aloud. On a repository or tracker their words reach readers they
+  did not address and stay in its history. Later work needs the decision, and
+  the conversation remains where an authorized reader checks it.
 - A report can broaden exposure even when it quotes no private value.
 - Semantic judgment over meaning and context catches real disclosures across
   prose, fixtures, commit messages, and issue text without the drift or blind
