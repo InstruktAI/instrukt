@@ -107,16 +107,11 @@ guest can observe about itself stays with that guest's runner.
 
 <!-- planned:company-guest-application-lifecycle -->
 **Versioned external applications in a company guest.** Non-agent external
-company executables run under native guest system `systemd` oneshot+timer
-supervision managed by the hosting layer (`hosting/guest-app.sh`,
-`project/instrukt/spec/feature/distribution/company-guest-applications`) under
-a dedicated unprivileged OS user, never inside a new `instrukt` execution
-engine, OAuth broker, or satellite SQLite store. Scoped durable state and
-dual-recipient `age` credentials live under `companies/<name>/.instrukt/apps/<app>/`
-(reusing `instrukt backup`), the exclusive lock lives at
-`companies/<name>/.instrukt/app-<app>.lock` (visible to live-home restore lock
-discovery), redacted failure alerts use `instrukt events alert`, and stale-run
-or missing-timer detection uses the host box's `hosting/fleet-smoke.sh`.
+company executables run under native guest system `systemd` supervision managed
+by the hosting layer (`project/instrukt/spec/feature/distribution/company-guest-applications`),
+reusing `instrukt backup`, `instrukt events alert`, and `hosting/fleet-smoke.sh`
+without adding a generic execution engine, OAuth broker, or satellite SQLite
+store to `instrukt`.
 <!-- /planned:company-guest-application-lifecycle -->
 
 ### No home yet

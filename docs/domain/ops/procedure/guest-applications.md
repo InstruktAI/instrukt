@@ -28,7 +28,8 @@ backup/restore, quiesced migration, redacted alerting, and retirement.
   non-secret configuration file (`hosting/app-declaration.schema.json`).
 - The operator holds the release archive, its independently verified SHA-256
   digest, and the company's off-guest escrowed `age` public recovery recipient
-  (with the private recovery identity kept strictly off the guest).
+  (with the private recovery identity permanently escrowed off the guest and
+  supplied only transiently during disaster recovery or migration).
 - Every secret or offline grant enters only through private stdin or `--from-file`
   channels and never appears in repositories, logs, command arguments, or chat
   (`general/policy/onboarding`).
@@ -83,10 +84,12 @@ backup/restore, quiesced migration, redacted alerting, and retirement.
      destination never run concurrently.
    - On the destination or rebuilt guest after `instrukt backup restore` and
      git checkout reconstruction:
-     1. Re-wrap restored encrypted credentials onto the new guest's host key
-        using the off-guest recovery identity via stdin or temporary file
-        (removed immediately after):
-        `sudo hosting/guest-app.sh recover-credentials --company <slug> --app <app> --recovery-identity <path-or-dash> --recovery-recipient <age1...>`
+     1. Stream the escrowed private recovery identity transiently over the
+        private operator channel (`--recovery-identity -` via stdin; `guest-app.sh`
+        holds it only inside an owner-only ephemeral recovery directory erased
+        on exit and never stores it permanently on the guest) to re-wrap
+        restored encrypted credentials onto the new guest's host key:
+        `sudo hosting/guest-app.sh recover-credentials --company <slug> --app <app> --recovery-identity - --recovery-recipient <age1...>`
      2. Re-deploy the pinned release archive (`Step 3`).
      3. Verify `check`, run one bounded manual reconciliation, confirm
         `standing.json` is fresh, and update the host fleet manifest.
@@ -111,9 +114,10 @@ backup/restore, quiesced migration, redacted alerting, and retirement.
 ## Recovery
 
 - **Staged validation or digest check fails during deploy:** The previous
-  release and timer remain active and untouched. Inspect the failure class in
-  `status --json`, fix the archive, configuration, or credentials, and re-run
-  `deploy`.
+  release, schedule, and `standing.json` remain active and untouched. Read the
+  redacted refusal message returned directly by `deploy` on stderr (staged
+  failures do not overwrite the active release's `standing.json`), fix the
+  archive, configuration, or credentials, and re-run `deploy`.
 - **Rollback refused for incompatible state schema:** Restore the pre-migration
   quiesced backup onto a stopped home before rolling back the executable, or
   fix forward with a compatible release.

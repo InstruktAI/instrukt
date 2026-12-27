@@ -39,33 +39,33 @@ and delivery, bounded standing records, and redacted operator alerts.
 ### Operator-controlled declaration and immutable package interface
 
 - **Declaration schema (`hosting/app-declaration.schema.json`):** Declares
-  `schema_version`, `app` instance slug, `package` slug, `enabled`, pinned
-  `release` (`version` and 64-hex `sha256`), relative non-secret `config_file`,
-  `schedule` (`on_boot_sec`, `on_unit_active_sec` or `on_calendar`,
-  `timeout_sec`, `stale_after_sec`), and declared `credentials` slot names with
-  renewability flags (never secret values).
+  the application identity, pinned release version and SHA-256 digest, relative
+  non-secret configuration file, validated single-line schedule (every interval
+  schedule pairs an initial boot/active trigger with `on_unit_active_sec`, or
+  declares `on_calendar`), execution/staleness bounds, and authorized
+  credential slot names with renewability flags (never secret values).
 - **Package archive and manifest (`hosting/app-package.schema.json`):**
-  Immutable `.tar.gz` archive carrying root `app-package.json` (`schema_version`,
-  `package`, `version`, `runtime`, `state_schema_version`,
-  `min_rollback_state_version`, `commands`, `credentials`).
-- **Supported runtimes:** `executable` (relative executable entrypoint) and
-  `python-wheelhouse` (pinned `python_min`, `--require-hashes` requirements
-  lockfile, bundled `wheels_dir`, and venv `entrypoint`, installed offline into
-  the final immutable release path with `--no-index --only-binary=:all:`).
-- **Pre-extraction admission:** Deployment requires an explicit operator
-  `--sha256` matching both the declaration pin and the archive's actual SHA-256
-  before extraction. Archive validation rejects absolute paths, `..` traversal,
-  symlinks, hardlinks, device nodes, and FIFOs.
-- **Staged validation, atomic switch, and safe rollback:** Deployment stages
-  the new release without activating it, verifies package/version/credential
-  alignment and state compatibility, runs the staged release's `check` command
-  under the unprivileged application identity, runs `migrate` only when state
-  schema advances and explicitly permitted, and atomically switches `current`
-  while preserving `previous`. Any failure before activation removes the staged
-  release and leaves the running release and timer untouched. Rollback verifies
-  `min_rollback_state_version <= current state_schema_version`, refuses
-  incompatible state downgrades, preserves rotated credentials untouched,
-  re-validates the target release, and switches atomically.
+  Immutable `.tar.gz` archive carrying root `app-package.json` (`executable` or
+  offline `python-wheelhouse` whose requirements allow only pinned `name==ver`
+  and `--hash=sha256:` entries against bundled wheels with no URLs, nested
+  files, or index lookups), state schema compatibility bounds, supported
+  lifecycle commands, and declared credential slots.
+- **Pre-extraction admission and confinement:** Deployment requires an explicit
+  operator `--sha256` matching both the declaration pin and the archive's
+  actual SHA-256 before extraction. Archive validation rejects absolute paths,
+  `..` traversal, symlinks, hardlinks, device nodes, and FIFOs; extraction
+  normalizes ownership and read-only modes (`root:<app-user>`, `0750`/`0440`)
+  so deployed code and `config.snapshot` are immutable and inaccessible to
+  sibling applications.
+- **Staged validation, atomic switch, and safe rollback:** Deployment validates
+  schedule syntax, manifest alignment, state compatibility, and staged `check`
+  before activating a release. Any failure before activation removes the staged
+  release and preserves the running release, selector, and schedule (including
+  on same-pin redeployment). State migration (`migrate`) commits only on clean
+  exit `0` and requires `--allow-migrate`. Rollback verifies state schema
+  compatibility, preserves rotated credentials untouched, re-validates the
+  target release, and restores its units, schedule, authorized credential
+  policy, and deployment record atomically.
 
 ### Unprivileged execution, exclusivity, and invocation contract
 
@@ -100,23 +100,33 @@ and delivery, bounded standing records, and redacted operator alerts.
 - Authoritative ciphertext is stored per slot as dual-recipient `age` files
   encrypted to both the app's guest-local public key and the company's
   off-guest escrowed recovery public key. The recovery private key is never
-  stored on the guest.
-- The guest-local `age` private key is wrapped off-backup with host-key
-  `systemd-creds` (`local.age.cred`) and decrypted only inside the trusted
-  adapter to populate ephemeral `0500`/`0400` credential files for the single
-  invocation, removed unconditionally on exit.
-- When an application writes a rotated grant to
-  `$INSTRUKT_APP_CREDENTIAL_UPDATES_DIR/<slot>` for a slot declared
-  `renewable: true`, the trusted adapter immediately re-encrypts it to both
-  recipients and atomically replaces `<slot>.age` before releasing the lock,
-  including when the invocation subsequently fails. Writes to non-renewable
-  slots or symlinks are refused.
-- Operator rotation (`credential set`) reads secrets only from `--from-file` or
-  stdin (never command arguments). Disaster recovery and quiesced migration
-  onto a new guest (`recover-credentials`) generate a fresh guest-local
-  identity, decrypt restored `<slot>.age` files using the supplied off-guest
-  recovery identity without persisting it, and re-encrypt to the new guest's
-  local recipient plus recovery recipient.
+  persisted on the guest; during disaster recovery or migration
+  (`recover-credentials`), it is supplied transiently (e.g. via stdin) inside
+  an owner-only ephemeral recovery directory erased unconditionally on exit.
+- Only credential slots explicitly authorized by the deployed company
+  declaration (and matching the package manifest) are decrypted for an
+  invocation, and renewability follows that deployed authorization. When an
+  application writes a rotated grant to
+  `$INSTRUKT_APP_CREDENTIAL_UPDATES_DIR/<slot>` for an authorized renewable
+  slot, the trusted adapter immediately re-encrypts it to both recipients and
+  atomically replaces `<slot>.age` before releasing the lock, including when
+  the invocation subsequently fails, preserving the prior usable ciphertext if
+  re-encryption fails. Unauthorized updates (non-renewable slots, unknown
+  names, or symlinks) are refused visibly.
+- Raw application stdout and stderr are suppressed from operator streams and
+  the systemd journal so untrusted package output never leaks secrets or
+  business data into logs; only bounded, single-document, schema-validated
+  result JSON (`state_schema_version` coherent with committed state) and fixed
+  redacted summaries cross the hosting boundary.
+- Outer `systemd` `TimeoutStartSec=` exceeds the inner bounded child timeout
+  (which enforces forced termination after grace) so the adapter reliably
+  completes cleanup, renewable grant write-back, standing update, and redacted
+  alert recording on timeout. Lock acquisition uses a bounded wait.
+- `quiesce` fails closed unless timer/service inactivity and disabled boot
+  registration are confirmed. `retire --yes` verifies quiescence first,
+  requires requested `--cleanup-external` to succeed before deleting custody
+  (retaining recovery capability on incomplete cleanup), and fails visibly on
+  unit reload or managed account removal errors.
 
 ### Redacted failure attention, stale-run detection, and retirement
 

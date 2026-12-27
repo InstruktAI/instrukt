@@ -163,16 +163,25 @@ session, no live tenant):
 
 1. **Isolated real-binary integration suite** (`crates/instrukt-cli/tests/cases/company-guest-applications.rs`)
    executing `hosting/guest-app.sh` and `hosting/fleet-smoke.sh` against real
-   `age`, `flock`, `sha256sum`, `tar`, `jq`, and the built candidate `instrukt`
+   `age` (when installed, else deterministic multi-recipient fallback), `flock`,
+   `sha256sum`, `tar`, `jq`, `python3 -m venv`, and the built candidate `instrukt`
    binary (`instrukt events alert`, `instrukt backup run`, `instrukt backup restore`)
-   across two isolated synthetic companies.
-2. **Real Linux (Debian 13) container/guest proof** exercising real
-   `systemd-creds --with-key=host`, dual-recipient `age` encryption/recovery
-   onto a fresh host credential identity, dedicated unprivileged system OS user
-   confinement (`useradd` + `setpriv --no-new-privs` denying access to company
-   `secrets.env`, `state/instrukt.db`, and `/var/lib/systemd/credential.secret`),
-   `flock` serialization, offline `python3 -m venv` + `--require-hashes`
-   wheelhouse deployment, and retirement cleanup.
+   across two isolated synthetic companies. System-level host mutators
+   (`systemctl`, `systemd-creds`, `id`/`useradd`/`userdel`/`chown`/`setpriv`/`getent`,
+   and `limactl`) are isolated behind fixture stubs so tests never mutate host
+   accounts or services; those stubs verify invocation contracts, unit contents,
+   and failure paths, not kernel UID enforcement.
+2. **Real Linux (Debian 13) container/guest proof** exercising real Linux
+   kernel and systemd primitives without account/credential stubs: real
+   `systemd-creds --with-key=host`, `systemd-analyze timespan`/`calendar`,
+   dual-recipient `age` encryption/recovery onto a fresh host credential
+   identity, dedicated unprivileged system OS user confinement (`useradd`,
+   `setpriv --no-new-privs`, and `0750`/`0440`/`a-w` kernel permissions denying
+   reads of company `secrets.env`, `state/instrukt.db`, sibling app configs,
+   and writes to deployed releases), `flock -w`, GNU `timeout -k`, offline
+   `python3 -m venv` + `--require-hashes` wheelhouse deployment, and real
+   `userdel` on retirement (`systemctl` remains stubbed inside PID-1-less
+   containers).
 
 Live verification on macOS hosts without `limactl`/Incus cannot exercise PID 1
 `systemd` boot-time timer firing inside a VM or live remote OAuth provider
