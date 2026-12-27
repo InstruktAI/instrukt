@@ -40,6 +40,7 @@ pub use _markdown::{
     BlockNode, InlineNode, ListItemNode, RenderPolicy, TableAlign, canonical_https_origin,
     render_markdown, sanitize_link_url,
 };
+pub(crate) use _store::emission_context;
 pub use _store::{
     ChatAuthor, CreatedSession, HISTORY_REPLAY_LIMIT, IDLE_CONVERSATION_RETENTION,
     StoredConversation, StoredMessage, WebsiteStoreError, prune_idle_conversations,

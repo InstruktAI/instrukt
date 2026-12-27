@@ -715,7 +715,11 @@ Knowledge proposals extend this boundary:
 
 ## Event subjects and origins
 
-The company context emits no events.
+| Event | Subject | Origin | States |
+| --- | --- | --- | --- |
+| `company.member_joined` | `member:<company>/<connector>/<provider id>` | `company:<name>` | A person became one of the company's own on that connector. |
+| `company.website_chat.reply_posted` | `conversation:<company>/<connector>/<conversation>` | `company:<name>` | A website chat reply or notice was stored. |
+| `company.website_chat.visitor_verified` | `conversation:<company>/<connector>/<conversation>` | `company:<name>` | A website chat visitor verified their address. |
 
 ## Use cases
 

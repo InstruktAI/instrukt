@@ -314,6 +314,7 @@ settings:
     bot_events:
       - app_mention
       - message.im
+      - team_join
   interactivity:
     is_enabled: false
   org_deploy_enabled: false

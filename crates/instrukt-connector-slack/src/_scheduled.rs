@@ -244,7 +244,7 @@ async fn find_channel_for_scheduled_id(slack: &Slack, id: &str) -> Result<String
     )))
 }
 
-async fn find_im_channel_for_user(
+pub(crate) async fn find_im_channel_for_user(
     slack: &Slack,
     user_id: &str,
 ) -> Result<Option<String>, ConnectorError> {
@@ -277,10 +277,12 @@ async fn find_im_channel_for_user(
             .filter(|c| !c.is_empty())
             .map(str::to_owned);
         if cursor.is_none() {
-            break;
+            return Ok(None);
         }
     }
-    Ok(None)
+    Err(ConnectorError::new(format!(
+        "Slack lists more direct-message channels than the {MAX_SCHEDULED_PAGES} pages read"
+    )))
 }
 
 fn map_schedule_error(error: SlackError) -> ConnectorError {

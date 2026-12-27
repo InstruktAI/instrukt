@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use instrukt_connector::{
     AnswerDisposition, AnswerReceipt, Connector, ConnectorError, PostOrigin, ReachableChannel,
-    ReachableMember, RequestContext, SecretResolver, TargetKind, TargetSpec,
+    ReachableMember, RequestContext, ResolvedTarget, SecretResolver, TargetKind, TargetSpec,
 };
 use instrukt_core::config::{Configuration, SecretSource, SessionScope, resolve_secret_from};
 use instrukt_core::home::Home;
@@ -708,6 +708,9 @@ pub struct OutreachRequest<'a> {
     /// Mark the message so that the recipient's own conversation brings the
     /// answer back to the calling session.
     pub reply_to_me: bool,
+    /// Post only when nothing has been written yet in the direct conversation
+    /// with the recipient.
+    pub first: bool,
 }
 
 /// Resolve `request.to` (`<email>`, `#<channel>`, or raw conversation id) within
@@ -734,6 +737,9 @@ pub fn send_outreach(
     let resolved = instrukt_outside::runtime::block_on(resolved_conn.client.resolve_target(&spec))
         .map_err(|err| ConversationError::Refused(err.to_string()))?
         .map_err(|err| ConversationError::Refused(err.to_string()))?;
+    if request.first {
+        refuse_begun_conversation(resolved_conn.client.as_ref(), &resolved)?;
+    }
     let parts = split(request.text, resolved_conn.client.limits().message_chars);
     if parts.is_empty() {
         return Err(ConversationError::Refused(
@@ -765,6 +771,35 @@ pub fn send_outreach(
         turn: outreach_id,
         pieces: parts.len(),
     })
+}
+
+/// Refuse a first message where it would not be the first, or where the
+/// connector cannot tell.
+fn refuse_begun_conversation(
+    connector: &dyn Connector,
+    target: &ResolvedTarget,
+) -> Result<(), ConversationError> {
+    let TargetKind::Direct { recipient } = &target.kind else {
+        return Err(ConversationError::Refused(format!(
+            "--first is for a direct message to one member; {} is a channel",
+            target.display
+        )));
+    };
+    let begun = instrukt_outside::runtime::block_on(connector.direct_conversation_begun(recipient))
+        .map_err(|err| ConversationError::Refused(err.to_string()))?
+        .map_err(|err| {
+            ConversationError::Refused(format!(
+                "nothing was posted: whether a conversation with {} has begun is not known: {err}",
+                target.display
+            ))
+        })?;
+    if begun {
+        return Err(ConversationError::Refused(format!(
+            "nothing was posted: a conversation with {} has already begun",
+            target.display
+        )));
+    }
+    Ok(())
 }
 
 /// Parameters for [`send_sign_in_direct_message`].

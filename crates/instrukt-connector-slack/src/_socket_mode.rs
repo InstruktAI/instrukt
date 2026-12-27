@@ -22,8 +22,8 @@ use tracing::instrument::WithSubscriber as _;
 
 use crate::_outside::{socket_judgment, token_key};
 use crate::{
-    AddressEvidence, LOG_TARGET, Me, SlackApi, WEB_API_TIMEOUT, addressed_sender, failed,
-    slack_failed, ts_time,
+    AddressEvidence, LOG_TARGET, Me, SlackApi, WEB_API_TIMEOUT, addressed_sender, admission,
+    failed, slack_failed, ts_time,
 };
 
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -277,6 +277,22 @@ pub(crate) async fn session(
         // blocking pool while preserving strict retain-before-ack ordering.
         let retained = if envelope.get("type").and_then(Value::as_str) == Some("events_api") {
             match envelope.pointer("/payload/event") {
+                Some(event) if event.get("type").and_then(Value::as_str) == Some("team_join") => {
+                    match joined_member(&me, event) {
+                        Some(member) => {
+                            let join_inbox = Arc::clone(&inbox);
+                            match tokio::task::spawn_blocking(move || {
+                                join_inbox.member_joined(&member)
+                            })
+                            .await
+                            {
+                                Ok(recorded) => recorded.map_err(|error| error.to_string()),
+                                Err(error) => Err(format!("join recording task failed: {error}")),
+                            }
+                        }
+                        None => Ok(()),
+                    }
+                }
                 Some(raw_event) => {
                     match serde_json::from_value::<SlackEventCallbackBody>(raw_event.clone())
                         .map_err(|error| error.to_string())
@@ -327,13 +343,21 @@ pub(crate) async fn session(
                 tracing::warn!(target: LOG_TARGET, event = "connector_message_unretained", company = %api.company, connector = %api.connector, %error);
                 let unretained_inbox = Arc::clone(&inbox);
                 let message =
-                    format!("a message could not be retained and awaits Slack's retry: {error}");
+                    format!("an event could not be retained and awaits Slack's retry: {error}");
                 let _ = tokio::task::spawn_blocking(move || unretained_inbox.unretained(&message))
                     .await;
                 unretained = true;
             }
         }
     }
+}
+
+/// The Slack id of the person a `team_join` notice reports, when the record it
+/// carries shows one of the company's own.
+fn joined_member(me: &Me, event: &Value) -> Option<String> {
+    let record = event.get("user")?;
+    admission(record, me)?;
+    record.get("id")?.as_str().map(str::to_owned)
 }
 
 /// The addressed Events API message: a mention in a
