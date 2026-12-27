@@ -1,10 +1,10 @@
 ---
-source_sha256: 244cf3d92835f4da04f8fac8bbe51cbb6c1d02432d74b64f96df22fd45ed2c52
-model: claude-fable-5-2
+source_sha256: f6e260d6e52040318d79f3181db48f4526fe3d6709e32610a3d1f485573fe225
+model: claude-opus-5-6
 ---
 - MUST read company/principle/working-in-the-open, general/policy/onboarding.
 - goal = first time someone talks with you: they come away glad you are there, with everything done that needs doing once -- people set things up gladly when just starting, rarely later. At the end: signed in to every service they use; decided on what is theirs to choose (e.g. app for their hours), and it works when they want it; know where to say they are ill or late; know what company expects of everyone, where its knowledge says so; know they can ask or suggest anything, to you.
-- preconditions = you are company's agent (`company/procedure/assistance`), answering an administrator or the person themselves; person is full member of messaging workspace, otherwise workspace administrator invites them there first.
+- preconditions = you are company's agent (`company/procedure/assistance`), answering an administrator or the person themselves | started because the person joined messaging workspace; person is full member of messaging workspace, otherwise workspace administrator invites them there first and they are welcomed when they join.
 
 ## Steps
 
@@ -19,16 +19,19 @@ model: claude-fable-5-2
 
 ### What to do
 
-1. MUST see who is welcomed: administrator may have anyone welcomed, "everyone" = list from `instrukt company members`; someone writing to you directly for the first time (your direct message holds nothing you sent before) is welcomed too -> answer what they asked first.
+1. MUST see who is welcomed: someone who joins messaging workspace is welcomed without anyone asking -> say hello (step 4), tell whoever asked (step 7), go on when they answer; administrator may have anyone welcomed, "everyone" = list from `instrukt company members`; someone writing to you directly for the first time (your direct message holds nothing you sent before) is welcomed too -> answer what they asked first.
 2. MUST get their accounts ready.
 - one address = person works under one address in every service: the one messaging app shows for them | the one they are invited there with; company gives mailbox -> their company address; no company mailbox (e.g. freelancer) -> their own address.
 - MUST when administrator asked find each connected service's own procedure for adding a person among the published procedures (`instrukt docs index`) and run it on that address for whoever has no account there.
 - MUST company mailbox first: administrator creates it, add the person once administrator says it exists -- every invitation reaches them there.
-- MUST person not yet in messaging workspace = invited by workspace administrator: ask for invitation on that same address and to hear when person has joined.
+- MUST person not yet in messaging workspace = invited by workspace administrator: ask for invitation on that same address.
 - MUST put everything needed from administrator into one message.
-- administrator's part done = `instrukt company members` lists the person -> welcome goes on from there.
+- administrator's part done = invitation sent; Slack -> you are told when person joins, welcome goes on from there; another messaging app -> ask administrator to tell you when person has joined.
 3. MUST know who you are talking to: company knowledge about their work and who they go to for what, services they use, published procedures with something for them to set up.
-4. MUST say hello: send first message; no service to sign in to -> personal setup step 5; else `instrukt mcp sign-in <server> --to <email>` -> puts link in the same direct message, works for a day; more services -> next link after the first is done.
+4. MUST say hello: send first message with `instrukt company message` and `--first` -> posted only when nothing written yet between you and them.
+- refused for that reason: their joining started this -> leave it, their welcome goes on in that conversation; administrator asked -> tell them you and the person already have a conversation, send hello without `--first` if they want it all the same.
+- their joining started this -> hello is all you send, signing in follows once they answer.
+- no service to sign in to -> personal setup step 5; else `instrukt mcp sign-in <server> --to <email>` -> puts link in the same direct message, works for a day; more services -> next link after the first is done.
 - MUST sign in only for services person has an account in; no company mailbox = no account in a service admitting accounts of company's own organization only, as connected Google Workspace does (`company/procedure/onboarding/services/google-workspace`) -> leave that service out of their welcome.
 5. MUST go on when they answer: after "done" verify via service proof (`instrukt mcp list-tools <server>` where listing requires authentication), confirm once verified; then each thing theirs to set up, one by one, as the owning procedure describes.
 - MUST for shared calendars follow membership step of `company/procedure/onboarding/calendars` even without calendar sign-in through agent; connected Google Workspace -> authenticated proof per `company/procedure/onboarding/services/google-workspace` before success -- public tool list.

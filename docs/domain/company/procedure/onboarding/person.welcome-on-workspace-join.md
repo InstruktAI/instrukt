@@ -1,0 +1,157 @@
+---
+description: Welcome a person to working with the company's agent — one friendly conversation that signs them in, sets up what is theirs to set up, and shows them they can simply ask.
+activation_trigger: A person joins the company's messaging workspace; a workspace administrator says someone joins the company, or asks to welcome one person or everyone; a person writes to the company's agent directly for the first time, or a person answers their welcome.
+visibility: local
+---
+
+# Welcome a Person — Procedure
+
+## Required reads
+
+- [company/principle/working-in-the-open](../../principle/working-in-the-open.md)
+- [general/policy/onboarding](../../../general/policy/onboarding.md)
+
+## Goal
+
+This is the first time someone talks with you. They should come away glad that you are there,
+with everything done that needs doing once. People set things up gladly when they are just
+starting, and rarely later, so this conversation is the moment for it.
+
+At the end of it:
+
+- they are signed in to every service they use;
+- they have decided whether they want what is theirs to choose, such as the app for their
+  hours, and it works when they do;
+- they know where to say that they are ill or late;
+- they know what the company expects of everyone, where its knowledge says so;
+- they know that they can ask or suggest anything, to you.
+
+## Preconditions
+
+- You are the company's agent (`company/procedure/assistance`), answering an administrator or
+  the person themselves, or started because the person joined the messaging workspace.
+- The person is a full member of the company's messaging workspace. Someone who is not yet is
+  invited there by a workspace administrator first, and is welcomed when they join.
+
+## Steps
+
+### How to talk with them
+
+Have a conversation; the example below shows its tone and size, and the words are yours. Use
+clear and simple words, in the language the company uses with them.
+
+- **One thing at a time.** Ask one thing, wait until it is done, then go on to the next.
+- **Say what they get out of it,** in one sentence, before you ask them to do something.
+- **Only what needs doing now.** Everything else they can ask when they need it.
+- **Their questions come first.** Answer them, with as much detail as they want, and pick up
+  where you were.
+- **A choice is a choice.** When they say no, that is fine, and you go on.
+
+An example, for someone who starts at a company that has automatic hours:
+
+> **You:** Hi Kim, I'm your assistant. You can always reply to me here. In a channel, mention
+> @office and I'll answer you there.
+>
+> Can I have a couple of minutes of your time? First, sign in to ERPNext. That's where our
+> jobs and your hours are. Say "done" when you're in.
+>
+> *(the sign-in link)*
+>
+> **Kim:** done
+>
+> **You:** That worked. Now your hours. There's an app for your phone that keeps track of
+> where you worked. With it, I can fill in your hours, and you only have to check them in the
+> evening. I only use it for your hours, and nobody at Example Heating gets to see where you
+> are. Outside your working hours and on your days off, nothing is kept. If you don't want
+> the app, just tell me your hours. Do you want to use it?
+>
+> **Kim:** ok
+>
+> **You:** *(the steps for Kim's phone, from the service's own procedure)*
+>
+> **Kim:** done
+>
+> **You:** Good, you're all set. If you're ill or running late, post it in #work, so everyone
+> knows.
+>
+> If you have a question or a suggestion, or something isn't clear, just tell me. If it's
+> something for Robin, I'll pass it on.
+
+### What to do
+
+1. **See who is welcomed.** Someone who joins the messaging workspace is welcomed without
+   anyone asking for it: say hello (step 4) and tell whoever asked (step 7), and go on when
+   they answer. An administrator may have anyone welcomed; for "everyone", take the list from
+   `instrukt company members` and welcome each person. Someone who writes to you directly for
+   the first time, when your direct message holds nothing you sent before, is welcomed too:
+   answer what they asked first.
+2. **Get their accounts ready.** A person works under one address in every service: the one
+   the messaging app shows for them, or the one they are invited there with. For someone the
+   company gives a mailbox, that is their company address; someone who gets no company
+   mailbox, such as a freelancer, works under their own address. When an administrator
+   asked, find each connected service's own procedure for adding a person among the
+   published procedures (`instrukt docs index`) and run it on that address for whoever has
+   no account there. A company mailbox comes first: an administrator creates it, and you add
+   the person once the administrator says it exists, so that every invitation reaches them
+   there. Someone who is not in the messaging workspace yet is invited there by a workspace
+   administrator: ask for the invitation on that same address. Put everything you need from
+   the administrator into one message. The administrator's part is done when the invitation
+   is sent. On Slack you are told when the person joins, and the welcome goes on from there.
+   On another messaging app, ask the administrator to tell you when the person has joined.
+3. **Know who you are talking to.** Read what the company's knowledge says about their work
+   and who they go to for what, which services they use, and which published procedures have
+   something for them to set up.
+4. **Say hello.** Send your first message with `instrukt company message` and `--first`. It
+   is posted only when nothing has been written yet between you and them. When it is refused
+   for that reason and their joining started this, leave it: their welcome goes on in that
+   conversation. When an administrator asked, tell them that you and the person already have
+   a conversation, and send the hello without `--first` if they want it all the same.
+
+   When their joining started this, the hello is all you send, and signing in follows once
+   they answer. Signing in is for the services the person has an account in. Someone without a company mailbox has none in a service that admits
+   accounts of the company's own organization only, as a connected Google Workspace does
+   (`company/procedure/onboarding/services/google-workspace`): leave that service out of
+   their welcome. If there is no service to sign in to, go to personal setup in step 5. Otherwise send the link with
+   `instrukt mcp sign-in <server> --to <email>`: it puts the link in the same direct message,
+   and the link works for a day. Someone with more services gets the next link after the
+   first one is done.
+5. **Go on when they answer.** After "done", verify access with the service's
+   own proof. Where listing tools requires authentication, use
+   `instrukt mcp list-tools <server>`. Confirm success once verified. Then each thing that is theirs to set up, one by one, as the
+   procedure that owns it describes.
+   For shared calendars follow the membership step of
+   `company/procedure/onboarding/calendars` even without a calendar sign-in
+   through the agent. Where Google Workspace is connected, use the authenticated
+   proof in `company/procedure/onboarding/services/google-workspace` before
+   reporting success because its tool list is public.
+6. **Close it.** Name the work channel for being ill or late. Where the company's knowledge
+   says what it expects of everyone who works for it, say that in a sentence or two. Invite
+   their questions and suggestions, and say who you pass things on to.
+7. **Tell whoever asked.** Say who was welcomed, and for anyone who was not, what is missing
+   and who can solve it.
+
+## Outputs
+
+- Accounts for the person in the company's services, where an administrator asked.
+- A person who is signed in, set up and knows they can ask; and one report to the
+  administrator who asked.
+
+## Recovery
+
+- **They have no password for ERPNext yet.** ERPNext mailed them a link to choose one, which
+  works for a day. After that, "Forgot Password?" on its login page sends a new one.
+- **They used another account to sign in.** It has to be the one with the address they have
+  in the messaging app. Say which address that is and send a new link.
+- **The link no longer works.** Send a new one.
+- **They stop answering.** Leave it. When they write to you again, help them with what they
+  ask, and then offer to finish what was left.
+- **A message cannot be delivered to someone.** Name them in the report with the reason and
+  go on with the others.
+- **The work channel is not there.** `instrukt company channels` shows the channels you are
+  in. Tell the administrator that everyone needs it and that you need to be invited, and
+  leave that sentence out until then.
+
+## See Also
+
+- [company/procedure/assistance](../assistance.md)
+- [company/procedure/onboarding/services/overview](services/overview.md)
