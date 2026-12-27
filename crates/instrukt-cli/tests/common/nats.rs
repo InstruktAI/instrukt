@@ -21,6 +21,35 @@ pub struct NatsServer {
     args: Vec<String>,
     port: u16,
     _store: Option<TempDir>,
+    _port_hold: Option<PortHold>,
+}
+
+/// Keeps the kernel from giving a loopback port to any other socket, whether a
+/// server runs on it or not, by holding an established connection whose local
+/// end is that port. A port in use is never picked as a free one, while a
+/// server that sets `SO_REUSEADDR`, as nats-server does, binds beside its
+/// connections. Connecting to the port with no server on it is refused, as
+/// without a hold. A bound socket that never listens cannot replace the
+/// connection: on macOS it blocks the server or leaves connection attempts
+/// unanswered.
+struct PortHold {
+    _server_end: TcpStream,
+    _client_end: TcpStream,
+}
+
+impl PortHold {
+    /// Holds a free port, returned with the hold.
+    fn new() -> (Self, u16) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let client_end = TcpStream::connect(address).unwrap();
+        let (server_end, _) = listener.accept().unwrap();
+        let hold = Self {
+            _server_end: server_end,
+            _client_end: client_end,
+        };
+        (hold, address.port())
+    }
 }
 
 /// What a durable reader's server shows of it.
@@ -44,37 +73,32 @@ impl NatsServer {
             .prefix("instrukt-nats-")
             .tempdir()
             .unwrap();
-        // Let nats-server bind an OS-assigned loopback port (-p -1) and report
-        // it via --ports_file_dir so no dropped probe listener creates a
-        // port-reservation TOCTOU race with parallel fixtures.
-        let base_args = vec![
+        let (port_hold, port) = PortHold::new();
+        let args = vec![
             "-a".into(),
             "127.0.0.1".into(),
+            "-p".into(),
+            port.to_string(),
             "-js".into(),
             "-sd".into(),
             store.path().display().to_string(),
         ];
-        let mut launch_args = base_args.clone();
-        launch_args.push("-p".into());
-        launch_args.push("-1".into());
-        let (child, port) = start_ephemeral(&launch_args)
+        let child = start(&args, port)
             .unwrap_or_else(|failure| panic!("disposable NATS failed to start: {failure}"));
-        let mut restart_args = base_args;
-        restart_args.push("-p".into());
-        restart_args.push(port.to_string());
         NatsServer {
             url: format!("nats://127.0.0.1:{port}"),
             child,
-            args: restart_args,
+            args,
             port,
             _store: Some(store),
+            _port_hold: Some(port_hold),
         }
     }
 
     /// A server started from `config`, whose client listener is `port`.
     pub fn from_config(config: &Path, port: u16) -> Self {
         let args = vec!["-c".into(), config.display().to_string()];
-        let child = start_fixed(&args, port).unwrap_or_else(|failure| {
+        let child = start(&args, port).unwrap_or_else(|failure| {
             panic!(
                 "disposable NATS from {} failed to start: {failure}",
                 config.display()
@@ -86,6 +110,7 @@ impl NatsServer {
             args,
             port,
             _store: None,
+            _port_hold: None,
         }
     }
 
@@ -109,30 +134,26 @@ impl NatsServer {
             .map(|key| format!("    {{ nkey: \"{key}\" }}"))
             .collect::<Vec<_>>()
             .join("\n");
+        let (port_hold, port) = PortHold::new();
         let conf_path = store.path().join("nats.conf");
         std::fs::write(
             &conf_path,
             format!(
-                "host: \"127.0.0.1\"\nport: -1\njetstream {{\n  store_dir: \"{js_dir}\"\n}}\nauthorization {{\n  users: [\n{users}\n  ]\n}}\n"
+                "host: \"127.0.0.1\"\nport: {port}\njetstream {{\n  store_dir: \"{js_dir}\"\n}}\nauthorization {{\n  users: [\n{users}\n  ]\n}}\n"
             ),
         )
         .unwrap();
-        let launch_args = vec!["-c".into(), conf_path.display().to_string()];
-        let (child, port) = start_ephemeral(&launch_args).unwrap_or_else(|failure| {
+        let args = vec!["-c".into(), conf_path.display().to_string()];
+        let child = start(&args, port).unwrap_or_else(|failure| {
             panic!("disposable authorized NATS failed to start: {failure}")
         });
-        let restart_args = vec![
-            "-c".into(),
-            conf_path.display().to_string(),
-            "-p".into(),
-            port.to_string(),
-        ];
         NatsServer {
             url: format!("nats://127.0.0.1:{port}"),
             child,
-            args: restart_args,
+            args,
             port,
             _store: Some(store),
+            _port_hold: Some(port_hold),
         }
     }
 
@@ -161,7 +182,8 @@ impl NatsServer {
         )
     }
 
-    /// Stops the server gracefully, its store kept for [`Self::restart`].
+    /// Stops the server gracefully, its port and store kept for
+    /// [`Self::restart`].
     pub fn stop(&mut self) {
         nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(i32::try_from(self.child.id()).unwrap()),
@@ -177,7 +199,7 @@ impl NatsServer {
             self.child.try_wait().unwrap().is_some(),
             "stop this disposable server before restarting it"
         );
-        self.child = start_fixed(&self.args, self.port)
+        self.child = start(&self.args, self.port)
             .unwrap_or_else(|failure| panic!("disposable NATS failed to restart: {failure}"));
     }
 
@@ -649,11 +671,6 @@ impl Drop for NatsServer {
     }
 }
 
-enum PortDiscovery<'a> {
-    Fixed(u16),
-    PortsFileDir(&'a Path),
-}
-
 enum StartFailureKind {
     Exited(ExitStatus),
     TimedOut,
@@ -662,7 +679,7 @@ enum StartFailureKind {
 struct StartFailure {
     pid: u32,
     kind: StartFailureKind,
-    port: Option<u16>,
+    port: u16,
     last_probe_error: Option<String>,
     stderr: String,
 }
@@ -677,9 +694,7 @@ impl fmt::Display for StartFailure {
                 write!(f, "pid {} timed out waiting for startup", self.pid)?;
             }
         }
-        if let Some(port) = self.port {
-            write!(f, " on 127.0.0.1:{port}")?;
-        }
+        write!(f, " on 127.0.0.1:{}", self.port)?;
         if let Some(probe_error) = &self.last_probe_error {
             write!(f, "; last probe: {probe_error}")?;
         }
@@ -690,34 +705,11 @@ impl fmt::Display for StartFailure {
     }
 }
 
-fn start_ephemeral(launch_args: &[String]) -> Result<(Child, u16), StartFailure> {
-    let program = super::tool_executable("nats-server");
-    let ports_dir = tempfile::Builder::new()
-        .prefix("instrukt-nats-ports-")
-        .tempdir()
-        .unwrap();
-    let mut args = launch_args.to_vec();
-    args.push("--ports_file_dir".into());
-    args.push(ports_dir.path().display().to_string());
-    start_process(
-        &program,
-        &args,
-        PortDiscovery::PortsFileDir(ports_dir.path()),
-        STARTUP_TIMEOUT,
-        PROBE_TIMEOUT,
-    )
-}
-
-fn start_fixed(args: &[String], port: u16) -> Result<Child, StartFailure> {
-    let program = super::tool_executable("nats-server");
-    start_process(
-        &program,
-        args,
-        PortDiscovery::Fixed(port),
-        STARTUP_TIMEOUT,
-        PROBE_TIMEOUT,
-    )
-    .map(|(child, _)| child)
+/// Starts nats-server with `args` and waits for it to greet with NATS `INFO`
+/// on `port`.
+fn start(args: &[String], port: u16) -> Result<Child, StartFailure> {
+    let (child, stderr_capture) = spawn_process(&super::tool_executable("nats-server"), args);
+    wait_for_startup(child, stderr_capture, port, STARTUP_TIMEOUT, PROBE_TIMEOUT)
 }
 
 fn spawn_process(program: &Path, args: &[String]) -> (Child, File) {
@@ -733,42 +725,20 @@ fn spawn_process(program: &Path, args: &[String]) -> (Child, File) {
     (child, stderr_capture)
 }
 
-/// Starts `program` with `args` and waits for it to greet with NATS `INFO` on
-/// either a fixed port or the loopback port published in `--ports_file_dir`.
-/// Every socket probe is bounded by `probe_timeout` (capped by remaining
-/// `startup_timeout`), `try_wait()` runs before and after failed probes so an
-/// exited child is never masked by a silent peer, and a timed-out child is
-/// killed and reaped before returning its captured stderr.
-fn start_process(
-    program: &Path,
-    args: &[String],
-    discovery: PortDiscovery<'_>,
-    startup_timeout: Duration,
-    probe_timeout: Duration,
-) -> Result<(Child, u16), StartFailure> {
-    let (child, stderr_capture) = spawn_process(program, args);
-    wait_for_startup(
-        child,
-        stderr_capture,
-        discovery,
-        startup_timeout,
-        probe_timeout,
-    )
-}
-
+/// Waits for `child` to greet with NATS `INFO` on `port`. Every socket probe
+/// is bounded by `probe_timeout` (capped by remaining `startup_timeout`),
+/// `try_wait()` runs before and after failed probes so an exited child is
+/// never masked by a silent peer, and a timed-out child is killed and reaped
+/// before returning its captured stderr.
 fn wait_for_startup(
     mut child: Child,
     mut stderr_capture: File,
-    discovery: PortDiscovery<'_>,
+    port: u16,
     startup_timeout: Duration,
     probe_timeout: Duration,
-) -> Result<(Child, u16), StartFailure> {
+) -> Result<Child, StartFailure> {
     let pid = child.id();
     let probe_deadline = Instant::now() + startup_timeout;
-    let mut resolved_port = match discovery {
-        PortDiscovery::Fixed(port) => Some(port),
-        PortDiscovery::PortsFileDir(_) => None,
-    };
     let mut last_probe_error: Option<String> = None;
     let mut exited: Option<ExitStatus> = None;
     let mut ready = false;
@@ -780,36 +750,24 @@ fn wait_for_startup(
                 return true;
             }
 
-            if resolved_port.is_none()
-                && let PortDiscovery::PortsFileDir(dir) = discovery
-            {
-                resolved_port = read_ports_file(dir, pid);
-                if resolved_port.is_none() {
-                    last_probe_error = Some("waiting for nats-server ports file".to_owned());
-                }
-            }
-
-            if let Some(port) = resolved_port {
-                let remaining = probe_deadline.saturating_duration_since(Instant::now());
-                if !remaining.is_zero() {
-                    match probe_nats_greeting(port, probe_timeout.min(remaining)) {
-                        Ok(()) => {
-                            if let Some(status) = child.try_wait().unwrap() {
-                                last_probe_error = Some(
-                                    "peer greeted on target port, but child exited".to_owned(),
-                                );
-                                exited = Some(status);
-                            } else {
-                                ready = true;
-                            }
-                            return true;
+            let remaining = probe_deadline.saturating_duration_since(Instant::now());
+            if !remaining.is_zero() {
+                match probe_nats_greeting(port, probe_timeout.min(remaining)) {
+                    Ok(()) => {
+                        if let Some(status) = child.try_wait().unwrap() {
+                            last_probe_error =
+                                Some("peer greeted on target port, but child exited".to_owned());
+                            exited = Some(status);
+                        } else {
+                            ready = true;
                         }
-                        Err(err) => {
-                            last_probe_error = Some(err.to_string());
-                            if let Some(status) = child.try_wait().unwrap() {
-                                exited = Some(status);
-                                return true;
-                            }
+                        return true;
+                    }
+                    Err(err) => {
+                        last_probe_error = Some(err.to_string());
+                        if let Some(status) = child.try_wait().unwrap() {
+                            exited = Some(status);
+                            return true;
                         }
                     }
                 }
@@ -821,19 +779,19 @@ fn wait_for_startup(
         return Err(StartFailure {
             pid,
             kind: StartFailureKind::Exited(status),
-            port: resolved_port,
+            port,
             last_probe_error,
             stderr: read_captured_stderr(&mut stderr_capture),
         });
     }
     if ready && wait_result.is_ok() {
-        return Ok((child, resolved_port.expect("ready implies resolved port")));
+        return Ok(child);
     }
     if let Some(status) = child.try_wait().unwrap() {
         return Err(StartFailure {
             pid,
             kind: StartFailureKind::Exited(status),
-            port: resolved_port,
+            port,
             last_probe_error,
             stderr: read_captured_stderr(&mut stderr_capture),
         });
@@ -842,7 +800,7 @@ fn wait_for_startup(
     Err(StartFailure {
         pid,
         kind: StartFailureKind::TimedOut,
-        port: resolved_port,
+        port,
         last_probe_error,
         stderr: read_captured_stderr(&mut stderr_capture),
     })
@@ -885,34 +843,6 @@ fn probe_nats_greeting(port: u16, timeout: Duration) -> io::Result<()> {
     }
 }
 
-fn read_ports_file(dir: &Path, pid: u32) -> Option<u16> {
-    let suffix = format!("_{pid}.ports");
-    let entries = std::fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().ends_with(&suffix) {
-            let contents = std::fs::read_to_string(entry.path()).ok()?;
-            if let Some(port) = parse_ports_file(&contents) {
-                return Some(port);
-            }
-        }
-    }
-    None
-}
-
-fn parse_ports_file(contents: &str) -> Option<u16> {
-    let parsed: serde_json::Value = serde_json::from_str(contents).ok()?;
-    let urls = parsed.get("nats")?.as_array()?;
-    urls.iter()
-        .filter_map(serde_json::Value::as_str)
-        .find_map(|url| {
-            let authority = url.strip_prefix("nats://")?;
-            let (host, port) = authority.rsplit_once(':')?;
-            (host == "127.0.0.1")
-                .then(|| port.parse::<u16>().ok())
-                .flatten()
-        })
-}
-
 fn kill_and_reap(child: &mut Child) {
     if child.try_wait().unwrap().is_none() {
         match child.kill() {
@@ -952,13 +882,40 @@ fn read_captured_stderr(file: &mut File) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        PROBE_TIMEOUT, PortDiscovery, STARTUP_TIMEOUT, StartFailureKind, spawn_process,
+        NatsServer, PROBE_TIMEOUT, PortHold, STARTUP_TIMEOUT, StartFailureKind, spawn_process,
         wait_for_startup,
     };
     use crate::common::{tool_executable, wait_until};
-    use std::net::TcpListener;
+    use std::io::ErrorKind;
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn a_stopped_server_refuses_connections_and_keeps_its_port_for_the_restart() {
+        let mut server = NatsServer::new();
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port()));
+        server.stop();
+        let connection = TcpStream::connect(address);
+        // Another process's socket asking for the port. Without SO_REUSEADDR
+        // (std's listener sets it) the bind fails on any socket using the
+        // port, as the kernel's own choice of a free port does.
+        let other = tokio::net::TcpSocket::new_v4().unwrap();
+        let claim = other.bind(address);
+        server.restart();
+        assert_eq!(
+            (
+                connection.unwrap_err().kind(),
+                claim.unwrap_err().kind(),
+                server.port()
+            ),
+            (
+                ErrorKind::ConnectionRefused,
+                ErrorKind::AddrInUse,
+                address.port()
+            )
+        );
+    }
 
     #[test]
     fn fixed_port_startup_detects_child_exit_behind_a_silent_accepting_peer() {
@@ -993,13 +950,7 @@ mod tests {
         wait_until("colliding child started", STARTUP_TIMEOUT, || {
             started_marker.exists()
         });
-        let outcome = wait_for_startup(
-            child,
-            stderr_capture,
-            PortDiscovery::Fixed(port),
-            STARTUP_TIMEOUT,
-            PROBE_TIMEOUT,
-        );
+        let outcome = wait_for_startup(child, stderr_capture, port, STARTUP_TIMEOUT, PROBE_TIMEOUT);
 
         release_tx.send(()).unwrap();
         peer.join().unwrap();
@@ -1008,7 +959,7 @@ mod tests {
             Err(failure) => match failure.kind {
                 StartFailureKind::Exited(status) => {
                     assert_eq!(status.code(), Some(1));
-                    assert_eq!(failure.port, Some(port));
+                    assert_eq!(failure.port, port);
                     insta::assert_snapshot!(failure.stderr, @"address already in use");
                 }
                 StartFailureKind::TimedOut => {
@@ -1040,10 +991,11 @@ mod tests {
             ready_marker.exists()
         });
 
+        let (_port_hold, port) = PortHold::new();
         let outcome = wait_for_startup(
             child,
             stderr_capture,
-            PortDiscovery::PortsFileDir(dir.path()),
+            port,
             Duration::from_millis(50),
             Duration::from_millis(20),
         );
@@ -1051,7 +1003,7 @@ mod tests {
         match outcome {
             Err(failure) => match failure.kind {
                 StartFailureKind::TimedOut => {
-                    assert_eq!(failure.port, None);
+                    assert_eq!(failure.port, port);
                     // Signal 0 returns ESRCH only after the process is both dead and reaped.
                     let pid = nix::unistd::Pid::from_raw(i32::try_from(failure.pid).unwrap());
                     assert_eq!(
