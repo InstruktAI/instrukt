@@ -87,6 +87,8 @@ unit="instrukt-app-\${slug}-\${app_name}.timer"
 standing="\${INSTRUKT_HOME:-\$HOME/.instrukt}/companies/\${slug}/.instrukt/apps/\${app_name}/standing.json"
 if ! systemctl is-active --quiet "\$unit" 2>/dev/null; then
     echo "timer-inactive"
+elif [[ "\$(systemctl is-enabled "\$unit" 2>/dev/null || true)" != enabled ]]; then
+    echo "timer-disabled"
 elif [[ ! -r \$standing ]]; then
     echo "standing-unreadable"
 else
@@ -100,7 +102,7 @@ fi
 GUEST
             )
             case ${app_state:-} in
-                ok | timer-inactive | standing-unreadable | standing-malformed | quiesced | never-succeeded | stale) ;;
+                ok | timer-inactive | timer-disabled | standing-unreadable | standing-malformed | quiesced | never-succeeded | stale) ;;
                 *) app_state=unreadable ;;
             esac
             check "$slug" "app-$app_name" \

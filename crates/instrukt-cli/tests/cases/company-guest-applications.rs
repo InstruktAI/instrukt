@@ -109,17 +109,26 @@ elif verb == "is-active":
         print("inactive")
     sys.exit(3)
 elif verb == "is-enabled":
-    unit = args[1]
+    rest = args[1:]
+    quiet = False
+    if rest and rest[0] == "--quiet":
+        quiet = True
+        rest = rest[1:]
+    unit = rest[0]
     if os.environ.get("TEST_SYSTEMCTL_FORCE_ENABLED"):
-        print("enabled")
+        if not quiet:
+            print("enabled")
         sys.exit(0)
     if (state / f"{unit}.enabled").exists():
-        print("enabled")
+        if not quiet:
+            print("enabled")
         sys.exit(0)
     if (units / unit).exists():
-        print("disabled")
+        if not quiet:
+            print("disabled")
         sys.exit(1)
-    print("not-found")
+    if not quiet:
+        print("not-found")
     sys.exit(4)
 "#;
 
@@ -2484,6 +2493,53 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     let out_fresh = run_fleet(&[])?;
     assert!(out_fresh.status.success(), "{}", text(&out_fresh.stderr));
     assert_eq!(text(&out_fresh.stdout).trim(), "");
+
+    // Disabling the timer without --now leaves it active but disabled; fleet-smoke must alert
+    // once (`timer-disabled`), deduplicate repeated checks, and clear upon re-enable.
+    let dis_boot = std::process::Command::new(f.bin_dir.join("systemctl"))
+        .args(["disable", "instrukt-app-acme-cal-pub.timer"])
+        .env("TEST_SYSTEMD_ROOT", f.env.path(""))
+        .output()?;
+    assert!(dis_boot.status.success(), "{}", text(&dis_boot.stderr));
+    let before_disabled_alerts = f.recorded_alerts()?.len();
+    let out_dis1 = run_fleet(&[])?;
+    assert!(out_dis1.status.success(), "{}", text(&out_dis1.stderr));
+    insta::assert_snapshot!(
+        text(&out_dis1.stdout).trim(),
+        @"Fleet check: guest acme application cal-pub is stale or inactive (timer-disabled)"
+    );
+    let out_dis2 = run_fleet(&[])?;
+    assert!(out_dis2.status.success(), "{}", text(&out_dis2.stderr));
+    let after_disabled_alerts = f.recorded_alerts()?;
+    assert_eq!(after_disabled_alerts.len(), before_disabled_alerts + 1);
+    assert!(
+        after_disabled_alerts
+            .last()
+            .context("expected timer-disabled alert")?
+            .0
+            .starts_with("fleet.acme.app-cal-pub.")
+    );
+    insta::assert_snapshot!(
+        after_disabled_alerts
+            .last()
+            .context("expected timer-disabled alert")?
+            .1
+            .as_str(),
+        @"Fleet check: guest acme application cal-pub is stale or inactive (timer-disabled)"
+    );
+
+    let re_enable = std::process::Command::new(f.bin_dir.join("systemctl"))
+        .args(["enable", "instrukt-app-acme-cal-pub.timer"])
+        .env("TEST_SYSTEMD_ROOT", f.env.path(""))
+        .output()?;
+    assert!(re_enable.status.success(), "{}", text(&re_enable.stderr));
+    let out_recovered = run_fleet(&[])?;
+    assert!(
+        out_recovered.status.success(),
+        "{}",
+        text(&out_recovered.stderr)
+    );
+    assert_eq!(text(&out_recovered.stdout).trim(), "");
     Ok(())
 }
 
