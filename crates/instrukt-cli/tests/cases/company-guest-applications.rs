@@ -1324,18 +1324,18 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
         serde_json::from_slice(&st_deployed_rec_json_out.stdout)?;
     assert_eq!(st_deployed_rec_json["current_release"], expected_same_rel);
     assert_eq!(st_deployed_rec_json["release_selector"], "deployed_record");
-    assert_eq!(
-        text(&st_deployed_rec_txt_out.stdout).trim(),
-        format!(
-            "company=acme app=sync-app release={expected_same_rel} release_selector=deployed_record timer_active=true timer_enabled=true"
-        )
+    insta::assert_snapshot!(
+        text(&st_deployed_rec_txt_out.stdout)
+            .trim()
+            .replace(&expected_same_rel, "<same-pin-rel>"),
+        @"company=acme app=sync-app release=<same-pin-rel> release_selector=deployed_record timer_active=true timer_enabled=true"
     );
     let st_no_dep_json: serde_json::Value = serde_json::from_slice(&st_no_dep_json_out.stdout)?;
     assert_eq!(st_no_dep_json["current_release"], "");
     assert_eq!(st_no_dep_json["release_selector"], "unreadable");
-    assert_eq!(
+    insta::assert_snapshot!(
         text(&st_no_dep_txt_out.stdout).trim(),
-        "company=acme app=sync-app release=unreadable release_selector=unreadable timer_active=true timer_enabled=true"
+        @"company=acme app=sync-app release=unreadable release_selector=unreadable timer_active=true timer_enabled=true"
     );
     assert!(f.start_service_unit("acme", "sync-app")?.status.success());
 
@@ -2247,7 +2247,7 @@ fn two_synthetic_companies_stay_isolated_and_recover_state_and_credentials_via_h
     );
 
     // Before deploying on the rebuilt guest, status reports release=none / release_selector=absent
-    // even though restored standing.json carries the source guest's historical active_release.
+    // even though restored standing.json carries the source guest's historical standing.
     let pre_dep_json: serde_json::Value = serde_json::from_slice(
         &alpha_rebuilt
             .guest_app(&["status", "--company", "alpha", "--app", "cal-pub", "--json"])?
@@ -2257,9 +2257,9 @@ fn two_synthetic_companies_stay_isolated_and_recover_state_and_credentials_via_h
     assert_eq!(pre_dep_json["release_selector"], "absent");
     let pre_dep_txt =
         alpha_rebuilt.guest_app(&["status", "--company", "alpha", "--app", "cal-pub"])?;
-    assert_eq!(
+    insta::assert_snapshot!(
         text(&pre_dep_txt.stdout).trim(),
-        "company=alpha app=cal-pub release=none release_selector=absent timer_active=false timer_enabled=false"
+        @"company=alpha app=cal-pub release=none release_selector=absent timer_active=false timer_enabled=false"
     );
 
     let (arch_r, sha_r) =
@@ -2590,6 +2590,7 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
         Ok(cmd.arg(hosting.join("fleet-smoke.sh")).output()?)
     };
 
+    let fleet_app_marker = f.env.path("fleet-state/acme.app-cal-pub");
     let out1 = run_fleet(&[])?;
     assert!(out1.status.success(), "{}", text(&out1.stderr));
     insta::assert_snapshot!(
@@ -2597,13 +2598,14 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
         @"Fleet check: guest acme application cal-pub is stale or inactive (never-succeeded)"
     );
     assert!(run_fleet(&[])?.status.success());
+    let stale_first_seen = std::fs::read_to_string(&fleet_app_marker)?
+        .trim()
+        .to_owned();
+    assert!(stale_first_seen.parse::<u64>().is_ok());
+    let expected_stale_episode = format!("fleet.acme.app-cal-pub.{stale_first_seen}");
     let alerts_after_stale = f.recorded_alerts()?;
     assert_eq!(alerts_after_stale.len(), 9);
-    assert!(
-        alerts_after_stale[8]
-            .0
-            .starts_with("fleet.acme.app-cal-pub.")
-    );
+    assert_eq!(alerts_after_stale[8].0, expected_stale_episode);
     insta::assert_snapshot!(
         alerts_after_stale[8].1.as_str(),
         @"Fleet check: guest acme application cal-pub is stale or inactive (never-succeeded)"
@@ -2640,9 +2642,11 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     let out_fresh = run_fleet(&[])?;
     assert!(out_fresh.status.success(), "{}", text(&out_fresh.stderr));
     assert_eq!(text(&out_fresh.stdout).trim(), "");
+    assert!(!fleet_app_marker.exists());
 
     // Disabling the timer without --now leaves it active but disabled; fleet-smoke must alert
-    // once (`timer-disabled`), deduplicate repeated checks, and clear upon re-enable.
+    // once (`timer-disabled`) with a fresh episode key distinct from the recovered stale episode,
+    // deduplicate repeated checks, and clear the episode marker upon re-enable.
     let dis_boot = std::process::Command::new(f.bin_dir.join("systemctl"))
         .args(["disable", "instrukt-app-acme-cal-pub.timer"])
         .env("TEST_SYSTEMD_ROOT", f.env.path(""))
@@ -2657,21 +2661,20 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     );
     let out_dis2 = run_fleet(&[])?;
     assert!(out_dis2.status.success(), "{}", text(&out_dis2.stderr));
+    let disabled_first_seen = std::fs::read_to_string(&fleet_app_marker)?
+        .trim()
+        .to_owned();
+    assert!(disabled_first_seen.parse::<u64>().is_ok());
+    let expected_disabled_episode = format!("fleet.acme.app-cal-pub.{disabled_first_seen}");
+    assert_ne!(expected_disabled_episode, expected_stale_episode);
     let after_disabled_alerts = f.recorded_alerts()?;
     assert_eq!(after_disabled_alerts.len(), before_disabled_alerts + 1);
-    assert!(
-        after_disabled_alerts
-            .last()
-            .context("expected timer-disabled alert")?
-            .0
-            .starts_with("fleet.acme.app-cal-pub.")
-    );
+    let disabled_alert = after_disabled_alerts
+        .last()
+        .context("expected timer-disabled alert")?;
+    assert_eq!(disabled_alert.0, expected_disabled_episode);
     insta::assert_snapshot!(
-        after_disabled_alerts
-            .last()
-            .context("expected timer-disabled alert")?
-            .1
-            .as_str(),
+        disabled_alert.1.as_str(),
         @"Fleet check: guest acme application cal-pub is stale or inactive (timer-disabled)"
     );
 
@@ -2687,6 +2690,7 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
         text(&out_recovered.stderr)
     );
     assert_eq!(text(&out_recovered.stdout).trim(), "");
+    assert!(!fleet_app_marker.exists());
     Ok(())
 }
 
