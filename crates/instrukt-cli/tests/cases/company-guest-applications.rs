@@ -41,6 +41,9 @@ elif verb == "enable":
         rest = rest[1:]
     unit = rest[0]
     (state / f"{unit}.enabled").write_text("")
+    if os.environ.get("TEST_SYSTEMCTL_FAIL_ENABLE_AFTER_REGISTER"):
+        (state / f"{unit}.enable-failed").write_text("1")
+        sys.exit(1)
     if now:
         (state / f"{unit}.active").write_text("")
 elif verb == "disable":
@@ -50,7 +53,10 @@ elif verb == "disable":
         now = True
         rest = rest[1:]
     unit = rest[0]
+    if os.environ.get("TEST_SYSTEMCTL_FAIL_DISABLE_AFTER_ENABLE") and (state / f"{unit}.enable-failed").exists():
+        sys.exit(1)
     (state / f"{unit}.enabled").unlink(missing_ok=True)
+    (state / f"{unit}.enable-failed").unlink(missing_ok=True)
     if now:
         (state / f"{unit}.active").unlink(missing_ok=True)
 elif verb == "stop":
@@ -85,6 +91,7 @@ elif verb == "start":
     if proc.returncode != 0 and exec_stop_post:
         post_env = dict(unit_env)
         post_env["SERVICE_RESULT"] = "exit-code"
+        post_env["EXIT_STATUS"] = str(proc.returncode)
         subprocess.run(exec_stop_post, env=post_env)
     sys.exit(proc.returncode)
 elif verb == "is-active":
@@ -1067,6 +1074,34 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
         @"guest-app: refusing unsafe archive entry type in package archive"
     );
 
+    // Path-traversal member archive yields ONLY fixed redacted diagnostic (zero native tar warning or secret name).
+    let trav_arch = f.env.path("trav.tar.gz");
+    assert!(
+        Command::new("python3")
+            .args([
+                "-c",
+                "import io, sys, tarfile\nwith tarfile.open(sys.argv[1], 'w:gz') as tf:\n  ti = tarfile.TarInfo('../SECRET_TAR_PATH_999')\n  ti.size = 1\n  tf.addfile(ti, io.BytesIO(b'x'))\n",
+                path_str(&trav_arch)?,
+            ])
+            .status()?
+            .success()
+    );
+    let trav_sha = sha256_hex(&trav_arch)?;
+    f.write_declaration(
+        "acme",
+        "sync-app",
+        "syn-pub",
+        "1.0.0",
+        &trav_sha,
+        r#"{"mode":"ok"}"#,
+    )?;
+    let bad_trav = f.deploy("acme", "sync-app", &trav_arch, &trav_sha, false)?;
+    assert!(!bad_trav.status.success());
+    insta::assert_snapshot!(
+        text(&bad_trav.stderr).trim(),
+        @"guest-app: refusing path traversal entry in package archive"
+    );
+
     // Interval-only schedule without initial trigger and newline-injected schedule are rejected.
     let mut bad_sched = DeclOptions::standard("syn-pub", "1.0.0", &sha_v1, r#"{"mode":"ok"}"#);
     bad_sched.schedule = serde_json::json!({
@@ -1362,8 +1397,9 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     assert_eq!(st_after_partial["standing"]["state_schema_version"], 1);
     assert_eq!(st_after_partial["timer_active"], true);
 
-    // State-advancing upgrade v2.0.0 requires --allow-migrate; even if timer enable fails after
-    // migration commit, standing.json records state_schema_version 2 + quiesced so rollback to v1 is refused.
+    // State-advancing upgrade v2.0.0 requires --allow-migrate.
+    // Case A: enable registers boot enablement then fails, while disable succeeds -> timer confirmed
+    // disabled + inactive, standing records state_schema_version 2 + quiesced: true, rollback to v1 refused.
     f.write_declaration(
         "acme",
         "sync-app",
@@ -1390,9 +1426,15 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
             &sha_v2,
             "--allow-migrate",
         ],
-        &[("TEST_SYSTEMCTL_FAIL_ACTION", "enable")],
+        &[("TEST_SYSTEMCTL_FAIL_ENABLE_AFTER_REGISTER", "1")],
     )?;
     assert!(!dep_v2_enfail.status.success());
+    let is_en_after_fail = f
+        .env
+        .command(&f.bin_dir.join("systemctl"), f.env.home())
+        .args(["is-enabled", "instrukt-app-acme-sync-app.timer"])
+        .output()?;
+    assert_eq!(text(&is_en_after_fail.stdout).trim(), "disabled");
     let st_v2_q: serde_json::Value = serde_json::from_slice(
         &f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?
             .stdout,
@@ -1400,6 +1442,80 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     assert_eq!(st_v2_q["standing"]["state_schema_version"], 2);
     assert_eq!(st_v2_q["standing"]["quiesced"], true);
     assert_eq!(st_v2_q["timer_active"], false);
+    assert!(
+        !f.guest_app(&["rollback", "--company", "acme", "--app", "sync-app"])?
+            .status
+            .success()
+    );
+
+    // Case B: enable registers boot enablement then fails AND disable cannot confirm quiescence ->
+    // deploy surfaces unresolved recovery and does NOT falsely record quiesced: true.
+    let (arch_v2_1, sha_v2_1) =
+        f.build_package_tarball("v2_1", "2.1.0", 2, 2, &["check", "run"])?;
+    f.write_declaration(
+        "acme",
+        "sync-app",
+        "syn-pub",
+        "2.1.0",
+        &sha_v2_1,
+        r#"{"mode":"ok","state_ver":2}"#,
+    )?;
+    let dep_v2_unres = f.guest_app_with_env(
+        &[
+            "deploy",
+            "--company",
+            "acme",
+            "--app",
+            "sync-app",
+            "--archive",
+            path_str(&arch_v2_1)?,
+            "--sha256",
+            &sha_v2_1,
+        ],
+        &[
+            ("TEST_SYSTEMCTL_FAIL_ENABLE_AFTER_REGISTER", "1"),
+            ("TEST_SYSTEMCTL_FAIL_DISABLE_AFTER_ENABLE", "1"),
+        ],
+    )?;
+    assert!(!dep_v2_unres.status.success());
+    assert!(text(&dep_v2_unres.stderr).contains("could not confirm timer quiesced"));
+    let is_en_unres = f
+        .env
+        .command(&f.bin_dir.join("systemctl"), f.env.home())
+        .args(["is-enabled", "instrukt-app-acme-sync-app.timer"])
+        .output()?;
+    assert_eq!(text(&is_en_unres.stdout).trim(), "enabled");
+    let st_v2_unres: serde_json::Value = serde_json::from_slice(
+        &f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?
+            .stdout,
+    )?;
+    assert_eq!(st_v2_unres["timer_active"], false);
+    assert_eq!(st_v2_unres["standing"]["quiesced"], false);
+    assert_eq!(st_v2_unres["standing"]["state_schema_version"], 2);
+
+    // Case C: clean authorized state-advancing migration v2 -> v3 succeeds end-to-end, resumes timer,
+    // executes via systemctl start, and refuses incompatible rollback to v2.
+    let (arch_v3, sha_v3) =
+        f.build_package_tarball("v3", "3.0.0", 3, 3, &["check", "run", "migrate"])?;
+    f.write_declaration(
+        "acme",
+        "sync-app",
+        "syn-pub",
+        "3.0.0",
+        &sha_v3,
+        r#"{"mode":"ok","state_ver":3}"#,
+    )?;
+    let dep_v3 = f.deploy("acme", "sync-app", &arch_v3, &sha_v3, true)?;
+    assert!(dep_v3.status.success(), "{}", text(&dep_v3.stderr));
+    let st_v3: serde_json::Value = serde_json::from_slice(
+        &f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?
+            .stdout,
+    )?;
+    assert_eq!(st_v3["standing"]["active_version"], "3.0.0");
+    assert_eq!(st_v3["standing"]["state_schema_version"], 3);
+    assert_eq!(st_v3["standing"]["quiesced"], false);
+    assert_eq!(st_v3["timer_active"], true);
+    assert!(f.start_service_unit("acme", "sync-app")?.status.success());
     assert!(
         !f.guest_app(&["rollback", "--company", "acme", "--app", "sync-app"])?
             .status
@@ -2088,8 +2204,8 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     let partial_run = f.start_service_unit("acme", "cal-pub")?;
     assert_eq!(partial_run.status.code(), Some(10));
 
-    // Unreported external systemd termination (`SERVICE_RESULT=timeout`, fresh INVOCATION_ID) emits `timeout`
-    // even when standing.json already has a failed/partial outcome from an earlier run.
+    // Unreported external systemd termination (`SERVICE_RESULT=timeout`) emits `timeout`
+    // cleanly without any persistent invocation IPC file.
     assert!(
         f.guest_app_with_env(
             &[
@@ -2099,13 +2215,15 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
                 "--app",
                 "cal-pub",
             ],
-            &[
-                ("SERVICE_RESULT", "timeout"),
-                ("INVOCATION_ID", "00000000000000000000000000000099"),
-            ],
+            &[("SERVICE_RESULT", "timeout")],
         )?
         .status
         .success()
+    );
+    assert!(
+        !f.env
+            .path("etc-root/acme/cal-pub/last-reported-invocation")
+            .exists()
     );
 
     let alerts_snapshot = f
