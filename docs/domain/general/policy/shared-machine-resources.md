@@ -55,9 +55,13 @@ visibility: local
   session that has ended is the delegating session's to remove.
 - **Reap ephemeral processes you spawn.** Any temporary server, container,
   background load or reproduction process a session starts is spawned in a
-  tracked group and torn down in a guaranteed-cleanup path (`trap` / `finally`
-  / process-group kill) the instant its evidence is captured — never left as a
-  detached child leaking CPU or memory across the host.
+  group tracked from launch. Tear it down through a guaranteed cleanup path
+  (`trap` / `finally` / process-group kill) as soon as evidence is captured
+  or the attempt fails. Before moving on, verify that the tracked group is
+  empty. A CPU sample can miss a worker that is still alive.
+- **Bound synthetic load at launch.** Limit concurrency to what the test
+  needs on a shared machine. Give each load worker a wall-clock deadline
+  that stops it even if the controlling session disappears or cleanup fails.
 
 ## Rationale
 
