@@ -569,6 +569,20 @@ fn handle_graph_request(
     if method == Method::Get && path.starts_with("/v1.0/teams/") {
         let rest = path.trim_start_matches("/v1.0/teams/");
         let segs: Vec<&str> = rest.split('/').collect();
+        if segs.len() == 4 && segs[1] == "channels" && segs[3] == "messages" {
+            let team_id = url_decode_segment(segs[0]);
+            let chan_id = url_decode_segment(segs[2]);
+            let roots: Vec<Value> = {
+                let st = state.lock().unwrap_or_else(PoisonError::into_inner);
+                st.channel_threads
+                    .iter()
+                    .filter(|((team, chan, _), _)| *team == team_id && *chan == chan_id)
+                    .map(|(_, (root, _))| root.clone())
+                    .collect()
+            };
+            respond_json(req, 200, &json!({"value": roots}));
+            return;
+        }
         if segs.len() >= 5 && segs[1] == "channels" && segs[3] == "messages" {
             let team_id = url_decode_segment(segs[0]);
             let chan_id = url_decode_segment(segs[2]);
@@ -1183,6 +1197,15 @@ pub fn channel_activity(
         "text": text,
         "entities": entities,
     })
+}
+
+/// `activity`'s message as edited at `at`: Teams sends a message update that
+/// names the message by its own id.
+pub fn edited(mut activity: Value, at: &str) -> Value {
+    activity["type"] = json!("messageUpdate");
+    activity["timestamp"] = json!(at);
+    activity["channelData"]["eventType"] = json!("editMessage");
+    activity
 }
 
 pub fn group_chat_activity(

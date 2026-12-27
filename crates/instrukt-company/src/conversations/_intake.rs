@@ -36,6 +36,8 @@ pub struct InboundConversationMessage {
 
 /// Deterministic JetStream `Nats-Msg-Id` for an inbound company conversation
 /// message: `conv:<hex(sha256(company + "\0" + connector + "\0" + conversation + "\0" + message))>`.
+/// An edit adds `"\0edit\0"` and its time in microseconds, so each edit is
+/// delivered once and never dropped as a repeat of its message.
 pub fn message_id(company: &str, incoming: &Incoming) -> String {
     let mut hasher = Sha256::new();
     hasher.update(company.as_bytes());
@@ -45,6 +47,10 @@ pub fn message_id(company: &str, incoming: &Incoming) -> String {
     hasher.update(incoming.conversation.as_bytes());
     hasher.update(b"\0");
     hasher.update(incoming.message.as_bytes());
+    if let Some(edit) = incoming.edit {
+        hasher.update(b"\0edit\0");
+        hasher.update(edit.at.as_microsecond().to_string().as_bytes());
+    }
     format!("conv:{}", hex::encode(hasher.finalize()))
 }
 

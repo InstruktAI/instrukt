@@ -815,6 +815,21 @@ impl FakeSlack {
                     .min(PAGE);
                 let from: usize = arg("cursor").map_or(0, |c| c.parse().unwrap());
                 let mut page: Vec<Value> = found.iter().skip(from).take(size).cloned().collect();
+                // As Slack does, a message with replies tells how many.
+                for parent in &mut page {
+                    let replies = w
+                        .messages
+                        .iter()
+                        .filter(|m| {
+                            m["channel"] == channel
+                                && m["thread_ts"] == parent["ts"]
+                                && m["ts"] != parent["ts"]
+                        })
+                        .count();
+                    if replies > 0 {
+                        parent["reply_count"] = json!(replies);
+                    }
+                }
                 if thread.is_none() && w.read_back_channels.iter().any(|id| id == channel) {
                     for parent in &mut page {
                         let latest = w

@@ -124,6 +124,8 @@ pub struct GraphChatMessage {
     pub reply_to_id: Option<String>,
     pub message_type: GraphMessageType,
     pub created_at: Option<Timestamp>,
+    /// When its writer last edited it (`lastEditedDateTime`).
+    pub last_edited_at: Option<Timestamp>,
     pub deleted: bool,
     pub tenant_id: Option<String>,
     pub chat_id: Option<String>,
@@ -219,6 +221,29 @@ impl GraphClient {
             .get_json(creds, RequestKind::GraphChannelMessage, url)
             .await?;
         Ok(parse_chat_message(raw))
+    }
+
+    /// Fetch the first page of a channel's root messages
+    /// (`GET /v1.0/teams/{team_id}/channels/{channel_id}/messages?$top={top}`),
+    /// which Graph orders by the latest change in each thread.
+    pub async fn list_channel_messages(
+        &self,
+        creds: &BotCredentials,
+        team_aad_group_id: &str,
+        channel_id: &str,
+        top: usize,
+    ) -> Result<Vec<GraphChatMessage>, ProtocolError> {
+        let team_seg = encode_segment(validate_id(team_aad_group_id, "team aadGroupId")?)?;
+        let chan_seg = encode_segment(channel_id)?;
+        let url = Url::parse(&format!(
+            "{GRAPH_BASE_URL}/teams/{team_seg}/channels/{chan_seg}/messages?$top={}",
+            top.clamp(1, 50)
+        ))
+        .map_err(|_| ProtocolError::InvalidInput("channel messages URL"))?;
+        let raw: RawGraphList<RawChatMessage> = self
+            .get_json(creds, RequestKind::GraphChannelMessages, url)
+            .await?;
+        Ok(raw.value.into_iter().map(parse_chat_message).collect())
     }
 
     /// Fetch one page of replies within a single channel thread
@@ -467,6 +492,8 @@ struct RawChatMessage {
     message_type: Option<String>,
     #[serde(rename = "createdDateTime")]
     created_date_time: Option<String>,
+    #[serde(rename = "lastEditedDateTime")]
+    last_edited_date_time: Option<String>,
     #[serde(rename = "deletedDateTime")]
     deleted_date_time: Option<String>,
     #[serde(rename = "chatId")]
@@ -595,10 +622,9 @@ fn parse_chat_message(raw: RawChatMessage) -> GraphChatMessage {
         _ => GraphMessageAuthor::Unknown,
     };
 
-    let created_at = raw
-        .created_date_time
-        .as_deref()
-        .and_then(|s| s.parse::<Timestamp>().ok());
+    let time = |raw: Option<String>| raw.and_then(|s| s.parse::<Timestamp>().ok());
+    let created_at = time(raw.created_date_time);
+    let last_edited_at = time(raw.last_edited_date_time);
 
     let (body_content_type, body_content) = match raw.body {
         Some(b) => (
@@ -657,6 +683,7 @@ fn parse_chat_message(raw: RawChatMessage) -> GraphChatMessage {
         reply_to_id: raw.reply_to_id,
         message_type: GraphMessageType::from_wire(raw.message_type),
         created_at,
+        last_edited_at,
         deleted: raw.deleted_date_time.is_some(),
         tenant_id,
         chat_id: raw.chat_id,

@@ -1,6 +1,6 @@
 //! Loopback HTTP integration tests for `instrukt-connector-teams`:
 //! - Signed Bot Framework intake verification, mention stripping, ignoring
-//!   lookalikes/edits/service/self, warm zero-call ignores, and coalesced JWKS
+//!   lookalikes/service/self, warm zero-call ignores, and coalesced JWKS
 //!   refresh (`_intake`).
 //! - Startup withholding `check_permissions` (`_standing`).
 //! - Fresh per-question Entra standing: removal between questions, disabled
@@ -27,7 +27,7 @@ use aws_lc_rs::signature::KeyPair;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use instrukt_connector::{
-    Admission, Attachment, CallMode, ContextDecision, ContextSelector, Declared, EarlierFact,
+    Admission, Attachment, CallMode, ContextDecision, ContextSelector, Declared, EarlierFact, Edit,
     IngressRoute, Kind, OriginEvidence, PermissionCheck, PostOrigin, ReplyReferenceEnvelope,
     RequestContext, canonical_registration,
 };
@@ -310,7 +310,7 @@ async fn ingress_personal_chat_translates_and_drops_download_urls_and_cards()
             &sample_personal_activity_body()?,
         )
         .await?;
-    let IntakeOutcome::Addressed(incoming) = outcome else {
+    let IntakeOutcome::Message(incoming) = outcome else {
         return Err("expected Addressed personal message".into());
     };
     assert!(incoming.is_direct);
@@ -418,7 +418,7 @@ async fn ingress_channel_bot_mention_strips_only_bot_span_and_preserves_thread_k
             }
         ]
     }))?;
-    let IntakeOutcome::Addressed(chan_in) = f
+    let IntakeOutcome::Message(chan_in) = f
         .verifier
         .verify_and_translate(&f.route, "teams", Some(&f.auth), &chan_addressed)
         .await?
@@ -432,6 +432,73 @@ async fn ingress_channel_bot_mention_strips_only_bot_span_and_preserves_thread_k
     );
     assert_eq!(chan_in.thread.as_deref(), Some("17000001"));
     assert_eq!(chan_in.text, "please check Bram");
+    Ok(())
+}
+
+/// A message update of kind `event`, without a mention of the bot.
+fn unmentioned_update_body(event: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    Ok(serde_json::to_vec(&json!({
+        "type": "messageUpdate",
+        "id": "1796896200000",
+        "timestamp": "2026-12-10T09:59:57Z",
+        "serviceUrl": SERVICE_URL,
+        "channelId": "msteams",
+        "from": {"id": "29:user-1", "name": "Ada", "aadObjectId": USER_ADA},
+        "recipient": {"id": format!("28:{APP_ID}"), "name": "Office"},
+        "conversation": {"id": "19:chan@thread.tacv2;messageid=17000001", "conversationType": "channel", "tenantId": TENANT_ID},
+        "channelData": {
+            "tenant": {"id": TENANT_ID},
+            "channel": {"id": "19:chan@thread.tacv2"},
+            "team": {"id": "19:team@thread.tacv2"},
+            "eventType": event
+        },
+        "text": "for the team only"
+    }))?)
+}
+
+#[tokio::test]
+async fn ingress_passes_on_an_unmentioned_edit_without_its_text()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = IngressFixture::start()?;
+    let IntakeOutcome::Message(incoming) = f
+        .verifier
+        .verify_and_translate(
+            &f.route,
+            "teams",
+            Some(&f.auth),
+            &unmentioned_update_body("editMessage")?,
+        )
+        .await?
+    else {
+        return Err("expected the edit".into());
+    };
+    assert_eq!(
+        incoming.edit,
+        Some(Edit {
+            at: "2026-12-10T09:59:57Z".parse()?,
+            addressed: false
+        })
+    );
+    assert_eq!(incoming.text, "");
+    // Teams names the message by its creation time.
+    assert_eq!(incoming.written_at, "2026-12-10T09:50:00Z".parse()?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn ingress_ignores_a_restored_message() -> Result<(), Box<dyn std::error::Error>> {
+    let f = IngressFixture::start()?;
+    assert!(matches!(
+        f.verifier
+            .verify_and_translate(
+                &f.route,
+                "teams",
+                Some(&f.auth),
+                &unmentioned_update_body("undeleteMessage")?,
+            )
+            .await?,
+        IntakeOutcome::Ignored { .. }
+    ));
     Ok(())
 }
 
@@ -1716,5 +1783,217 @@ async fn speaker_email_enrichment_surfaces_forbidden_directory_failure()
             .is_err(),
         "403 directory error during speaker email enrichment must surface"
     );
+    Ok(())
+}
+
+/// A connector whose Graph reads are answered by `graph`.
+struct DiscussionFixture {
+    conn: Box<dyn instrukt_connector::Connector>,
+    _server: MockMicrosoftServer,
+}
+
+const EDITED_ID: &str = "1796896200000";
+const GROUP: &str = "19:group@thread.v2";
+const CHANNEL: &str = "19:chan@thread.tacv2";
+
+impl DiscussionFixture {
+    fn start(
+        graph: impl Fn(&str) -> serde_json::Value + Send + Sync + 'static,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let server = MockMicrosoftServer::start(Arc::new(move |host, url, _body| {
+            let body = if host == "login.microsoftonline.com" {
+                json!({"token_type": "Bearer", "expires_in": 3600, "access_token": "tok"})
+            } else {
+                graph(url)
+            };
+            (200, vec![], body.to_string())
+        }))?;
+        let endpoint = make_endpoint(
+            &server.base_url,
+            "2026-12-10T10:00:00Z".parse()?,
+            CallMeter::new(),
+            "connector.teams",
+            CallMode::OneShot,
+        )?;
+        let conn = TeamsKind::new(endpoint).open(
+            "acme",
+            "teams",
+            &declared_teams(&[], &[]),
+            &provider_secrets(),
+        )?;
+        Ok(Self {
+            conn,
+            _server: server,
+        })
+    }
+
+    fn envelope(
+        conversation: &str,
+        target: TeamsTarget,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        Ok(serde_json::to_string(&ReplyReferenceEnvelope {
+            version: 1,
+            registration: teams_reg(),
+            conversation: conversation.to_owned(),
+            activity_at: "2026-12-10T09:59:00Z".parse()?,
+            destination: serde_json::to_string(&TeamsDestination {
+                service_url: SERVICE_URL.trim_end_matches('/').to_owned(),
+                target,
+                reply_to_activity_id: EDITED_ID.to_owned(),
+                bot_app_id: APP_ID.to_owned(),
+                sender_aad_id: USER_ADA.to_owned(),
+                tenant_id: TENANT_ID.to_owned(),
+            })?,
+        })?)
+    }
+
+    fn group_envelope() -> Result<String, Box<dyn std::error::Error>> {
+        Self::envelope(
+            GROUP,
+            TeamsTarget::GroupChat {
+                chat_id: GROUP.to_owned(),
+            },
+        )
+    }
+
+    /// Whether the message written at 09:50 was the latest in the group chat
+    /// at its edit, 09:59.
+    async fn latest_in_group(&self) -> Result<bool, Box<dyn std::error::Error>> {
+        let registration = teams_reg();
+        let envelope = Self::group_envelope()?;
+        let context = RequestContext::new(Some(&registration), Some(&envelope));
+        Ok(self
+            .conn
+            .latest_when_edited(GROUP, EDITED_ID, "2026-12-10T09:59:00Z".parse()?, context)
+            .await?)
+    }
+
+    /// The same for a post at the top of the channel.
+    async fn latest_in_channel(&self) -> Result<bool, Box<dyn std::error::Error>> {
+        let conversation = format!("{CHANNEL};messageid={EDITED_ID}");
+        let registration = teams_reg();
+        let envelope = Self::envelope(
+            &conversation,
+            TeamsTarget::Channel {
+                team_id: "19:team@thread.tacv2".to_owned(),
+                team_aad_group_id: Some(CaptureFixture::TEAM_AAD_ID.to_owned()),
+                channel_id: CHANNEL.to_owned(),
+                thread_root_id: EDITED_ID.to_owned(),
+            },
+        )?;
+        let context = RequestContext::new(Some(&registration), Some(&envelope));
+        Ok(self
+            .conn
+            .latest_when_edited(
+                &conversation,
+                EDITED_ID,
+                "2026-12-10T09:59:00Z".parse()?,
+                context,
+            )
+            .await?)
+    }
+}
+
+/// A person's message `id`, written at `at` on the test's day.
+fn said(id: &str, at: &str) -> serde_json::Value {
+    json!({
+        "id": id,
+        "messageType": "message",
+        "createdDateTime": format!("2026-12-10T{at}Z"),
+        "from": {"user": {"id": USER_ADA, "displayName": "Ada"}},
+        "body": {"contentType": "text", "content": "Hello"}
+    })
+}
+
+#[tokio::test]
+async fn an_edited_group_message_is_the_latest_when_only_the_bot_or_nobody_wrote_after_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = DiscussionFixture::start(|url| {
+        if url.contains("page=2") {
+            return json!({"value": [said(EDITED_ID, "09:50:00"), said("earlier", "09:49:00")]});
+        }
+        let mut bot = said("bot", "09:55:00");
+        bot["from"] = json!({"application": {"id": APP_ID, "applicationIdentityType": "bot"}});
+        let mut deleted = said("deleted", "09:54:00");
+        deleted["deletedDateTime"] = json!("2026-12-10T09:54:30Z");
+        json!({
+            "value": [said("after-the-edit", "09:59:30"), bot, deleted],
+            "@odata.nextLink": format!("https://graph.microsoft.com/v1.0/chats/{}/messages?page=2", GROUP.replace(':', "%3A").replace('@', "%40"))
+        })
+    })?;
+    assert!(f.latest_in_group().await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_edited_group_message_is_not_the_latest_once_someone_wrote_after_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = DiscussionFixture::start(
+        |_url| json!({"value": [said("later", "09:55:00"), said(EDITED_ID, "09:50:00")]}),
+    )?;
+    assert!(!f.latest_in_group().await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_edited_channel_post_is_the_latest_when_only_older_posts_surround_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = DiscussionFixture::start(|url| {
+        if url.contains("/replies") {
+            return json!({"value": []});
+        }
+        json!({"value": [said("older", "09:40:00"), said(EDITED_ID, "09:50:00")]})
+    })?;
+    assert!(f.latest_in_channel().await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_edited_channel_post_is_not_the_latest_once_someone_posted_after_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = DiscussionFixture::start(|url| {
+        if url.contains("/replies") {
+            return json!({"value": []});
+        }
+        json!({"value": [said(EDITED_ID, "09:50:00"), said("later", "09:55:00")]})
+    })?;
+    assert!(!f.latest_in_channel().await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_edited_channel_post_is_not_the_latest_once_someone_replied_to_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = DiscussionFixture::start(|url| {
+        if url.contains("/replies") {
+            return json!({"value": [said("reply", "09:55:00")]});
+        }
+        json!({"value": [said(EDITED_ID, "09:50:00")]})
+    })?;
+    assert!(!f.latest_in_channel().await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn capture_keeps_the_notified_text_when_a_later_edit_removed_the_mention()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = DiscussionFixture::start(|_url| {
+        let mut rewritten = said(EDITED_ID, "09:50:00");
+        rewritten["lastEditedDateTime"] = json!("2026-12-10T09:59:30Z");
+        json!({"value": [rewritten]})
+    })?;
+    let registration = teams_reg();
+    let envelope = DiscussionFixture::group_envelope()?;
+    let captured = f
+        .conn
+        .capture(
+            GROUP,
+            EDITED_ID,
+            "Pay the invoice.",
+            RequestContext::new(Some(&registration), Some(&envelope)),
+            &mut RecordingSelector::new(None),
+        )
+        .await?;
+    assert_eq!(captured.text, "Pay the invoice.");
     Ok(())
 }

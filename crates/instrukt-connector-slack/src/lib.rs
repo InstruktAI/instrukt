@@ -13,8 +13,8 @@ use std::time::Duration;
 use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
     ContextDecision, ContextScope, ContextSelector, Declaration, Declared, DeliveryAdmission,
-    DirectMessageError, DirectMessageReceipt, Earlier, EarlierFact, Field, Inbox, Incoming, Kind,
-    OriginEvidence, OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember,
+    DirectMessageError, DirectMessageReceipt, Earlier, EarlierFact, Edit, Field, Inbox, Incoming,
+    Kind, OriginEvidence, OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember,
     RequestContext, ResolvedTarget, Rule, ScheduledMessage, ScheduledReceipt, SecretResolver,
     Sender, TargetError, TargetSpec, Transport, VoiceTranscript,
 };
@@ -378,13 +378,33 @@ struct Me {
 /// the conversation.
 const NEWLY_WRITTEN: [&str; 3] = ["file_share", "me_message", "thread_broadcast"];
 
-/// Whether `event` is a message a person newly wrote, which can start a turn:
-/// no subtype or one of [`NEWLY_WRITTEN`], and not marked as an edit of an
-/// earlier message. An edit, a deletion and every other record start nothing.
-/// What accompanies an addressed message is not filtered by this.
-fn newly_written(event: &Value) -> bool {
+/// Whether `event` is a message a person wrote, edited since or not: no
+/// subtype or one of [`NEWLY_WRITTEN`]. A deletion and every other record is
+/// not. What accompanies an addressed message is not filtered by this.
+fn written(event: &Value) -> bool {
     let subtype = event.get("subtype").and_then(Value::as_str);
-    subtype.is_none_or(|subtype| NEWLY_WRITTEN.contains(&subtype)) && event.get("edited").is_none()
+    subtype.is_none_or(|subtype| NEWLY_WRITTEN.contains(&subtype))
+}
+
+/// Slack's mark that a message was edited.
+const EDITED: &str = "edited";
+
+/// The last edit of an addressed message, which Slack marks with its time;
+/// `None` when the message stands as first written.
+fn addressing_edit(message: &Value) -> Result<Option<Edit>, &'static str> {
+    let Some(edited) = message.get(EDITED) else {
+        return Ok(None);
+    };
+    edited["ts"]
+        .as_str()
+        .and_then(ts_time)
+        .map(|at| {
+            Some(Edit {
+                at,
+                addressed: true,
+            })
+        })
+        .ok_or("edit without a valid time")
 }
 
 /// Nonempty human sender of `message`, excluding self and bot posts.
@@ -415,15 +435,15 @@ pub(crate) enum AddressEvidence {
     HistoryChannelOrThread,
 }
 
-/// The nonempty human sender of `record` when it newly addresses `me` under
-/// `evidence`; `None` for self, bots, edits, non-newly-written subtypes, or
-/// unaddressed channel history records.
+/// The nonempty human sender of `record` when it addresses `me` under
+/// `evidence`, edited or not; `None` for self, bots, subtypes no person
+/// writes, or unaddressed channel history records.
 pub(crate) fn addressed_sender<'a>(
     record: &'a Value,
     me: &Me,
     evidence: AddressEvidence,
 ) -> Option<&'a str> {
-    if !newly_written(record) {
+    if !written(record) {
         return None;
     }
     let sender = human_sender(record, me)?;
@@ -814,6 +834,7 @@ fn own_message(message: &Value, me: &Me) -> bool {
 
 mod _api;
 mod _files;
+mod _latest;
 mod _manifest;
 mod _outside;
 mod _scheduled;
@@ -1059,6 +1080,16 @@ impl Connector for Slack {
             .map_err(slack_failed)
     }
 
+    async fn latest_when_edited(
+        &self,
+        conversation: &str,
+        message: &str,
+        edited_at: Timestamp,
+        _context: RequestContext<'_>,
+    ) -> Result<bool, ConnectorError> {
+        _latest::latest_when_edited(self, conversation, message, edited_at).await
+    }
+
     async fn list_members(&self) -> Result<Vec<ReachableMember>, ConnectorError> {
         _targets::list_members(self).await
     }
@@ -1231,7 +1262,8 @@ async fn read_context(
                     id: m.get("ts").and_then(Value::as_str),
                     own,
                     origin: &origin,
-                    addressed: addressed_sender(m, me, address_evidence).is_some(),
+                    addressed: m.get(EDITED).is_none()
+                        && addressed_sender(m, me, address_evidence).is_some(),
                     scope,
                 };
                 match selector.consider(&fact) {
@@ -1558,42 +1590,6 @@ mod tests {
             "profile": {"display_name": "", "real_name": "   "}
         });
         assert_eq!(super::raw_profile_name(&unnamed), None);
-    }
-
-    #[test]
-    fn addressed_sender_ignores_edited_direct_message_in_history() {
-        let edited_dm = json!({
-            "ts": "1.2",
-            "user": "U1",
-            "text": "updated question",
-            "edited": {"user": "U1", "ts": "1.25"}
-        });
-        assert_eq!(
-            super::addressed_sender(
-                &edited_dm,
-                &me(),
-                super::AddressEvidence::HistoryDirectMessage
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn addressed_sender_ignores_edited_channel_mention_in_history() {
-        let edited_tag = json!({
-            "ts": "1.3",
-            "user": "U1",
-            "text": "edited <@UAGENT>",
-            "edited": {"user": "U1", "ts": "1.35"}
-        });
-        assert_eq!(
-            super::addressed_sender(
-                &edited_tag,
-                &me(),
-                super::AddressEvidence::HistoryChannelOrThread
-            ),
-            None
-        );
     }
 
     #[test]

@@ -528,6 +528,7 @@ fn make_incoming(
         attachments: Vec::new(),
         registration: Some(reg.to_owned()),
         reply_reference: Some(reply_ref.to_owned()),
+        edit: None,
     }
 }
 

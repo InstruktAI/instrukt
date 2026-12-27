@@ -8,7 +8,7 @@ use crate::fixtures::conversing::{
     Company, company_home, publish_company_procedure_answering, slack_settings, wait,
 };
 use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN, Person, Post};
-use instrukt_company::conversations::{ConnectionState, Status, WORKING};
+use instrukt_company::conversations::{ConnectionState, EDIT_AFTER_ACCEPTANCE, Status, WORKING};
 use instrukt_connector_slack::API_URL_SETTING;
 use instrukt_core::ids::ProjectSlug;
 
@@ -183,7 +183,8 @@ fn in_a_channel_only_a_tag_reaches_the_agent_with_discussion_since_last_post_or_
         "<@UBRAM> has joined the channel",
         Some(&root),
     );
-    // A tag an edit adds to an earlier message starts nothing.
+    // An edit that adds a tag to a message others have written after starts
+    // no turn.
     c.slack
         .edit_into_mention("C1", "UANNA", &agreed, "Agreed, <@UAGENT>.", Some(&root));
     // A tag in a message that carries a file reaches the agent with its text.
@@ -378,7 +379,8 @@ fn every_direct_message_reaches_the_agent_without_a_tag() {
         .direct_as(channel, "UANNA", "Here is the receipt.", None, true);
     c.slack
         .direct_as(channel, "UANNA", "", Some("file_share"), true);
-    // An edit and a deletion of earlier messages start nothing.
+    // The edit of one earlier message and the deletion of another start
+    // nothing.
     c.slack
         .edit_direct(channel, "UANNA", &first, "Can you check both invoices?");
     c.slack.delete_direct(channel, &second);
@@ -414,11 +416,20 @@ fn every_direct_message_reaches_the_agent_without_a_tag() {
         text: None,
         markdown: Some(reply.to_owned()),
     };
+    // The edit is answered once the turns before it ended, and the deletion
+    // not at all.
+    let corrected = Post {
+        channel: channel.to_owned(),
+        thread: None,
+        text: Some(EDIT_AFTER_ACCEPTANCE.to_owned()),
+        markdown: None,
+    };
     assert_eq!(
         c.slack.posts(),
         replies
             .iter()
             .map(|reply| answer(reply))
+            .chain([corrected])
             .collect::<Vec<_>>()
     );
 }
@@ -806,4 +817,45 @@ fn a_full_member_joining_the_workspace_sets_the_agent_to_work_once_and_a_guest_d
         "{delivered}"
     );
     assert!(!delivered.contains("USTRANGER"), "{delivered}");
+}
+
+// spec: project/instrukt/spec/feature/company/slack-connector UC-SL10
+#[test]
+fn a_tag_added_to_the_last_reply_of_a_thread_reaches_the_agent_while_the_channel_moves_on() {
+    let mut c = Company::new("");
+    c.run();
+    let channel = "C1";
+    let root = c
+        .slack
+        .say(channel, "USTEVEN", "Is the release ready?", None);
+    let other = c.slack.say(channel, "UBRAM", "Who has lunch duty?", None);
+    let reply = c.slack.say(
+        channel,
+        "UANNA",
+        "Can someone check the release notes?",
+        Some(&root),
+    );
+    c.slack
+        .say(channel, "USTEVEN", "I had it last week.", Some(&other));
+    c.slack.say(channel, "UBRAM", "The lift is fixed.", None);
+    c.slack.edit_into_mention(
+        channel,
+        "UANNA",
+        &reply,
+        "<@UAGENT> Can you check the release notes?",
+        Some(&root),
+    );
+    let session = c.session();
+    insta::assert_snapshot!("edited-reply-delivered", c.input(&session, 0));
+    c.finish_turn(&session, 0, "They are complete.");
+    wait("the answer's post", || !c.slack.posts().is_empty());
+    assert_eq!(
+        c.slack.posts(),
+        [Post {
+            channel: channel.to_owned(),
+            thread: Some(root),
+            text: None,
+            markdown: Some("They are complete.".to_owned()),
+        }]
+    );
 }

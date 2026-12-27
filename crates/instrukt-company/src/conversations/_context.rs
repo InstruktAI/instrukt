@@ -984,6 +984,7 @@ mod tests {
             attachments: vec![],
             registration: None,
             reply_reference: None,
+            edit: None,
         };
         // Opening file-only message where notification omitted attachments: Some(vec![graph_att]) supplies it.
         let captured_with_graph = Captured {

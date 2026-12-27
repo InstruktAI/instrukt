@@ -100,6 +100,11 @@ pub(super) struct TurnRecord {
     pub(super) boundary: Option<String>,
     pub(super) voice_echo_attempted_at: Option<Timestamp>,
     pub(super) replied_at: Option<Timestamp>,
+    /// The edit whose text this turn carries; `None` for the message as first
+    /// written.
+    pub(super) edited_at: Option<Timestamp>,
+    /// When the one fixed reply to an edit of this message was made.
+    pub(super) edit_feedback_at: Option<Timestamp>,
     pub(super) updated_at: Timestamp,
 }
 
@@ -231,7 +236,9 @@ pub(super) fn reread(
 
 /// Resolve the semantic binding key for `(company, connector, conversation)`,
 /// preserving disjoint ownership across `session_scope` transitions and
-/// push-registration boundaries.
+/// push-registration boundaries. A company-scoped binding owns a conversation
+/// once a turn of it was dispatched (`boundary`); a message that still waits,
+/// or an edit that was not taken up, binds nothing.
 pub(super) fn binding_key_for(
     state: &RunnerState,
     company: &ProjectSlug,
@@ -258,7 +265,7 @@ pub(super) fn binding_key_for(
             }
             let comp_owned: bool = conn
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?3 AND session_scope='company') AND EXISTS(SELECT 1 FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?4)",
+                    "SELECT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?3 AND session_scope='company') AND EXISTS(SELECT 1 FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?4 AND boundary IS NOT NULL)",
                     params![company.as_str(), connector, company_sentinel, storage_conversation],
                     |row| row.get(0),
                 )
@@ -309,7 +316,7 @@ pub(super) fn ensure_binding(
             SessionScope::Conversation => {
                 let owned: bool = tx
                     .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?3 AND session_scope='company') AND EXISTS(SELECT 1 FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?4) AND NOT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?4 AND session_scope='conversation')",
+                        "SELECT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?3 AND session_scope='company') AND EXISTS(SELECT 1 FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?4 AND boundary IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?4 AND session_scope='conversation')",
                         params![company.as_str(), connector, company_sentinel, storage_conversation],
                         |row| row.get(0),
                     )
@@ -418,7 +425,7 @@ pub(super) fn load_turn(
     let raw = state
         .read(|conn, path| {
             conn.query_row(
-                "SELECT sender_name,sender_email,sender_is_admin,attempt_status,dispatch_command_id,observed_run_id,boundary,voice_echo_attempted_at,replied_at,updated_at FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
+                "SELECT sender_name,sender_email,sender_is_admin,attempt_status,dispatch_command_id,observed_run_id,boundary,voice_echo_attempted_at,replied_at,updated_at,edited_at,edit_feedback_at FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
                 params![k.company.as_str(), k.connector, k.conversation, k.message],
                 |r| {
                     Ok((
@@ -432,6 +439,8 @@ pub(super) fn load_turn(
                         r.get::<_, Option<String>>(7)?,
                         r.get::<_, Option<String>>(8)?,
                         r.get::<_, String>(9)?,
+                        r.get::<_, Option<String>>(10)?,
+                        r.get::<_, Option<String>>(11)?,
                     ))
                 },
             )
@@ -450,6 +459,8 @@ pub(super) fn load_turn(
         voice_echo_attempted_at,
         replied_at,
         updated_at,
+        edited_at,
+        edit_feedback_at,
     )) = raw
     else {
         return Ok(None);
@@ -457,19 +468,17 @@ pub(super) fn load_turn(
     let attempt_status = AttemptStatus::parse(&attempt_status).ok_or_else(|| {
         ConversationError::Refused(format!("unknown attempt_status `{attempt_status}`"))
     })?;
-    let voice_echo_attempted_at = voice_echo_attempted_at
-        .map(|text| {
-            text.parse().map_err(|e| {
-                ConversationError::Refused(format!("invalid voice_echo_attempted_at: {e}"))
-            })
-        })
-        .transpose()?;
-    let replied_at = replied_at
-        .map(|text| {
+    let time = |column: &str, text: Option<String>| -> Result<Option<Timestamp>, _> {
+        text.map(|text| {
             text.parse()
-                .map_err(|e| ConversationError::Refused(format!("invalid replied_at: {e}")))
+                .map_err(|e| ConversationError::Refused(format!("invalid {column}: {e}")))
         })
-        .transpose()?;
+        .transpose()
+    };
+    let voice_echo_attempted_at = time("voice_echo_attempted_at", voice_echo_attempted_at)?;
+    let replied_at = time("replied_at", replied_at)?;
+    let edited_at = time("edited_at", edited_at)?;
+    let edit_feedback_at = time("edit_feedback_at", edit_feedback_at)?;
     let updated_at = updated_at
         .parse()
         .map_err(|e| ConversationError::Refused(format!("invalid updated_at: {e}")))?;
@@ -483,6 +492,8 @@ pub(super) fn load_turn(
         boundary,
         voice_echo_attempted_at,
         replied_at,
+        edited_at,
+        edit_feedback_at,
         updated_at,
     }))
 }
@@ -501,6 +512,93 @@ pub(super) fn record_waiting_failure(
         params![k.company.as_str(), k.connector, k.conversation, k.message, sender, i32::from(is_direct), failure, stamp(now)],
     )
     .map(|_| ())
+}
+
+/// Record that the turn of this message carries the edit made at `edited_at`,
+/// before its sender is admitted. Every later write to the row keeps it.
+pub(super) fn claim_edit(
+    state: &RunnerState,
+    k: &TurnKey<'_>,
+    sender: &str,
+    is_direct: bool,
+    edited_at: Timestamp,
+    now: Timestamp,
+) -> Result<(), StateError> {
+    exec(
+        state,
+        "INSERT INTO conversation_turns(company,connector,conversation,message,sender,is_direct,attempt_status,retry_count,edited_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,'retry_pending',0,?7,?8) ON CONFLICT DO NOTHING",
+        params![k.company.as_str(), k.connector, k.conversation, k.message, sender, i32::from(is_direct), stamp(edited_at), stamp(now)],
+    )
+    .map(|_| ())
+}
+
+/// Record the one fixed reply to an edit of a message the agent received,
+/// leaving its turn as it is.
+pub(super) fn record_edit_feedback(
+    state: &RunnerState,
+    k: &TurnKey<'_>,
+    now: Timestamp,
+) -> Result<(), StateError> {
+    exec(
+        state,
+        "UPDATE conversation_turns SET edit_feedback_at=?5 WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
+        params![k.company.as_str(), k.connector, k.conversation, k.message, stamp(now)],
+    )
+    .map(|_| ())
+}
+
+/// Settle an edited message that was not taken up, with the one fixed reply to
+/// it.
+pub(super) fn settle_declined_edit(
+    state: &RunnerState,
+    k: &TurnKey<'_>,
+    now: Timestamp,
+) -> Result<(), StateError> {
+    exec(
+        state,
+        "UPDATE conversation_turns SET attempt_status='settled',settled_at=?5,edit_feedback_at=?5,failure=NULL,updated_at=?5 WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4 AND settled_at IS NULL",
+        params![k.company.as_str(), k.connector, k.conversation, k.message, stamp(now)],
+    )
+    .map(|_| ())
+}
+
+/// Whether a turn of the message written at `written_at` can have been pruned.
+/// Pruning takes the oldest `settled_at` first and a turn settles after its
+/// message is written, so a turn that is kept and settled before `written_at`
+/// excludes it.
+pub(super) fn turn_may_be_pruned(
+    state: &RunnerState,
+    k: &TurnKey<'_>,
+    written_at: Timestamp,
+) -> Result<bool, StateError> {
+    let company_owned = super::_binding::company_owned_turns_sql("t", "c.conversation");
+    let company_match = super::_binding::company_binding_matches_turn_sql("c.conversation", "?3");
+    let query = format!(
+        "SELECT EXISTS(
+            SELECT 1 FROM connected_conversations c
+            WHERE c.company=?1 AND c.connector=?2 AND c.turns_pruned=1
+              AND (c.conversation=?3 OR (c.session_scope='company' AND {company_match}))
+              AND NOT EXISTS(
+                SELECT 1 FROM conversation_turns t
+                WHERE t.company=c.company AND t.connector=c.connector AND t.settled_at < ?4
+                  AND (t.conversation=c.conversation
+                       OR (c.session_scope='company' AND {company_owned}))))"
+    );
+    Ok(state
+        .read(|conn, path| {
+            conn.query_row(
+                &query,
+                params![
+                    k.company.as_str(),
+                    k.connector,
+                    k.conversation,
+                    stamp(written_at)
+                ],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(state::sql(path))
+        })?
+        .unwrap_or(false))
 }
 
 pub(super) fn delete_undispatched_turn(

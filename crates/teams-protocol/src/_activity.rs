@@ -67,7 +67,8 @@ pub enum ActivityAttachment {
     ConnectorMedia(ConnectorMediaAttachment),
 }
 
-/// Verified Teams message activity ready for adapter translation.
+/// Verified Teams message activity ready for adapter translation: a new
+/// message, or the message as an edit left it.
 ///
 /// Sealed so only [`verify_activity`] can construct a verified witness.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +82,7 @@ pub struct VerifiedMessageActivity {
     conversation: ConversationShape,
     text: String,
     bot_mentioned: bool,
+    edited: bool,
     attachments: Vec<ActivityAttachment>,
     _sealed: (),
 }
@@ -122,6 +124,12 @@ impl VerifiedMessageActivity {
         self.bot_mentioned
     }
 
+    /// Whether this is an edit, made at [`Self::timestamp`], of the message
+    /// [`Self::id`].
+    pub fn edited(&self) -> bool {
+        self.edited
+    }
+
     pub fn attachments(&self) -> &[ActivityAttachment] {
         &self.attachments
     }
@@ -130,9 +138,9 @@ impl VerifiedMessageActivity {
 /// Result of authenticating and classifying an inbound Teams activity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerifiedActivity {
-    /// A new human message activity verified against the route's tenant and bot.
+    /// A new or edited human message verified against the route's tenant and bot.
     Message(Box<VerifiedMessageActivity>),
-    /// Authentic Teams non-message, edit, service, or self activity that needs
+    /// Authentic Teams non-message, service, or self activity that needs
     /// no downstream work (receiver answers 200 without publishing).
     Ignored(&'static str),
 }
@@ -300,17 +308,16 @@ pub fn verify_activity(
         .activity_type
         .as_deref()
         .ok_or(ProtocolError::InvalidInput("missing activity type"))?;
-    if activity_type != "message" {
-        return Ok(VerifiedActivity::Ignored("non_message_activity"));
-    }
-    if raw
+    let event_type = raw
         .channel_data
         .as_ref()
-        .and_then(|d| d.event_type.as_deref())
-        .is_some()
-    {
-        return Ok(VerifiedActivity::Ignored("service_event"));
-    }
+        .and_then(|d| d.event_type.as_deref());
+    let edited = match (activity_type, event_type) {
+        ("message", None) => false,
+        ("messageUpdate", Some("editMessage")) => true,
+        ("message", Some(_)) => return Ok(VerifiedActivity::Ignored("service_event")),
+        _ => return Ok(VerifiedActivity::Ignored("non_message_activity")),
+    };
 
     let id = raw
         .id
@@ -410,6 +417,7 @@ pub fn verify_activity(
             conversation: shape,
             text: cleaned_text,
             bot_mentioned,
+            edited,
             attachments,
             _sealed: (),
         },

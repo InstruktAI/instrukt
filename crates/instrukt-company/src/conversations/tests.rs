@@ -7,9 +7,10 @@ use super::_cold_history::{membership, packet_for};
 use super::_delivery::{opening_procedure, opening_procedure_for_role};
 use super::_ephemeral::EphemeralTracker;
 use super::_store::{
-    AttemptStatus, DispatchedTurn, MAX_SETTLED_TURNS_PER_BINDING, TurnKey, TurnRecord,
+    AttemptStatus, DispatchedTurn, MAX_SETTLED_TURNS_PER_BINDING, TurnKey, TurnRecord, claim_edit,
     ensure_binding, mark_replied, mark_retry_pending, mark_settled, prune_settled_turns,
-    record_dispatched, set_binding_request, set_binding_session, turn_exists,
+    record_dispatched, set_binding_request, set_binding_session, settle_declined_edit, turn_exists,
+    turn_may_be_pruned,
 };
 use super::_turns::{TurnObservation, UNOBSERVED_SENT_GRACE, classify_turn};
 use super::{
@@ -314,6 +315,8 @@ fn sample_turn(dispatch_id: &str, replied_at: Option<Timestamp>) -> TurnRecord {
         boundary: Some("0123456789abcdef0123456789abcdef".into()),
         voice_echo_attempted_at: None,
         replied_at,
+        edited_at: None,
+        edit_feedback_at: None,
         updated_at: t0,
     }
 }
@@ -1477,6 +1480,66 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
         ),
         Membership::Unavailable
     );
+}
+
+#[test]
+fn a_message_may_have_a_pruned_turn_only_when_no_kept_turn_settled_before_it() {
+    let (_root, home) = seed_company_home();
+    let acme = ProjectSlug::parse("acme").unwrap();
+    let state = RunnerState::new(&home);
+    let role = RoleName::parse(COMPANY_AGENT_ROLE).unwrap();
+    ensure_binding(
+        &state,
+        &acme,
+        "slack",
+        "C1",
+        None,
+        &role,
+        SessionScope::Conversation,
+    )
+    .unwrap();
+    let now: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
+    let kept_at = now - SignedDuration::from_hours(24);
+    let pruned_at = now - SignedDuration::from_hours(40 * 24);
+    for (message, at) in [("m-old", pruned_at), ("m-kept", kept_at)] {
+        let key = seed_dispatched(&state, &acme, message, message, None, false, at);
+        mark_settled(&state, &key, None, at).unwrap();
+    }
+    let edited = TurnKey {
+        company: &acme,
+        connector: "slack",
+        conversation: "C1",
+        message: "m-edited",
+    };
+    assert!(!turn_may_be_pruned(&state, &edited, pruned_at).unwrap());
+
+    assert_eq!(prune_settled_turns(&home, now).unwrap(), 1);
+
+    assert!(turn_may_be_pruned(&state, &edited, pruned_at).unwrap());
+    assert!(!turn_may_be_pruned(&state, &edited, now).unwrap());
+}
+
+#[test]
+fn a_declined_edit_leaves_its_conversation_unbound_when_the_scope_changes() {
+    let (_root, home) = seed_company_home();
+    let acme = ProjectSlug::parse("acme").unwrap();
+    let state = RunnerState::new(&home);
+    let role = RoleName::parse(COMPANY_AGENT_ROLE).unwrap();
+    let bind = |scope| ensure_binding(&state, &acme, "slack", "C1", None, &role, scope).unwrap();
+    let shared = bind(SessionScope::Company);
+    let now: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
+    let key = TurnKey {
+        company: &acme,
+        connector: "slack",
+        conversation: "C1",
+        message: "m1",
+    };
+    claim_edit(&state, &key, "U1", false, now, now).unwrap();
+    settle_declined_edit(&state, &key, now).unwrap();
+
+    let own = bind(SessionScope::Conversation);
+
+    assert_ne!(own.semantic_key, shared.semantic_key);
 }
 
 #[test]
