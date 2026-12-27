@@ -12,63 +12,101 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-const SYSTEMCTL_STUB: &str = r#"#!/bin/sh
-set -eu
-state='[ROOT]/systemd-state'
-mkdir -p "$state"
-verb="${1:-}"
-if [ -n "${TEST_SYSTEMCTL_FAIL_ACTION:-}" ] && [ "$TEST_SYSTEMCTL_FAIL_ACTION" = "$verb" ]; then
-    exit 1
-fi
-case "$verb" in
-    daemon-reload) exit 0 ;;
-    enable)
-        shift
-        now=0
-        if [ "${1:-}" = --now ]; then now=1; shift; fi
-        : >"$state/$1.enabled"
-        [ "$now" = 0 ] || : >"$state/$1.active"
-        ;;
-    disable)
-        shift
-        now=0
-        if [ "${1:-}" = --now ]; then now=1; shift; fi
-        rm -f "$state/$1.enabled"
-        [ "$now" = 0 ] || rm -f "$state/$1.active"
-        ;;
-    stop)
-        rm -f "$state/$2.active"
-        ;;
-    is-active)
-        shift
-        quiet=0
-        if [ "${1:-}" = --quiet ]; then quiet=1; shift; fi
-        if [ -f "$state/$1.active" ]; then
-            [ "$quiet" = 1 ] || echo active
-            exit 0
-        fi
-        [ "$quiet" = 1 ] || echo inactive
-        exit 3
-        ;;
-    is-enabled)
-        shift
-        if [ -n "${TEST_SYSTEMCTL_FORCE_ENABLED:-}" ]; then
-            echo enabled
-            exit 0
-        fi
-        if [ -f "$state/$1.enabled" ]; then
-            echo enabled
-            exit 0
-        elif [ -e "[ROOT]/systemd-dir/$1" ]; then
-            echo disabled
-            exit 1
-        else
-            echo not-found
-            exit 4
-        fi
-        ;;
-    *) exit 0 ;;
-esac
+const SYSTEMCTL_STUB: &str = r#"#!/usr/bin/env python3
+import os, shlex, subprocess, sys
+from pathlib import Path
+
+root = Path("[ROOT]")
+state = root / "systemd-state"
+units = root / "systemd-dir"
+state.mkdir(parents=True, exist_ok=True)
+args = sys.argv[1:]
+verb = args[0] if args else ""
+
+if os.environ.get("TEST_SYSTEMCTL_FAIL_ACTION", "") == verb:
+    sys.exit(1)
+
+if verb == "daemon-reload":
+    sys.exit(0)
+elif verb == "enable":
+    rest = args[1:]
+    now = False
+    if rest and rest[0] == "--now":
+        now = True
+        rest = rest[1:]
+    unit = rest[0]
+    (state / f"{unit}.enabled").write_text("")
+    if now:
+        (state / f"{unit}.active").write_text("")
+elif verb == "disable":
+    rest = args[1:]
+    now = False
+    if rest and rest[0] == "--now":
+        now = True
+        rest = rest[1:]
+    unit = rest[0]
+    (state / f"{unit}.enabled").unlink(missing_ok=True)
+    if now:
+        (state / f"{unit}.active").unlink(missing_ok=True)
+elif verb == "stop":
+    (state / f"{args[1]}.active").unlink(missing_ok=True)
+elif verb == "start":
+    unit = args[1]
+    unit_file = units / unit
+    if not unit_file.is_file():
+        sys.stderr.write(f"unit {unit} not found\n")
+        sys.exit(5)
+    exec_start = None
+    exec_stop_post = None
+    unit_env = dict(os.environ)
+    for raw in unit_file.read_text().splitlines():
+        line = raw.strip()
+        if line.startswith("Environment="):
+            k, v = line[len("Environment="):].split("=", 1)
+            if k == "PATH":
+                unit_env[k] = f"{root / 'bin'}:{v}:{os.environ.get('PATH', '')}"
+            else:
+                unit_env[k] = v
+        elif line.startswith("ExecStart="):
+            exec_start = shlex.split(line[len("ExecStart="):])
+        elif line.startswith("ExecStopPost="):
+            exec_stop_post = shlex.split(line[len("ExecStopPost="):])
+    if not exec_start:
+        sys.stderr.write(f"unit {unit} missing ExecStart\n")
+        sys.exit(1)
+    proc = subprocess.run(exec_start, env=unit_env)
+    if proc.returncode != 0 and exec_stop_post:
+        post_env = dict(unit_env)
+        post_env["SERVICE_RESULT"] = "exit-code"
+        subprocess.run(exec_stop_post, env=post_env)
+    sys.exit(proc.returncode)
+elif verb == "is-active":
+    rest = args[1:]
+    quiet = False
+    if rest and rest[0] == "--quiet":
+        quiet = True
+        rest = rest[1:]
+    unit = rest[0]
+    if (state / f"{unit}.active").exists():
+        if not quiet:
+            print("active")
+        sys.exit(0)
+    if not quiet:
+        print("inactive")
+    sys.exit(3)
+elif verb == "is-enabled":
+    unit = args[1]
+    if os.environ.get("TEST_SYSTEMCTL_FORCE_ENABLED"):
+        print("enabled")
+        sys.exit(0)
+    if (state / f"{unit}.enabled").exists():
+        print("enabled")
+        sys.exit(0)
+    if (units / unit).exists():
+        print("disabled")
+        sys.exit(1)
+    print("not-found")
+    sys.exit(4)
 "#;
 
 const FAKE_ID_STUB: &str = r#"#!/usr/bin/env python3
@@ -88,7 +126,7 @@ for a in args:
         user = a
 
 if user is None:
-    print(os.environ.get("TEST_FAKE_UID", "1000"))
+    print(os.environ.get("TEST_FAKE_UID", "0"))
     sys.exit(0)
 
 db = json.loads(db_path.read_text()) if db_path.exists() else {}
@@ -317,14 +355,14 @@ case "$cmd" in
       echo '{"schema_version":1,"status":"failed","failure_class":"provider_error","retryable":true,"state_schema_version":1,"state_dirty":false}' >"$INSTRUKT_APP_RESULT_FILE"
       exit 10
     fi
-    if [[ $mode == tamper-nonrenewable ]]; then
-      printf 'hijacked-erp' >"$INSTRUKT_APP_CREDENTIAL_UPDATES_DIR/erp_token"
+    if [[ $mode == tamper-secret-name ]]; then
+      printf 'hijacked-erp' >"$INSTRUKT_APP_CREDENTIAL_UPDATES_DIR/SECRET_FILENAME_LEAK_777"
       printf '{"schema_version":1,"status":"ok","failure_class":"none","retryable":false,"state_schema_version":%s,"state_dirty":true}\n' "$state_ver" >"$INSTRUKT_APP_RESULT_FILE"
       exit 0
     fi
-    if [[ $mode == contradictory-result ]]; then
-      echo 'should-not-commit' >"$INSTRUKT_APP_STATE_DIR/contradictory.txt"
-      printf '{"schema_version":1,"status":"ok","failure_class":"none","retryable":false,"state_schema_version":99,"state_dirty":true}\n' >"$INSTRUKT_APP_RESULT_FILE"
+    if [[ $mode == failed-nonretryable-dirty ]]; then
+      echo 'should-not-commit' >"$INSTRUKT_APP_STATE_DIR/failed-dirty.txt"
+      printf '{"schema_version":1,"status":"failed","failure_class":"provider_error","retryable":false,"state_schema_version":%s,"state_dirty":true}\n' "$state_ver" >"$INSTRUKT_APP_RESULT_FILE"
       exit 10
     fi
     if [[ -e "$INSTRUKT_APP_CREDENTIALS_DIR/extra_opt" ]]; then
@@ -390,10 +428,36 @@ fn path_str(path: &Path) -> Result<&str> {
         .ok_or_else(|| anyhow!("non-utf8 path: {}", path.display()))
 }
 
-struct ReleasePin<'a> {
+struct DeclOptions<'a> {
     pkg: &'a str,
     version: &'a str,
     sha256: &'a str,
+    enabled: bool,
+    config_json: &'a str,
+    schedule: serde_json::Value,
+    credentials: serde_json::Value,
+}
+
+impl<'a> DeclOptions<'a> {
+    fn standard(pkg: &'a str, version: &'a str, sha256: &'a str, config_json: &'a str) -> Self {
+        Self {
+            pkg,
+            version,
+            sha256,
+            enabled: true,
+            config_json,
+            schedule: serde_json::json!({
+                "on_boot_sec": "1min",
+                "on_unit_active_sec": "5min",
+                "timeout_sec": 30,
+                "stale_after_sec": 300
+            }),
+            credentials: serde_json::json!([
+                { "name": "erp_token", "renewable": false },
+                { "name": "oauth_grant", "renewable": true }
+            ]),
+        }
+    }
 }
 
 struct GuestFixture {
@@ -404,6 +468,7 @@ struct GuestFixture {
     recovery_pub: String,
     accounts_db: PathBuf,
     accounts_log: PathBuf,
+    notify_log: PathBuf,
 }
 
 impl Drop for GuestFixture {
@@ -434,6 +499,16 @@ impl GuestFixture {
         ] {
             std::fs::create_dir_all(dir)?;
         }
+
+        let notify_log = env.path("notify.log");
+        let notify_script = env.path("notify-sink.sh");
+        write_exec(
+            &notify_script,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{}'\n",
+                notify_log.display()
+            ),
+        )?;
         std::fs::write(
             env.instrukt_home().join("instrukt.yaml"),
             format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{}}\n"),
@@ -463,8 +538,10 @@ impl GuestFixture {
 
         let accounts_db = env.path("fake-accounts/users.json");
         let accounts_log = env.path("fake-accounts/ops.log");
+        let company_home_dir = env.path("company-user-home");
+        std::fs::create_dir_all(&company_home_dir)?;
         let initial_accounts = serde_json::json!({
-            "company": { "uid": 1001, "gid": 1001, "home": env.home().display().to_string() }
+            "company": { "uid": 1001, "gid": 1001, "home": company_home_dir.display().to_string() }
         });
         std::fs::write(&accounts_db, initial_accounts.to_string())?;
         std::fs::write(&accounts_log, "")?;
@@ -506,8 +583,7 @@ impl GuestFixture {
         env.set_env("TEST_HOST_CRED_KEY", &host_cred_key.display().to_string());
         env.set_env("TEST_ACCOUNTS_DB", &accounts_db.display().to_string());
         env.set_env("TEST_ACCOUNTS_LOG", &accounts_log.display().to_string());
-        env.set_env("TEST_FAKE_UID", "1000");
-        env.set_env("INSTRUKT_APP_ALLOW_UNPRIVILEGED_TEST", "1");
+        env.set_env("TEST_FAKE_UID", "0");
         env.set_env(
             "INSTRUKT_APP_INSTALL_ROOT",
             &env.path("install-root").display().to_string(),
@@ -533,12 +609,8 @@ impl GuestFixture {
             recovery_pub,
             accounts_db,
             accounts_log,
+            notify_log,
         })
-    }
-
-    fn enable_simulated_root(&mut self) {
-        self.env.set_env("TEST_FAKE_UID", "0");
-        self.env.set_env("INSTRUKT_APP_ALLOW_UNPRIVILEGED_TEST", "");
     }
 
     fn setup_company(&self, company: &str) -> Result<()> {
@@ -559,14 +631,7 @@ impl GuestFixture {
         Ok(())
     }
 
-    fn write_declaration_with_schedule(
-        &self,
-        company: &str,
-        app: &str,
-        pin: ReleasePin<'_>,
-        config_json: &str,
-        schedule: serde_json::Value,
-    ) -> Result<()> {
+    fn write_decl(&self, company: &str, app: &str, opts: DeclOptions<'_>) -> Result<()> {
         let app_dir = self
             .env
             .instrukt_home()
@@ -575,19 +640,16 @@ impl GuestFixture {
             .join("apps")
             .join(app);
         std::fs::create_dir_all(&app_dir)?;
-        std::fs::write(app_dir.join("config.json"), config_json)?;
+        std::fs::write(app_dir.join("config.json"), opts.config_json)?;
         let decl = serde_json::json!({
             "schema_version": 1,
             "app": app,
-            "package": pin.pkg,
-            "enabled": true,
-            "release": { "version": pin.version, "sha256": pin.sha256 },
+            "package": opts.pkg,
+            "enabled": opts.enabled,
+            "release": { "version": opts.version, "sha256": opts.sha256 },
             "config_file": "config.json",
-            "schedule": schedule,
-            "credentials": [
-                { "name": "erp_token", "renewable": false },
-                { "name": "oauth_grant", "renewable": true }
-            ]
+            "schedule": opts.schedule,
+            "credentials": opts.credentials
         });
         std::fs::write(app_dir.join("app.json"), decl.to_string())?;
         Ok(())
@@ -602,21 +664,10 @@ impl GuestFixture {
         sha256: &str,
         config_json: &str,
     ) -> Result<()> {
-        self.write_declaration_with_schedule(
+        self.write_decl(
             company,
             app,
-            ReleasePin {
-                pkg,
-                version,
-                sha256,
-            },
-            config_json,
-            serde_json::json!({
-                "on_boot_sec": "1min",
-                "on_unit_active_sec": "5min",
-                "timeout_sec": 30,
-                "stale_after_sec": 300
-            }),
+            DeclOptions::standard(pkg, version, sha256, config_json),
         )
     }
 
@@ -662,10 +713,15 @@ impl GuestFixture {
         &self,
         name: &str,
         requirements_override: Option<&str>,
+        include_preexisting_venv: bool,
     ) -> Result<(PathBuf, String)> {
         let stage = self.env.path(&format!("whl-src-{name}"));
         let wheels = stage.join("wheels");
         std::fs::create_dir_all(&wheels)?;
+        if include_preexisting_venv {
+            std::fs::create_dir_all(stage.join("venv/bin"))?;
+            write_exec(&stage.join("venv/bin/pip"), "#!/bin/sh\nexit 0\n")?;
+        }
         let wheel_path = wheels.join("synwheel-1.0.0-py3-none-any.whl");
         let build = Command::new("python3")
             .args([
@@ -759,6 +815,15 @@ with zipfile.ZipFile(whl, "w", zipfile.ZIP_DEFLATED) as zf:
 
     fn guest_app(&self, args: &[&str]) -> Result<Output> {
         self.guest_app_with_env(args, &[])
+    }
+
+    fn start_service_unit(&self, company: &str, app: &str) -> Result<Output> {
+        let unit = format!("instrukt-app-{company}-{app}.service");
+        Ok(self
+            .env
+            .command(&self.bin_dir.join("systemctl"), self.env.home())
+            .args(["start", &unit])
+            .output()?)
     }
 
     fn guest_app_with_stdin(&self, args: &[&str], input: &str) -> Result<Output> {
@@ -871,22 +936,23 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     let f = GuestFixture::new()?;
     f.setup_company("acme")?;
 
-    // Unprivileged invocation without explicit test opt-in is refused.
-    assert!(
-        !f.guest_app_with_env(
-            &[
-                "init-custody",
-                "--company",
-                "acme",
-                "--app",
-                "sync-app",
-                "--recovery-recipient",
-                &f.recovery_pub,
-            ],
-            &[("INSTRUKT_APP_ALLOW_UNPRIVILEGED_TEST", "")],
-        )?
-        .status
-        .success()
+    // Unprivileged non-root invocation is unconditionally refused (no test bypass hook).
+    let nonroot = f.guest_app_with_env(
+        &[
+            "init-custody",
+            "--company",
+            "acme",
+            "--app",
+            "sync-app",
+            "--recovery-recipient",
+            &f.recovery_pub,
+        ],
+        &[("TEST_FAKE_UID", "1000")],
+    )?;
+    assert!(!nonroot.status.success());
+    insta::assert_snapshot!(
+        text(&nonroot.stderr).trim(),
+        @"guest-app: must run as root for dedicated unprivileged app execution"
     );
 
     f.init_and_load_creds("acme", "sync-app", "erp-v1", "grant-v1")?;
@@ -911,8 +977,7 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     assert!(!bad_bytes.status.success());
     assert!(text(&bad_bytes.stderr).contains("archive digest mismatch"));
 
-    // Unsafe symlink entry inside an archive that ALSO has a valid manifest + bin/app,
-    // so ONLY validate_tar_safety catches it before extraction.
+    // Unsafe symlink entry inside an archive that ALSO has a valid manifest + bin/app.
     let evil_dir = f.env.path("evil-pkg");
     std::fs::create_dir_all(evil_dir.join("bin"))?;
     let evil_manifest = serde_json::json!({
@@ -958,48 +1023,32 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     assert!(text(&bad_tar.stderr).contains("unsafe archive entry"));
 
     // Interval-only schedule without initial trigger and newline-injected schedule are rejected.
-    f.write_declaration_with_schedule(
-        "acme",
-        "sync-app",
-        ReleasePin {
-            pkg: "syn-pub",
-            version: "1.0.0",
-            sha256: &sha_v1,
-        },
-        r#"{"mode":"ok"}"#,
-        serde_json::json!({
-            "on_unit_active_sec": "5min",
-            "timeout_sec": 30,
-            "stale_after_sec": 300
-        }),
-    )?;
+    let mut bad_sched = DeclOptions::standard("syn-pub", "1.0.0", &sha_v1, r#"{"mode":"ok"}"#);
+    bad_sched.schedule = serde_json::json!({
+        "on_unit_active_sec": "5min",
+        "timeout_sec": 30,
+        "stale_after_sec": 300
+    });
+    f.write_decl("acme", "sync-app", bad_sched)?;
     assert!(
         !f.deploy("acme", "sync-app", &arch_v1, &sha_v1, false)?
             .status
             .success()
     );
-    f.write_declaration_with_schedule(
-        "acme",
-        "sync-app",
-        ReleasePin {
-            pkg: "syn-pub",
-            version: "1.0.0",
-            sha256: &sha_v1,
-        },
-        r#"{"mode":"ok"}"#,
-        serde_json::json!({
-            "on_calendar": "*-*-* 00:00:00\nExecStart=/bin/sh",
-            "timeout_sec": 30,
-            "stale_after_sec": 300
-        }),
-    )?;
+    let mut newline_sched = DeclOptions::standard("syn-pub", "1.0.0", &sha_v1, r#"{"mode":"ok"}"#);
+    newline_sched.schedule = serde_json::json!({
+        "on_calendar": "*-*-* 00:00:00\nExecStart=/bin/sh",
+        "timeout_sec": 30,
+        "stale_after_sec": 300
+    });
+    f.write_decl("acme", "sync-app", newline_sched)?;
     assert!(
         !f.deploy("acme", "sync-app", &arch_v1, &sha_v1, false)?
             .status
             .success()
     );
 
-    // Valid deploy v1.0.0 succeeds, confines permissions, and writes complete systemd units.
+    // Valid deploy v1.0.0 succeeds, writes single-trigger timer + executable service unit, and runs via systemctl start.
     f.write_declaration(
         "acme",
         "sync-app",
@@ -1020,9 +1069,11 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     assert!(svc_text.contains("KillMode=control-group"));
     assert!(svc_text.contains("StandardOutput=null"));
     assert!(svc_text.contains("StandardError=journal"));
-    assert!(svc_text.contains("LoadCredentialEncrypted=local-age-key:"));
+    assert!(svc_text.contains("ExecStart="));
+    assert!(svc_text.contains("ExecStopPost="));
     assert!(svc_text.contains("/.local/bin:/usr/local/bin:/usr/bin:/bin"));
-    assert!(tmr_text.contains("OnBootSec=1min"));
+    // Single initial trigger (OnActiveSec) + recurrence (OnUnitActiveSec), NEVER duplicate OnBootSec.
+    assert!(!tmr_text.contains("OnBootSec="));
     assert!(tmr_text.contains("OnActiveSec=1min"));
     assert!(tmr_text.contains("OnUnitActiveSec=5min"));
 
@@ -1040,11 +1091,41 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
         & 0o777;
     assert_eq!(cfg_mode, 0o440);
 
-    assert!(
-        f.guest_app(&["run", "--company", "acme", "--app", "sync-app"])?
-            .status
-            .success()
-    );
+    // Execute via systemctl start parsing the generated unit's Environment= and ExecStart=.
+    let started = f.start_service_unit("acme", "sync-app")?;
+    assert!(started.status.success(), "{}", text(&started.stderr));
+
+    // Failed install_units (daemon-reload fails) restores prior unit files, selector, and active timer.
+    let (arch_reload_fail, sha_reload_fail) =
+        f.build_package_tarball("v1_0_reload", "1.0.9", 1, 1, &["check", "run"])?;
+    let mut reload_opts =
+        DeclOptions::standard("syn-pub", "1.0.9", &sha_reload_fail, r#"{"mode":"ok"}"#);
+    reload_opts.schedule = serde_json::json!({
+        "on_boot_sec": "9min",
+        "on_unit_active_sec": "99min",
+        "timeout_sec": 60,
+        "stale_after_sec": 900
+    });
+    f.write_decl("acme", "sync-app", reload_opts)?;
+    let dep_reload_fail = f.guest_app_with_env(
+        &[
+            "deploy",
+            "--company",
+            "acme",
+            "--app",
+            "sync-app",
+            "--archive",
+            path_str(&arch_reload_fail)?,
+            "--sha256",
+            &sha_reload_fail,
+        ],
+        &[("TEST_SYSTEMCTL_FAIL_ACTION", "daemon-reload")],
+    )?;
+    assert!(!dep_reload_fail.status.success());
+    let tmr_restored =
+        std::fs::read_to_string(f.env.path("systemd-dir/instrukt-app-acme-sync-app.timer"))?;
+    assert!(tmr_restored.contains("OnUnitActiveSec=5min"));
+    assert!(!tmr_restored.contains("OnUnitActiveSec=99min"));
 
     // Same-pin redeploy with failing check preserves running release, config snapshot, and active timer.
     f.write_declaration(
@@ -1066,32 +1147,25 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     )?;
     assert_eq!(st_same["standing"]["active_version"], "1.0.0");
     assert_eq!(st_same["timer_active"], true);
-    assert!(
-        f.guest_app(&["run", "--company", "acme", "--app", "sync-app"])?
-            .status
-            .success()
-    );
+    assert!(f.start_service_unit("acme", "sync-app")?.status.success());
 
     // Compatible upgrade with different schedule rotating oauth_grant during check,
     // then rollback restores units, schedule, deployed.json, AND keeps rotated grant.
     let (arch_v1_1, sha_v1_1) =
         f.build_package_tarball("v1_1_ok", "1.1.0", 1, 1, &["check", "run"])?;
-    f.write_declaration_with_schedule(
-        "acme",
-        "sync-app",
-        ReleasePin {
-            pkg: "syn-pub",
-            version: "1.1.0",
-            sha256: &sha_v1_1,
-        },
+    let mut v1_1_opts = DeclOptions::standard(
+        "syn-pub",
+        "1.1.0",
+        &sha_v1_1,
         r#"{"mode":"rotate-on-check"}"#,
-        serde_json::json!({
-            "on_boot_sec": "3min",
-            "on_unit_active_sec": "15min",
-            "timeout_sec": 45,
-            "stale_after_sec": 600
-        }),
-    )?;
+    );
+    v1_1_opts.schedule = serde_json::json!({
+        "on_boot_sec": "3min",
+        "on_unit_active_sec": "15min",
+        "timeout_sec": 45,
+        "stale_after_sec": 600
+    });
+    f.write_decl("acme", "sync-app", v1_1_opts)?;
     let dep_ok = f.deploy("acme", "sync-app", &arch_v1_1, &sha_v1_1, false)?;
     assert!(dep_ok.status.success(), "{}", text(&dep_ok.stderr));
     let tmr_v1_1 =
@@ -1111,11 +1185,7 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     assert!(svc_rb.contains("TimeoutStartSec=210"));
     assert_eq!(dep_rec["version"], "1.0.0");
 
-    assert!(
-        f.guest_app(&["run", "--company", "acme", "--app", "sync-app"])?
-            .status
-            .success()
-    );
+    assert!(f.start_service_unit("acme", "sync-app")?.status.success());
     let cursor: serde_json::Value = serde_json::from_slice(&std::fs::read(
         f.env
             .instrukt_home()
@@ -1123,6 +1193,58 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     )?)?;
     assert_eq!(cursor["version"], "1.0.0");
     assert_eq!(cursor["oauth"], "rotated-on-check");
+
+    // Rollback from enabled release to a previously disabled target keeps target disabled (enabled: false).
+    let mut dis_opts = DeclOptions::standard("syn-pub", "1.0.0", &sha_v1, r#"{"mode":"ok"}"#);
+    dis_opts.enabled = false;
+    f.write_decl("acme", "sync-app", dis_opts)?;
+    assert!(
+        f.deploy("acme", "sync-app", &arch_v1, &sha_v1, false)?
+            .status
+            .success()
+    );
+    f.write_declaration(
+        "acme",
+        "sync-app",
+        "syn-pub",
+        "1.1.0",
+        &sha_v1_1,
+        r#"{"mode":"ok"}"#,
+    )?;
+    assert!(
+        f.deploy("acme", "sync-app", &arch_v1_1, &sha_v1_1, false)?
+            .status
+            .success()
+    );
+    assert!(
+        f.guest_app(&["rollback", "--company", "acme", "--app", "sync-app"])?
+            .status
+            .success()
+    );
+    let st_dis: serde_json::Value = serde_json::from_slice(
+        &f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?
+            .stdout,
+    )?;
+    let dep_dis: serde_json::Value = serde_json::from_slice(&std::fs::read(
+        f.env.path("etc-root/acme/sync-app/deployed.json"),
+    )?)?;
+    assert_eq!(st_dis["timer_active"], false);
+    assert_eq!(st_dis["standing"]["quiesced"], true);
+    assert_eq!(dep_dis["enabled"], false);
+    // Re-enable v1.0.0 for migration tests below.
+    f.write_declaration(
+        "acme",
+        "sync-app",
+        "syn-pub",
+        "1.0.0",
+        &sha_v1,
+        r#"{"mode":"ok"}"#,
+    )?;
+    assert!(
+        f.deploy("acme", "sync-app", &arch_v1, &sha_v1, false)?
+            .status
+            .success()
+    );
 
     // Partial/failed migration (exit 10 + state_dirty) must NOT publish migrated state or disable v1.0.0.
     let (arch_v2, sha_v2) =
@@ -1176,11 +1298,12 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
             .success()
     );
 
-    // Offline python-wheelhouse: external URL in requirements rejected, clean hash-pinned wheel deploys & runs.
+    // Offline python-wheelhouse: external URL AND pre-existing venv/ rejected; clean wheelhouse deploys & runs.
     f.init_and_load_creds("acme", "whl-app", "erp-whl", "grant-whl")?;
     let (bad_whl, bad_whl_sha) = f.build_wheelhouse_tarball(
         "whl-bad",
         Some("synwheel @ https://example.invalid/synwheel-1.0.0-py3-none-any.whl\n"),
+        false,
     )?;
     f.write_declaration(
         "acme",
@@ -1195,7 +1318,20 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
             .status
             .success()
     );
-    let (good_whl, good_whl_sha) = f.build_wheelhouse_tarball("whl-ok", None)?;
+    let (prevenv_whl, prevenv_sha) = f.build_wheelhouse_tarball("whl-prevenv", None, true)?;
+    f.write_declaration(
+        "acme",
+        "whl-app",
+        "syn-wheel",
+        "1.0.0",
+        &prevenv_sha,
+        r#"{"mode":"ok"}"#,
+    )?;
+    let prevenv_out = f.deploy("acme", "whl-app", &prevenv_whl, &prevenv_sha, false)?;
+    assert!(!prevenv_out.status.success());
+    assert!(text(&prevenv_out.stderr).contains("pre-existing venv"));
+
+    let (good_whl, good_whl_sha) = f.build_wheelhouse_tarball("whl-ok", None, false)?;
     f.write_declaration(
         "acme",
         "whl-app",
@@ -1206,7 +1342,7 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     )?;
     let dep_whl = f.deploy("acme", "whl-app", &good_whl, &good_whl_sha, false)?;
     assert!(dep_whl.status.success(), "{}", text(&dep_whl.stderr));
-    let run_whl = f.guest_app(&["run", "--company", "acme", "--app", "whl-app"])?;
+    let run_whl = f.start_service_unit("acme", "whl-app")?;
     assert!(run_whl.status.success(), "{}", text(&run_whl.stderr));
     let whl_state: serde_json::Value = serde_json::from_slice(&std::fs::read(
         f.env
@@ -1244,6 +1380,23 @@ fn exclusive_lock_serializes_runs_and_preserves_rotated_grants_while_check_and_p
         .success()
     );
 
+    let (arch, sha) =
+        f.build_package_tarball("excl", "1.0.0", 1, 1, &["check", "preview", "run"])?;
+
+    // Declaration granting a slot absent from app-package.json is rejected at deploy.
+    let mut undecl = DeclOptions::standard("syn-pub", "1.0.0", &sha, r#"{"mode":"ok"}"#);
+    undecl.credentials = serde_json::json!([
+        { "name": "erp_token", "renewable": false },
+        { "name": "oauth_grant", "renewable": true },
+        { "name": "stale_legacy_slot", "renewable": false }
+    ]);
+    f.write_decl("acme", "sync-app", undecl)?;
+    assert!(
+        !f.deploy("acme", "sync-app", &arch, &sha, false)?
+            .status
+            .success()
+    );
+
     let lock_log = f.env.path("lock-order.log");
     let entered_flag = f.env.path("lock-entered.flag");
     let release_flag = f.env.path("lock-release.flag");
@@ -1254,8 +1407,6 @@ fn exclusive_lock_serializes_runs_and_preserves_rotated_grants_while_check_and_p
         "release_flag": release_flag.display().to_string()
     })
     .to_string();
-    let (arch, sha) =
-        f.build_package_tarball("excl", "1.0.0", 1, 1, &["check", "preview", "run"])?;
     f.write_declaration("acme", "sync-app", "syn-pub", "1.0.0", &sha, &cfg)?;
     assert!(
         f.deploy("acme", "sync-app", &arch, &sha, false)?
@@ -1263,8 +1414,10 @@ fn exclusive_lock_serializes_runs_and_preserves_rotated_grants_while_check_and_p
             .success()
     );
 
-    // Deterministic barrier contention proof: c1 holds exclusive lock until test spawns c2
-    // and observes c2 blocked while c1 holds lock, then releases barrier.
+    // Deterministic barrier contention proof (zero guessed sleep):
+    // 1. c1 acquires lock and writes entered_flag.
+    // 2. c2_timeout attempts manual run with INSTRUKT_APP_LOCK_WAIT_SEC=1 and MUST time out on real flock.
+    // 3. c2_wait queues behind c1, then release_flag lets both finish serially with non-overlapping log.
     let hosting = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hosting/guest-app.sh");
     let mut c1 = f
         .env
@@ -1285,7 +1438,15 @@ fn exclusive_lock_serializes_runs_and_preserves_rotated_grants_while_check_and_p
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let mut c2 = f
+    let c2_timeout = f.guest_app_with_env(
+        &["run", "--company", "acme", "--app", "sync-app", "--manual"],
+        &[("INSTRUKT_APP_LOCK_WAIT_SEC", "1")],
+    )?;
+    assert!(!c2_timeout.status.success());
+    assert!(c1.try_wait()?.is_none());
+    assert_eq!(std::fs::read_to_string(&lock_log)?, "enter:1.0.0\n");
+
+    let mut c2_wait = f
         .env
         .command(&common::tool_executable("bash"), f.env.home())
         .args([
@@ -1298,15 +1459,9 @@ fn exclusive_lock_serializes_runs_and_preserves_rotated_grants_while_check_and_p
             "--manual",
         ])
         .spawn()?;
-    // Give c2 a bounded moment to contend on flock, then confirm neither exited while barrier is held.
-    std::thread::sleep(Duration::from_millis(150));
-    assert!(c1.try_wait()?.is_none());
-    assert!(c2.try_wait()?.is_none());
-    assert_eq!(std::fs::read_to_string(&lock_log)?, "enter:1.0.0\n");
-
     std::fs::write(&release_flag, "go\n")?;
     assert!(c1.wait()?.success());
-    assert!(c2.wait()?.success());
+    assert!(c2_wait.wait()?.success());
     let events: Vec<String> = std::fs::read_to_string(&lock_log)?
         .lines()
         .map(str::to_owned)
@@ -1352,14 +1507,14 @@ fn exclusive_lock_serializes_runs_and_preserves_rotated_grants_while_check_and_p
         serde_json::from_slice(&std::fs::read(state_dir.join("cursor.json"))?)?;
     assert_eq!(cursor_after_preview["oauth"], "rotated-on-preview");
 
-    // Unauthorized write to non-renewable slot erp_token is refused visibly and leaves erp_token intact.
+    // Unauthorized credential update emits ONLY fixed redacted diagnostic (never echoes package filename!).
     f.write_declaration(
         "acme",
         "sync-app",
         "syn-pub",
         "1.0.1",
         &sha_prev,
-        r#"{"mode":"tamper-nonrenewable"}"#,
+        r#"{"mode":"tamper-secret-name"}"#,
     )?;
     assert!(
         f.deploy("acme", "sync-app", &arch_prev, &sha_prev, false)?
@@ -1368,16 +1523,19 @@ fn exclusive_lock_serializes_runs_and_preserves_rotated_grants_while_check_and_p
     );
     let tamper_out = f.guest_app(&["run", "--company", "acme", "--app", "sync-app"])?;
     assert!(!tamper_out.status.success());
-    assert!(text(&tamper_out.stderr).contains("unauthorized or non-renewable credential update"));
+    insta::assert_snapshot!(
+        text(&tamper_out.stderr).trim(),
+        @"guest-app: refusing unauthorized or non-renewable credential update"
+    );
 
-    // Contradictory result (exit 10 + ok + state_schema_version 99) does NOT commit or corrupt standing.
+    // Exit 10 with status=failed, retryable=false, state_dirty=true (matching schema v1) must NOT commit state.
     f.write_declaration(
         "acme",
         "sync-app",
         "syn-pub",
         "1.0.1",
         &sha_prev,
-        r#"{"mode":"contradictory-result"}"#,
+        r#"{"mode":"failed-nonretryable-dirty"}"#,
     )?;
     assert!(
         f.deploy("acme", "sync-app", &arch_prev, &sha_prev, false)?
@@ -1389,12 +1547,26 @@ fn exclusive_lock_serializes_runs_and_preserves_rotated_grants_while_check_and_p
             .status
             .success()
     );
-    assert!(!state_dir.join("contradictory.txt").exists());
-    let st_contra: serde_json::Value = serde_json::from_slice(
-        &f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?
-            .stdout,
-    )?;
-    assert_eq!(st_contra["standing"]["state_schema_version"], 1);
+    assert!(!state_dir.join("failed-dirty.txt").exists());
+
+    // Malformed standing.json fails closed on deploy and rollback instead of reading schema v0.
+    let standing_path = f
+        .env
+        .instrukt_home()
+        .join("companies/acme/.instrukt/apps/sync-app/standing.json");
+    let saved_standing = std::fs::read(&standing_path)?;
+    std::fs::write(&standing_path, "{malformed")?;
+    assert!(
+        !f.deploy("acme", "sync-app", &arch_prev, &sha_prev, false)?
+            .status
+            .success()
+    );
+    assert!(
+        !f.guest_app(&["rollback", "--company", "acme", "--app", "sync-app"])?
+            .status
+            .success()
+    );
+    std::fs::write(&standing_path, saved_standing)?;
 
     // Failing run ALSO persists rotated grant immediately.
     let (arch_fail, sha_fail) =
@@ -1452,12 +1624,9 @@ fn two_synthetic_companies_stay_isolated_and_recover_state_and_credentials_via_h
     let backup_id = age::x25519::Identity::generate();
     let backup_pub = backup_id.to_public().to_string();
 
-    let mut alpha = GuestFixture::new()?;
-    let mut beta = GuestFixture::new()?;
-    let mut alpha_rebuilt = GuestFixture::new()?;
-    alpha.enable_simulated_root();
-    beta.enable_simulated_root();
-    alpha_rebuilt.enable_simulated_root();
+    let alpha = GuestFixture::new()?;
+    let beta = GuestFixture::new()?;
+    let alpha_rebuilt = GuestFixture::new()?;
 
     let write_backup_cfg = |g: &GuestFixture| -> Result<()> {
         std::fs::write(
@@ -1496,11 +1665,11 @@ fn two_synthetic_companies_stay_isolated_and_recover_state_and_credentials_via_h
         )?;
         let dep = guest.deploy(slug, "cal-pub", &arch, &sha, false)?;
         assert!(dep.status.success(), "{}", text(&dep.stderr));
-        let run = guest.guest_app(&["run", "--company", slug, "--app", "cal-pub"])?;
+        let run = guest.start_service_unit(slug, "cal-pub")?;
         assert!(run.status.success(), "{}", text(&run.stderr));
     }
 
-    // Simulated-root isolation proof: distinct iapp-* users created, chown applied, setpriv drops privileges.
+    // Distinct iapp-* accounts created, chown applied, setpriv drops privileges with --no-new-privs.
     let alpha_ops = alpha.accounts_ops_log()?;
     let beta_ops = beta.accounts_ops_log()?;
     assert!(
@@ -1642,7 +1811,6 @@ fn two_synthetic_companies_stay_isolated_and_recover_state_and_credentials_via_h
         &recovery_key_text,
     )?;
     assert!(rec_out.status.success(), "{}", text(&rec_out.stderr));
-    // Verify no ephemeral recovery directory remains on disk.
     assert_eq!(
         std::fs::read_dir(alpha_rebuilt.env.path("run-root"))?.count(),
         0
@@ -1666,7 +1834,7 @@ fn two_synthetic_companies_stay_isolated_and_recover_state_and_credentials_via_h
     );
     assert!(
         alpha_rebuilt
-            .guest_app(&["run", "--company", "alpha", "--app", "cal-pub"])?
+            .start_service_unit("alpha", "cal-pub")?
             .status
             .success()
     );
@@ -1687,6 +1855,14 @@ fn two_synthetic_companies_stay_isolated_and_recover_state_and_credentials_via_h
 #[test]
 fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly() -> Result<()> {
     let f = GuestFixture::new()?;
+    let nats = f.env.nats_declaration();
+    std::fs::write(
+        f.env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\n  disk_headroom_floor: 1\n  notify: {}\n{nats}",
+            f.env.path("notify-sink.sh").display()
+        ),
+    )?;
     f.setup_company("acme")?;
     f.init_and_load_creds(
         "acme",
@@ -1710,39 +1886,44 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
             .success()
     );
 
-    let run1 = f.guest_app(&["run", "--company", "acme", "--app", "cal-pub"])?;
+    // Run through the generated systemd service unit (ExecStart= + Environment=).
+    let run1 = f.start_service_unit("acme", "cal-pub")?;
     assert!(!run1.status.success());
-    // Untrusted package stdout/stderr NEVER cross into operator streams or logs.
     assert_eq!(text(&run1.stdout), "");
     assert_eq!(text(&run1.stderr), "");
 
-    let run2 = f.guest_app(&["run", "--company", "acme", "--app", "cal-pub"])?;
+    let run2 = f.start_service_unit("acme", "cal-pub")?;
     assert!(!run2.status.success());
     assert_eq!(text(&run2.stdout), "");
     assert_eq!(text(&run2.stderr), "");
 
-    let alerts = f.recorded_alerts()?;
-    assert_eq!(
-        alerts,
-        vec![(
-            "app.acme.cal-pub.provider_error.0".to_owned(),
-            "Guest application cal-pub for acme failed (provider_error, retryable=true); inspect standing.json.".to_owned()
-        )]
+    // Scheduled credential decryption failure through the same service unit also records a redacted alert.
+    std::fs::write(&f.host_cred_key, "corrupted-host-key\n")?;
+    let dec_fail = f.start_service_unit("acme", "cal-pub")?;
+    assert_eq!(dec_fail.status.code(), Some(30));
+    std::fs::write(&f.host_cred_key, "guest-host-key-v1\n")?;
+
+    let alerts_snapshot = f
+        .recorded_alerts()?
+        .into_iter()
+        .map(|(ep, sum)| format!("{ep} | {sum}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(
+        alerts_snapshot,
+        @"
+    app.acme.cal-pub.provider_error.0 | Guest application cal-pub for acme failed (provider_error, retryable=true); inspect standing.json.
+    app.acme.cal-pub.auth_error.0 | Guest application cal-pub for acme failed (auth_error, retryable=false); inspect standing.json.
+    "
     );
 
-    // Adapter-side credential decryption failure also records standing and a redacted alert.
-    std::fs::write(&f.host_cred_key, "corrupted-host-key\n")?;
-    let dec_fail = f.guest_app(&["run", "--company", "acme", "--app", "cal-pub"])?;
-    assert_eq!(dec_fail.status.code(), Some(30));
-    let alerts_after_dec = f.recorded_alerts()?;
-    assert_eq!(
-        alerts_after_dec.last().cloned(),
-        Some((
-            "app.acme.cal-pub.auth_error.0".to_owned(),
-            "Guest application cal-pub for acme failed (auth_error, retryable=false); inspect standing.json.".to_owned()
-        ))
-    );
-    std::fs::write(&f.host_cred_key, "guest-host-key-v1\n")?;
+    // Drive the real retained operator-alert consumer (`instrukt tick`) and verify actual delivery to runner.notify.
+    let tick = f.env.instrukt(f.env.home()).arg("tick").output()?;
+    assert!(tick.status.success(), "{}", text(&tick.stderr));
+    let delivered = std::fs::read_to_string(&f.notify_log)?;
+    let delivered_lines: Vec<&str> = delivered.lines().collect();
+    assert_eq!(delivered_lines.len(), 2);
+    assert!(delivered_lines.iter().all(|l| l.starts_with("computer:")));
 
     let guests_dir = f.env.path("guests");
     std::fs::create_dir_all(&guests_dir)?;
@@ -1807,9 +1988,9 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
 
     let out1 = run_fleet(&[])?;
     assert!(out1.status.success(), "{}", text(&out1.stderr));
-    assert_eq!(
+    insta::assert_snapshot!(
         text(&out1.stdout).trim(),
-        "Fleet check: guest acme application cal-pub is stale or inactive (never-succeeded)"
+        @"Fleet check: guest acme application cal-pub is stale or inactive (never-succeeded)"
     );
     assert!(run_fleet(&[])?.status.success());
     let alerts_after_stale = f.recorded_alerts()?;
@@ -1819,20 +2000,21 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
             .0
             .starts_with("fleet.acme.app-cal-pub.")
     );
-    assert_eq!(
-        alerts_after_stale[2].1,
-        "Fleet check: guest acme application cal-pub is stale or inactive (never-succeeded)"
+    insta::assert_snapshot!(
+        alerts_after_stale[2].1.as_str(),
+        @"Fleet check: guest acme application cal-pub is stale or inactive (never-succeeded)"
     );
 
     // Unexpected raw guest output is collapsed to allowlisted `unreadable`, never interpolated.
     let out_garbage = run_fleet(&[("TEST_FLEET_INJECT_GARBAGE", "1")])?;
     assert!(out_garbage.status.success());
-    let garbage_stdout = text(&out_garbage.stdout);
-    assert!(!garbage_stdout.contains("RAW_GUEST_SECRET_XYZ"));
-    assert!(
-        garbage_stdout.contains(
-            "Fleet check: guest acme application cal-pub is stale or inactive (unreadable)"
-        )
+    insta::assert_snapshot!(
+        text(&out_garbage.stdout).trim(),
+        @"
+    Fleet check: guest acme has less than 20 GiB free or cannot be read
+    Fleet check: guest acme has no current offsite backup (unreadable)
+    Fleet check: guest acme application cal-pub is stale or inactive (unreadable)
+    "
     );
 
     let (arch_ok, sha_ok) =
@@ -1850,11 +2032,7 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
             .status
             .success()
     );
-    assert!(
-        f.guest_app(&["run", "--company", "acme", "--app", "cal-pub"])?
-            .status
-            .success()
-    );
+    assert!(f.start_service_unit("acme", "cal-pub")?.status.success());
     let out_fresh = run_fleet(&[])?;
     assert!(out_fresh.status.success(), "{}", text(&out_fresh.stderr));
     assert_eq!(text(&out_fresh.stdout).trim(), "");
@@ -1865,8 +2043,7 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
 #[test]
 fn retire_cleans_owned_resources_and_preserves_unrelated_company_resources_and_sibling_app()
 -> Result<()> {
-    let mut f = GuestFixture::new()?;
-    f.enable_simulated_root();
+    let f = GuestFixture::new()?;
     f.setup_company("acme")?;
     let ext_dir = f.env.path("external-resources");
     std::fs::create_dir_all(&ext_dir)?;
@@ -1894,11 +2071,7 @@ fn retire_cleans_owned_resources_and_preserves_unrelated_company_resources_and_s
             .status
             .success()
     );
-    assert!(
-        f.guest_app(&["run", "--company", "acme", "--app", "retire-me"])?
-            .status
-            .success()
-    );
+    assert!(f.start_service_unit("acme", "retire-me")?.status.success());
     assert!(
         !f.guest_app(&[
             "retire",
@@ -1924,7 +2097,7 @@ fn retire_cleans_owned_resources_and_preserves_unrelated_company_resources_and_s
             .exists()
     );
 
-    // Now re-deploy retire-me with working cleanup, plus keep-sibling.
+    // Re-deploy retire-me with working cleanup, plus keep-sibling.
     let cfg_ok_ret =
         serde_json::json!({"mode": "ok", "external_dir": ext_dir.display().to_string()})
             .to_string();
@@ -1963,7 +2136,7 @@ fn retire_cleans_owned_resources_and_preserves_unrelated_company_resources_and_s
             .success()
     );
     assert!(
-        f.guest_app(&["run", "--company", "acme", "--app", "keep-sibling"])?
+        f.start_service_unit("acme", "keep-sibling")?
             .status
             .success()
     );
@@ -2068,7 +2241,7 @@ fn retire_cleans_owned_resources_and_preserves_unrelated_company_resources_and_s
         "COMPANY_MCP_SECRET=acme-mcp-token\n"
     );
     assert!(
-        f.guest_app(&["run", "--company", "acme", "--app", "keep-sibling"])?
+        f.start_service_unit("acme", "keep-sibling")?
             .status
             .success()
     );
