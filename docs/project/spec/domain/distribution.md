@@ -272,6 +272,9 @@ This context emits no events.
 - **release-installer** — `project/instrukt/spec/feature/distribution/release-installer` — publish release assets; install, upgrade or pin the instrukt binary with one verified command.
 - **agent-skill** — `project/instrukt/spec/feature/distribution/agent-skill` — install instrukt into every agent CLI with one sentence, and set it up or change it through the cockpit.
 - **company-guests** — `project/instrukt/spec/feature/distribution/company-guests` — set up a company's isolated guest, prove its isolation, and learn when a hosted guest stops working.
+<!-- planned:company-guest-application-lifecycle -->
+- **company-guest-applications** — `project/instrukt/spec/feature/distribution/company-guest-applications` — deploy, validate, supervise under a dedicated unprivileged user, upgrade, roll back, rotate and recover encrypted credentials for, monitor, and retire a versioned external application inside an isolated company guest.
+<!-- /planned:company-guest-application-lifecycle -->
 
 ## Governing designs and decisions
 

@@ -20,6 +20,8 @@ mod attributed_commit;
 mod binding_reservation;
 #[path = "cases/blast-radius.rs"]
 mod blast_radius;
+#[path = "cases/company-guest-applications.rs"]
+mod company_guest_applications;
 #[path = "cases/company-guests.rs"]
 mod company_guests;
 #[path = "cases/company-homes.rs"]

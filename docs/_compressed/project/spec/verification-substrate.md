@@ -1,6 +1,6 @@
 ---
-source_sha256: 470c5e23008854e43f8414be305bb073352ab478435c2e94a58ebeed6b8e7199
-model: claude-opus-5-6
+source_sha256: 8a085d8591d87b0ddde704db15a4498c23f358550308c01f48966b66c198696a
+model: gemini-4-neon
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
 ### System archetypes and cheapest honest oracles
@@ -34,6 +34,11 @@ model: claude-opus-5-6
 - `project/instrukt/spec/feature/distribution/company-guests` = observed on real disposable guests: run `hosting/provision-guest.sh` against a Lima of its own selected with `LIMA_HOME`; keep that path short -- guest's control socket has to fit operating system's limit; Linux half runs on Incus inside such a guest = disposable Linux host box with own bridge, access rules and siblings.
 - development binary for guest's architecture stands in for release not holding the change yet; refuses default home inside guest as anywhere -> give it another one there. Listener on every address of host box = control that has to make proof fail. Fleet check runs against same guests with recording substitute for `instrukt events alert` -- no operator alerted.
 - MUST keep disk floor (`general/policy/shared-machine-resources`), use at most one Lima guest per slot, delete guests and their `LIMA_HOME` at teardown -- guests are large.
+### Company guest applications
+- `project/instrukt/spec/feature/distribution/company-guest-applications` = verified at two boundaries with synthetic one-shot executable and synthetic Python wheelhouse package (no production credentials, no agent session, no live tenant):
+1. isolated real-binary integration suite (`crates/instrukt-cli/tests/cases/company-guest-applications.rs`) running `hosting/guest-app.sh` and `hosting/fleet-smoke.sh` against real `age`, `flock`, `sha256sum`, `tar`, `jq` and built candidate `instrukt` (`instrukt events alert`, `instrukt backup run`, `instrukt backup restore`) across two isolated synthetic companies.
+2. real Linux (Debian 13) container/guest proof exercising real `systemd-creds --with-key=host`, dual-recipient `age` encryption/recovery onto fresh host credential identity, dedicated unprivileged system OS user confinement (`useradd` + `setpriv --no-new-privs` denying company `secrets.env`, `state/instrukt.db` and `/var/lib/systemd/credential.secret`), `flock` serialization, offline `python3 -m venv` + `--require-hashes` wheelhouse deployment and retirement cleanup.
+- blind spots on macOS without `limactl`/Incus = PID 1 `systemd` boot-time timer firing inside a VM and live remote OAuth provider consent/revocation (alongside bare-metal KVM and real private overlay networks).
 ### Execution host, isolation primitive, and concurrency
 - execution host = `local` by default for local CLI, daemon, hook, relocatable-runtime, and loopback webhook/NATS surfaces (Docker-free isolated-root execution on verification host; runs on workstations and containerized company workspaces without container privileges).
 - MUST build `cargo build -p instrukt-cli` once per candidate HEAD and invoke `./target/debug/instrukt` explicitly, NEVER `PATH`-resolved installed binary.

@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Company guest application package manifest",
+  "description": "Root app-package.json inside an immutable release archive defining runtime prerequisites, entrypoint, supported lifecycle commands, state compatibility, and credential slots.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "package",
+    "version",
+    "runtime",
+    "state_schema_version",
+    "min_rollback_state_version",
+    "commands",
+    "credentials"
+  ],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema_version": {
+      "const": 1
+    },
+    "package": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$",
+      "maxLength": 64
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([+-][0-9A-Za-z.-]+)?$"
+    },
+    "runtime": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "entrypoint"],
+          "properties": {
+            "kind": { "const": "executable" },
+            "entrypoint": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[^/].*$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "python_min",
+            "requirements",
+            "wheels_dir",
+            "entrypoint"
+          ],
+          "properties": {
+            "kind": { "const": "python-wheelhouse" },
+            "python_min": {
+              "type": "string",
+              "pattern": "^[0-9]+\\.[0-9]+$"
+            },
+            "requirements": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[^/].*$"
+            },
+            "wheels_dir": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[^/].*$"
+            },
+            "entrypoint": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[^/].*$"
+            }
+          }
+        }
+      ]
+    },
+    "state_schema_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "min_rollback_state_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "commands": {
+      "type": "array",
+      "minItems": 2,
+      "uniqueItems": true,
+      "items": {
+        "enum": ["check", "preview", "run", "migrate", "cleanup"]
+      }
+    },
+    "credentials": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "required", "renewable"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]*$",
+            "maxLength": 64
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "renewable": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

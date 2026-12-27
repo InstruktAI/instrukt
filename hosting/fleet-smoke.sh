@@ -46,16 +46,25 @@ fi
 
 mkdir -p "$state"
 # A host the manifest does not name would otherwise pass every check unseen.
-guests=$(jq -er --arg host "$host" '[.guests[] | select(.host == $host)]
+guests=$(jq -ec --arg host "$host" '[.guests[] | select(.host == $host)]
     | if . == [] then error("no guest on \($host)") else .[] end
-    | if (.slug | test("^[a-z][a-z0-9-]*$")) and (.environmentId | test("^\\S+$")) then . else error("malformed guest") end
-    | [.slug, .environmentId, .suspended // ""] | @tsv' "$manifest")
+    | if (.slug | test("^[a-z][a-z0-9-]*$"))
+      and (.environmentId | test("^\\S+$"))
+      and ((.apps // []) | type == "array" and all(
+          type == "object"
+          and (.name | type == "string" and test("^[a-z][a-z0-9-]*$"))
+          and (.maxAgeSeconds | type == "number" and floor == . and . >= 60)))
+      then . else error("malformed guest") end' "$manifest")
 check _host manifest "Fleet check: the fleet manifest is unreadable or names no guest on this host" [ $? = 0 ]
 check _host disk "Fleet check: less than 20 GiB is free for guests on this host" above_floor "$(host_free)"
 links=$(limit t3 environment list --json)
 
-while IFS=$'\t' read -r slug environment suspended; do
-    [[ -n $slug ]] || continue
+while IFS= read -r guest_json; do
+    [[ -n $guest_json ]] || continue
+    slug=$(jq -r '.slug' <<<"$guest_json")
+    environment=$(jq -r '.environmentId' <<<"$guest_json")
+    suspended=$(jq -r '.suspended // ""' <<<"$guest_json")
+    apps_json=$(jq -c '.apps // []' <<<"$guest_json")
     if [[ -n $suspended ]]; then rm -f "$state/$slug".*; continue; fi
     check "$slug" running "Fleet check: guest $slug is not running" running "$slug" || continue
     { read -r free; read -r backup; } < <(in_guest "$slug" <<'GUEST'
@@ -67,6 +76,35 @@ GUEST
     check "$slug" backup "Fleet check: guest $slug has no current offsite backup (${backup:-unreadable})" [ "${backup:-}" = 'ok false' ]
     check "$slug" t3 "Fleet check: T3 on guest $slug does not answer over the operator's link" \
         [ "$(jq -r --arg id "$environment" '.[] | select(.environmentId == $id) | .status' <<<"$links")" = reachable ]
+    if [[ -n ${apps_json:-} && ${apps_json:-[]} != '[]' ]]; then
+        while IFS=$'\t' read -r app_name max_age; do
+            [[ -n $app_name ]] || continue
+            app_state=$(in_guest "$slug" <<GUEST
+app_name=$app_name
+slug=$slug
+max_age=$max_age
+unit="instrukt-app-\${slug}-\${app_name}.timer"
+standing="\${INSTRUKT_HOME:-\$HOME/.instrukt}/companies/\${slug}/.instrukt/apps/\${app_name}/standing.json"
+if ! systemctl is-active --quiet "\$unit" 2>/dev/null; then
+    echo "timer-inactive"
+elif [[ ! -r \$standing ]]; then
+    echo "standing-unreadable"
+else
+    now=\$(date +%s)
+    jq -r --argjson now "\$now" --argjson max "\$max_age" '
+        if .quiesced == true then "quiesced"
+        elif (.last_success_at | type != "number") then "never-succeeded"
+        elif (\$now - .last_success_at) > \$max then "stale"
+        else "ok" end' "\$standing" 2>/dev/null || echo "standing-malformed"
+fi
+GUEST
+            )
+            check "$slug" "app-$app_name" \
+                "Fleet check: guest $slug application $app_name is stale or inactive (${app_state:-unreadable})" \
+                [ "${app_state:-}" = ok ]
+            unset app_state
+        done < <(jq -r '.[] | [.name, (.maxAgeSeconds | tostring)] | @tsv' <<<"$apps_json")
+    fi
     unset free backup
 done <<<"$guests"
 

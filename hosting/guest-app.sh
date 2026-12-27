@@ -1,0 +1,1141 @@
+#!/usr/bin/env bash
+# Operator-controlled deployment and lifecycle manager for versioned external
+# applications inside one isolated company Linux guest
+# (project/instrukt/spec/feature/distribution/company-guest-applications).
+#
+#   guest-app.sh init-custody --company SLUG --app SLUG --recovery-recipient AGE_PUB
+#   guest-app.sh credential set --company SLUG --app SLUG --slot NAME [--from-file PATH]
+#   guest-app.sh credential list --company SLUG --app SLUG
+#   guest-app.sh recover-credentials --company SLUG --app SLUG --recovery-identity PATH|- --recovery-recipient AGE_PUB
+#   guest-app.sh deploy --company SLUG --app SLUG --archive PATH --sha256 HEX [--allow-migrate]
+#   guest-app.sh check|preview|run --company SLUG --app SLUG [--manual]
+#   guest-app.sh rollback --company SLUG --app SLUG [--to RELEASE_ID]
+#   guest-app.sh quiesce --company SLUG --app SLUG
+#   guest-app.sh status --company SLUG --app SLUG [--json]
+#   guest-app.sh retire --company SLUG --app SLUG [--cleanup-external] [--keep-state] --yes
+set -euo pipefail
+
+script_path=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")
+
+say() { printf '%s\n' "$*"; }
+fail() { printf 'guest-app: %s\n' "$*" >&2; exit 1; }
+has() { command -v "$1" >/dev/null 2>&1; }
+
+sha256_file() {
+    if has sha256sum; then sha256sum "$1" | awk '{ print $1 }'
+    elif has shasum; then shasum -a 256 "$1" | awk '{ print $1 }'
+    else fail 'missing sha256sum or shasum'; fi
+}
+
+sha256_str() {
+    if has sha256sum; then printf '%s' "$1" | sha256sum | awk '{ print $1 }'
+    elif has shasum; then printf '%s' "$1" | shasum -a 256 | awk '{ print $1 }'
+    else fail 'missing sha256sum or shasum'; fi
+}
+
+validate_slug() {
+    local label=$1 value=$2 max=$3
+    [[ $value =~ ^[a-z][a-z0-9-]*$ && ${#value} -le $max ]] ||
+        fail "invalid $label '$value' (expected lowercase slug <= $max chars)"
+}
+
+validate_slot() {
+    local value=$1
+    [[ $value =~ ^[a-z][a-z0-9_-]*$ && ${#value} -le 64 ]] ||
+        fail "invalid credential slot '$value'"
+}
+
+validate_relpath() {
+    local label=$1 value=$2
+    [[ -n $value && $value != /* ]] || fail "invalid $label path '$value'"
+    case "/$value/" in
+        */../* | */./* | *//* ) fail "unsafe $label path '$value'" ;;
+    esac
+}
+
+ensure_no_symlink_tree() {
+    local root=$1 entry
+    [[ ! -L $root ]] || fail "refusing symlink at $root"
+    [[ -d $root ]] || return 0
+    while IFS= read -r -d '' entry; do
+        [[ ! -L $entry ]] || fail "refusing symlink inside $root: $entry"
+    done < <(find "$root" -print0)
+}
+
+resolve_roots() {
+    company_user=${INSTRUKT_APP_COMPANY_USER:-company}
+    company_group=$company_user
+    if [[ $(id -u) -eq 0 && -z ${INSTRUKT_HOME:-} ]]; then
+        local c_home
+        c_home=$(getent passwd "$company_user" 2>/dev/null | cut -d: -f6 || true)
+        [[ -n $c_home ]] || fail "company user '$company_user' not found; set INSTRUKT_HOME or INSTRUKT_APP_COMPANY_USER"
+        instrukt_home="$c_home/.instrukt"
+    else
+        instrukt_home=${INSTRUKT_HOME:-$HOME/.instrukt}
+    fi
+    install_root=${INSTRUKT_APP_INSTALL_ROOT:-/opt/instrukt-apps}
+    etc_root=${INSTRUKT_APP_ETC_ROOT:-/etc/instrukt-apps}
+    systemd_dir=${INSTRUKT_APP_SYSTEMD_DIR:-/etc/systemd/system}
+    if [[ -n ${INSTRUKT_APP_RUN_ROOT:-} ]]; then
+        run_root=$INSTRUKT_APP_RUN_ROOT
+    elif [[ $(id -u) -eq 0 ]]; then
+        run_root=/run/instrukt-apps
+    else
+        run_root="${TMPDIR:-/tmp}/instrukt-apps-$(id -u)"
+    fi
+
+    company_home="$instrukt_home/companies/$company"
+    decl_dir="$company_home/apps/$app"
+    decl_file="$decl_dir/app.json"
+    dot_instrukt="$company_home/.instrukt"
+    lock_file="$dot_instrukt/app-$app.lock"
+    dot_app="$dot_instrukt/apps/$app"
+    creds_dir="$dot_app/credentials"
+    state_dir="$dot_app/state"
+    standing_file="$dot_app/standing.json"
+    etc_dir="$etc_root/$company/$app"
+    install_dir="$install_root/$company/$app"
+    unit_base="instrukt-app-$company-$app"
+    local hash
+    hash=$(sha256_str "$company/$app" | cut -c1-10)
+    app_user="iapp-$hash"
+}
+
+fix_company_owner() {
+    local target=$1
+    [[ $(id -u) -eq 0 ]] || return 0
+    if id -u "$company_user" >/dev/null 2>&1; then
+        chown "$company_user:$company_group" "$target"
+    fi
+}
+
+fix_company_owner_tree() {
+    local target=$1
+    [[ $(id -u) -eq 0 ]] || return 0
+    if id -u "$company_user" >/dev/null 2>&1; then
+        chown -R "$company_user:$company_group" "$target"
+    fi
+}
+
+run_as_company() {
+    if [[ $(id -u) -eq 0 ]] && id -u "$company_user" >/dev/null 2>&1; then
+        local c_uid c_gid c_home
+        c_uid=$(id -u "$company_user")
+        c_gid=$(id -g "$company_user")
+        c_home=$(getent passwd "$company_user" | cut -d: -f6)
+        env HOME="$c_home" INSTRUKT_HOME="$instrukt_home" \
+            setpriv --reuid="$c_uid" --regid="$c_gid" --init-groups "$@"
+    else
+        env INSTRUKT_HOME="$instrukt_home" "$@"
+    fi
+}
+
+ensure_locked() {
+    [[ ${INSTRUKT_APP_LOCKED_FILE:-} != "$lock_file" ]] || return 0
+    mkdir -p "$dot_instrukt"
+    chmod 0700 "$dot_instrukt"
+    fix_company_owner "$dot_instrukt"
+    [[ ! -L $lock_file ]] || fail "refusing symlink at lock file $lock_file"
+    if [[ ! -e $lock_file ]]; then
+        : >"$lock_file"
+        chmod 0600 "$lock_file"
+        fix_company_owner "$lock_file"
+    fi
+    if has flock; then
+        exec env INSTRUKT_APP_LOCKED_FILE="$lock_file" flock "$lock_file" "$BASH" "$script_path" "$@"
+    elif has python3; then
+        exec env INSTRUKT_APP_LOCKED_FILE="$lock_file" python3 -c \
+            'import fcntl, os, sys; fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600); os.set_inheritable(fd, True); fcntl.flock(fd, fcntl.LOCK_EX); os.execv(sys.argv[2], sys.argv[2:])' \
+            "$lock_file" "$BASH" "$script_path" "$@"
+    else
+        fail 'missing flock and python3 for exclusive locking'
+    fi
+}
+
+cleanup_tmp() {
+    if [[ -n ${ephemeral_dir:-} && -d $ephemeral_dir ]]; then
+        chmod -R u+w "$ephemeral_dir" 2>/dev/null || true
+        rm -rf "$ephemeral_dir"
+    fi
+    ephemeral_dir=""
+}
+
+atomic_symlink() {
+    local target=$1 link=$2 tmp
+    tmp="${link}.tmp.$$"
+    ln -sfn "$target" "$tmp"
+    if mv -Tf "$tmp" "$link" 2>/dev/null; then
+        return 0
+    fi
+    if has python3; then
+        python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$tmp" "$link"
+    else
+        rm -f "$tmp"
+        ln -sfn "$target" "$link"
+    fi
+}
+
+make_ephemeral() {
+    cleanup_tmp
+    mkdir -p "$run_root"
+    chmod 0711 "$run_root"
+    ephemeral_dir=$(mktemp -d "$run_root/run.XXXXXX")
+    chmod 0700 "$ephemeral_dir"
+    trap cleanup_tmp EXIT
+}
+
+require_tools() {
+    local tool
+    for tool in "$@"; do
+        has "$tool" || fail "missing required tool: $tool"
+    done
+}
+
+validate_declaration() {
+    [[ -f $decl_file && ! -L $decl_file ]] || fail "missing application declaration: $decl_file"
+    jq -e --arg app "$app" '
+        type == "object"
+        and .schema_version == 1
+        and .app == $app
+        and (.package | type == "string" and test("^[a-z][a-z0-9-]*$"))
+        and (.enabled | type == "boolean")
+        and (.release | type == "object"
+            and (.version | type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+([+-][0-9A-Za-z.-]+)?$"))
+            and (.sha256 | type == "string" and test("^[0-9a-f]{64}$")))
+        and (.config_file | type == "string" and length > 0)
+        and (.schedule | type == "object"
+            and (.timeout_sec | type == "number" and floor == . and . >= 10 and . <= 86400)
+            and (.stale_after_sec | type == "number" and floor == . and . >= 60)
+            and (((.on_unit_active_sec // "") | length > 0) or ((.on_calendar // "") | length > 0)))
+        and (.credentials | type == "array" and all(
+            type == "object"
+            and (.name | type == "string" and test("^[a-z][a-z0-9_-]*$"))
+            and (.renewable | type == "boolean")))
+    ' "$decl_file" >/dev/null || fail "invalid application declaration: $decl_file"
+    local cfg_rel
+    cfg_rel=$(jq -r '.config_file' "$decl_file")
+    validate_relpath 'config_file' "$cfg_rel"
+    [[ -f "$decl_dir/$cfg_rel" && ! -L "$decl_dir/$cfg_rel" ]] ||
+        fail "missing or symlinked config_file: $decl_dir/$cfg_rel"
+}
+
+validate_package_manifest() {
+    local manifest=$1
+    [[ -f $manifest && ! -L $manifest ]] || fail "missing app-package.json in release"
+    jq -e '
+        type == "object"
+        and .schema_version == 1
+        and (.package | type == "string" and test("^[a-z][a-z0-9-]*$"))
+        and (.version | type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+([+-][0-9A-Za-z.-]+)?$"))
+        and (.state_schema_version | type == "number" and floor == . and . >= 1)
+        and (.min_rollback_state_version | type == "number" and floor == . and . >= 1)
+        and (.min_rollback_state_version <= .state_schema_version)
+        and (.commands | type == "array" and any(. == "check") and any(. == "run")
+            and all(. == "check" or . == "preview" or . == "run" or . == "migrate" or . == "cleanup"))
+        and (.credentials | type == "array" and all(
+            type == "object"
+            and (.name | type == "string" and test("^[a-z][a-z0-9_-]*$"))
+            and (.required | type == "boolean")
+            and (.renewable | type == "boolean")))
+        and (.runtime | type == "object" and (
+            (.kind == "executable" and (.entrypoint | type == "string" and length > 0))
+            or (.kind == "python-wheelhouse"
+                and (.python_min | type == "string" and test("^[0-9]+\\.[0-9]+$"))
+                and (.requirements | type == "string" and length > 0)
+                and (.wheels_dir | type == "string" and length > 0)
+                and (.entrypoint | type == "string" and length > 0))))
+    ' "$manifest" >/dev/null || fail "invalid app-package.json: $manifest"
+}
+
+validate_tar_safety() {
+    local archive=$1 line path kind
+    while IFS= read -r line; do
+        [[ -n $line ]] || continue
+        kind=${line:0:1}
+        case $kind in
+            - | d) ;;
+            *) fail "refusing unsafe archive entry type '$kind' in $archive" ;;
+        esac
+    done < <(tar -tvzf "$archive")
+    while IFS= read -r path; do
+        [[ -n $path ]] || continue
+        [[ $path != /* ]] || fail "refusing absolute path '$path' in $archive"
+        case "/$path/" in
+            */../*) fail "refusing path traversal '$path' in $archive" ;;
+        esac
+    done < <(tar -tzf "$archive")
+}
+
+decrypt_local_age_key() {
+    local out=$1
+    if [[ -n ${CREDENTIALS_DIRECTORY:-} && -r ${CREDENTIALS_DIRECTORY}/local-age-key ]]; then
+        cp "${CREDENTIALS_DIRECTORY}/local-age-key" "$out"
+        chmod 0600 "$out"
+    else
+        [[ -f "$etc_dir/local.age.cred" ]] || fail "missing local credential custody at $etc_dir/local.age.cred; run init-custody"
+        systemd-creds decrypt --name=local-age-key "$etc_dir/local.age.cred" "$out"
+        chmod 0600 "$out"
+    fi
+}
+
+encrypt_slot_file() {
+    local slot=$1 src=$2 local_pub recovery_pub tmp_age
+    validate_slot "$slot"
+    [[ -f "$etc_dir/local.pub" && -f "$etc_dir/recovery.pub" ]] ||
+        fail "missing custody public recipients under $etc_dir; run init-custody"
+    local_pub=$(<"$etc_dir/local.pub")
+    recovery_pub=$(<"$etc_dir/recovery.pub")
+    mkdir -p "$creds_dir"
+    chmod 0700 "$creds_dir"
+    fix_company_owner "$creds_dir"
+    ensure_no_symlink_tree "$creds_dir"
+    tmp_age="$creds_dir/.${slot}.age.tmp.$$"
+    age -r "$local_pub" -r "$recovery_pub" -o "$tmp_age" "$src"
+    chmod 0600 "$tmp_age"
+    fix_company_owner "$tmp_age"
+    mv -f "$tmp_age" "$creds_dir/$slot.age"
+}
+
+write_standing() {
+    local command=$1 outcome=$2 failure_class=$3 active_ver=$4 active_sha=$5 state_ver=$6
+    local stale_sec=$7 quiesced=$8 pkg=$9
+    local now prev_succ prev_gen last_succ last_gen tmp_file
+    now=$(date +%s)
+    prev_succ=null
+    prev_gen=0
+    if [[ -f $standing_file && ! -L $standing_file ]]; then
+        prev_succ=$(jq -r '.last_success_at // "null"' "$standing_file" 2>/dev/null || echo null)
+        prev_gen=$(jq -r '.last_success_generation // 0' "$standing_file" 2>/dev/null || echo 0)
+    fi
+    last_succ=$prev_succ
+    last_gen=$prev_gen
+    if [[ $command == run && $outcome == ok ]]; then
+        last_succ=$now
+        last_gen=$((prev_gen + 1))
+    fi
+    mkdir -p "$dot_app"
+    chmod 0700 "$dot_app"
+    fix_company_owner "$dot_app"
+    tmp_file="$dot_app/.standing.json.tmp.$$"
+    jq -n \
+        --arg company "$company" \
+        --arg app "$app" \
+        --arg pkg "$pkg" \
+        --arg ver "$active_ver" \
+        --arg sha "$active_sha" \
+        --argjson state_ver "$state_ver" \
+        --arg cmd "$command" \
+        --argjson now "$now" \
+        --arg outcome "$outcome" \
+        --arg fclass "$failure_class" \
+        --argjson last_succ "$last_succ" \
+        --argjson last_gen "$last_gen" \
+        --argjson stale_sec "$stale_sec" \
+        --argjson quiesced "$quiesced" \
+        '{
+            schema_version: 1,
+            company: $company,
+            app: $app,
+            package: $pkg,
+            active_version: $ver,
+            active_sha256: $sha,
+            state_schema_version: $state_ver,
+            last_command: $cmd,
+            last_attempt_at: $now,
+            last_outcome: $outcome,
+            last_failure_class: $fclass,
+            last_success_at: $last_succ,
+            last_success_generation: $last_gen,
+            stale_after_seconds: $stale_sec,
+            quiesced: $quiesced
+        }' >"$tmp_file"
+    chmod 0644 "$tmp_file"
+    fix_company_owner "$tmp_file"
+    mv -f "$tmp_file" "$standing_file"
+}
+
+emit_redacted_alert() {
+    local failure_class=$1 retryable=$2 gen=$3 episode summary
+    episode="app.${company}.${app}.${failure_class}.${gen}"
+    summary="Guest application ${app} for ${company} failed (${failure_class}, retryable=${retryable}); inspect standing.json."
+    run_as_company instrukt events alert --episode "$episode" --summary "$summary" >/dev/null || true
+}
+
+install_units() {
+    local timeout_sec=$1 on_boot=$2 on_active=$3 on_cal=$4
+    local svc="$systemd_dir/$unit_base.service"
+    local tmr="$systemd_dir/$unit_base.timer"
+    mkdir -p "$systemd_dir"
+    cat >"$svc.tmp.$$" <<EOF
+[Unit]
+Description=Company guest application ${company}/${app}
+After=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=${timeout_sec}
+KillMode=control-group
+LoadCredentialEncrypted=local-age-key:${etc_dir}/local.age.cred
+Environment=INSTRUKT_HOME=${instrukt_home}
+Environment=INSTRUKT_APP_COMPANY_USER=${company_user}
+Environment=INSTRUKT_APP_INSTALL_ROOT=${install_root}
+Environment=INSTRUKT_APP_ETC_ROOT=${etc_root}
+Environment=INSTRUKT_APP_SYSTEMD_DIR=${systemd_dir}
+Environment=INSTRUKT_APP_RUN_ROOT=${run_root}
+ExecStart=${script_path} run --company ${company} --app ${app}
+EOF
+    chmod 0644 "$svc.tmp.$$"
+    mv -f "$svc.tmp.$$" "$svc"
+
+    {
+        printf '[Unit]\nDescription=Schedule for company guest application %s/%s\n\n[Timer]\n' "$company" "$app"
+        if [[ -n $on_cal ]]; then
+            printf 'OnCalendar=%s\nPersistent=true\n' "$on_cal"
+        else
+            [[ -z $on_boot ]] || printf 'OnBootSec=%s\n' "$on_boot"
+            printf 'OnUnitActiveSec=%s\n' "$on_active"
+        fi
+        printf '\n[Install]\nWantedBy=timers.target\n'
+    } >"$tmr.tmp.$$"
+    chmod 0644 "$tmr.tmp.$$"
+    mv -f "$tmr.tmp.$$" "$tmr"
+    systemctl daemon-reload
+}
+
+sync_state_back() {
+    local src_state=$1 entry rel dst_parent dst_stage old_state
+    ensure_no_symlink_tree "$src_state"
+    ensure_no_symlink_tree "$state_dir"
+    while IFS= read -r -d '' entry; do
+        [[ $entry != "$src_state" ]] || continue
+        local base
+        base=$(basename -- "$entry")
+        case $base in
+            *.lock | *-wal | *-shm | *-journal)
+                fail "refusing forbidden state artifact '$base' in INSTRUKT_APP_STATE_DIR" ;;
+        esac
+        [[ -f $entry || -d $entry ]] || fail "refusing non-regular entry in INSTRUKT_APP_STATE_DIR: $base"
+    done < <(find "$src_state" -print0)
+
+    mkdir -p "$dot_app"
+    chmod 0700 "$dot_app"
+    fix_company_owner "$dot_app"
+    dst_stage="$dot_app/.state.stage.$$"
+    old_state="$dot_app/.state.prev.$$"
+    rm -rf "$dst_stage" "$old_state"
+    mkdir -m 0700 "$dst_stage"
+    while IFS= read -r -d '' entry; do
+        [[ $entry != "$src_state" ]] || continue
+        rel=${entry#"$src_state"/}
+        if [[ -d $entry ]]; then
+            mkdir -p "$dst_stage/$rel"
+            chmod 0700 "$dst_stage/$rel"
+        else
+            dst_parent=$(dirname -- "$dst_stage/$rel")
+            mkdir -p "$dst_parent"
+            cp "$entry" "$dst_stage/$rel"
+            chmod 0600 "$dst_stage/$rel"
+        fi
+    done < <(find "$src_state" -print0)
+    fix_company_owner_tree "$dst_stage"
+    if [[ -d $state_dir ]]; then
+        mv "$state_dir" "$old_state"
+    fi
+    if mv "$dst_stage" "$state_dir"; then
+        rm -rf "$old_state"
+    else
+        [[ ! -d $old_state ]] || mv "$old_state" "$state_dir"
+        rm -rf "$dst_stage"
+        fail 'failed atomic state commit'
+    fi
+}
+
+invoke_release() {
+    local release_dir=$1 cmd=$2 record_standing=$3 extra_arg=${4:-}
+    local manifest="$release_dir/app-package.json"
+    validate_package_manifest "$manifest"
+    jq -e --arg cmd "$cmd" '.commands | any(. == $cmd)' "$manifest" >/dev/null ||
+        fail "release does not declare command '$cmd'"
+
+    local pkg ver state_ver rt_kind entry_rel entry_bin path_env timeout_sec stale_sec active_sha
+    pkg=$(jq -r '.package' "$manifest")
+    ver=$(jq -r '.version' "$manifest")
+    state_ver=$(jq -r '.state_schema_version' "$manifest")
+    rt_kind=$(jq -r '.runtime.kind' "$manifest")
+    entry_rel=$(jq -r '.runtime.entrypoint' "$manifest")
+    validate_relpath 'entrypoint' "$entry_rel"
+    if [[ $rt_kind == python-wheelhouse ]]; then
+        entry_bin="$release_dir/venv/$entry_rel"
+        path_env="$release_dir/venv/bin:/usr/local/bin:/usr/bin:/bin"
+    else
+        entry_bin="$release_dir/$entry_rel"
+        path_env="/usr/local/bin:/usr/bin:/bin"
+    fi
+    [[ -x $entry_bin && ! -L $entry_bin ]] || fail "release entrypoint is not executable: $entry_bin"
+    [[ -f "$release_dir/config.snapshot" && ! -L "$release_dir/config.snapshot" ]] ||
+        fail "missing config snapshot in $release_dir"
+
+    timeout_sec=300
+    stale_sec=3600
+    active_sha=""
+    if [[ -f "$release_dir/release.meta.json" ]]; then
+        timeout_sec=$(jq -r '.timeout_sec // 300' "$release_dir/release.meta.json")
+        stale_sec=$(jq -r '.stale_after_sec // 3600' "$release_dir/release.meta.json")
+        active_sha=$(jq -r '.sha256 // ""' "$release_dir/release.meta.json")
+    fi
+
+    make_ephemeral
+    local key_file="$ephemeral_dir/local.key"
+    local work_creds="$ephemeral_dir/creds"
+    local work_upd="$ephemeral_dir/cred-updates"
+    local work_state="$ephemeral_dir/state"
+    local work_home="$ephemeral_dir/home"
+    local work_tmp="$ephemeral_dir/tmp"
+    local result_file="$ephemeral_dir/result.json"
+    mkdir -m 0700 "$work_creds" "$work_upd" "$work_state" "$work_home" "$work_tmp"
+    : >"$result_file"
+    chmod 0600 "$result_file"
+
+    decrypt_local_age_key "$key_file"
+    ensure_no_symlink_tree "$creds_dir"
+    local slot required renewable
+    while IFS=$'\t' read -r slot required renewable; do
+        [[ -n $slot ]] || continue
+        if [[ -f "$creds_dir/$slot.age" ]]; then
+            age -d -i "$key_file" -o "$work_creds/$slot" "$creds_dir/$slot.age"
+            chmod 0400 "$work_creds/$slot"
+        elif [[ $required == true ]]; then
+            rm -f "$key_file"
+            if [[ $record_standing == true ]]; then
+                write_standing "$cmd" failed auth_error "$ver" "$active_sha" "$state_ver" "$stale_sec" false "$pkg"
+                if [[ $cmd == run ]]; then
+                    local missing_gen
+                    missing_gen=$(jq -r '.last_success_generation // 0' "$standing_file")
+                    emit_redacted_alert auth_error false "$missing_gen"
+                fi
+            fi
+            printf 'guest-app: missing required encrypted credential slot '\''%s'\''\n' "$slot" >&2
+            return 30
+        fi
+    done < <(jq -r '.credentials[] | [.name, (.required | tostring), (.renewable | tostring)] | @tsv' "$manifest")
+    rm -f "$key_file"
+
+    ensure_no_symlink_tree "$state_dir"
+    if [[ -d $state_dir ]]; then
+        cp -R "$state_dir/." "$work_state/" 2>/dev/null || true
+    fi
+
+    local exec_cmd=("$entry_bin" "$cmd")
+    [[ -z $extra_arg ]] || exec_cmd+=("$extra_arg")
+    if [[ $(id -u) -eq 0 ]]; then
+        id -u "$app_user" >/dev/null 2>&1 || fail "missing dedicated app user $app_user; run init-custody"
+        local app_uid app_gid
+        app_uid=$(id -u "$app_user")
+        app_gid=$(id -g "$app_user")
+        chown -R "$app_uid:$app_gid" "$work_creds" "$work_upd" "$work_state" "$work_home" "$work_tmp" "$result_file"
+        chmod 0500 "$work_creds"
+        chmod 0711 "$ephemeral_dir"
+        exec_cmd=(setpriv --reuid="$app_uid" --regid="$app_gid" --clear-groups --no-new-privs "${exec_cmd[@]}")
+    else
+        chmod 0500 "$work_creds"
+    fi
+
+    local env_cmd=(
+        env -i
+        "PATH=$path_env"
+        "HOME=$work_home"
+        "TMPDIR=$work_tmp"
+        "INSTRUKT_APP_COMPANY=$company"
+        "INSTRUKT_APP_NAME=$app"
+        "INSTRUKT_APP_PACKAGE=$pkg"
+        "INSTRUKT_APP_VERSION=$ver"
+        "INSTRUKT_APP_COMMAND=$cmd"
+        "INSTRUKT_APP_CONFIG_FILE=$release_dir/config.snapshot"
+        "INSTRUKT_APP_CREDENTIALS_DIR=$work_creds"
+        "INSTRUKT_APP_CREDENTIAL_UPDATES_DIR=$work_upd"
+        "INSTRUKT_APP_STATE_DIR=$work_state"
+        "INSTRUKT_APP_RESULT_FILE=$result_file"
+        "INSTRUKT_APP_LOCK_HELD=1"
+    )
+
+    local rc=0
+    if has timeout; then
+        timeout "$timeout_sec" "${env_cmd[@]}" "${exec_cmd[@]}" || rc=$?
+    else
+        "${env_cmd[@]}" "${exec_cmd[@]}" || rc=$?
+    fi
+
+    # Immediately persist rotated renewable grants regardless of command exit status.
+    local upd_file
+    while IFS=$'\t' read -r slot renewable; do
+        [[ -n $slot && $renewable == true ]] || continue
+        upd_file="$work_upd/$slot"
+        if [[ -e $upd_file || -L $upd_file ]]; then
+            [[ -f $upd_file && ! -L $upd_file ]] || fail "refusing non-regular credential update for '$slot'"
+            encrypt_slot_file "$slot" "$upd_file"
+        fi
+    done < <(jq -r '.credentials[] | [.name, (.renewable | tostring)] | @tsv' "$manifest")
+
+    local outcome failure_class retryable state_dirty res_state_ver valid_res=false
+    if [[ -s $result_file && ! -L $result_file ]] && jq -e '
+        type == "object"
+        and .schema_version == 1
+        and (.status == "ok" or .status == "partial" or .status == "failed")
+        and (.failure_class == "none" or .failure_class == "transient" or .failure_class == "config_error"
+            or .failure_class == "auth_error" or .failure_class == "permission_error"
+            or .failure_class == "state_error" or .failure_class == "provider_error"
+            or .failure_class == "runtime_error" or .failure_class == "timeout"
+            or .failure_class == "invalid_result")
+        and (.retryable | type == "boolean")
+        and (.state_schema_version | type == "number" and floor == . and . >= 1)
+        and (.state_dirty | type == "boolean")
+    ' "$result_file" >/dev/null 2>&1; then
+        valid_res=true
+    fi
+
+    if [[ $valid_res == true ]]; then
+        outcome=$(jq -r '.status' "$result_file")
+        failure_class=$(jq -r '.failure_class' "$result_file")
+        retryable=$(jq -r '.retryable' "$result_file")
+        state_dirty=$(jq -r '.state_dirty' "$result_file")
+        res_state_ver=$(jq -r '.state_schema_version' "$result_file")
+        if [[ $rc -ne 0 && $outcome == ok ]]; then
+            outcome=failed
+            failure_class=invalid_result
+        elif [[ $rc -eq 0 && $outcome != ok ]]; then
+            rc=1
+        fi
+    else
+        res_state_ver=$state_ver
+        state_dirty=false
+        case $rc in
+            0) outcome=failed; failure_class=invalid_result; retryable=false; rc=1 ;;
+            10) outcome=partial; failure_class=transient; retryable=true ;;
+            20) outcome=failed; failure_class=config_error; retryable=false ;;
+            30) outcome=failed; failure_class=auth_error; retryable=false ;;
+            40) outcome=failed; failure_class=state_error; retryable=false ;;
+            124) outcome=failed; failure_class='timeout'; retryable=true ;;
+            *) outcome=failed; failure_class=runtime_error; retryable=false ;;
+        esac
+    fi
+
+    # Check and preview never advance durable state.
+    if [[ $cmd == run || $cmd == migrate || $cmd == cleanup ]]; then
+        if [[ $rc -eq 0 || ( $rc -eq 10 && $state_dirty == true ) ]]; then
+            sync_state_back "$work_state"
+        fi
+    fi
+
+    if [[ $record_standing == true ]]; then
+        write_standing "$cmd" "$outcome" "$failure_class" "$ver" "$active_sha" "$res_state_ver" "$stale_sec" false "$pkg"
+        if [[ $cmd == run && $rc -ne 0 ]]; then
+            local gen
+            gen=$(jq -r '.last_success_generation // 0' "$standing_file")
+            emit_redacted_alert "$failure_class" "$retryable" "$gen"
+        fi
+    fi
+
+    cleanup_tmp
+    return "$rc"
+}
+
+init_local_age_custody() {
+    if [[ $(id -u) -eq 0 ]] && ! id -u "$app_user" >/dev/null 2>&1; then
+        useradd --system --no-create-home --shell /usr/sbin/nologin "$app_user"
+    fi
+    mkdir -p "$etc_dir"
+    chmod 0700 "$etc_dir"
+    local tmp_key="$ephemeral_dir/local.key" local_pub
+    if [[ $recovery_recipient == age1pq1* ]]; then
+        age-keygen -o "$tmp_key" >/dev/null 2>&1
+    else
+        age-keygen -pq=false -o "$tmp_key" >/dev/null 2>&1 || age-keygen -o "$tmp_key" >/dev/null 2>&1
+    fi
+    local_pub=$(age-keygen -y "$tmp_key")
+    if [[ $recovery_recipient == age1pq1* && $local_pub != age1pq1* ]]; then
+        rm -f "$tmp_key"
+        fail 'installed age-keygen does not support post-quantum recipients; use a classic X25519 age1... recovery recipient'
+    fi
+    systemd-creds encrypt --with-key=host --name=local-age-key "$tmp_key" "$etc_dir/local.age.cred.tmp.$$"
+    chmod 0600 "$etc_dir/local.age.cred.tmp.$$"
+    mv -f "$etc_dir/local.age.cred.tmp.$$" "$etc_dir/local.age.cred"
+    rm -f "$tmp_key"
+    printf '%s\n' "$local_pub" >"$etc_dir/local.pub"
+    printf '%s\n' "$recovery_recipient" >"$etc_dir/recovery.pub"
+    chmod 0644 "$etc_dir/local.pub" "$etc_dir/recovery.pub"
+}
+
+cmd_init_custody() {
+    require_tools age-keygen systemd-creds jq
+    [[ $recovery_recipient =~ ^age1[0-9a-z]+$ ]] || fail "invalid --recovery-recipient '$recovery_recipient'"
+    [[ -d $company_home ]] || fail "company home does not exist: $company_home"
+    mkdir -p "$dot_app" "$creds_dir" "$state_dir"
+    chmod 0700 "$dot_app" "$creds_dir" "$state_dir"
+    fix_company_owner "$dot_app"
+    fix_company_owner "$creds_dir"
+    fix_company_owner "$state_dir"
+    make_ephemeral
+    init_local_age_custody
+    say "initialized custody for $company/$app (user=$app_user)"
+}
+
+cmd_credential_set() {
+    require_tools age jq
+    validate_slot "$slot"
+    make_ephemeral
+    local plain="$ephemeral_dir/plain"
+    if [[ -n $from_file ]]; then
+        [[ -f $from_file && ! -L $from_file ]] || fail "missing or symlinked --from-file: $from_file"
+        cp "$from_file" "$plain"
+    else
+        cat >"$plain"
+    fi
+    chmod 0600 "$plain"
+    [[ -s $plain ]] || fail "credential value for slot '$slot' is empty"
+    encrypt_slot_file "$slot" "$plain"
+    rm -f "$plain"
+    say "stored encrypted credential slot $slot for $company/$app"
+}
+
+cmd_credential_list() {
+    ensure_no_symlink_tree "$creds_dir"
+    [[ -d $creds_dir ]] || return 0
+    local f
+    for f in "$creds_dir"/*.age; do
+        [[ -e $f ]] || continue
+        basename -- "$f" .age
+    done | sort
+}
+
+cmd_recover_credentials() {
+    require_tools age age-keygen systemd-creds jq
+    [[ $recovery_recipient =~ ^age1[0-9a-z]+$ ]] || fail "invalid --recovery-recipient '$recovery_recipient'"
+    [[ -n $recovery_identity ]] || fail '--recovery-identity is required'
+    [[ -d $creds_dir ]] || fail "no encrypted credentials directory at $creds_dir"
+    ensure_no_symlink_tree "$creds_dir"
+    make_ephemeral
+    local rec_id="$ephemeral_dir/recovery.key"
+    if [[ $recovery_identity == '-' ]]; then
+        cat >"$rec_id"
+    else
+        [[ -f $recovery_identity && ! -L $recovery_identity ]] ||
+            fail "missing or symlinked --recovery-identity: $recovery_identity"
+        cp "$recovery_identity" "$rec_id"
+    fi
+    chmod 0600 "$rec_id"
+    init_local_age_custody
+
+    local f slot_name tmp_plain count=0
+    for f in "$creds_dir"/*.age; do
+        [[ -e $f ]] || continue
+        slot_name=$(basename -- "$f" .age)
+        tmp_plain="$ephemeral_dir/slot-$slot_name"
+        age -d -i "$rec_id" -o "$tmp_plain" "$f"
+        chmod 0600 "$tmp_plain"
+        encrypt_slot_file "$slot_name" "$tmp_plain"
+        rm -f "$tmp_plain"
+        count=$((count + 1))
+    done
+    rm -f "$rec_id"
+    say "recovered and re-encrypted $count credential slot(s) for $company/$app"
+}
+
+cmd_deploy() {
+    require_tools age jq tar systemctl
+    [[ -f $archive && ! -L $archive ]] || fail "missing or symlinked --archive: $archive"
+    [[ $expected_sha =~ ^[0-9a-f]{64}$ ]] || fail "invalid --sha256 '$expected_sha'"
+    validate_declaration
+
+    local decl_pkg decl_ver decl_sha decl_enabled cfg_rel timeout_sec stale_sec on_boot on_active on_cal
+    decl_pkg=$(jq -r '.package' "$decl_file")
+    decl_ver=$(jq -r '.release.version' "$decl_file")
+    decl_sha=$(jq -r '.release.sha256' "$decl_file")
+    decl_enabled=$(jq -r '.enabled' "$decl_file")
+    cfg_rel=$(jq -r '.config_file' "$decl_file")
+    timeout_sec=$(jq -r '.schedule.timeout_sec' "$decl_file")
+    stale_sec=$(jq -r '.schedule.stale_after_sec' "$decl_file")
+    on_boot=$(jq -r '.schedule.on_boot_sec // ""' "$decl_file")
+    on_active=$(jq -r '.schedule.on_unit_active_sec // ""' "$decl_file")
+    on_cal=$(jq -r '.schedule.on_calendar // ""' "$decl_file")
+
+    [[ $expected_sha == "$decl_sha" ]] ||
+        fail "operator --sha256 does not match declaration release.sha256"
+    local actual_sha
+    actual_sha=$(sha256_file "$archive")
+    [[ $actual_sha == "$expected_sha" ]] ||
+        fail "archive digest mismatch (expected $expected_sha, got $actual_sha)"
+
+    validate_tar_safety "$archive"
+
+    local release_id="${decl_ver}-${expected_sha:0:12}"
+    local release_dir="$install_dir/releases/$release_id"
+    local stage_dir="$install_dir/releases/.stage-${release_id}.$$"
+    mkdir -p "$install_dir/releases"
+    chmod 0755 "$install_root" "$install_root/$company" "$install_dir" "$install_dir/releases"
+    rm -rf "$stage_dir"
+    mkdir -m 0755 "$stage_dir"
+
+    tar -xzf "$archive" -C "$stage_dir"
+    validate_package_manifest "$stage_dir/app-package.json"
+
+    local pkg_name pkg_ver pkg_state_ver rt_kind
+    pkg_name=$(jq -r '.package' "$stage_dir/app-package.json")
+    pkg_ver=$(jq -r '.version' "$stage_dir/app-package.json")
+    pkg_state_ver=$(jq -r '.state_schema_version' "$stage_dir/app-package.json")
+    rt_kind=$(jq -r '.runtime.kind' "$stage_dir/app-package.json")
+
+    if [[ $pkg_name != "$decl_pkg" || $pkg_ver != "$decl_ver" ]]; then
+        rm -rf "$stage_dir"
+        fail "package manifest ($pkg_name@$pkg_ver) does not match declaration ($decl_pkg@$decl_ver)"
+    fi
+
+    # Verify required and renewable credential slots align between declaration and manifest.
+    if ! jq -e --slurpfile decl "$decl_file" '
+        ($decl[0].credentials | map({key: .name, value: .renewable}) | from_entries) as $d |
+        .credentials | all(. as $c |
+            if $c.required then ($d | has($c.name)) and ($d[$c.name] == $c.renewable)
+            elif ($d | has($c.name)) then ($d[$c.name] == $c.renewable)
+            else true end)
+    ' "$stage_dir/app-package.json" >/dev/null; then
+        rm -rf "$stage_dir"
+        fail 'declaration credentials do not satisfy package manifest credential contract'
+    fi
+
+    local cur_state_ver=0 need_migrate=false
+    if [[ -f $standing_file && ! -L $standing_file ]]; then
+        cur_state_ver=$(jq -r '.state_schema_version // 0' "$standing_file")
+    fi
+    if [[ $cur_state_ver -gt 0 ]]; then
+        if [[ $pkg_state_ver -lt $cur_state_ver ]]; then
+            rm -rf "$stage_dir"
+            fail "target state schema (v$pkg_state_ver) is older than current state (v$cur_state_ver)"
+        elif [[ $pkg_state_ver -gt $cur_state_ver ]]; then
+            need_migrate=true
+            if [[ $allow_migrate != true ]]; then
+                rm -rf "$stage_dir"
+                fail "state migration from v$cur_state_ver to v$pkg_state_ver requires --allow-migrate after a quiesced backup"
+            fi
+            jq -e '.commands | any(. == "migrate")' "$stage_dir/app-package.json" >/dev/null || {
+                rm -rf "$stage_dir"
+                fail 'package advances state_schema_version without declaring migrate command'
+            }
+        fi
+    fi
+
+    cp "$decl_dir/$cfg_rel" "$stage_dir/config.snapshot"
+    chmod 0444 "$stage_dir/config.snapshot"
+    jq -n \
+        --arg sha "$expected_sha" \
+        --argjson timeout_sec "$timeout_sec" \
+        --argjson stale_after_sec "$stale_sec" \
+        '{sha256: $sha, timeout_sec: $timeout_sec, stale_after_sec: $stale_after_sec}' \
+        >"$stage_dir/release.meta.json"
+    chmod 0444 "$stage_dir/release.meta.json"
+
+    # Place at final immutable path before creating non-portable Python venv.
+    local backup_existing=""
+    if [[ -d $release_dir ]]; then
+        backup_existing="$install_dir/releases/.existing-${release_id}.$$"
+        mv "$release_dir" "$backup_existing"
+    fi
+    mv "$stage_dir" "$release_dir"
+
+    if [[ $rt_kind == python-wheelhouse ]]; then
+        local py_min req_rel wheels_rel
+        py_min=$(jq -r '.runtime.python_min' "$release_dir/app-package.json")
+        req_rel=$(jq -r '.runtime.requirements' "$release_dir/app-package.json")
+        wheels_rel=$(jq -r '.runtime.wheels_dir' "$release_dir/app-package.json")
+        validate_relpath 'requirements' "$req_rel"
+        validate_relpath 'wheels_dir' "$wheels_rel"
+        if ! has python3 || ! python3 -c "import sys; req=tuple(int(x) for x in '$py_min'.split('.')); sys.exit(0 if sys.version_info[:2] >= req else 1)"; then
+            rm -rf "$release_dir"
+            [[ -z $backup_existing ]] || mv "$backup_existing" "$release_dir"
+            fail "python3 >= $py_min required for python-wheelhouse package"
+        fi
+        if ! python3 -m venv "$release_dir/venv" ||
+            ! "$release_dir/venv/bin/pip" install --no-index --find-links "$release_dir/$wheels_rel" \
+                --require-hashes --only-binary=:all: -r "$release_dir/$req_rel" >/dev/null; then
+            rm -rf "$release_dir"
+            [[ -z $backup_existing ]] || mv "$backup_existing" "$release_dir"
+            fail 'offline python wheelhouse installation failed'
+        fi
+    fi
+
+    local was_active=false
+    if systemctl is-active --quiet "$unit_base.timer" 2>/dev/null; then
+        was_active=true
+        systemctl disable --now "$unit_base.timer" >/dev/null 2>&1 || true
+    fi
+
+    # Staged pre-activation validation before switching current.
+    if ! invoke_release "$release_dir" check false; then
+        rm -rf "$release_dir"
+        [[ -z $backup_existing ]] || mv "$backup_existing" "$release_dir"
+        [[ $was_active != true ]] || systemctl enable --now "$unit_base.timer" >/dev/null 2>&1 || true
+        fail "staged validation failed for $release_id; running release unchanged"
+    fi
+
+    if [[ $need_migrate == true ]]; then
+        if ! invoke_release "$release_dir" migrate false; then
+            rm -rf "$release_dir"
+            [[ -z $backup_existing ]] || mv "$backup_existing" "$release_dir"
+            [[ $was_active != true ]] || systemctl enable --now "$unit_base.timer" >/dev/null 2>&1 || true
+            fail "state migration failed for $release_id; running release unchanged"
+        fi
+    fi
+
+    rm -rf "$backup_existing"
+    if [[ -L "$install_dir/current" ]]; then
+        local old_target
+        old_target=$(readlink "$install_dir/current")
+        if [[ $old_target != "$release_dir" ]]; then
+            atomic_symlink "$old_target" "$install_dir/previous"
+        fi
+    fi
+    atomic_symlink "$release_dir" "$install_dir/current"
+
+    mkdir -p "$etc_dir"
+    chmod 0700 "$etc_dir"
+    jq -n \
+        --arg company "$company" \
+        --arg app "$app" \
+        --arg pkg "$decl_pkg" \
+        --arg ver "$decl_ver" \
+        --arg sha "$expected_sha" \
+        --arg rel "$release_id" \
+        --argjson enabled "$decl_enabled" \
+        '{company: $company, app: $app, package: $pkg, version: $ver, sha256: $sha, release_id: $rel, enabled: $enabled}' \
+        >"$etc_dir/deployed.json.tmp.$$"
+    chmod 0600 "$etc_dir/deployed.json.tmp.$$"
+    mv -f "$etc_dir/deployed.json.tmp.$$" "$etc_dir/deployed.json"
+
+    install_units "$timeout_sec" "$on_boot" "$on_active" "$on_cal"
+    if [[ $decl_enabled == true ]]; then
+        systemctl enable --now "$unit_base.timer"
+        write_standing deploy ok none "$decl_ver" "$expected_sha" "$pkg_state_ver" "$stale_sec" false "$decl_pkg"
+    else
+        systemctl disable --now "$unit_base.timer" >/dev/null 2>&1 || true
+        write_standing deploy ok none "$decl_ver" "$expected_sha" "$pkg_state_ver" "$stale_sec" true "$decl_pkg"
+    fi
+    say "deployed $company/$app release $release_id"
+}
+
+cmd_rollback() {
+    require_tools age jq systemctl
+    local target_dir=""
+    if [[ -n $rollback_to ]]; then
+        [[ $rollback_to =~ ^[0-9A-Za-z._-]+-[0-9a-f]{12}$ ]] || fail "invalid --to release id '$rollback_to'"
+        target_dir="$install_dir/releases/$rollback_to"
+    elif [[ -L "$install_dir/previous" ]]; then
+        target_dir=$(readlink "$install_dir/previous")
+    else
+        fail "no previous release available for $company/$app"
+    fi
+    [[ -d $target_dir && -f "$target_dir/app-package.json" ]] ||
+        fail "rollback target missing: $target_dir"
+
+    local cur_state_ver=0 tgt_min_rb tgt_state_ver tgt_ver tgt_pkg tgt_sha tgt_stale
+    if [[ -f $standing_file && ! -L $standing_file ]]; then
+        cur_state_ver=$(jq -r '.state_schema_version // 0' "$standing_file")
+    fi
+    tgt_pkg=$(jq -r '.package' "$target_dir/app-package.json")
+    tgt_ver=$(jq -r '.version' "$target_dir/app-package.json")
+    tgt_state_ver=$(jq -r '.state_schema_version' "$target_dir/app-package.json")
+    tgt_min_rb=$(jq -r '.min_rollback_state_version' "$target_dir/app-package.json")
+    tgt_sha=$(jq -r '.sha256 // ""' "$target_dir/release.meta.json")
+    tgt_stale=$(jq -r '.stale_after_sec // 3600' "$target_dir/release.meta.json")
+
+    if [[ $cur_state_ver -gt 0 && ( $cur_state_ver -gt $tgt_state_ver || $cur_state_ver -lt $tgt_min_rb ) ]]; then
+        fail "rollback refused: target supports state schema v$tgt_min_rb..v$tgt_state_ver, current state is v$cur_state_ver"
+    fi
+
+    local was_active=false
+    if systemctl is-active --quiet "$unit_base.timer" 2>/dev/null; then
+        was_active=true
+        systemctl disable --now "$unit_base.timer" >/dev/null 2>&1 || true
+    fi
+
+    if ! invoke_release "$target_dir" check false; then
+        [[ $was_active != true ]] || systemctl enable --now "$unit_base.timer" >/dev/null 2>&1 || true
+        fail "rollback validation failed for $(basename -- "$target_dir")"
+    fi
+
+    if [[ -L "$install_dir/current" ]]; then
+        local old_cur
+        old_cur=$(readlink "$install_dir/current")
+        atomic_symlink "$old_cur" "$install_dir/previous"
+    fi
+    atomic_symlink "$target_dir" "$install_dir/current"
+    [[ $was_active != true ]] || systemctl enable --now "$unit_base.timer"
+    write_standing rollback ok none "$tgt_ver" "$tgt_sha" "${cur_state_ver:-$tgt_state_ver}" "$tgt_stale" false "$tgt_pkg"
+    say "rolled back $company/$app to $(basename -- "$target_dir")"
+}
+
+cmd_quiesce() {
+    require_tools jq systemctl
+    systemctl disable --now "$unit_base.timer" >/dev/null 2>&1 || true
+    systemctl stop "$unit_base.service" >/dev/null 2>&1 || true
+    if systemctl is-active --quiet "$unit_base.timer" 2>/dev/null ||
+        systemctl is-active --quiet "$unit_base.service" 2>/dev/null; then
+        fail "failed to quiesce $unit_base"
+    fi
+    if [[ -f $standing_file && ! -L $standing_file ]]; then
+        local tmp_file="$dot_app/.standing.json.tmp.$$"
+        jq '.quiesced = true' "$standing_file" >"$tmp_file"
+        chmod 0644 "$tmp_file"
+        fix_company_owner "$tmp_file"
+        mv -f "$tmp_file" "$standing_file"
+    fi
+    say "quiesced $company/$app"
+}
+
+cmd_status() {
+    require_tools jq
+    local timer_active=false
+    if has systemctl && systemctl is-active --quiet "$unit_base.timer" 2>/dev/null; then
+        timer_active=true
+    fi
+    local standing='null'
+    if [[ -f $standing_file && ! -L $standing_file ]]; then
+        standing=$(cat "$standing_file")
+    fi
+    local current_rel=""
+    if [[ -L "$install_dir/current" ]]; then
+        current_rel=$(basename -- "$(readlink "$install_dir/current")")
+    fi
+    if [[ $json_out == true ]]; then
+        jq -n \
+            --arg company "$company" \
+            --arg app "$app" \
+            --arg current "$current_rel" \
+            --argjson timer_active "$timer_active" \
+            --argjson standing "$standing" \
+            '{company: $company, app: $app, current_release: $current, timer_active: $timer_active, standing: $standing}'
+    else
+        say "company=$company app=$app release=${current_rel:-none} timer_active=$timer_active"
+    fi
+}
+
+cmd_retire() {
+    require_tools jq systemctl
+    [[ $confirmed_yes == true ]] || fail 'retire requires --yes'
+    systemctl disable --now "$unit_base.timer" >/dev/null 2>&1 || true
+    systemctl stop "$unit_base.service" >/dev/null 2>&1 || true
+
+    if [[ $cleanup_external == true && -L "$install_dir/current" ]]; then
+        local cur_dir
+        cur_dir=$(readlink "$install_dir/current")
+        if [[ -d $cur_dir && -f "$cur_dir/app-package.json" ]]; then
+            invoke_release "$cur_dir" cleanup false
+        fi
+    fi
+
+    rm -f "$systemd_dir/$unit_base.service" "$systemd_dir/$unit_base.timer"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    rm -rf "$etc_dir" "$install_dir" "$creds_dir"
+    rm -f "$standing_file"
+    if [[ $keep_state != true ]]; then
+        rm -rf "$state_dir"
+        rmdir "$dot_app" 2>/dev/null || true
+    fi
+    if [[ $(id -u) -eq 0 ]] && id -u "$app_user" >/dev/null 2>&1; then
+        userdel "$app_user" >/dev/null 2>&1 || true
+    fi
+    rm -f "$lock_file"
+    say "retired $company/$app"
+}
+
+main() {
+    local sub=${1:-} sub2=""
+    [[ -n $sub ]] || fail 'missing subcommand (init-custody|credential|recover-credentials|deploy|check|preview|run|rollback|quiesce|status|retire)'
+    shift
+    if [[ $sub == credential ]]; then
+        sub2=${1:-}
+        [[ $sub2 == set || $sub2 == list ]] || fail 'usage: guest-app.sh credential set|list ...'
+        shift
+    fi
+
+    company="" app="" recovery_recipient="" recovery_identity="" slot="" from_file=""
+    archive="" expected_sha="" rollback_to=""
+    allow_migrate=false json_out=false confirmed_yes=false cleanup_external=false keep_state=false
+
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --allow-migrate) allow_migrate=true; shift ;;
+            --manual) shift ;;
+            --json) json_out=true; shift ;;
+            --yes) confirmed_yes=true; shift ;;
+            --cleanup-external) cleanup_external=true; shift ;;
+            --keep-state) keep_state=true; shift ;;
+            --company | --app | --recovery-recipient | --recovery-identity | --slot | --from-file | --archive | --sha256 | --to)
+                [[ $# -ge 2 ]] || fail "$1 needs a value"
+                case $1 in
+                    --company) company=$2 ;;
+                    --app) app=$2 ;;
+                    --recovery-recipient) recovery_recipient=$2 ;;
+                    --recovery-identity) recovery_identity=$2 ;;
+                    --slot) slot=$2 ;;
+                    --from-file) from_file=$2 ;;
+                    --archive) archive=$2 ;;
+                    --sha256) expected_sha=$2 ;;
+                    --to) rollback_to=$2 ;;
+                esac
+                shift 2 ;;
+            *) fail "unknown argument: $1" ;;
+        esac
+    done
+
+    validate_slug 'company' "$company" 63
+    validate_slug 'app' "$app" 48
+    resolve_roots
+
+    case "$sub:$sub2" in
+        status:) cmd_status ;;
+        credential:list) cmd_credential_list ;;
+        init-custody:)
+            ensure_locked init-custody --company "$company" --app "$app" --recovery-recipient "$recovery_recipient"
+            cmd_init_custody ;;
+        credential:set)
+            local lock_args=(credential set --company "$company" --app "$app" --slot "$slot")
+            [[ -z $from_file ]] || lock_args+=(--from-file "$from_file")
+            ensure_locked "${lock_args[@]}"
+            cmd_credential_set ;;
+        recover-credentials:)
+            ensure_locked recover-credentials --company "$company" --app "$app" \
+                --recovery-identity "$recovery_identity" --recovery-recipient "$recovery_recipient"
+            cmd_recover_credentials ;;
+        deploy:)
+            local lock_args=(deploy --company "$company" --app "$app" --archive "$archive" --sha256 "$expected_sha")
+            [[ $allow_migrate != true ]] || lock_args+=(--allow-migrate)
+            ensure_locked "${lock_args[@]}"
+            cmd_deploy ;;
+        check: | preview: | run:)
+            ensure_locked "$sub" --company "$company" --app "$app"
+            [[ -L "$install_dir/current" ]] || fail "no deployed release for $company/$app"
+            local cur_dir
+            cur_dir=$(readlink "$install_dir/current")
+            if [[ $sub == run ]]; then
+                invoke_release "$cur_dir" run true
+            else
+                invoke_release "$cur_dir" "$sub" false
+            fi ;;
+        rollback:)
+            local lock_args=(rollback --company "$company" --app "$app")
+            [[ -z $rollback_to ]] || lock_args+=(--to "$rollback_to")
+            ensure_locked "${lock_args[@]}"
+            cmd_rollback ;;
+        quiesce:)
+            ensure_locked quiesce --company "$company" --app "$app"
+            cmd_quiesce ;;
+        retire:)
+            [[ $confirmed_yes == true ]] || fail 'retire requires --yes'
+            local lock_args=(retire --company "$company" --app "$app" --yes)
+            [[ $cleanup_external != true ]] || lock_args+=(--cleanup-external)
+            [[ $keep_state != true ]] || lock_args+=(--keep-state)
+            ensure_locked "${lock_args[@]}"
+            cmd_retire ;;
+        *) fail "unknown subcommand: $sub" ;;
+    esac
+}
+
+main "$@"

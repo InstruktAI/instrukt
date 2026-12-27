@@ -153,6 +153,33 @@ Guests are large. Keep the disk floor (`general/policy/shared-machine-resources`
 use at most one Lima guest per slot, and delete the guests and their
 `LIMA_HOME` at teardown.
 
+<!-- planned:company-guest-application-lifecycle -->
+### Company guest applications
+
+`project/instrukt/spec/feature/distribution/company-guest-applications` is
+verified at two complementary boundaries using a synthetic one-shot executable
+and synthetic Python wheelhouse package (no production credentials, no agent
+session, no live tenant):
+
+1. **Isolated real-binary integration suite** (`crates/instrukt-cli/tests/cases/company-guest-applications.rs`)
+   executing `hosting/guest-app.sh` and `hosting/fleet-smoke.sh` against real
+   `age`, `flock`, `sha256sum`, `tar`, `jq`, and the built candidate `instrukt`
+   binary (`instrukt events alert`, `instrukt backup run`, `instrukt backup restore`)
+   across two isolated synthetic companies.
+2. **Real Linux (Debian 13) container/guest proof** exercising real
+   `systemd-creds --with-key=host`, dual-recipient `age` encryption/recovery
+   onto a fresh host credential identity, dedicated unprivileged system OS user
+   confinement (`useradd` + `setpriv --no-new-privs` denying access to company
+   `secrets.env`, `state/instrukt.db`, and `/var/lib/systemd/credential.secret`),
+   `flock` serialization, offline `python3 -m venv` + `--require-hashes`
+   wheelhouse deployment, and retirement cleanup.
+
+Live verification on macOS hosts without `limactl`/Incus cannot exercise PID 1
+`systemd` boot-time timer firing inside a VM or live remote OAuth provider
+consent/revocation; those remain declared blind spots alongside bare-metal KVM
+and real private overlay networks.
+<!-- /planned:company-guest-application-lifecycle -->
+
 ### Execution host, isolation primitive, and concurrency
 
 - **Execution host:** `local` by default for local CLI, daemon, hook,
