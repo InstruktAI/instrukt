@@ -1,6 +1,6 @@
 ---
-source_sha256: 6c41269e30221e5530a85b6bad42f7e667705520a162baeb17bff981cc5a5580
-model: gpt-6.2-sol
+source_sha256: 790957084409906c2f50fac22c5b0a2ebd48e958d68d46f22730c3e2ca1992d4
+model: gpt-6.3-astra
 ---
 - MUST keep >=20 GiB free across shared machine regardless project.
 - MUST creator of worktree/clone/review copy/temp `HOME`/scratch remove regenerable output at work end (Rust `target/`, `node_modules`, `.venv`, build/test caches, temp homes), checkout once unneeded; preserve committed/nonregenerable work.
@@ -13,5 +13,7 @@ model: gpt-6.2-sol
 - MUST writing session in todo worktree run `instrukt repo reclaim` whenever below floor before or during build; removes only declared regenerable output.
 - MUST cite existing build evidence for same commit (hook/CI) instead of duplicate build when only evidence needed.
 - MUST remove only own/delegates' output, NEVER another live session's checkout/output; ended session output delegator's duty.
-- MUST start ephemeral server/container/load/reproduction in tracked group and tear down via guaranteed cleanup (`trap` / `finally` / process-group kill) immediately on evidence capture; NEVER detached resource leak.
+- MUST track ephemeral server/container/load/reproduction group from launch and tear down via guaranteed cleanup (`trap` / `finally` / process-group kill) immediately on evidence capture or attempt failure.
+- MUST verify tracked group empty before moving on -- CPU sample can miss live worker.
+- MUST at launch limit synthetic load concurrency to test needs on shared machine and give each worker a wall-clock deadline effective even on controller loss or cleanup failure.
 - scope = all agents/sessions/projects/machines; reviewer process miss = required cleanup omitted or orphan ephemeral process; no exceptions.
