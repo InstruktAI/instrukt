@@ -2291,6 +2291,24 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     let pre_alert_fail = f.start_service_unit("acme", "broken-svc")?;
     assert_eq!(pre_alert_fail.status.code(), Some(1));
 
+    // External service-manager timeout (SERVICE_RESULT=timeout, e.g. TimeoutStartSec) is classified
+    // independently from lock-wait timeout (EXIT_STATUS=75) with its own episode on broken-svc.
+    let ext_svc_timeout = f.guest_app_with_env(
+        &[
+            "report-service-failure",
+            "--company",
+            "acme",
+            "--app",
+            "broken-svc",
+        ],
+        &[("SERVICE_RESULT", "timeout"), ("EXIT_STATUS", "killed")],
+    )?;
+    assert!(
+        ext_svc_timeout.status.success(),
+        "{}",
+        text(&ext_svc_timeout.stderr)
+    );
+
     // Native flock open failure (EX_NOINPUT=66) is NOT suppressed as already-reported.
     let flock_ex_noinput = f.guest_app_with_env(
         &[
@@ -2328,6 +2346,7 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     app.acme.cal-pub.runtime_error.0 | Guest application cal-pub for acme failed (runtime_error, retryable=false); inspect standing.json.
     app.acme.cal-pub.timeout.0 | Guest application cal-pub for acme failed (timeout, retryable=true); inspect standing.json.
     app.acme.broken-svc.runtime_error.0 | Guest application broken-svc for acme failed (runtime_error, retryable=false); inspect standing.json.
+    app.acme.broken-svc.timeout.0 | Guest application broken-svc for acme failed (timeout, retryable=true); inspect standing.json.
     app.acme.open-fail.runtime_error.0 | Guest application open-fail for acme failed (runtime_error, retryable=false); inspect standing.json.
     "
     );
@@ -2343,6 +2362,7 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     insta::assert_snapshot!(
         delivered_normalized.trim(),
         @"
+    computer:<machine-id>
     computer:<machine-id>
     computer:<machine-id>
     computer:<machine-id>
@@ -2422,14 +2442,14 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     );
     assert!(run_fleet(&[])?.status.success());
     let alerts_after_stale = f.recorded_alerts()?;
-    assert_eq!(alerts_after_stale.len(), 8);
+    assert_eq!(alerts_after_stale.len(), 9);
     assert!(
-        alerts_after_stale[7]
+        alerts_after_stale[8]
             .0
             .starts_with("fleet.acme.app-cal-pub.")
     );
     insta::assert_snapshot!(
-        alerts_after_stale[7].1.as_str(),
+        alerts_after_stale[8].1.as_str(),
         @"Fleet check: guest acme application cal-pub is stale or inactive (never-succeeded)"
     );
 
