@@ -13,7 +13,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const SYSTEMCTL_STUB: &str = r#"#!/usr/bin/env python3
-import os, shlex, subprocess, sys
+import os, shlex, subprocess, sys, uuid
 from pathlib import Path
 
 root = Path("[ROOT]")
@@ -25,6 +25,11 @@ verb = args[0] if args else ""
 
 if os.environ.get("TEST_SYSTEMCTL_FAIL_ACTION", "") == verb:
     sys.exit(1)
+if os.environ.get("TEST_SYSTEMCTL_FAIL_ONCE", "") == verb:
+    marker = state / f"failed-once-{verb}"
+    if not marker.exists():
+        marker.write_text("1")
+        sys.exit(1)
 
 if verb == "daemon-reload":
     sys.exit(0)
@@ -74,6 +79,8 @@ elif verb == "start":
     if not exec_start:
         sys.stderr.write(f"unit {unit} missing ExecStart\n")
         sys.exit(1)
+    inv_id = uuid.uuid4().hex
+    unit_env["INVOCATION_ID"] = inv_id
     proc = subprocess.run(exec_start, env=unit_env)
     if proc.returncode != 0 and exec_stop_post:
         post_env = dict(unit_env)
@@ -355,14 +362,28 @@ case "$cmd" in
       echo '{"schema_version":1,"status":"failed","failure_class":"provider_error","retryable":true,"state_schema_version":1,"state_dirty":false}' >"$INSTRUKT_APP_RESULT_FILE"
       exit 10
     fi
+    if [[ $mode == tamper-nonrenewable ]]; then
+      printf 'hijacked-erp' >"$INSTRUKT_APP_CREDENTIAL_UPDATES_DIR/erp_token"
+      printf '{"schema_version":1,"status":"ok","failure_class":"none","retryable":false,"state_schema_version":%s,"state_dirty":true}\n' "$state_ver" >"$INSTRUKT_APP_RESULT_FILE"
+      exit 0
+    fi
     if [[ $mode == tamper-secret-name ]]; then
       printf 'hijacked-erp' >"$INSTRUKT_APP_CREDENTIAL_UPDATES_DIR/SECRET_FILENAME_LEAK_777"
       printf '{"schema_version":1,"status":"ok","failure_class":"none","retryable":false,"state_schema_version":%s,"state_dirty":true}\n' "$state_ver" >"$INSTRUKT_APP_RESULT_FILE"
       exit 0
     fi
+    if [[ $mode == contradictory-result ]]; then
+      echo 'should-not-commit' >"$INSTRUKT_APP_STATE_DIR/contradictory.txt"
+      printf '{"schema_version":1,"status":"ok","failure_class":"none","retryable":false,"state_schema_version":99,"state_dirty":true}\n' >"$INSTRUKT_APP_RESULT_FILE"
+      exit 10
+    fi
     if [[ $mode == failed-nonretryable-dirty ]]; then
       echo 'should-not-commit' >"$INSTRUKT_APP_STATE_DIR/failed-dirty.txt"
       printf '{"schema_version":1,"status":"failed","failure_class":"provider_error","retryable":false,"state_schema_version":%s,"state_dirty":true}\n' "$state_ver" >"$INSTRUKT_APP_RESULT_FILE"
+      exit 10
+    fi
+    if [[ $mode == partial-transient ]]; then
+      printf '{"schema_version":1,"status":"partial","failure_class":"transient","retryable":true,"state_schema_version":%s,"state_dirty":false}\n' "$state_ver" >"$INSTRUKT_APP_RESULT_FILE"
       exit 10
     fi
     if [[ -e "$INSTRUKT_APP_CREDENTIALS_DIR/extra_opt" ]]; then
@@ -957,6 +978,27 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
 
     f.init_and_load_creds("acme", "sync-app", "erp-v1", "grant-v1")?;
 
+    // Unprivileged credential list works after privileged provisioning (even when run-root is 0711).
+    let cred_list = f.guest_app_with_env(
+        &[
+            "credential",
+            "list",
+            "--company",
+            "acme",
+            "--app",
+            "sync-app",
+        ],
+        &[("TEST_FAKE_UID", "1000")],
+    )?;
+    assert!(cred_list.status.success(), "{}", text(&cred_list.stderr));
+    insta::assert_snapshot!(
+        text(&cred_list.stdout).trim(),
+        @"
+    erp_token
+    oauth_grant
+    "
+    );
+
     let (arch_v1, sha_v1) =
         f.build_package_tarball("v1", "1.0.0", 1, 1, &["check", "preview", "run", "cleanup"])?;
 
@@ -1020,7 +1062,10 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     )?;
     let bad_tar = f.deploy("acme", "sync-app", &evil_arch, &evil_sha, false)?;
     assert!(!bad_tar.status.success());
-    assert!(text(&bad_tar.stderr).contains("unsafe archive entry"));
+    insta::assert_snapshot!(
+        text(&bad_tar.stderr).trim(),
+        @"guest-app: refusing unsafe archive entry type in package archive"
+    );
 
     // Interval-only schedule without initial trigger and newline-injected schedule are rejected.
     let mut bad_sched = DeclOptions::standard("syn-pub", "1.0.0", &sha_v1, r#"{"mode":"ok"}"#);
@@ -1095,7 +1140,7 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     let started = f.start_service_unit("acme", "sync-app")?;
     assert!(started.status.success(), "{}", text(&started.stderr));
 
-    // Failed install_units (daemon-reload fails) restores prior unit files, selector, and active timer.
+    // Failed install_units where recovery daemon-reload succeeds restores prior units AND resumes timer.
     let (arch_reload_fail, sha_reload_fail) =
         f.build_package_tarball("v1_0_reload", "1.0.9", 1, 1, &["check", "run"])?;
     let mut reload_opts =
@@ -1107,7 +1152,33 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
         "stale_after_sec": 900
     });
     f.write_decl("acme", "sync-app", reload_opts)?;
-    let dep_reload_fail = f.guest_app_with_env(
+    let dep_reload_once = f.guest_app_with_env(
+        &[
+            "deploy",
+            "--company",
+            "acme",
+            "--app",
+            "sync-app",
+            "--archive",
+            path_str(&arch_reload_fail)?,
+            "--sha256",
+            &sha_reload_fail,
+        ],
+        &[("TEST_SYSTEMCTL_FAIL_ONCE", "daemon-reload")],
+    )?;
+    assert!(!dep_reload_once.status.success());
+    let tmr_restored =
+        std::fs::read_to_string(f.env.path("systemd-dir/instrukt-app-acme-sync-app.timer"))?;
+    assert!(tmr_restored.contains("OnUnitActiveSec=5min"));
+    assert!(!tmr_restored.contains("OnUnitActiveSec=99min"));
+    let st_restored: serde_json::Value = serde_json::from_slice(
+        &f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?
+            .stdout,
+    )?;
+    assert_eq!(st_restored["timer_active"], true);
+
+    // When recovery daemon-reload ALSO fails, timer stays quiesced (NOT resumed as unchanged).
+    let dep_reload_unverified = f.guest_app_with_env(
         &[
             "deploy",
             "--company",
@@ -1121,11 +1192,26 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
         ],
         &[("TEST_SYSTEMCTL_FAIL_ACTION", "daemon-reload")],
     )?;
-    assert!(!dep_reload_fail.status.success());
-    let tmr_restored =
-        std::fs::read_to_string(f.env.path("systemd-dir/instrukt-app-acme-sync-app.timer"))?;
-    assert!(tmr_restored.contains("OnUnitActiveSec=5min"));
-    assert!(!tmr_restored.contains("OnUnitActiveSec=99min"));
+    assert!(!dep_reload_unverified.status.success());
+    let st_unverified: serde_json::Value = serde_json::from_slice(
+        &f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?
+            .stdout,
+    )?;
+    assert_eq!(st_unverified["timer_active"], false);
+    // Re-deploy v1.0.0 cleanly to restore active state for subsequent checks.
+    f.write_declaration(
+        "acme",
+        "sync-app",
+        "syn-pub",
+        "1.0.0",
+        &sha_v1,
+        r#"{"mode":"ok"}"#,
+    )?;
+    assert!(
+        f.deploy("acme", "sync-app", &arch_v1, &sha_v1, false)?
+            .status
+            .success()
+    );
 
     // Same-pin redeploy with failing check preserves running release, config snapshot, and active timer.
     f.write_declaration(
@@ -1276,7 +1362,8 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     assert_eq!(st_after_partial["standing"]["state_schema_version"], 1);
     assert_eq!(st_after_partial["timer_active"], true);
 
-    // State-advancing upgrade v2.0.0 requires --allow-migrate, and rollback to v1.0.0 is refused.
+    // State-advancing upgrade v2.0.0 requires --allow-migrate; even if timer enable fails after
+    // migration commit, standing.json records state_schema_version 2 + quiesced so rollback to v1 is refused.
     f.write_declaration(
         "acme",
         "sync-app",
@@ -1290,8 +1377,29 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
             .status
             .success()
     );
-    let dep_v2 = f.deploy("acme", "sync-app", &arch_v2, &sha_v2, true)?;
-    assert!(dep_v2.status.success(), "{}", text(&dep_v2.stderr));
+    let dep_v2_enfail = f.guest_app_with_env(
+        &[
+            "deploy",
+            "--company",
+            "acme",
+            "--app",
+            "sync-app",
+            "--archive",
+            path_str(&arch_v2)?,
+            "--sha256",
+            &sha_v2,
+            "--allow-migrate",
+        ],
+        &[("TEST_SYSTEMCTL_FAIL_ACTION", "enable")],
+    )?;
+    assert!(!dep_v2_enfail.status.success());
+    let st_v2_q: serde_json::Value = serde_json::from_slice(
+        &f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?
+            .stdout,
+    )?;
+    assert_eq!(st_v2_q["standing"]["state_schema_version"], 2);
+    assert_eq!(st_v2_q["standing"]["quiesced"], true);
+    assert_eq!(st_v2_q["timer_active"], false);
     assert!(
         !f.guest_app(&["rollback", "--company", "acme", "--app", "sync-app"])?
             .status
@@ -1329,7 +1437,13 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     )?;
     let prevenv_out = f.deploy("acme", "whl-app", &prevenv_whl, &prevenv_sha, false)?;
     assert!(!prevenv_out.status.success());
-    assert!(text(&prevenv_out.stderr).contains("pre-existing venv"));
+    insta::assert_snapshot!(
+        text(&prevenv_out.stderr).trim(),
+        @"
+    guest-app: refusing package archive containing pre-existing venv directory
+    guest-app: python-wheelhouse validation failed (python3 >= 3.9 and strict hash-pinned local wheels required)
+    "
+    );
 
     let (good_whl, good_whl_sha) = f.build_wheelhouse_tarball("whl-ok", None, false)?;
     f.write_declaration(
@@ -1507,7 +1621,28 @@ fn exclusive_lock_serializes_runs_and_preserves_rotated_grants_while_check_and_p
         serde_json::from_slice(&std::fs::read(state_dir.join("cursor.json"))?)?;
     assert_eq!(cursor_after_preview["oauth"], "rotated-on-preview");
 
-    // Unauthorized credential update emits ONLY fixed redacted diagnostic (never echoes package filename!).
+    // 1. Declared non-renewable slot update (erp_token) is refused and leaves erp_token unchanged.
+    f.write_declaration(
+        "acme",
+        "sync-app",
+        "syn-pub",
+        "1.0.1",
+        &sha_prev,
+        r#"{"mode":"tamper-nonrenewable"}"#,
+    )?;
+    assert!(
+        f.deploy("acme", "sync-app", &arch_prev, &sha_prev, false)?
+            .status
+            .success()
+    );
+    let tamper_decl = f.guest_app(&["run", "--company", "acme", "--app", "sync-app"])?;
+    assert!(!tamper_decl.status.success());
+    insta::assert_snapshot!(
+        text(&tamper_decl.stderr).trim(),
+        @"guest-app: refusing unauthorized or non-renewable credential update"
+    );
+
+    // 2. Unknown secret-named update file emits ONLY fixed redacted diagnostic (never echoes filename).
     f.write_declaration(
         "acme",
         "sync-app",
@@ -1528,7 +1663,33 @@ fn exclusive_lock_serializes_runs_and_preserves_rotated_grants_while_check_and_p
         @"guest-app: refusing unauthorized or non-renewable credential update"
     );
 
-    // Exit 10 with status=failed, retryable=false, state_dirty=true (matching schema v1) must NOT commit state.
+    // 3. Contradictory result (exit 10 + status=ok + schema v99) is rejected without committing or altering standing.
+    f.write_declaration(
+        "acme",
+        "sync-app",
+        "syn-pub",
+        "1.0.1",
+        &sha_prev,
+        r#"{"mode":"contradictory-result"}"#,
+    )?;
+    assert!(
+        f.deploy("acme", "sync-app", &arch_prev, &sha_prev, false)?
+            .status
+            .success()
+    );
+    assert!(
+        !f.guest_app(&["run", "--company", "acme", "--app", "sync-app"])?
+            .status
+            .success()
+    );
+    assert!(!state_dir.join("contradictory.txt").exists());
+    let st_contra: serde_json::Value = serde_json::from_slice(
+        &f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?
+            .stdout,
+    )?;
+    assert_eq!(st_contra["standing"]["state_schema_version"], 1);
+
+    // 4. Exit 10 with status=failed, retryable=false, state_dirty=true (matching schema v1) must NOT commit state.
     f.write_declaration(
         "acme",
         "sync-app",
@@ -1549,13 +1710,20 @@ fn exclusive_lock_serializes_runs_and_preserves_rotated_grants_while_check_and_p
     );
     assert!(!state_dir.join("failed-dirty.txt").exists());
 
-    // Malformed standing.json fails closed on deploy and rollback instead of reading schema v0.
+    // 5. Malformed standing.json fails closed on run, deploy, and rollback without overwriting compatibility metadata.
     let standing_path = f
         .env
         .instrukt_home()
         .join("companies/acme/.instrukt/apps/sync-app/standing.json");
     let saved_standing = std::fs::read(&standing_path)?;
     std::fs::write(&standing_path, "{malformed")?;
+    assert_eq!(
+        f.guest_app(&["run", "--company", "acme", "--app", "sync-app"])?
+            .status
+            .code(),
+        Some(40)
+    );
+    assert_eq!(std::fs::read_to_string(&standing_path)?, "{malformed");
     assert!(
         !f.deploy("acme", "sync-app", &arch_prev, &sha_prev, false)?
             .status
@@ -1903,6 +2071,43 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     assert_eq!(dec_fail.status.code(), Some(30));
     std::fs::write(&f.host_cred_key, "guest-host-key-v1\n")?;
 
+    // Scheduled exit-10 partial run records ONLY one `transient` episode (no duplicate `runtime_error` from ExecStopPost).
+    f.write_declaration(
+        "acme",
+        "cal-pub",
+        "syn-pub",
+        "1.0.0",
+        &sha,
+        r#"{"mode":"partial-transient"}"#,
+    )?;
+    assert!(
+        f.deploy("acme", "cal-pub", &arch, &sha, false)?
+            .status
+            .success()
+    );
+    let partial_run = f.start_service_unit("acme", "cal-pub")?;
+    assert_eq!(partial_run.status.code(), Some(10));
+
+    // Unreported external systemd termination (`SERVICE_RESULT=timeout`, fresh INVOCATION_ID) emits `timeout`
+    // even when standing.json already has a failed/partial outcome from an earlier run.
+    assert!(
+        f.guest_app_with_env(
+            &[
+                "report-service-failure",
+                "--company",
+                "acme",
+                "--app",
+                "cal-pub",
+            ],
+            &[
+                ("SERVICE_RESULT", "timeout"),
+                ("INVOCATION_ID", "00000000000000000000000000000099"),
+            ],
+        )?
+        .status
+        .success()
+    );
+
     let alerts_snapshot = f
         .recorded_alerts()?
         .into_iter()
@@ -1914,16 +2119,28 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
         @"
     app.acme.cal-pub.provider_error.0 | Guest application cal-pub for acme failed (provider_error, retryable=true); inspect standing.json.
     app.acme.cal-pub.auth_error.0 | Guest application cal-pub for acme failed (auth_error, retryable=false); inspect standing.json.
+    app.acme.cal-pub.transient.0 | Guest application cal-pub for acme failed (transient, retryable=true); inspect standing.json.
+    app.acme.cal-pub.timeout.0 | Guest application cal-pub for acme failed (timeout, retryable=true); inspect standing.json.
     "
     );
 
-    // Drive the real retained operator-alert consumer (`instrukt tick`) and verify actual delivery to runner.notify.
+    // Drive the real retained operator-alert consumer (`instrukt tick`) and snapshot complete delivery at runner.notify.
     let tick = f.env.instrukt(f.env.home()).arg("tick").output()?;
     assert!(tick.status.success(), "{}", text(&tick.stderr));
-    let delivered = std::fs::read_to_string(&f.notify_log)?;
-    let delivered_lines: Vec<&str> = delivered.lines().collect();
-    assert_eq!(delivered_lines.len(), 2);
-    assert!(delivered_lines.iter().all(|l| l.starts_with("computer:")));
+    let machine_id = std::fs::read_to_string(f.env.instrukt_home().join("state/machine-id"))?
+        .trim()
+        .to_owned();
+    let delivered_normalized =
+        std::fs::read_to_string(&f.notify_log)?.replace(&machine_id, "<machine-id>");
+    insta::assert_snapshot!(
+        delivered_normalized.trim(),
+        @"
+    computer:<machine-id>
+    computer:<machine-id>
+    computer:<machine-id>
+    computer:<machine-id>
+    "
+    );
 
     let guests_dir = f.env.path("guests");
     std::fs::create_dir_all(&guests_dir)?;
@@ -1994,14 +2211,14 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     );
     assert!(run_fleet(&[])?.status.success());
     let alerts_after_stale = f.recorded_alerts()?;
-    assert_eq!(alerts_after_stale.len(), 3);
+    assert_eq!(alerts_after_stale.len(), 5);
     assert!(
-        alerts_after_stale[2]
+        alerts_after_stale[4]
             .0
             .starts_with("fleet.acme.app-cal-pub.")
     );
     insta::assert_snapshot!(
-        alerts_after_stale[2].1.as_str(),
+        alerts_after_stale[4].1.as_str(),
         @"Fleet check: guest acme application cal-pub is stale or inactive (never-succeeded)"
     );
 
