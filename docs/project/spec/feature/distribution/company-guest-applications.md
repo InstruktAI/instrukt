@@ -34,7 +34,7 @@ and delivery, bounded standing records, and redacted operator alerts.
 | Bounded standing record | Hosting layer | `<company-home>/.instrukt/apps/<app>/standing.json`; included in backups, holds redacted run standing and freshness threshold with zero secrets or business data. |
 | Guest-local decryption custody | Operator / root on guest | `/etc/instrukt-apps/<company>/<app>/local.age.cred` (local `age` private key wrapped with `systemd-creds encrypt --with-key=host`), `local.pub`, `recovery.pub`, and `deployed.json`; outside `~/.instrukt/` and never backed up. |
 | Immutable installed releases | Hosting layer (regenerable) | `/opt/instrukt-apps/<company>/<app>/releases/<version>-<sha12>/` (extracted package, frozen read-only config snapshot, and offline Python virtual environment where applicable) with atomically switched `current` and `previous` selectors; outside the company repository and outside backups. |
-| Supervision units | Operator / system `systemd` | `/etc/systemd/system/instrukt-app-<company>-<app>.service` (`Type=oneshot`, `TimeoutStartSec=`, `KillMode=control-group`, `LoadCredentialEncrypted=`) and `.timer`. |
+| Supervision units | Operator / system `systemd` | `/etc/systemd/system/instrukt-app-<company>-<app>.service` (`Type=oneshot`, `TimeoutStartSec=`, `TimeoutStopSec=`, `KillMode=control-group`, `ExecStopPost=`) and `.timer` (`OnActiveSec=` + `OnUnitActiveSec=`, or `OnCalendar=`). |
 
 ### Operator-controlled declaration and immutable package interface
 
@@ -48,8 +48,9 @@ and delivery, bounded standing records, and redacted operator alerts.
   Immutable `.tar.gz` archive carrying root `app-package.json` (`executable` or
   offline `python-wheelhouse` whose requirements allow only pinned `name==ver`
   and `--hash=sha256:` entries against bundled wheels with no URLs, nested
-  files, or index lookups), state schema compatibility bounds, supported
-  lifecycle commands, and declared credential slots.
+  files, pre-existing `venv/` directory, or index lookups), state schema
+  compatibility bounds, supported lifecycle commands, and declared credential
+  slots.
 - **Pre-extraction admission and confinement:** Deployment requires an explicit
   operator `--sha256` matching both the declaration pin and the archive's
   actual SHA-256 before extraction. Archive validation rejects absolute paths,
@@ -103,25 +104,28 @@ and delivery, bounded standing records, and redacted operator alerts.
   persisted on the guest; during disaster recovery or migration
   (`recover-credentials`), it is supplied transiently (e.g. via stdin) inside
   an owner-only ephemeral recovery directory erased unconditionally on exit.
-- Only credential slots explicitly authorized by the deployed company
-  declaration (and matching the package manifest) are decrypted for an
-  invocation, and renewability follows that deployed authorization. When an
-  application writes a rotated grant to
+- Only credential slots explicitly authorized by both the deployed company
+  declaration and the package manifest (with matching `renewable` flags) are
+  decrypted for an invocation. When an application writes a rotated grant to
   `$INSTRUKT_APP_CREDENTIAL_UPDATES_DIR/<slot>` for an authorized renewable
   slot, the trusted adapter immediately re-encrypts it to both recipients and
   atomically replaces `<slot>.age` before releasing the lock, including when
   the invocation subsequently fails, preserving the prior usable ciphertext if
   re-encryption fails. Unauthorized updates (non-renewable slots, unknown
-  names, or symlinks) are refused visibly.
-- Raw application stdout and stderr are suppressed from operator streams and
-  the systemd journal so untrusted package output never leaks secrets or
-  business data into logs; only bounded, single-document, schema-validated
-  result JSON (`state_schema_version` coherent with committed state) and fixed
-  redacted summaries cross the hosting boundary.
+  names, or symlinks) are refused with fixed redacted diagnostics.
+- Raw application stdout, stderr, and package-controlled filenames are kept out
+  of operator streams and the systemd journal so untrusted package output never
+  leaks secrets or business data into logs; only bounded, single-document,
+  schema-validated result JSON (`state_schema_version` coherent with committed
+  state; exit `10` commits state only on explicit retryable partial progress)
+  and fixed redacted summaries cross the hosting boundary.
 - Outer `systemd` `TimeoutStartSec=` exceeds the inner bounded child timeout
   (which enforces forced termination after grace) so the adapter reliably
   completes cleanup, renewable grant write-back, standing update, and redacted
-  alert recording on timeout. Lock acquisition uses a bounded wait.
+  alert recording on timeout; `ExecStopPost=` reports external service
+  terminations and host-key `systemd-creds decrypt` runs inside the adapter so
+  scheduled credential failures record the same redacted alerts as manual runs.
+  Lock acquisition uses a bounded wait.
 - `quiesce` fails closed unless timer/service inactivity and disabled boot
   registration are confirmed. `retire --yes` verifies quiescence first,
   requires requested `--cleanup-external` to succeed before deleting custody
