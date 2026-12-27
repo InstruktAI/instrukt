@@ -6046,3 +6046,67 @@ fn a_first_message_reaches_only_a_member_no_conversation_has_begun_with() {
     );
     assert_eq!(c.slack.posts(), greeted);
 }
+
+// spec: project/instrukt/spec/feature/company/conversations UC-CV36
+#[test]
+fn an_administrator_who_accepts_gets_the_thread_link_privately_and_a_colleague_does_not() {
+    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    c.slack.set_admin("USTEVEN", true);
+    c.slack.set_admin("UANNA", false);
+    c.slack.set_dm_channel("USTEVEN", "D1");
+    c.run();
+    let asked = c
+        .slack
+        .mention("C1", "USTEVEN", "<@UAGENT> Change the backup hour", None);
+    let session = c.session();
+    wait_for_binding(&c.env, &session);
+    c.reply(
+        &session,
+        None,
+        "I cannot do that here. Shall I give you the link to my thread?",
+    );
+    c.runtime.set_status(&session, "idle");
+
+    c.slack
+        .mention("C1", "USTEVEN", "<@UAGENT> Yes please", Some(&asked));
+    wait("the acceptance", || c.runtime.message_count(&session) == 2);
+    c.thread_link_cmd(&session, "I sent you the link in a private message.")
+        .assert()
+        .success();
+    let link = format!(
+        "https://example.test/threads/{}",
+        c.runtime.native_id(&session)
+    );
+    let posts = c.slack.posts();
+    assert_eq!(posts.len(), 3, "{posts:#?}");
+    let carries_link = |post: &crate::fixtures::slack::Post| {
+        post.text
+            .iter()
+            .chain(&post.markdown)
+            .any(|body| body.contains(&link))
+    };
+    assert_eq!(posts[1].channel, "D1");
+    assert!(carries_link(&posts[1]), "{posts:#?}");
+    assert_eq!(posts[2].channel, "C1");
+    assert_eq!(posts[2].thread.as_deref(), Some(asked.as_str()));
+    assert_eq!(
+        posts[2].markdown.as_deref(),
+        Some("I sent you the link in a private message.")
+    );
+    c.runtime.set_status(&session, "idle");
+
+    c.slack
+        .mention("C1", "UANNA", "<@UAGENT> Me too please", Some(&asked));
+    wait("the colleague's request", || {
+        c.runtime.message_count(&session) == 3
+    });
+    let refused = c
+        .thread_link_cmd(&session, "I sent you the link in a private message.")
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&refused.get_output().stderr).trim(),
+        @"instrukt: conversation: nothing was posted: the thread link goes only to a workspace administrator whose message is being answered in this conversation"
+    );
+    assert_eq!(c.slack.posts(), posts);
+}

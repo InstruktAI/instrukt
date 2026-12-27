@@ -25,6 +25,7 @@ pub struct FakeRuntimeConfig {
     pub resolve_project_id: Option<String>,
     pub fixed_create_session: Option<String>,
     pub refuse_create: bool,
+    pub thread_link: Option<String>,
 }
 
 impl Default for FakeRuntimeConfig {
@@ -37,6 +38,7 @@ impl Default for FakeRuntimeConfig {
             resolve_project_id: Some("proj-1".into()),
             fixed_create_session: None,
             refuse_create: false,
+            thread_link: None,
         }
     }
 }
@@ -261,6 +263,10 @@ impl RuntimeAdapter for FakeRuntimeAdapter {
             recent_turns: Vec::new(),
             activity: None,
         })
+    }
+
+    fn thread_link(&self, _: &SessionRef) -> Result<Option<String>, RuntimeError> {
+        Ok(self.config.thread_link.clone())
     }
 
     fn read_state_within(&self, session: &SessionRef, _: Duration) -> Result<Thread, RuntimeError> {

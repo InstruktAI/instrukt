@@ -49,6 +49,11 @@ enum Command {
         /// Reply body. Pass `-` to read the reply from stdin.
         #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
         text: String,
+        /// Also send the link to this thread to the person whose message you
+        /// are answering, in a private message. They must be a workspace
+        /// administrator; otherwise nothing is posted.
+        #[arg(long)]
+        thread_link: bool,
         /// Emit the posted reply summary as JSON.
         #[arg(long)]
         json: bool,
@@ -249,6 +254,7 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         Command::Reply {
             conversation,
             text,
+            thread_link,
             json,
         } => {
             let (env, runtime, session) = active_session(ctx, "reply")?;
@@ -264,6 +270,7 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 meter: &ctx.meter,
                 requested_conversation: conversation.as_deref(),
                 text: &body,
+                thread_link,
                 now: ctx.clock.now(),
             })?;
             if json {
