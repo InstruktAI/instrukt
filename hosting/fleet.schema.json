@@ -43,6 +43,27 @@
             "description": "Why the guest is suspended. Present while it is; rollouts, notices and checks skip it.",
             "type": "string",
             "minLength": 1
+          },
+          "apps": {
+            "description": "Optional expected external applications on this guest monitored for active supervision and fresh successful execution.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "maxAgeSeconds"],
+              "properties": {
+                "name": {
+                  "description": "Application instance slug inside the company home.",
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]*$"
+                },
+                "maxAgeSeconds": {
+                  "description": "Maximum allowed age in seconds since the application's last successful run.",
+                  "type": "integer",
+                  "minimum": 60
+                }
+              }
+            }
           }
         }
       }

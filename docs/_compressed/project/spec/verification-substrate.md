@@ -1,6 +1,6 @@
 ---
-source_sha256: 470c5e23008854e43f8414be305bb073352ab478435c2e94a58ebeed6b8e7199
-model: claude-opus-5-6
+source_sha256: e33bf085478fb25b069c46e5070145702498a10563653acbb24029b055c873e3
+model: gemini-4-neon
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
 ### System archetypes and cheapest honest oracles
@@ -34,6 +34,11 @@ model: claude-opus-5-6
 - `project/instrukt/spec/feature/distribution/company-guests` = observed on real disposable guests: run `hosting/provision-guest.sh` against a Lima of its own selected with `LIMA_HOME`; keep that path short -- guest's control socket has to fit operating system's limit; Linux half runs on Incus inside such a guest = disposable Linux host box with own bridge, access rules and siblings.
 - development binary for guest's architecture stands in for release not holding the change yet; refuses default home inside guest as anywhere -> give it another one there. Listener on every address of host box = control that has to make proof fail. Fleet check runs against same guests with recording substitute for `instrukt events alert` -- no operator alerted.
 - MUST keep disk floor (`general/policy/shared-machine-resources`), use at most one Lima guest per slot, delete guests and their `LIMA_HOME` at teardown -- guests are large.
+### Company guest applications
+- `project/instrukt/spec/feature/distribution/company-guest-applications` = verified at two boundaries with synthetic one-shot executable and synthetic Python wheelhouse package (no production credentials, no agent session, no live tenant):
+1. isolated real-binary integration suite (`crates/instrukt-cli/tests/cases/company-guest-applications.rs`) running `hosting/guest-app.sh` and `hosting/fleet-smoke.sh` against real `age` (when installed, else multi-recipient fallback), `flock`, `sha256sum`, `tar`, `jq`, `python3 -m venv` and built candidate `instrukt` (`instrukt events alert`, `instrukt tick` delivering through configured `runner.notify`, `instrukt backup run`, `instrukt backup restore`) across two isolated synthetic companies; host mutators (`systemctl`, `systemd-creds`, `id`/`useradd`/`userdel`/`chown`/`setpriv`/`getent`, `limactl`) are isolated behind fixture stubs (`systemctl start` parses and executes generated `Environment=`/`ExecStart=`) without mutating host accounts/services or claiming kernel UID enforcement or PID-1 timer scheduling.
+2. real Linux (Debian 13) container/guest proof across two isolated synthetic companies (`alpha` and `beta`) exercising real `systemd-creds --with-key=host`, `systemd-analyze timespan`/`calendar`, dual-recipient `age` encryption/recovery onto fresh host credential identity, dedicated unprivileged system OS user confinement (`useradd`, `setpriv --no-new-privs`, `0750`/`0440`/`a-w` kernel permissions denying company `secrets.env`, `state/instrukt.db`, cross-company and sibling app configs/state and release writes), `flock -w`, GNU `timeout -k`, offline `python3 -m venv` + `--require-hashes` wheelhouse deployment and real `userdel` on retirement (`systemctl` remains stubbed in PID-1-less containers).
+- blind spots on macOS without `limactl`/Incus (or PID-1-less Linux containers) = live PID-1 `systemd` `.timer` activation of `.service` units and live remote OAuth provider consent/revocation (alongside bare-metal KVM and real private overlay networks).
 ### Execution host, isolation primitive, and concurrency
 - execution host = `local` by default for local CLI, daemon, hook, relocatable-runtime, and loopback webhook/NATS surfaces (Docker-free isolated-root execution on verification host; runs on workstations and containerized company workspaces without container privileges).
 - MUST build `cargo build -p instrukt-cli` once per candidate HEAD and invoke `./target/debug/instrukt` explicitly, NEVER `PATH`-resolved installed binary.

@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Company guest application declaration",
+  "description": "Reviewed company apps/<app>/app.json declaration selecting an immutable verified package release, schedule, non-secret config path, and declared credential slot names.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "app",
+    "package",
+    "enabled",
+    "release",
+    "config_file",
+    "schedule",
+    "credentials"
+  ],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema_version": {
+      "const": 1
+    },
+    "app": {
+      "description": "Instance slug for this application inside the company home.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$",
+      "maxLength": 48
+    },
+    "package": {
+      "description": "Package identity matching app-package.json inside the release archive.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$",
+      "maxLength": 64
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "release": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "sha256"],
+      "properties": {
+        "version": {
+          "description": "Immutable package version string.",
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([+-][0-9A-Za-z.-]+)?$"
+        },
+        "sha256": {
+          "description": "Expected lowercase SHA-256 hex digest of the immutable release archive.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "config_file": {
+      "description": "Relative path within apps/<app>/ to the reviewed non-secret configuration file.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^/].*$"
+    },
+    "schedule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timeout_sec", "stale_after_sec"],
+      "anyOf": [
+        { "required": ["on_boot_sec", "on_unit_active_sec"] },
+        { "required": ["on_calendar"] }
+      ],
+      "properties": {
+        "on_boot_sec": {
+          "type": "string",
+          "pattern": "^[0-9A-Za-z .:_/*,-]+$",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "on_unit_active_sec": {
+          "type": "string",
+          "pattern": "^[0-9A-Za-z .:_/*,-]+$",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "on_calendar": {
+          "type": "string",
+          "pattern": "^[0-9A-Za-z .:_/*,-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 86400
+        },
+        "stale_after_sec": {
+          "type": "integer",
+          "minimum": 60
+        }
+      }
+    },
+    "credentials": {
+      "description": "Declared credential slot names and renewability; never secret values.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "renewable"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]*$",
+            "maxLength": 64
+          },
+          "renewable": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

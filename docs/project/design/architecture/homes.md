@@ -105,6 +105,13 @@ and hands every alert to the retained operator alert consumer
 `project/instrukt/spec/feature/runner/anomaly-notification`). What a running
 guest can observe about itself stays with that guest's runner.
 
+**Versioned external applications in a company guest.** Non-agent external
+company executables run under native guest system `systemd` supervision managed
+by the hosting layer (`project/instrukt/spec/feature/distribution/company-guest-applications`),
+reusing `instrukt backup`, `instrukt events alert`, and `hosting/fleet-smoke.sh`
+without adding a generic execution engine, OAuth broker, or satellite SQLite
+store to `instrukt`.
+
 ### No home yet
 
 A change that needs one of these returns it to its dispatcher as an architecture gap.

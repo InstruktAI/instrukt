@@ -19,6 +19,7 @@ operator's steps around them are `ops/procedure/hosting`'s.
 | `lima-*.yaml`, `incus-*.yaml` | host box | What every guest shares, and each profile's size |
 | `fleet.schema.json`, `fleet.example.json` | host box | The fleet manifest's shape, with an example |
 | `fleet-smoke.sh` and its systemd and launchd units | host box | The recurring check of the guests on one host box |
+| `guest-app.sh`, `app-declaration.schema.json`, `app-package.schema.json` | guest | Operator-controlled deployment, unprivileged supervision, hybrid encrypted credential custody, backup/migration hooks, redacted alerts, and retirement for versioned external company applications (`project/instrukt/spec/feature/distribution/company-guest-applications`) |
 
 ## Canonical fields
 
@@ -91,6 +92,15 @@ operator's link, and the guest's offsite backup is current as the guest's own
   `project/instrukt/spec/feature/runner/anomaly-notification`'s.
 - The check uses no model. It keeps only the moment each present failure was
   first seen.
+
+- When a non-suspended guest entry in the fleet manifest declares optional
+  expected `apps` (`name` and `maxAgeSeconds`), the check also inspects each
+  expected application's system timer and redacted `standing.json` inside that
+  running guest, alerting once per episode if the application is missing,
+  disabled, unreadable, or stale past its freshness threshold
+  (`project/instrukt/spec/feature/distribution/company-guest-applications`).
+  Stopped guests still report stopped alone, and suspended guests remain
+  skipped.
 
 ## Use cases
 
