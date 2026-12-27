@@ -9,6 +9,7 @@ visibility: local
 ## Required reads
 
 - [company/principle/working-in-the-open](../../principle/working-in-the-open.md)
+- [general/policy/onboarding](../../../general/policy/onboarding.md)
 
 ## Goal
 
@@ -22,6 +23,7 @@ At the end of it:
 - they have decided whether they want what is theirs to choose, such as the app for their
   hours, and it works when they do;
 - they know where to say that they are ill or late;
+- they know what the company expects of everyone, where its knowledge says so;
 - they know that they can ask or suggest anything, to you.
 
 ## Preconditions
@@ -81,14 +83,27 @@ An example, for someone who starts at a company that has automatic hours:
    the list from `instrukt company members` and welcome each person. Someone who writes to
    you directly for the first time, when your direct message holds nothing you sent before,
    is welcomed too: answer what they asked first.
-2. **Get their accounts ready.** When an administrator asked, find each connected service's
-   own procedure for adding a person among the published procedures (`instrukt docs index`)
-   and run it for whoever has no account there. Put everything you need to know from the
-   administrator into one message.
+2. **Get their accounts ready.** A person works under one address in every service: the one
+   the messaging app shows for them, or the one they are invited there with. For someone the
+   company gives a mailbox, that is their company address; someone who gets no company
+   mailbox, such as a freelancer, works under their own address. When an administrator
+   asked, find each connected service's own procedure for adding a person among the
+   published procedures (`instrukt docs index`) and run it on that address for whoever has
+   no account there. A company mailbox comes first: an administrator creates it, and you add
+   the person once the administrator says it exists, so that every invitation reaches them
+   there. Someone who is not in the messaging workspace yet is invited there by a workspace
+   administrator: ask for the invitation on that same address, and to hear when the person
+   has joined. Put everything you need from the administrator into one message. The
+   administrator's part is done when `instrukt company members` lists the person, and the
+   welcome goes on from there.
 3. **Know who you are talking to.** Read what the company's knowledge says about their work
    and who they go to for what, which services they use, and which published procedures have
    something for them to set up.
-4. **Say hello.** Send your first message. If there is no service to sign in to,
+4. **Say hello.** Send your first message. Signing in is for the services the person has
+   an account in. Someone without a company mailbox has none in a service that admits
+   accounts of the company's own organization only, as a connected Google Workspace does
+   (`company/procedure/onboarding/services/google-workspace`): leave that service out of
+   their welcome. If there is no service to sign in to,
    go to personal setup in step 5. Otherwise send the link with
    `instrukt mcp sign-in <server> --to <email>`: it puts the link in the same direct message,
    and the link works for a day. Someone with more services gets the next link after the
@@ -102,8 +117,9 @@ An example, for someone who starts at a company that has automatic hours:
    through the agent. Where Google Workspace is connected, use the authenticated
    proof in `company/procedure/onboarding/services/google-workspace` before
    reporting success because its tool list is public.
-6. **Close it.** Name the work channel for being ill or late, and invite their questions and
-   suggestions. Say who you pass things on to.
+6. **Close it.** Name the work channel for being ill or late. Where the company's knowledge
+   says what it expects of everyone who works for it, say that in a sentence or two. Invite
+   their questions and suggestions, and say who you pass things on to.
 7. **Tell whoever asked.** Say who was welcomed, and for anyone who was not, what is missing
    and who can solve it.
 
