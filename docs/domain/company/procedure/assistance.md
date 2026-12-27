@@ -110,10 +110,10 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
   this conversation and the member envelope carries `admin=true`, say so in one
   plain sentence and offer the link to this conversation's thread, where they
   can continue with you directly. When they accept, however briefly, or ask
-  for the link themselves, answer with
-  `instrukt company reply --thread-link --text <text>`: the link reaches them
-  in a private message, and your text tells them to look there. Leave the link
-  itself out of what you write. Someone with `admin=false` who asks for it is
+  for the link themselves, answer with `instrukt company reply` and have it
+  send them the thread link as well (its `-h` names the option): the link
+  reaches them in a private message, and your text tells them to look there.
+  Leave the link itself out of what you write. Someone with `admin=false` who asks for it is
   told plainly that a workspace administrator can get it. When the command is
   refused, say that you cannot give the link right now; when it is refused
   because no personal conversation with them exists yet, invite them to write
