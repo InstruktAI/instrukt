@@ -107,9 +107,15 @@ ends. A missing `files:read` is waited out as the scope check in the same way
 while the connector serves: it is checked again when the wait ends, and its
 finding clears once Slack names the scope for the bot token.
 
+<!-- planned-change:welcome-on-workspace-join -->
 The Slack app is subscribed to exactly two kinds of message: mentions of the
 agent and direct messages to it. Slack sends instrukt nothing else from the
 workspace.
+<!-- change:welcome-on-workspace-join -->
+The Slack app is subscribed to mentions of the agent, direct messages to it,
+and the notice that a person joined the workspace. Slack sends instrukt nothing
+else from the workspace.
+<!-- /planned-change:welcome-on-workspace-join -->
 
 ### What reaches the agent
 
@@ -129,6 +135,25 @@ by a mention event or recorded in the message. Files do not change the test.
 An edit, including a message marked as edited, a deletion, an app's own post
 or a bot message does not qualify. An edited message can still contribute its
 text to the discussion.
+
+<!-- planned:welcome-on-workspace-join -->
+### A person joins the workspace
+
+Slack's `team_join` notice carries the record of the person who joined. When
+that record meets every requirement of Who is answered, the connector hands the
+person's Slack id to the company context, and acknowledges the notice to Slack
+only once the join is recorded
+(`project/instrukt/spec/feature/company/conversations`, A person joins). A join
+that cannot be recorded stays unacknowledged, so Slack sends it again. Any
+other record is acknowledged and starts nothing. Reading the notice calls
+Slack for nothing.
+
+The notice needs the scope `users:read`, which the manifest already holds. An
+app created before the manifest named the notice receives it once an
+administrator adds `team_join` to its event subscriptions; no reinstall and no
+new token is needed.
+
+<!-- /planned:welcome-on-workspace-join -->
 
 ### Files a message carried
 
@@ -458,6 +483,20 @@ lookup, so the total grows linearly with requests for the same pages.
   to the other session receiving a member's response
   (`project/instrukt/spec/feature/company/conversations`).
 
+<!-- planned:welcome-on-workspace-join -->
+- **Whether a conversation has begun:** the connector finds the member's
+  direct-message channel through `users.conversations` (`types=im`, `limit=200`,
+  with a hard page bound of 25 pages) under `im:read`, and reads one page of
+  `conversations.history` under `im:history`. The conversation has begun when
+  that page holds any message that is not one of Slack's own notices, a private
+  message from instrukt included. A member without a direct-message channel has
+  no conversation yet. When the page bound is reached without finding the
+  channel, or Slack does not answer, the connector says it cannot tell.
+  `company.message` with `--first` makes these up to 26 reads besides the calls
+  of the same message without it.
+
+<!-- /planned:welcome-on-workspace-join -->
+
 ### Scheduled messages
 
 The Slack connector implements native zero-token scheduled chat messages
@@ -597,6 +636,20 @@ When the app is reinstalled with the manifest's scopes
 Then the finding clears and the files members send can be fetched
 ```
 
+<!-- planned:welcome-on-workspace-join -->
+### UC-SL9: Be met by the company's agent on joining the workspace
+
+```gherkin
+Given a company whose agent serves its Slack workspace
+When a person joins that workspace as a full member
+Then the company's agent is set to work for that person without anyone asking
+And it is set to work once, however often Slack reports that person's joining
+But when a guest joins
+Then the agent is not set to work
+```
+
+<!-- /planned:welcome-on-workspace-join -->
+
 ### Conversation display facts
 
 The connector supplies the channel name or direct-message counterpart from
@@ -604,6 +657,17 @@ Slack and its name cache when available. It supplies `Slack thread` as the
 fallback label. Missing optional scope permits normal delivery.
 
 ## Known caveats
+
+<!-- planned:welcome-on-workspace-join -->
+- A person who joins while the connection is down is reported only if Slack
+  sends the notice again after it returns. A guest who later becomes a full
+  member is not reported. Both are met when an administrator asks or when they
+  write to the agent.
+- Slack does not document whether it sends the notice when a person is invited
+  or when they first sign in. An invited person who has not signed in yet counts
+  as a full member here.
+
+<!-- /planned:welcome-on-workspace-join -->
 
 - A message written while the connection is down is read back after it returns,
   as far as Slack still serves it; one older than the answering bound is named to the operator,
@@ -646,6 +710,9 @@ fallback label. Missing optional scope permits normal delivery.
 - https://docs.slack.dev/apis/events-api/using-socket-mode/ — Slack's Socket Mode: the app opens the connection and acknowledges each envelope.
 - https://docs.slack.dev/reference/events/app_mention/ — the mention event the app subscribes to.
 - https://docs.slack.dev/reference/events/message.im/ — the direct-message event the app subscribes to.
+<!-- planned:welcome-on-workspace-join -->
+- https://docs.slack.dev/reference/events/team_join/ — the notice that a person joined, with their user record, under `users:read`.
+<!-- /planned:welcome-on-workspace-join -->
 - https://docs.slack.dev/reference/events/message/ — the message subtypes, among them `me_message`, `thread_broadcast`, `message_changed` and `message_deleted`.
 - https://docs.slack.dev/reference/events/message/file_share/ — says the subtype is no longer served, and shows a direct message that carries a file with `files` and its text and no subtype.
 - https://docs.slack.dev/changelog/2018-05-file-threads-soon-tread/ — says the Events API keeps sending the subtype `file_share`, with the files in a `files` array.

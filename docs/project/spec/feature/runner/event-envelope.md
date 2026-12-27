@@ -47,6 +47,7 @@ A reference is a nonempty kind and opaque nonempty identity. Its token splits
 at the first colon only: `<kind>:<identity>`. Current producers use typed kinds;
 readers retain unfamiliar kinds and identities unchanged.
 
+<!-- planned-change:welcome-on-workspace-join -->
 | Kind | Identity |
 | --- | --- |
 | `todo` | Todo slug within the event origin |
@@ -69,6 +70,32 @@ readers retain unfamiliar kinds and identities unchanged.
 | `repository_ref` | Project and a ref it watches or owns, e.g. `acme/origin/main` |
 | `install` | Computer and installation number |
 | `release` | Repository and release version |
+<!-- change:welcome-on-workspace-join -->
+| Kind | Identity |
+| --- | --- |
+| `todo` | Todo slug within the event origin |
+| `session` | Runtime session identity |
+| `operation` | Persisted operation identity |
+| `job` | Project-qualified job key |
+| `event_type` | Full type name |
+| `computer` | Stable computer identity |
+| `configuration` | Machine/global configuration or project slug |
+| `stream_entry` | Stream and entry identity; diagnostic reference, not occurrence ID |
+| `captured_item` | Inbox entry or content identity |
+| `inbound_source` | Domain and declaring home, e.g. `erpnext:company:acme` |
+| `signal_item`, `signal_cluster`, `signal_synthesis` | Opaque item, cluster or synthesis identity |
+| `deployment` | Deployed project across its deployments |
+| `schema_proposal` | Proposal identity |
+| `escalation` | Escalation identity |
+| `memory_scope` | Identity key, optionally desk-qualified |
+| `ci_run` | Repository/run/attempt identity |
+| `commit` | Repository and commit SHA |
+| `repository_ref` | Project and a ref it watches or owns, e.g. `acme/origin/main` |
+| `install` | Computer and installation number |
+| `release` | Repository and release version |
+| `conversation` | Company, connector and provider conversation, e.g. `acme/website/<conversation>` |
+| `member` | Company, connector and the person's provider id, e.g. `acme/slack/<provider id>` |
+<!-- /planned-change:welcome-on-workspace-join -->
 
 | Kind | Identity |
 | --- | --- |

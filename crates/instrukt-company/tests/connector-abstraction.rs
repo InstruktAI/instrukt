@@ -315,6 +315,7 @@ fn a_question_names_the_asking_session_on_any_connector_that_can_message_a_perso
                 to: "alice@acme.test",
                 text: "Who's off?",
                 reply_to_me,
+                first: false,
             },
         )
     };

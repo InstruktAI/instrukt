@@ -138,6 +138,11 @@ enum Command {
         /// passes the answer on to the conversation that sends this message.
         #[arg(long, conflicts_with = "at")]
         reply_to_me: bool,
+        /// Post only when nothing has been written yet in the direct
+        /// conversation with this member; refused, and nothing posted, when it
+        /// has begun or the connector cannot tell.
+        #[arg(long, conflicts_with = "at")]
+        first: bool,
         /// Emit the posted or scheduled outreach summary as JSON.
         #[arg(long)]
         json: bool,
@@ -396,6 +401,7 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             text,
             at,
             reply_to_me,
+            first,
             json,
         } => {
             let (env, session) = optional_session(ctx)?;
@@ -442,6 +448,7 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                         to: &to,
                         text: &body,
                         reply_to_me,
+                        first,
                     },
                 )?;
                 if json {

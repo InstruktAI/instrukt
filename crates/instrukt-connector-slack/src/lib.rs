@@ -1071,6 +1071,10 @@ impl Connector for Slack {
         _targets::resolve_target(self, spec).await
     }
 
+    async fn direct_conversation_begun(&self, recipient: &str) -> Result<bool, ConnectorError> {
+        _targets::direct_conversation_begun(self, recipient).await
+    }
+
     fn supports_scheduled_messages(&self) -> bool {
         true
     }

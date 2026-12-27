@@ -890,11 +890,13 @@ impl FakeSlack {
             }
             "chat.postMessage" => {
                 let raw_channel = arg("channel").unwrap().to_owned();
+                // As Slack does: a post to a person opens their direct
+                // message with the app, which lists it from then on.
                 let resolved_channel = if w.people.contains_key(&raw_channel) {
                     w.dm_channels
-                        .get(&raw_channel)
-                        .cloned()
-                        .unwrap_or_else(|| format!("DM-{raw_channel}"))
+                        .entry(raw_channel.clone())
+                        .or_insert_with(|| format!("DM-{raw_channel}"))
+                        .clone()
                 } else {
                     raw_channel
                 };
@@ -1339,6 +1341,13 @@ impl FakeSlack {
             json!({"envelope_id": envelope, "type": "events_api", "accepts_response_payload": false, "payload": {"type": "event_callback", "event": event}})
                 .to_string(),
         );
+    }
+
+    /// A known person joins the workspace: Slack sends their record, in the
+    /// envelope `envelope`.
+    pub fn join(&self, envelope: &str, user: &str) {
+        let record = self.workspace.lock().unwrap().people[user].record();
+        self.deliver(envelope, json!({"type": "team_join", "user": record}));
     }
 
     /// A person tags the agent in a channel, in `thread` or starting one.

@@ -21,7 +21,8 @@ use instrukt_connector::{
 };
 use serde_json::Value;
 
-use crate::{Slack, SlackError, admission, slack_failed, split_conversation, ts_micros};
+use crate::_scheduled::find_im_channel_for_user;
+use crate::{Slack, SlackError, admission, notice, slack_failed, split_conversation, ts_micros};
 
 /// Hard cap on Slack pagination pages per member/channel list or channel lookup scan.
 const MAX_TARGET_PAGES: usize = 25;
@@ -99,6 +100,31 @@ pub(crate) async fn resolve_target(
         TargetSpec::Channel(name) => resolve_channel(slack, name).await,
         TargetSpec::Conversation(raw) => resolve_conversation(slack, raw).await,
     }
+}
+
+/// Whether the direct-message channel with `user_id` holds any message besides
+/// Slack's own notices. Reads one page: a page that is not the last one already
+/// shows that people have been writing there.
+pub(crate) async fn direct_conversation_begun(
+    slack: &Slack,
+    user_id: &str,
+) -> Result<bool, ConnectorError> {
+    let Some(channel) = find_im_channel_for_user(slack, user_id).await? else {
+        return Ok(false);
+    };
+    let body = slack
+        .api
+        .read(
+            "conversations.history",
+            &[("channel", channel.as_str()), ("limit", "200")],
+        )
+        .await
+        .map_err(slack_failed)?;
+    let messages = body
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ConnectorError::new("Slack returned a history without messages"))?;
+    Ok(next_cursor(&body).is_some() || messages.iter().any(|message| !notice(message)))
 }
 
 async fn resolve_email(slack: &Slack, raw_email: &str) -> Result<ResolvedTarget, TargetError> {

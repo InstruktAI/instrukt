@@ -2,6 +2,15 @@
 
 ## 0.1.0
 
+### The company's agent welcomes a person who joins the Slack workspace
+
+The Slack app has to receive the notice that a person joined. A newly created
+app does. For each Slack app that already exists, a workspace administrator
+opens it on `api.slack.com/apps`, adds the bot event `team_join` under **Event
+Subscriptions** and saves. The app keeps its scopes and tokens. Until then the
+welcome starts as before: when an administrator asks for it, or when the person
+writes to the agent.
+
 ### Native `cloudflared` tunnel service and global schema v19
 
 Outbound Cloudflare Tunnel supervision (`ingress.tunnel`) now runs the native

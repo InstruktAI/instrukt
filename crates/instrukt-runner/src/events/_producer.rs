@@ -889,6 +889,59 @@ impl WebsiteChatVisitorVerified {
     }
 }
 
+/// A person became one of a company's own on one of its connectors. The
+/// identity is the person's, so every report of the same joining is one
+/// occurrence. It carries the provider's id alone: no name and no address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompanyMemberJoined {
+    pub company: ProjectSlug,
+    pub connector: String,
+    pub member: String,
+}
+
+impl CompanyMemberJoined {
+    pub const EVENT_TYPE: &'static str = "company.member_joined";
+
+    pub fn declaration() -> EventDeclaration {
+        EventDeclaration {
+            name: Self::EVENT_TYPE.into(),
+            delivery_kind: instrukt_core::event_type::DeliveryKind::Occurrence,
+            version: 1,
+            description: "A person joined a company's messaging workspace as one of its own; `member` is their id in `instrukt company members --json`.".into(),
+            subject_kind: Some(ReferenceKind::Member),
+            home_kinds: vec![super::HomeKind::Company],
+            data_fields: vec![
+                DataField::of::<ProjectSlug>("company"),
+                DataField::of::<String>("connector"),
+                DataField::of::<String>("member"),
+            ],
+            related_kinds: Vec::new(),
+            state: None,
+        }
+    }
+
+    pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "company_member_joined facts must be an object".into(),
+            ));
+        };
+        let subject = EventRef::new(
+            ReferenceKind::Member,
+            &format!("{}/{}/{}", self.company, self.connector, self.member),
+        )?;
+        let home = EventHome::Company(self.company.clone());
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, home, data);
+        producer.id = Some(occurrence_id(&[
+            Self::EVENT_TYPE,
+            self.company.as_str(),
+            &self.connector,
+            &self.member,
+        ]));
+        producer.emit(context, String::new)
+    }
+}
+
 /// The same episode remains recorded if the session gains or loses a binding.
 fn session_episode(
     context: &EmissionContext,

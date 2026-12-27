@@ -545,6 +545,17 @@ no separate messaging queue or local outbox
   All of this lives in the conversation core and is the same on every
   connector: whoever can be messaged can be asked. Refused before anything is
   posted when there is no calling session or together with `--at`.
+<!-- planned:welcome-on-workspace-join -->
+- **Only as the first message (`instrukt company message --to <target> --text <text> --first`):**
+  The message is posted only when the direct conversation with that member holds
+  nothing yet, whoever would have written it. The connector reads that from the
+  provider before anything is posted. When the conversation has begun, the
+  command is refused and says so. It is also refused when the target is a
+  channel, when the connector cannot tell, and together with `--at`. A refused
+  call posts nothing.
+
+<!-- /planned:welcome-on-workspace-join -->
+
 - **Native scheduled chat messages (`instrukt company message [--company <company> --connector <connector>] --to <target> --text <text> --at <ISO-8601>`, `instrukt company scheduled list [--company <company> --connector <connector>] [--to <target>]`, and `instrukt company scheduled cancel [--company <company> --connector <connector>] --id <id> [--conversation <conversation>]`):**
   When `--at <ISO-8601>` is supplied on `instrukt company message`, the command
   schedules a single verbatim message directly with the resolved connector's
@@ -570,6 +581,26 @@ no separate messaging queue or local outbox
   in response to outreach from another session, the normal turn carries the
   outreach as context. The same selection rules apply when a single session
   serves both conversations.
+
+<!-- planned:welcome-on-workspace-join -->
+### A person joins
+
+A connector whose provider reports that a person joined hands the company
+context that person's provider id, once the person counts as one of the
+company's own. The company context records it as the event
+`company.member_joined` and announces it at once
+(`project/instrukt/spec/feature/runner/event-transport`, UC-ET8). The event's
+origin is `company:<name>` and its data are the company, the connector and that
+id. Names and addresses are not in the event:
+`instrukt company members` gives them. The same person on the same connector is
+one occurrence, however often the provider reports the joining.
+
+Only a connector whose sessions take the default role `company-agent` records
+joins, so a company with a further connector for another role has each person
+met once. A join on another connector is accepted and starts nothing. What the
+agent does for the person is `company/procedure/onboarding/person`.
+
+<!-- /planned:welcome-on-workspace-join -->
 
 ### What a person experiences
 
@@ -988,6 +1019,20 @@ And a request that the administrator types while nothing else runs is handed ove
 And work that a schedule or another conversation starts there is not handed over, and keeps the company's access
 And the member who writes next is served under their own access
 ```
+
+<!-- planned:welcome-on-workspace-join -->
+### UC-CV35: Greet a colleague only when no conversation with them has begun
+
+```gherkin
+Given a company's agent has a first message for a member
+When nothing has been written yet between the member and the agent
+Then the member receives the message
+When the agent sends a first message to that member again
+Then nothing more is posted and the agent learns that the conversation has begun
+And the same holds for a member who wrote to the agent first
+```
+
+<!-- /planned:welcome-on-workspace-join -->
 
 
 ## Known caveats

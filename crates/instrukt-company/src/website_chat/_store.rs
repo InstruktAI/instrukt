@@ -123,7 +123,7 @@ pub fn hash_bearer_token(token: &str) -> [u8; 32] {
     out
 }
 
-fn emission_context(home: &Home, now: Timestamp) -> EmissionContext {
+pub(crate) fn emission_context(home: &Home, now: Timestamp) -> EmissionContext {
     let source = instrukt_core::machine::existing_machine_id(home)
         .ok()
         .flatten()

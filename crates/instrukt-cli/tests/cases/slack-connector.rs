@@ -3,8 +3,11 @@
 //! what accompanies it, and where and how answers are posted.
 #![allow(clippy::unwrap_used, reason = "isolated feature scenarios")]
 
-use crate::fixtures::conversing::{Company, company_home, slack_settings, wait};
-use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN, Post};
+use crate::common::TestEnv;
+use crate::fixtures::conversing::{
+    Company, company_home, publish_company_procedure_answering, slack_settings, wait,
+};
+use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN, Person, Post};
 use instrukt_company::conversations::{ConnectionState, Status, WORKING};
 use instrukt_connector_slack::API_URL_SETTING;
 use instrukt_core::ids::ProjectSlug;
@@ -756,4 +759,51 @@ fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall
         c.slack.posts()[3].markdown.as_deref(),
         Some("Loud and clear.")
     );
+}
+
+// spec: project/instrukt/spec/feature/company/slack-connector UC-SL9
+#[test]
+fn a_full_member_joining_the_workspace_sets_the_agent_to_work_once_and_a_guest_does_not() {
+    let mut c = Company::without_procedure(TestEnv::new(), "", "", "");
+    publish_company_procedure_answering(
+        &c.env,
+        "subscriptions:\n  - company.member_joined\nsubscription_home: company\nsubscription_attendance: unattended\ninterruptible: false\n",
+    );
+    c.slack.add_person(Person::member(
+        "UNEW",
+        "Noor",
+        "Noor Example",
+        "noor@example.com",
+    ));
+    c.run();
+    c.wait_for_subscriptions();
+    c.slack.join("guest-joins", "USTRANGER");
+    c.slack.join("noor-joins", "UNEW");
+    c.slack.join("noor-joins-again", "UNEW");
+    // The join after them all: once it reached the agent, whatever the
+    // earlier notices would start has reached it too.
+    c.slack.join("anna-joins", "UANNA");
+    wait("every notice's acknowledgement", || {
+        c.slack.acknowledged().len() == 4
+    });
+    let session = c.session();
+    let received = || {
+        (0..c.runtime.message_count(&session))
+            .map(|n| c.runtime.message(&session, n))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    wait("the first join's delivery", || received().contains("UNEW"));
+    if !received().contains("UANNA") {
+        c.runtime.set_status(&session, "idle");
+    }
+    wait("the last join's delivery", || received().contains("UANNA"));
+    assert_eq!(c.sessions().len(), 1);
+    let delivered = received();
+    assert_eq!(
+        delivered.matches("\"member\":\"UNEW\"").count(),
+        1,
+        "{delivered}"
+    );
+    assert!(!delivered.contains("USTRANGER"), "{delivered}");
 }

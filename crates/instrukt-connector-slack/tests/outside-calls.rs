@@ -31,6 +31,10 @@ impl Inbox for ShutdownOnConnected {
         Ok(())
     }
 
+    fn member_joined(&self, _member: &str) -> Result<(), ConnectorError> {
+        Ok(())
+    }
+
     fn connected(&self) {
         let _ = self.shutdown.send(true);
     }

@@ -344,6 +344,7 @@ impl EventCatalog {
         declarations.push(super::CompanyProcedureDue::declaration());
         declarations.push(super::WebsiteChatReplyPosted::declaration());
         declarations.push(super::WebsiteChatVisitorVerified::declaration());
+        declarations.push(super::CompanyMemberJoined::declaration());
         Self::new(declarations)
     }
 
