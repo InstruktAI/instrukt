@@ -56,6 +56,8 @@ backup/restore, quiesced migration, redacted alerting, and retirement.
      when advancing `state_schema_version`).
    - Confirm staged validation (`check`) passes, `current` switches atomically,
      and the system `instrukt-app-<slug>-<app>.timer` is enabled and active.
+   - After updating the `hosting/` scripts, run `deploy` again with the same
+     archive: the service runs the copy of the manager this step installs.
    - Register the expected application (`name`, `maxAgeSeconds`) under the
      guest's `apps` array in the host fleet manifest (`hosting/fleet.schema.json`)
      so host-box `hosting/fleet-smoke.sh` monitors freshness and timer presence.

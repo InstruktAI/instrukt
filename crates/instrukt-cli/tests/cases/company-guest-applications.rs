@@ -1161,9 +1161,17 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     assert!(svc_text.contains("KillMode=control-group"));
     assert!(svc_text.contains("StandardOutput=null"));
     assert!(svc_text.contains("StandardError=journal"));
-    assert!(svc_text.contains("ExecStart="));
-    assert!(svc_text.contains("ExecStopPost="));
-    assert!(svc_text.contains("/.local/bin:/usr/local/bin:/usr/bin:/bin"));
+    let manager = f.env.path("install-root/acme/sync-app/guest-app.sh");
+    assert!(svc_text.contains(&format!("ExecStart={} run ", manager.display())));
+    assert!(svc_text.contains(&format!(
+        "ExecStopPost={} report-service-failure ",
+        manager.display()
+    )));
+    assert!(svc_text.contains("Environment=PATH=/usr/local/bin:/usr/bin:/bin\n"));
+    assert_eq!(
+        std::fs::metadata(&manager)?.permissions().mode() & 0o777,
+        0o700
+    );
     // Single initial trigger (OnActiveSec) + recurrence (OnUnitActiveSec), NEVER duplicate OnBootSec.
     assert!(!tmr_text.contains("OnBootSec="));
     assert!(tmr_text.contains("OnActiveSec=1min"));
@@ -1998,6 +2006,32 @@ fn exclusive_lock_serializes_runs_and_preserves_rotated_grants_while_check_and_p
     );
     std::fs::write(&standing_path, saved_standing)?;
 
+    // A generation that is not a number counts as no earlier success; its text is never computed with.
+    let mut mistyped: serde_json::Value = serde_json::from_slice(&std::fs::read(&standing_path)?)?;
+    mistyped["last_success_generation"] = serde_json::json!("3 + 4");
+    std::fs::write(&standing_path, mistyped.to_string())?;
+    f.write_declaration(
+        "acme",
+        "sync-app",
+        "syn-pub",
+        "1.0.1",
+        &sha_prev,
+        r#"{"mode":"ok"}"#,
+    )?;
+    assert!(
+        f.deploy("acme", "sync-app", &arch_prev, &sha_prev, false)?
+            .status
+            .success()
+    );
+    std::fs::write(&standing_path, mistyped.to_string())?;
+    assert!(
+        f.guest_app(&["run", "--company", "acme", "--app", "sync-app"])?
+            .status
+            .success()
+    );
+    let restarted: serde_json::Value = serde_json::from_slice(&std::fs::read(&standing_path)?)?;
+    assert_eq!(restarted["last_success_generation"], 1);
+
     // Failing run ALSO persists rotated grant immediately.
     let (arch_fail, sha_fail) =
         f.build_package_tarball("fail-rot", "1.0.2", 1, 1, &["check", "preview", "run"])?;
@@ -2042,7 +2076,15 @@ fn exclusive_lock_serializes_runs_and_preserves_rotated_grants_while_check_and_p
         serde_json::from_slice(&std::fs::read(state_dir.join("cursor.json"))?)?;
     assert_eq!(cursor["oauth"], "rotated-during-failure");
     assert_eq!(cursor["erp"], "erp-secret");
-    assert_eq!(cursor["runs"], 4);
+    assert_eq!(cursor["runs"], 5);
+
+    // The company home is written as the company account, so nothing there needs its owner repaired.
+    let ops = f.accounts_ops_log()?;
+    assert!(ops.contains("setpriv --reuid=1001 --regid=1001 --init-groups"));
+    let company_home = f.env.instrukt_home().join("companies");
+    assert!(!ops.lines().any(
+        |line| line.starts_with("chown ") && line.contains(&company_home.display().to_string())
+    ));
     Ok(())
 }
 
