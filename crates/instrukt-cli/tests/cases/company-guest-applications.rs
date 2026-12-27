@@ -393,6 +393,9 @@ case "$cmd" in
       printf '{"schema_version":1,"status":"partial","failure_class":"transient","retryable":true,"state_schema_version":%s,"state_dirty":false}\n' "$state_ver" >"$INSTRUKT_APP_RESULT_FILE"
       exit 10
     fi
+    if [[ $mode == exit-75-no-result ]]; then
+      exit 75
+    fi
     if [[ -e "$INSTRUKT_APP_CREDENTIALS_DIR/extra_opt" ]]; then
       echo 'unauthorized-optional-slot-present' >&2
       exit 30
@@ -1478,7 +1481,12 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
         ],
     )?;
     assert!(!dep_v2_unres.status.success());
-    assert!(text(&dep_v2_unres.stderr).contains("could not confirm timer quiesced"));
+    let unres_stderr =
+        text(&dep_v2_unres.stderr).replace(&format!("2.1.0-{}", &sha_v2_1[..12]), "2.1.0-<sha12>");
+    insta::assert_snapshot!(
+        unres_stderr.trim(),
+        @"guest-app: failed enabling instrukt-app-acme-sync-app.timer after switching 2.1.0-<sha12> and could not confirm timer quiesced (unresolved recovery; recorded state schema v2)"
+    );
     let is_en_unres = f
         .env
         .command(&f.bin_dir.join("systemctl"), f.env.home())
@@ -1493,8 +1501,8 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     assert_eq!(st_v2_unres["standing"]["quiesced"], false);
     assert_eq!(st_v2_unres["standing"]["state_schema_version"], 2);
 
-    // Case C: clean authorized state-advancing migration v2 -> v3 succeeds end-to-end, resumes timer,
-    // executes via systemctl start, and refuses incompatible rollback to v2.
+    // Case C: clean authorized state-advancing migration v2 -> v3 succeeds end-to-end, publishes
+    // migrated data durably, preserves it across resumed service execution, and refuses downgrade to v2.
     let (arch_v3, sha_v3) =
         f.build_package_tarball("v3", "3.0.0", 3, 3, &["check", "run", "migrate"])?;
     f.write_declaration(
@@ -1507,6 +1515,14 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     )?;
     let dep_v3 = f.deploy("acme", "sync-app", &arch_v3, &sha_v3, true)?;
     assert!(dep_v3.status.success(), "{}", text(&dep_v3.stderr));
+    let migrated_path = f
+        .env
+        .instrukt_home()
+        .join("companies/acme/.instrukt/apps/sync-app/state/migrated.json");
+    let migrated_after_deploy: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&migrated_path)?)?;
+    assert_eq!(migrated_after_deploy["schema_version"], 3);
+    assert_eq!(migrated_after_deploy["migrated"], true);
     let st_v3: serde_json::Value = serde_json::from_slice(
         &f.guest_app(&["status", "--company", "acme", "--app", "sync-app", "--json"])?
             .stdout,
@@ -1516,6 +1532,10 @@ fn deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app() -> Result<
     assert_eq!(st_v3["standing"]["quiesced"], false);
     assert_eq!(st_v3["timer_active"], true);
     assert!(f.start_service_unit("acme", "sync-app")?.status.success());
+    let migrated_after_run: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&migrated_path)?)?;
+    assert_eq!(migrated_after_run["schema_version"], 3);
+    assert_eq!(migrated_after_run["migrated"], true);
     assert!(
         !f.guest_app(&["rollback", "--company", "acme", "--app", "sync-app"])?
             .status
@@ -2181,13 +2201,17 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     assert_eq!(text(&run2.stdout), "");
     assert_eq!(text(&run2.stderr), "");
 
-    // Scheduled credential decryption failure through the same service unit also records a redacted alert.
+    // Scheduled credential decryption failure through the same service unit also records a redacted alert
+    // and exits with reserved service code 66 (already reported), while manual mode preserves exit 30.
     std::fs::write(&f.host_cred_key, "corrupted-host-key\n")?;
     let dec_fail = f.start_service_unit("acme", "cal-pub")?;
-    assert_eq!(dec_fail.status.code(), Some(30));
+    assert_eq!(dec_fail.status.code(), Some(66));
+    let dec_manual = f.guest_app(&["run", "--company", "acme", "--app", "cal-pub", "--manual"])?;
+    assert_eq!(dec_manual.status.code(), Some(30));
     std::fs::write(&f.host_cred_key, "guest-host-key-v1\n")?;
 
-    // Scheduled exit-10 partial run records ONLY one `transient` episode (no duplicate `runtime_error` from ExecStopPost).
+    // Scheduled exit-10 partial run records ONLY one `transient` episode (no duplicate from ExecStopPost),
+    // while manual mode preserves exact package exit 10.
     f.write_declaration(
         "acme",
         "cal-pub",
@@ -2202,24 +2226,70 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
             .success()
     );
     let partial_run = f.start_service_unit("acme", "cal-pub")?;
-    assert_eq!(partial_run.status.code(), Some(10));
+    assert_eq!(partial_run.status.code(), Some(66));
+    let partial_manual =
+        f.guest_app(&["run", "--company", "acme", "--app", "cal-pub", "--manual"])?;
+    assert_eq!(partial_manual.status.code(), Some(10));
 
-    // Unreported external systemd termination (`SERVICE_RESULT=timeout`) emits `timeout`
-    // cleanly without any persistent invocation IPC file.
-    assert!(
-        f.guest_app_with_env(
-            &[
-                "report-service-failure",
-                "--company",
-                "acme",
-                "--app",
-                "cal-pub",
-            ],
-            &[("SERVICE_RESULT", "timeout")],
+    // Package exiting 75 (EX_TEMPFAIL) without valid result is classified as `runtime_error` by
+    // invoke_release and translated to 66 in --service mode, so ExecStopPost does NOT double-alert as `timeout`.
+    f.write_declaration(
+        "acme",
+        "cal-pub",
+        "syn-pub",
+        "1.0.0",
+        &sha,
+        r#"{"mode":"exit-75-no-result"}"#,
+    )?;
+    let dep_75 = f.guest_app_with_env(
+        &[
+            "deploy",
+            "--company",
+            "acme",
+            "--app",
+            "cal-pub",
+            "--archive",
+            path_str(&arch)?,
+            "--sha256",
+            &sha,
+        ],
+        &[("INSTRUKT_APP_LOCK_WAIT_SEC", "1")],
+    )?;
+    assert!(dep_75.status.success(), "{}", text(&dep_75.stderr));
+    let pkg_75 = f.start_service_unit("acme", "cal-pub")?;
+    assert_eq!(pkg_75.status.code(), Some(66));
+
+    // Real lock-wait timeout (exit 75 from ensure_locked BEFORE invoke_release) IS alerted as `timeout` by ExecStopPost.
+    {
+        let _held = LockGuard::try_acquire(
+            &f.env
+                .instrukt_home()
+                .join("companies/acme/.instrukt/app-cal-pub.lock"),
         )?
-        .status
-        .success()
+        .context("expected lock acquisition")?;
+        let lock_to = f.start_service_unit("acme", "cal-pub")?;
+        assert_eq!(lock_to.status.code(), Some(75));
+    }
+
+    // Unreported pre-alert exit 1 in ExecStart (e.g. missing current selector) IS caught by ExecStopPost
+    // on a separate app so its episode is distinctly observable.
+    f.init_and_load_creds("acme", "broken-svc", "erp-b", "grant-b")?;
+    f.write_declaration(
+        "acme",
+        "broken-svc",
+        "syn-pub",
+        "1.0.0",
+        &sha,
+        r#"{"mode":"ok"}"#,
+    )?;
+    assert!(
+        f.deploy("acme", "broken-svc", &arch, &sha, false)?
+            .status
+            .success()
     );
+    std::fs::remove_file(f.env.path("install-root/acme/broken-svc/current"))?;
+    let pre_alert_fail = f.start_service_unit("acme", "broken-svc")?;
+    assert_eq!(pre_alert_fail.status.code(), Some(1));
     assert!(
         !f.env
             .path("etc-root/acme/cal-pub/last-reported-invocation")
@@ -2238,7 +2308,9 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     app.acme.cal-pub.provider_error.0 | Guest application cal-pub for acme failed (provider_error, retryable=true); inspect standing.json.
     app.acme.cal-pub.auth_error.0 | Guest application cal-pub for acme failed (auth_error, retryable=false); inspect standing.json.
     app.acme.cal-pub.transient.0 | Guest application cal-pub for acme failed (transient, retryable=true); inspect standing.json.
+    app.acme.cal-pub.runtime_error.0 | Guest application cal-pub for acme failed (runtime_error, retryable=false); inspect standing.json.
     app.acme.cal-pub.timeout.0 | Guest application cal-pub for acme failed (timeout, retryable=true); inspect standing.json.
+    app.acme.broken-svc.runtime_error.0 | Guest application broken-svc for acme failed (runtime_error, retryable=false); inspect standing.json.
     "
     );
 
@@ -2253,6 +2325,8 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     insta::assert_snapshot!(
         delivered_normalized.trim(),
         @"
+    computer:<machine-id>
+    computer:<machine-id>
     computer:<machine-id>
     computer:<machine-id>
     computer:<machine-id>
@@ -2329,14 +2403,14 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     );
     assert!(run_fleet(&[])?.status.success());
     let alerts_after_stale = f.recorded_alerts()?;
-    assert_eq!(alerts_after_stale.len(), 5);
+    assert_eq!(alerts_after_stale.len(), 7);
     assert!(
-        alerts_after_stale[4]
+        alerts_after_stale[6]
             .0
             .starts_with("fleet.acme.app-cal-pub.")
     );
     insta::assert_snapshot!(
-        alerts_after_stale[4].1.as_str(),
+        alerts_after_stale[6].1.as_str(),
         @"Fleet check: guest acme application cal-pub is stale or inactive (never-succeeded)"
     );
 
