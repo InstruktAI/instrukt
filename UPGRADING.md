@@ -2,6 +2,21 @@
 
 ## 0.1.0
 
+### Company guest applications run an installed manager
+
+The service of a company guest application now runs a root-owned copy of
+`hosting/guest-app.sh`, and the manager works in the company home as the
+company account. On a guest where an application was already deployed:
+
+1. **Hand the applications directory to the company account.** Earlier versions
+   left `<company-home>/.instrukt/apps` owned by root. Stop work in the company
+   home, confirm that `.instrukt` and `.instrukt/apps` are directories and not
+   links, and run `sudo chown -h company:company <company-home>/.instrukt/apps`.
+   Adding or retiring an application needs this.
+2. **Deploy each application again** with its current archive and digest
+   (`ops/procedure/guest-applications`), so its service uses the installed
+   manager.
+
 ### Native `cloudflared` tunnel service and global schema v19
 
 Outbound Cloudflare Tunnel supervision (`ingress.tunnel`) now runs the native

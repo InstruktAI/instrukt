@@ -95,6 +95,27 @@ and delivery, bounded standing records, and redacted operator alerts.
   `<company-home>/.instrukt/apps/<app>/state/` on clean exit or retryable
   partial progress (`state_dirty: true`), rejecting symlinks and lock files.
 
+<!-- planned:guest-app-privileged-steps-on-root-owned-paths -->
+### Account that takes each step
+
+- **Root works from root-owned locations:** The lifecycle manager and the
+  service it installs take every step that holds root's rights from root-owned
+  locations only: programs from the system search path, the custody, release,
+  runtime and unit directories, and a private copy of the release archive, the
+  declaration and the configuration file, taken once and validated before use
+  (`sdlc/policy/security-awareness`). The service runs a root-owned copy of
+  the manager, `/opt/instrukt-apps/<company>/<app>/guest-app.sh`, which
+  `deploy` and `rollback` renew and `retire` removes.
+- **The company home belongs to the company account:** Whatever the manager
+  reads, creates, changes or removes under the company home, the lock
+  included, it does as the company account after dropping root's rights. A
+  root caller is refused when that account does not exist. Files the
+  application wrote are read as the application user. Content passes between
+  accounts as a stream.
+- **Records the company account can write are data:** A value from
+  `standing.json` counts only when it has the type its field requires.
+
+<!-- /planned:guest-app-privileged-steps-on-root-owned-paths -->
 ### Hybrid encrypted credential custody, rotation, and recovery
 
 - Authoritative ciphertext is stored per slot as dual-recipient `age` files
@@ -155,6 +176,7 @@ and delivery, bounded standing records, and redacted operator alerts.
 
 ### UC-GA1: Deploy, validate, upgrade, and safely roll back a pinned guest application
 
+<!-- planned-change:guest-app-privileged-steps-on-root-owned-paths -->
 ```gherkin
 Given an isolated company guest holds a reviewed application declaration and an operator-approved release archive
 When the operator deploys the archive with its matching SHA-256 digest
@@ -166,9 +188,24 @@ Then the previous release is reactivated while rotated credentials remain intact
 But when a rollback target does not support the current state schema version
 Then rollback is refused without downgrading state
 ```
+<!-- change:guest-app-privileged-steps-on-root-owned-paths -->
+```gherkin
+Given an isolated company guest holds a reviewed application declaration and an operator-approved release archive
+When the operator deploys the archive with its matching SHA-256 digest
+Then the archive is verified before extraction, validated in staging under an unprivileged identity, and activated atomically
+And its service runs a root-owned copy of the lifecycle manager and finds programs only outside the company home
+But when a candidate archive digest mismatches, contains unsafe paths, or fails staged validation
+Then activation is refused, the staged release is discarded, and the running release and schedule stay unchanged
+When the operator rolls back after a compatible upgrade with rotated credentials
+Then the previous release is reactivated while rotated credentials remain intact
+But when a rollback target does not support the current state schema version
+Then rollback is refused without downgrading state
+```
+<!-- /planned-change:guest-app-privileged-steps-on-root-owned-paths -->
 
 ### UC-GA2: Run exclusively with least-privilege credentials and durable grant rotation
 
+<!-- planned-change:guest-app-privileged-steps-on-root-owned-paths -->
 ```gherkin
 Given an installed guest application with both a non-renewable credential and a renewable offline grant
 When scheduled and manual invocations overlap
@@ -179,6 +216,20 @@ When a read-only check or preview, or a failing run, rotates the renewable grant
 Then the rotated grant is immediately re-encrypted to both local and recovery recipients and preserved for subsequent runs
 And read-only check and preview leave durable reconciliation state unchanged
 ```
+<!-- change:guest-app-privileged-steps-on-root-owned-paths -->
+```gherkin
+Given an installed guest application with both a non-renewable credential and a renewable offline grant
+When scheduled and manual invocations overlap
+Then the exclusive application lock serializes execution so only one invocation runs at a time
+And the application executes under its dedicated unprivileged identity with access only to its own decrypted credential slots and scoped state
+And it cannot read company secrets, Instrukt databases, host credential keys, or sibling applications
+And what the invocation leaves under the company home is written as the company account
+And a standing record value of the wrong type counts as absent
+When a read-only check or preview, or a failing run, rotates the renewable grant
+Then the rotated grant is immediately re-encrypted to both local and recovery recipients and preserved for subsequent runs
+And read-only check and preview leave durable reconciliation state unchanged
+```
+<!-- /planned-change:guest-app-privileged-steps-on-root-owned-paths -->
 
 ### UC-GA3: Isolate two synthetic companies and recover state and credentials after restore or quiesced migration
 
