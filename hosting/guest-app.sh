@@ -697,7 +697,7 @@ Environment=INSTRUKT_APP_ETC_ROOT=${etc_root}
 Environment=INSTRUKT_APP_SYSTEMD_DIR=${systemd_dir}
 Environment=INSTRUKT_APP_RUN_ROOT=${run_root}
 Environment=INSTRUKT_APP_LOCK_WAIT_SEC=${lock_wait_sec}
-ExecStart=${script_path} run --company ${company} --app ${app}
+ExecStart=${script_path} run --company ${company} --app ${app} --service
 ExecStopPost=${script_path} report-service-failure --company ${company} --app ${app}
 EOF
     chmod 0644 "$svc_tmp" || { fail_install_units; return $?; }
@@ -869,6 +869,9 @@ record_adapter_failure() {
         fi
         if [[ $cmd == run ]]; then
             emit_redacted_alert "$fclass" false "$gen" || return 1
+            if [[ ${service_mode:-false} == true ]]; then
+                return 66
+            fi
         fi
     fi
     return "$rc"
@@ -1153,6 +1156,10 @@ invoke_release() {
             if ! emit_redacted_alert "$failure_class" "$retryable" "$gen"; then
                 cleanup_tmp
                 return 1
+            fi
+            if [[ ${service_mode:-false} == true ]]; then
+                cleanup_tmp
+                return 66
             fi
         fi
     fi
@@ -1610,14 +1617,15 @@ cmd_report_service_failure() {
     local fclass=runtime_error retryable=false
     if [[ $svc_res == exit-code ]]; then
         case $exit_st in
+            66)
+                # --service mode exit 66 confirms invoke_release already emitted its classified alert.
+                return 0 ;;
             75)
-                # Lock wait timeout in ensure_locked occurred before invoke_release could alert.
+                # Lock wait timeout in ensure_locked before invoke_release could execute.
                 fclass='timeout'
                 retryable=true ;;
-            1 | 10 | 20 | 30 | 40 | 124)
-                # invoke_release already recorded standing and emitted its classified alert.
-                return 0 ;;
             *)
+                # Unreported pre-alert failure in ExecStart (e.g., exit 1, 126, 127).
                 fclass=runtime_error
                 retryable=false ;;
         esac
@@ -1724,12 +1732,13 @@ main() {
 
     company="" app="" recovery_recipient="" recovery_identity="" slot="" from_file=""
     archive="" expected_sha="" rollback_to=""
-    allow_migrate=false json_out=false confirmed_yes=false cleanup_external=false keep_state=false
+    allow_migrate=false json_out=false confirmed_yes=false cleanup_external=false keep_state=false service_mode=false
 
     while [[ $# -gt 0 ]]; do
         case $1 in
             --allow-migrate) allow_migrate=true; shift ;;
-            --manual) shift ;;
+            --manual) service_mode=false; shift ;;
+            --service) service_mode=true; shift ;;
             --json) json_out=true; shift ;;
             --yes) confirmed_yes=true; shift ;;
             --cleanup-external) cleanup_external=true; shift ;;
@@ -1785,7 +1794,9 @@ main() {
             cmd_deploy ;;
         check: | preview: | run:)
             require_root
-            ensure_locked "$sub" --company "$company" --app "$app"
+            local lock_args=("$sub" --company "$company" --app "$app")
+            [[ $service_mode != true ]] || lock_args+=(--service)
+            ensure_locked "${lock_args[@]}"
             [[ -L "$install_dir/current" ]] || fail "no deployed release for $company/$app"
             local cur_dir
             cur_dir=$(readlink "$install_dir/current")
