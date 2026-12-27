@@ -1,6 +1,6 @@
 ---
-source_sha256: e2c9feb8ef2eeb4bd1090d198dc8048b19aaf08abbee5a615a3d4c4676f2f787
-model: claude-opus-5-6
+source_sha256: 77f94660cd150a9114583a393d956e375e4fe3c4e751d1810e86ca2552a85c02
+model: claude-fable-5-2
 ---
 - goal = optional specialist procedure invoked when coordination, multi-session resumption or complex cross-cutting work genuinely earns a formal `implementation-plan` (on the standard route, continuing engineering owner works directly from discovery and thin-slice proof in `<slug>/work`, `sdlc/procedure/lifecycle/overview`); load specialist policies (`sdlc/policy/testing`, `sdlc/policy/quality-predicate-registry`, `sdlc/policy/no-semantic-validators`, `sdlc/policy/code-quality-practices`, `sdlc/policy/definition-of-done-lanes`) on demand for touched surfaces.
 - outcome = concise falsifiable `implementation-plan` from approved intent and any optional `architecture` + pending design snippets in `<slug>/work` giving clear boundaries, owners, architectural-cost reasoning and first thin-slice proving step without micromanaging implementation details (`sdlc/policy/preparation-artifact-quality`), or propose/create dependent child work items when step 2 finds multiple independently shippable product outcomes.
@@ -65,7 +65,7 @@ model: claude-opus-5-6
 
 - MUST apply scope-and-size gate of `sdlc/policy/definition-of-ready` to grounded surface, record verdict before drafting; fail -> STOP, NEVER draft a plan; pass -> continue.
 - MUST `input` | `log` records origin-settled single-todo decision -> keep one delivery with compiling increments and early seam proof (`sdlc/policy/definition-of-ready`), unless grounded evidence shows single delivery cannot satisfy gate -> stop/return concrete contradiction through orchestrator.
-- technical decomposition within settled intent is agent-owned (`general/principle/stewardship`): staging compiling increments inside `<slug>/work` or extracting a foundational technical seam (runtime adapter capability, shared migration) into a prerequisite child while preserving exact authorized outcome and cutover needs no human release; group parent and file children directly with verbatim constraints and origin pointer.
+- technical decomposition within settled intent is agent-owned (`general/principle/stewardship`): staging compiling increments inside `<slug>/work` or extracting a foundational technical seam (runtime adapter capability, shared migration) into a prerequisite child while preserving exact authorized outcome and cutover needs no human release; group parent and file children directly with recorded constraints and origin pointer unchanged.
 - MUST product-scope or cutover splits on `change`/`bug` (no approved `prd`) altering user-visible commitments, delivery priority or cutover without human release -> stop without creating children and return proposed product partition through orchestrator for human release (`general/policy/human-contract`).
 - MUST when grouping children (technical seam split, approved `feature` `prd`, or human-released product split) load `sdlc/policy/todo-creation-discipline` on demand and apply its grouped-child partitioning rules (partitioning only existing parent scope with creation-time prerequisite ordering and parent pending-carrier reconciliation): act on a child only once filing reports it created; stop treating parent as prepare/work-ready (now stateless structural holder).
 
@@ -152,7 +152,7 @@ model: claude-opus-5-6
 
 - MUST atomic -> `instrukt todo artifacts write {slug} implementation-plan <content>` full tasks/rationale/build-time verification (unit/integration tests, static checks, Layer 1/2 readiness) from approved intent + optional reviewed architecture reasoning/pending design in `<slug>/work`; NEVER prescribe `verifier` Layer 3 `verification-plan`, oracle, unprovisioned credential demands absent from `project/<project>/spec/verification-substrate`, or `BLOCKED` conditions (`sdlc/policy/live-verification`); each task references delivered intent criteria and Category A feature-spec scenarios (`sdlc/policy/preparation-artifact-quality`).
 - NEVER write grounding fields directly; work record provenance, fact provider grounding/current worktree facts.
-- MUST grouping under step 2 release boundary (purely technical seam split preserving authorized outcome, `feature` with approved `prd`, or human-released product/scope split): partition grouped children under `sdlc/policy/todo-creation-discipline` (loaded on demand in Step 2), one child per independently deliverable slice or foundational seam; parent = frozen-input stateless holder, no follow-up writes/prepare/work; child `input` copies verbatim human constraints/origin pointer (`general/policy/human-contract`) + relevant intent slice and approved architecture-snippet context; unreleased product/scope split on `change`/`bug` -> file no children, return partition/order/rationale to `todo-owner`.
+- MUST grouping under step 2 release boundary (purely technical seam split preserving authorized outcome, `feature` with approved `prd`, or human-released product/scope split): partition grouped children under `sdlc/policy/todo-creation-discipline` (loaded on demand in Step 2), one child per independently deliverable slice or foundational seam; parent = frozen-input stateless holder, no follow-up writes/prepare/work; child `input` copies recorded constraints/origin pointer unchanged (`general/policy/human-contract`) + relevant intent slice and approved architecture-snippet context; unreleased product/scope split on `change`/`bug` -> file no children, return partition/order/rationale to `todo-owner`.
 
 ### 6. Boundaries
 
@@ -169,11 +169,11 @@ When dispatched as a separate specialist role:
 ## Outputs
 
 1. atomic = `instrukt todo artifacts read {slug} implementation-plan`.
-2. authorized grouped case = children carrying verbatim constraints/origin pointer, dependency links, stateless holder frozen input only.
+2. authorized grouped case = children carrying recorded constraints/origin pointer unchanged, dependency links, stateless holder frozen input only.
 3. unreleased product/scope split case (`change`/`bug` altering delivered product scope without human release) = proposed partition and dependency order returned through `todo-owner`, no filed children.
 
 ## Recovery
 
 1. MUST ambiguous intent note in plan, likely in-authority interpretation marked `[inferred]`; unresolved product/business choice human-owned, not inferred; bug resolves diagnosis or intended behavior human question, never inference (3c).
-2. MUST incoherent delivery under `sdlc/policy/definition-of-ready` apply step 2 release boundary and grouping rules (executing agent-owned technical seam splits directly, returning only unreleased product/scope splits on `change`/`bug` for human release, copying verbatim constraints/origin pointer into every child).
+2. MUST incoherent delivery under `sdlc/policy/definition-of-ready` apply step 2 release boundary and grouping rules (executing agent-owned technical seam splits directly, returning only unreleased product/scope splits on `change`/`bug` for human release, copying recorded constraints/origin pointer unchanged into every child).
 3. MUST missing upstream-referenced file check should be created vs upstream stale.

@@ -62,10 +62,13 @@ visibility: internal
   needed for that decision within the shared scope
   (`general/principle/origin-routing`). If required wording or provenance
   cannot travel safely, use an authorized private handoff or return the
-  affected part to the origin. A summary cannot silently replace a required
-  verbatim constraint (`general/policy/human-contract`).
+  affected part to the origin. A summary cannot silently replace a recorded
+  constraint that travels unchanged (`general/policy/human-contract`).
 - **Text that invokes the human's direction carries it faithfully**
-  (`general/policy/human-contract`).
+  (`general/policy/human-contract`). Inside the runtime, in a brief or a
+  message to a peer, that is their own words. On a durable repository surface
+  it is the recorded decision with the reference to the conversation, never
+  their words (`system/policy/public-surface-privacy`).
 - **A brief that states its reader's job derives that job from the intent and
   invokes no one.** Where the human's direction is phrased as what a role
   never does, the brief states what that role does.
@@ -108,7 +111,9 @@ visibility: internal
   that holds it is the reliable place, and its refusal reaches only the reader
   who already tried the act.
 - **Fidelity and framing answer different acts.** Invoking the human's
-  direction needs their exact words, or the invocation misrepresents them; a
+  direction needs the direction as they gave it, or the invocation
+  misrepresents them: their exact words inside the runtime, the recorded
+  decision and its conversation reference on a durable surface; a
   job description needs what those words ask of its reader. Keeping the two
   acts apart lets intent survive relay without priming the act it rules out.
 - **An invitation is already salient.** Naming an act the reader's context
