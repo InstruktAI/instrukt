@@ -2031,8 +2031,40 @@ mod tests {
     }
 
     #[test]
-    fn version_73_records_no_edit_for_the_turns_already_kept() {
+    fn version_73_brings_kept_conversation_titles_to_their_current_form() {
         let mut conn = at_version(72);
+        conn.execute_batch(
+            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,display_title)
+             VALUES ('acme','slack','C1:1','k1','acme · #ops · \"DM with acme · Q4\"'),
+                    ('acme','slack','C2:1','k2',NULL),
+                    ('acme','slack','D1','k3','acme · DM with Ada'),
+                    ('acme-labs','slack','','k4','acme-labs · slack');",
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+
+        let titles: Vec<Option<String>> = conn
+            .prepare("SELECT display_title FROM connected_conversations ORDER BY semantic_key")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            titles,
+            [
+                Some("#ops · \"DM with acme · Q4\"".into()),
+                None,
+                Some("DM Ada".into()),
+                Some("slack".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn version_74_records_no_edit_for_the_turns_already_kept() {
+        let mut conn = at_version(73);
         conn.execute(
             "INSERT INTO conversation_turns(company,connector,conversation,message,sender,is_direct,attempt_status,retry_count,updated_at)
              VALUES ('acme','slack','D1','1.0','U1',1,'dispatched',0,'2030-01-01T10:00:00Z')",

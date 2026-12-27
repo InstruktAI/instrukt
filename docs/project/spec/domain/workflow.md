@@ -94,15 +94,20 @@ same name. That a todo is delivered, parked or held is work's fact, relayed
 from the evidence of the same derivation; parked and held are idle. Workflow
 derives the two other idle readings from that record:
 
+
 - **A candidate waits for integration** while a finalized hand-off stands for
   the todo's current head.
-- **Work has gone back to preparation** while the todo has build evidence and
-  the latest of its preparation evidence is later in the record's order than
-  the latest of that build evidence. Preparation evidence is a version of the
-  todo's intent, requirements, diagnosis, architecture or plan, or a
-  preparation review verdict. Build evidence is a build start or completion,
-  a build review verdict, a verification disposition, processed deferrals or
-  a finalized hand-off.
+- **Work has gone back to preparation** while no execution claim is held on
+  the todo, it has build evidence, and the latest of its preparation evidence
+  is later in the record's order than the latest of that build evidence.
+  Preparation evidence is a version of the todo's intent, requirements,
+  diagnosis, architecture or plan, or a preparation review verdict. Build
+  evidence is a build start or completion, a build review verdict, a
+  verification disposition, processed deferrals or a finalized hand-off. A
+  held claim means a session is still working on the todo, so preparation
+  evidence written meanwhile, such as a clarification of its intent, leaves
+  it under way.
+
 
 An active todo in none of these states is under way. A kickback is neither
 kind of evidence and its reason is never read

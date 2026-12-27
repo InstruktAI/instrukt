@@ -397,6 +397,18 @@ And the old folder is gone, while that worktree and its local and origin branche
 And the submission record is retired
 ```
 
+
+### UC-WR14: A clarified request leaves a running build its output
+
+```gherkin
+Given a developer's project declares its regenerable output
+And an agent has started building one of its todos, still holds it, and its worktree holds that output
+When the developer's request is clarified in the todo while the agent keeps working
+And the runner reclaims on that computer
+Then the worktree keeps its declared output
+```
+
+
 ## Known caveats
 
 - Checkouts neither a todo assignment nor a worktree submission records —

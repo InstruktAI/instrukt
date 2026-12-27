@@ -102,7 +102,7 @@ fn private_thread(
         selection: None,
         selection_evidence: None,
         checkout: invocation.home().company_dir(&binding.company),
-        title: format!("{} · administration", binding.company),
+        title: format!("{} · administration", binding.title),
         key: format!(
             "instrukt:administration:{}",
             keyed::encode(&caller.to_string())

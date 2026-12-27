@@ -4615,7 +4615,7 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
     }
   ],
   "conversations": null,
-  "state_database": "the state database at [DB] is at schema version 72, older than the 73 this instrukt requires; migrate it with `instrukt install`"
+  "state_database": "the state database at [DB] is at schema version 73, older than the 74 this instrukt requires; migrate it with `instrukt install`"
 }
 "#);
 }
@@ -5960,6 +5960,19 @@ fn an_administrators_typed_request_runs_beside_the_conversation_with_their_own_a
     assert_eq!(c.runtime.message(&private, 1), first);
     assert_eq!(servers(&c, &private), ["hosting"]);
     assert_eq!(login(&c, &private, "hosting"), [OPERATOR]);
+    // Side by side in a list, the pair reads as one conversation and its
+    // administration.
+    insta::assert_snapshot!(
+        format!(
+            "{}\n{}",
+            c.runtime.title(&conversation),
+            c.runtime.title(&private)
+        ),
+        @r##"
+    #c1 · "@agent Book the open invoice"
+    #c1 · "@agent Book the open invoice" · administration
+    "##
+    );
 
     // Steven's turn is still Steven's, and so is the one that goes on with it.
     assert_eq!(servers(&c, &conversation), ["erpnext"]);

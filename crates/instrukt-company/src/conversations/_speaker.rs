@@ -14,6 +14,7 @@ use super::_binding::{
     company_owned_turns_sql, provider_conversation, target_conversation_for_company_binding,
 };
 use super::_cold_history::packet_for;
+use super::_intake::default_binding_title;
 use super::ConversationError;
 use super::envelopes::{self, Span};
 
@@ -126,6 +127,8 @@ pub struct ConversationBinding {
     pub conversation: String,
     pub role: RoleName,
     pub session_scope: SessionScope,
+    /// The label that tells the conversation apart within its company's project.
+    pub title: String,
 }
 
 /// Look up the accepted conversation binding recorded on `connected_conversations`
@@ -142,7 +145,7 @@ pub fn conversation_binding(
     let row = db
         .conn()
         .query_row(
-            "SELECT company,connector,conversation,role,session_scope
+            "SELECT company,connector,conversation,role,session_scope,display_title
              FROM connected_conversations
              WHERE session=?1",
             [caller.to_string()],
@@ -153,12 +156,13 @@ pub fn conversation_binding(
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
+                    r.get::<_, Option<String>>(5)?,
                 ))
             },
         )
         .optional()
         .map_err(instrukt_core::state_db::StateDbError::sqlite(db.path()))?;
-    let Some((company, connector, conversation, role, session_scope)) = row else {
+    let Some((company, connector, conversation, role, session_scope, title)) = row else {
         return Ok(None);
     };
     let company = ProjectSlug::parse(&company)
@@ -172,6 +176,7 @@ pub fn conversation_binding(
         )
     })?;
     Ok(Some(ConversationBinding {
+        title: title.unwrap_or_else(|| default_binding_title(session_scope, &connector)),
         company,
         connector,
         conversation,

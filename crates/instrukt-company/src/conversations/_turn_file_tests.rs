@@ -391,7 +391,7 @@ async fn enriched_display_replaces_connector_fallback_title() {
     let _ = start_conversation_session(&f.delivery_ctx()).unwrap();
     assert_eq!(
         f.adapter.created_titles.lock().unwrap().as_slice(),
-        &["acme · Slack thread"]
+        &["Slack thread"]
     );
 
     let enriched = Captured {
@@ -419,7 +419,7 @@ async fn enriched_display_replaces_connector_fallback_title() {
     .unwrap();
     assert_eq!(
         f.adapter.created_titles.lock().unwrap().as_slice(),
-        &["acme · Slack thread", "acme · DM with Ada"]
+        &["Slack thread", "DM Ada"]
     );
 }
 

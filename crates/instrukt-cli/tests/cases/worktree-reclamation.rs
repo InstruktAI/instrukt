@@ -200,6 +200,22 @@ fn the_runner_reclaims_declared_output_from_an_idle_worktree_only() {
     assert_eq!(crew.runtime.thread_calls(), threads);
 }
 
+// spec: project/instrukt/spec/feature/runner/worktree-reclamation UC-WR14
+#[test]
+fn a_request_clarified_during_a_build_leaves_the_worktree_its_output() {
+    let mut crew = declaring();
+    prepared(&mut crew, "clarified");
+    // The session holding the todo builds itself: no role attempt is open.
+    let worktree = crew.workspace("clarified");
+    crew.todo_in(&worktree, ["stamp", "clarified", "--build-started"]);
+    output(&worktree);
+
+    crew.write("clarified", "input", "Keep nested list depth.");
+    crew.project.env.run(crew.root(), ["tick"]).success();
+
+    assert!(worktree.join("build/out/app").is_file());
+}
+
 // spec: project/instrukt/spec/feature/runner/worktree-reclamation UC-WR2
 #[test]
 fn a_working_session_reclaims_only_its_own_worktrees_declared_output() {
