@@ -62,21 +62,27 @@
       "additionalProperties": false,
       "required": ["timeout_sec", "stale_after_sec"],
       "anyOf": [
-        { "required": ["on_unit_active_sec"] },
+        { "required": ["on_boot_sec", "on_unit_active_sec"] },
         { "required": ["on_calendar"] }
       ],
       "properties": {
         "on_boot_sec": {
           "type": "string",
-          "minLength": 1
+          "pattern": "^[0-9A-Za-z .:_/*,-]+$",
+          "minLength": 1,
+          "maxLength": 64
         },
         "on_unit_active_sec": {
           "type": "string",
-          "minLength": 1
+          "pattern": "^[0-9A-Za-z .:_/*,-]+$",
+          "minLength": 1,
+          "maxLength": 64
         },
         "on_calendar": {
           "type": "string",
-          "minLength": 1
+          "pattern": "^[0-9A-Za-z .:_/*,-]+$",
+          "minLength": 1,
+          "maxLength": 128
         },
         "timeout_sec": {
           "type": "integer",

@@ -79,7 +79,7 @@ GUEST
     if [[ -n ${apps_json:-} && ${apps_json:-[]} != '[]' ]]; then
         while IFS=$'\t' read -r app_name max_age; do
             [[ -n $app_name ]] || continue
-            app_state=$(in_guest "$slug" <<GUEST
+            app_state=$(in_guest "$slug" 2>/dev/null <<GUEST
 app_name=$app_name
 slug=$slug
 max_age=$max_age
@@ -99,9 +99,13 @@ else
 fi
 GUEST
             )
+            case ${app_state:-} in
+                ok | timer-inactive | standing-unreadable | standing-malformed | quiesced | never-succeeded | stale) ;;
+                *) app_state=unreadable ;;
+            esac
             check "$slug" "app-$app_name" \
-                "Fleet check: guest $slug application $app_name is stale or inactive (${app_state:-unreadable})" \
-                [ "${app_state:-}" = ok ]
+                "Fleet check: guest $slug application $app_name is stale or inactive ($app_state)" \
+                [ "$app_state" = ok ]
             unset app_state
         done < <(jq -r '.[] | [.name, (.maxAgeSeconds | tostring)] | @tsv' <<<"$apps_json")
     fi
