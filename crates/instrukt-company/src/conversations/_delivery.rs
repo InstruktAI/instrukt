@@ -23,7 +23,7 @@ use super::_cold_history::packet_for;
 use super::_context::{Captured, effective_attachments};
 use super::_delivery_identity::addressed_input_id;
 use super::_envelopes::{FramedInput, framed};
-use super::_intake::conversation_title;
+use super::_intake::{conversation_title, default_binding_title};
 use super::_store::{
     Conversation, DispatchedTurn, TurnKey, clear_rejected_dispatch, lock, record_dispatched,
     reread, set_binding_display_title, set_binding_failure, set_binding_request,
@@ -162,22 +162,13 @@ pub(super) fn frame_delivery(
     let fallback = captured.fallback_label.as_deref();
     let effective = effective_attachments(captured, incoming);
     let title = conversation_title(
-        c.company.as_str(),
         captured.display.as_ref(),
         fallback,
         &captured.text,
         effective,
     );
-    let default_title = conversation_title(c.company.as_str(), None, fallback, "", &[]);
-    let company_title = format!("{} · {}", c.company, c.connector);
-    set_binding_display_title(
-        state,
-        c,
-        &title,
-        captured.display.is_some(),
-        &default_title,
-        &company_title,
-    )?;
+    let default_title = conversation_title(None, fallback, "", &[]);
+    set_binding_display_title(state, c, &title, captured.display.is_some(), &default_title)?;
 
     let content = match c.session_scope {
         SessionScope::Conversation => base_content,
@@ -300,10 +291,6 @@ pub(super) fn is_misplaced_idle(error: &ConversationError) -> bool {
 }
 
 fn display_title_for(state: &RunnerState, c: &Conversation) -> Result<String, ConversationError> {
-    let default_title = match c.session_scope {
-        SessionScope::Company => format!("{} · {}", c.company, c.connector),
-        SessionScope::Conversation => conversation_title(c.company.as_str(), None, None, "", &[]),
-    };
     Ok(state
         .read(|conn, path| {
             conn.query_row(
@@ -315,7 +302,7 @@ fn display_title_for(state: &RunnerState, c: &Conversation) -> Result<String, Co
             .map_err(state::sql(path))
         })?
         .flatten()
-        .unwrap_or(default_title))
+        .unwrap_or_else(|| default_binding_title(c.session_scope, &c.connector)))
 }
 
 /// Shared inputs for starting or sending a conversation turn.

@@ -85,10 +85,21 @@ is `project/instrukt/spec/feature/company/message-attachments`.
   only unanswered work for ordered delivery. Retained explicit answers keep
   their posting state and identities; posting continues during a runtime
   outage.
+<!-- planned-change:company-conversation-thread-titles -->
 - Company freezes the title into the generation's request. It combines the
   company with the channel and a shortened preview or with the direct-message
   counterpart. When neither is available it uses the connector's fallback
   label. Optional display facts affect neither identity nor delivery.
+<!-- change:company-conversation-thread-titles -->
+- Company freezes the title into the generation's request. It is the label
+  that tells the conversation apart within the company's project: the channel
+  with a shortened preview of the opening message, or `DM` and the name of the
+  direct-message counterpart. When neither is available it uses the
+  connector's fallback label, and the shared session of a company-scoped
+  connector carries the connector's name. The project already names the
+  company, so the title does not. Optional display facts affect neither
+  identity nor delivery.
+<!-- /planned-change:company-conversation-thread-titles -->
 
 
 - The session works in the company's home
@@ -480,6 +491,7 @@ throughout; the request is carried out in a private thread of its own.
   be observed are refused, and nothing starts. Input of a schedule, another
   thread, a linked environment, a guest or the runtime itself is no typed
   message; its work keeps the authority it has.
+<!-- planned-change:company-conversation-thread-titles -->
 - **The private thread.** Each conversation thread has one, in the company's
   home and under a key of its own
   (`project/instrukt/spec/feature/runner/session-continuity`). It opens with
@@ -489,6 +501,19 @@ throughout; the request is carried out in a private thread of its own.
   (`project/instrukt/spec/feature/runner/mcp-access`), under the login of
   whoever administers this environment and no other. After its deletion or
   archival, the next request opens a successor that repeats no earlier one.
+<!-- change:company-conversation-thread-titles -->
+- **The private thread.** Each conversation thread has one, in the company's
+  home and under a key of its own
+  (`project/instrukt/spec/feature/runner/session-continuity`). Its title is
+  the conversation's title followed by ` · administration`, so a flat list
+  shows which conversation it belongs to. It opens with an assignment that
+  names `company/procedure/administration`, the company and the thread the
+  request came from, and carries no company role. It therefore reaches the
+  servers any session outside a company reaches
+  (`project/instrukt/spec/feature/runner/mcp-access`), under the login of
+  whoever administers this environment and no other. After its deletion or
+  archival, the next request opens a successor that repeats no earlier one.
+<!-- /planned-change:company-conversation-thread-titles -->
 - **What comes back.** The command answers with the private thread's address.
   Its work and results stay there: they reach neither the company
   conversation's context nor its connector.
@@ -1004,6 +1029,7 @@ And a question that no conversation waits for, or that is scheduled for later, i
 
 ### UC-CV34: Ask for administrative work inside a company conversation
 
+<!-- planned-change:company-conversation-thread-titles -->
 ```gherkin
 Given a member's request is being worked on in a company conversation
 And the administrator of the environment types a request into that conversation's thread, even one that makes the running work start over
@@ -1015,6 +1041,20 @@ And a request that the administrator types while nothing else runs is handed ove
 And work that a schedule or another conversation starts there is not handed over, and keeps the company's access
 And the member who writes next is served under their own access
 ```
+<!-- change:company-conversation-thread-titles -->
+```gherkin
+Given a member's request is being worked on in a company conversation
+And the administrator of the environment types a request into that conversation's thread, even one that makes the running work start over
+When the agent hands the request over
+Then a private thread has the request word for word, once, and works on it with the administrator's own access
+And the member's work, and what continues it, still uses that member's access and sees none of the administrator's services
+And the outcome stays in the private thread, and no member is sent it or the request
+And a list of the company's threads shows which conversation the private thread belongs to
+And a request that the administrator types while nothing else runs is handed over the same way
+And work that a schedule or another conversation starts there is not handed over, and keeps the company's access
+And the member who writes next is served under their own access
+```
+<!-- /planned-change:company-conversation-thread-titles -->
 
 ### UC-CV35: Greet a colleague only when no conversation with them has begun
 

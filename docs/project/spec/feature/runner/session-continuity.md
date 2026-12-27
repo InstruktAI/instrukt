@@ -192,6 +192,7 @@ identity before creation; none spans runtime I/O. Native delegated children
 retain the work-owned reservation and native delegation path without acquiring
 a second launcher. Elapsed time never changes the generation.
 
+<!-- planned-change:company-conversation-thread-titles -->
 Every start freezes a readable title without an object-key suffix: `<role> ·
 <todo-slug>` for todo roles, procedure name and optional typed subject for
 standing procedures, `run ·
@@ -199,6 +200,16 @@ standing procedures, `run ·
 conversations (`project/instrukt/spec/feature/company/conversations`). Titles
 are presentation only; existing native titles are never rewritten by startup or
 migration.
+<!-- change:company-conversation-thread-titles -->
+Every start freezes a readable title without an object-key suffix: `<role> ·
+<todo-slug>` for todo roles, procedure name and optional typed subject for
+standing procedures, `run ·
+<procedure-name>` for ad-hoc runs, and the titles the company context gives a
+conversation and its private administrative thread
+(`project/instrukt/spec/feature/company/conversations`). Titles are
+presentation only; existing native titles are never rewritten by startup or
+migration.
+<!-- /planned-change:company-conversation-thread-titles -->
 
 ### Keyed dispatch, placement verification, and succession
 

@@ -2029,4 +2029,36 @@ mod tests {
             .unwrap();
         assert_eq!(kept, ("ada@example.com".into(), None));
     }
+
+    #[test]
+    fn version_73_brings_kept_conversation_titles_to_their_current_form() {
+        let mut conn = at_version(72);
+        conn.execute_batch(
+            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,display_title)
+             VALUES ('acme','slack','C1:1','k1','acme · #ops · \"DM with acme · Q4\"'),
+                    ('acme','slack','C2:1','k2',NULL),
+                    ('acme','slack','D1','k3','acme · DM with Ada'),
+                    ('acme-labs','slack','','k4','acme-labs · slack');",
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+
+        let titles: Vec<Option<String>> = conn
+            .prepare("SELECT display_title FROM connected_conversations ORDER BY semantic_key")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            titles,
+            [
+                Some("#ops · \"DM with acme · Q4\"".into()),
+                None,
+                Some("DM Ada".into()),
+                Some("slack".into()),
+            ]
+        );
+    }
 }
