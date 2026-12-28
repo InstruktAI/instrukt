@@ -19,6 +19,7 @@ use jiff::{SignedDuration, Timestamp};
 use super::_envelope::status_name as status_word;
 use super::_error::WorkError;
 use super::_model::{TodoAddress, TodoId, TodoRecord, TodoRef};
+use super::_placement;
 use super::_reflect;
 use super::_store::{self, LocalItem, Refusal, Store};
 use super::Work;
@@ -80,7 +81,9 @@ impl<'w> Session<'w> {
     /// an older database once under the writer lock, and purges withdrawn work
     /// past its recovery window.
     pub fn open(work: &'w Work, project: &ProjectRef) -> Result<Self, WorkError> {
-        Self::open_parts(work, project, true).map(|(session, _, _)| session)
+        // A session elsewhere acts on its own todo alone; expired work of
+        // others is purged by the commands issued here.
+        Self::open_parts(work, project, work.remote().is_none()).map(|(session, _, _)| session)
     }
 
     /// Loads the project's local record for a read-only command or port:
@@ -172,8 +175,11 @@ impl<'w> Session<'w> {
     }
 
     /// The session the caller runs in: the active runtime's, when one is
-    /// active.
+    /// active, or for a command from another computer the session there.
     pub fn caller_session(&self) -> Result<Option<SessionRef>, WorkError> {
+        if let Some(remote) = self.work.remote() {
+            return Ok(Some(remote.session.clone()));
+        }
         Ok(self.config.caller(self.work.env())?)
     }
 
@@ -184,6 +190,10 @@ impl<'w> Session<'w> {
         let Actor::Session(session) = actor else {
             return (None, ModelProvenance::OutsideSession);
         };
+        // This computer's runtime knows nothing of a session elsewhere.
+        if self.work.remote().is_some() {
+            return (None, ModelProvenance::Unknown);
+        }
         match Sessions::new(
             self.work.home(),
             &self.config,
@@ -230,7 +240,15 @@ impl<'w> Session<'w> {
     /// The local item `slug` addresses. A todo this computer's record does
     /// not hold is unknown. Reads nothing from GitHub.
     pub fn enter(&mut self, slug: &TodoSlug) -> Result<usize, WorkError> {
-        let Some(index) = self.find(slug, false) else {
+        let found = self.find(slug, false);
+        if let Some(remote) = self.work.remote() {
+            _placement::admit_todo(
+                &self.store,
+                remote,
+                found.map(|index| &self.items[index].record.id),
+            )?;
+        }
+        let Some(index) = found else {
             return Err(self.absent(slug));
         };
         if self.target.is_none() {
@@ -476,7 +494,16 @@ impl<'w> Session<'w> {
                 super::_assignment::newly_recorded(&mine.bindings, base)
             })
             .collect();
+        let remote = self.work.remote();
         let result = self.store.write(|tx, path, project| {
+            if let Some(remote) = remote {
+                let written: Vec<(&TodoId, u64)> = changed
+                    .iter()
+                    .map(|&index| &self.items[index].record)
+                    .map(|record| (&record.id, record.revision))
+                    .collect();
+                _placement::apply(tx, path, remote, &written)?;
+            }
             // Check membership admission and reactivation detachment against
             // live transaction state before saving new members so a stale
             // attachment cannot join a completed/qualifying group and a
@@ -862,6 +889,19 @@ impl<'w> Session<'w> {
     /// `<slug>@<prefix>` the exact entry, retained ones included. A plain
     /// slug with only retained entries is refused naming their addresses.
     pub fn locate(&self, address: &TodoAddress) -> Result<usize, WorkError> {
+        let found = self.locate_here(address);
+        if let Some(remote) = self.work.remote() {
+            let entered = found.as_ref().ok();
+            _placement::admit_todo(
+                &self.store,
+                remote,
+                entered.map(|&index| &self.items[index].record.id),
+            )?;
+        }
+        found
+    }
+
+    fn locate_here(&self, address: &TodoAddress) -> Result<usize, WorkError> {
         let slug = &address.slug;
         if address.identity.is_none() {
             if let Some(index) = self.find(slug, false) {

@@ -37,6 +37,7 @@ mod _mentions_db;
 mod _model;
 mod _native_issue;
 mod _ops;
+mod _placement;
 pub(crate) mod _ports;
 mod _positions;
 mod _proposals;
@@ -83,6 +84,7 @@ pub use _ops::{
     CreateRequest, ListEntry, ListPhase, Listing, ManualHold, Outcome, PrerequisiteView,
     RecordedWork, Selection, StampOptions, TodoView, UpdateReport, UpdateRequest,
 };
+pub use _placement::{Placement, RemoteCommand};
 pub use _ports::WorkExistence;
 pub(crate) use _ports::waits_on_person;
 pub use _session::{PendingReason, ReflectionStatus, describe};
@@ -99,6 +101,8 @@ pub struct Work {
     env: Env,
     clock: Clock,
     runtimes: instrukt_runtime::RuntimeRegistry,
+    /// The command of another computer's session this record is used for.
+    remote: Option<RemoteCommand>,
 }
 
 impl Work {
@@ -124,6 +128,7 @@ impl Work {
             github,
             screening_gate,
             runtimes,
+            remote: None,
         }
     }
 
@@ -163,6 +168,10 @@ impl Work {
 
     pub(crate) fn runtimes(&self) -> &instrukt_runtime::RuntimeRegistry {
         &self.runtimes
+    }
+
+    pub(crate) fn remote(&self) -> Option<&RemoteCommand> {
+        self.remote.as_ref()
     }
 
     pub(crate) fn now(&self) -> Timestamp {

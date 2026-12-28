@@ -62,6 +62,10 @@ pub enum WorkError {
         project: ProjectSlug,
         todo: TodoSlug,
     },
+    /// A command from another computer was applied when it first arrived;
+    /// this repeat of it changed nothing.
+    #[error("already recorded, at revision {revision}")]
+    AlreadyApplied { revision: u64 },
     /// The record's contract refuses the change.
     #[error("{0}")]
     Refused(String),

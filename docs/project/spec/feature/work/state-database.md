@@ -598,6 +598,31 @@ I/O inside transactions):
   writing), and retired once its commit or pull request leaves active
   eligibility.
 
+<!-- planned:run-todos-on-linked-computers -->
+
+**`todo_placements`** (added in schema migration 75) — the other computer a
+todo's sessions run on
+(`project/instrukt/spec/feature/runner/build-computers`). Key: `todo_id`.
+Columns: `computer`, `NULL` once the todo is back on this computer, and
+`generation`, which rises each time the todo is placed or taken back. A todo
+that never ran elsewhere has no row.
+
+**`todo_placement_history`** (added in schema migration 75) — which computer
+held each earlier generation, so that one that was replaced is told so and any
+other is not. Key: `(todo_id, generation)`. Column: `computer`.
+
+**`todo_remote_commands`** (added in schema migration 75) — the commands from
+such a computer that changed the record
+(`project/instrukt/spec/feature/work/todos`, Commands from the computer a todo
+runs on), each written in the transaction of its change. Key:
+`(todo_id, operation)`, the command's own name. Columns: `request`, the digest
+of what it asked, and `revision`, the todo's revision after it. No answer is
+stored.
+
+The three tables are kept with the todo and deleted with it.
+
+<!-- /planned:run-todos-on-linked-computers -->
+
 ### Runner tables
 
 Owned by the runner and written through its interface, in the same

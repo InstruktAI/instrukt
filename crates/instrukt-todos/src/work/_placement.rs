@@ -1,0 +1,256 @@
+//! Where a todo's sessions run when that is not this computer, and the
+//! authority of a command that arrives from there
+//! (`project/instrukt/spec/feature/work/todos`, "Commands from the computer
+//! a todo runs on").
+//!
+//! The record stays here. A placement names the one other computer whose
+//! sessions may act on the todo, with a generation that rises each time the
+//! todo is placed or taken back. A command carries the generation it was
+//! issued under, so one from before a change is refused however late it
+//! arrives. An applied command's identity is written in the transaction of
+//! its change, so a repeat after a lost answer is recognised.
+
+use std::path::Path;
+
+use instrukt_core::ids::{SessionRef, TodoSlug};
+use instrukt_core::machine::MachineId;
+use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
+use instrukt_core::state_db::{StateDbError, StateRead};
+use instrukt_runner::interfaces::ProjectRef;
+
+use super::_error::WorkError;
+use super::_model::TodoId;
+use super::_session::Session;
+use super::_store::Store;
+use super::Work;
+
+/// The computer a todo's sessions run on, other than this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placement {
+    pub todo: TodoId,
+    pub computer: MachineId,
+    pub generation: u32,
+}
+
+/// A command issued by a session on the computer a todo is placed on. The
+/// transport vouches for `computer`; everything else is that computer's word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteCommand {
+    pub todo: TodoId,
+    pub computer: MachineId,
+    pub generation: u32,
+    /// Names this command, the same each time it is sent.
+    pub operation: String,
+    /// The digest of what the command asks, so one name never covers two
+    /// different commands.
+    pub request: String,
+    pub session: SessionRef,
+}
+
+/// How a remote command stands against the record.
+#[derive(Debug, PartialEq, Eq)]
+enum Standing {
+    New,
+    /// Applied before, leaving the todo at this revision.
+    Applied(u64),
+}
+
+/// One answer for every command outside its placement: it tells the sender
+/// nothing about what this record holds.
+fn outside() -> WorkError {
+    WorkError::refused("this todo does not run on the computer the command came from")
+}
+
+/// Judges `command` against the placement and the applied commands `conn`
+/// shows.
+fn standing(
+    conn: &Connection,
+    path: &Path,
+    command: &RemoteCommand,
+) -> Result<Standing, WorkError> {
+    let placed: Option<(Option<String>, u32)> = conn
+        .query_row(
+            "SELECT computer, generation FROM todo_placements WHERE todo_id = ?1",
+            params![command.todo.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(StateDbError::sqlite(path))?;
+    let Some((computer, generation)) = placed else {
+        return Err(outside());
+    };
+    if generation != command.generation {
+        // Only a computer that names a generation it held learns that the
+        // todo moved on; any other sender gets the uniform refusal.
+        let held = conn
+            .query_row(
+                "SELECT 1 FROM todo_placement_history
+                 WHERE todo_id = ?1 AND generation = ?2 AND computer = ?3",
+                params![
+                    command.todo.as_str(),
+                    command.generation,
+                    command.computer.as_str()
+                ],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(StateDbError::sqlite(path))?;
+        return Err(if held.is_some() {
+            WorkError::refused(
+                "this todo was continued elsewhere while its computer was away; nothing was recorded",
+            )
+        } else {
+            outside()
+        });
+    }
+    if computer.as_deref() != Some(command.computer.as_str()) {
+        return Err(outside());
+    }
+    let applied: Option<(String, u64)> = conn
+        .query_row(
+            "SELECT request, revision FROM todo_remote_commands
+             WHERE todo_id = ?1 AND operation = ?2",
+            params![command.todo.as_str(), command.operation],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(StateDbError::sqlite(path))?;
+    match applied {
+        None => Ok(Standing::New),
+        Some((request, revision)) if request == command.request => Ok(Standing::Applied(revision)),
+        Some(_) => Err(WorkError::refused(
+            "this command's name already belongs to a different command; nothing was recorded",
+        )),
+    }
+}
+
+/// Admits `command` to the todo it entered, `entered`, before its operation
+/// reads the record. A todo that does not exist here is refused as one that
+/// runs elsewhere is.
+pub(super) fn admit_todo(
+    store: &Store,
+    command: &RemoteCommand,
+    entered: Option<&TodoId>,
+) -> Result<(), WorkError> {
+    if entered != Some(&command.todo) {
+        return Err(outside());
+    }
+    let standing = store.read(Err(()), |conn, path, _| {
+        Ok(Ok(standing(conn, path, command)?))
+    })?;
+    match standing {
+        Err(()) => Err(outside()),
+        Ok(Standing::New) => Ok(()),
+        Ok(Standing::Applied(revision)) => Err(WorkError::AlreadyApplied { revision }),
+    }
+}
+
+/// Admits `command` again inside the transaction of its change, which writes
+/// `changed`, and records it as applied there. A command changes its own todo
+/// and no other.
+pub(super) fn apply(
+    tx: &Transaction<'_>,
+    path: &Path,
+    command: &RemoteCommand,
+    changed: &[(&TodoId, u64)],
+) -> Result<(), WorkError> {
+    let revision = match changed {
+        [] => return Ok(()),
+        [(todo, revision)] if **todo == command.todo => *revision,
+        _ => return Err(outside()),
+    };
+    if let Standing::Applied(revision) = standing(tx, path, command)? {
+        return Err(WorkError::AlreadyApplied { revision });
+    }
+    tx.execute(
+        "INSERT INTO todo_remote_commands (todo_id, operation, request, revision)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            command.todo.as_str(),
+            command.operation,
+            command.request,
+            revision
+        ],
+    )
+    .map_err(StateDbError::sqlite(path))?;
+    Ok(())
+}
+
+impl Work {
+    /// This record as `command`'s session acts on it, from the computer its
+    /// todo is placed on.
+    pub fn for_remote(mut self, command: RemoteCommand) -> Self {
+        self.remote = Some(command);
+        self
+    }
+
+    /// The other computer `slug` runs on, if it runs on one.
+    pub fn placement(
+        &self,
+        project: &ProjectRef,
+        slug: &TodoSlug,
+    ) -> Result<Option<Placement>, WorkError> {
+        let mut s = Session::open_read(self, project)?;
+        let index = s.enter(slug)?;
+        let todo = s.items[index].record.id.clone();
+        let Some(db) = StateRead::open(self.home())? else {
+            return Ok(None);
+        };
+        let placed: Option<(Option<String>, u32)> = db
+            .conn()
+            .query_row(
+                "SELECT computer, generation FROM todo_placements WHERE todo_id = ?1",
+                params![todo.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(StateDbError::sqlite(db.path()))?;
+        Ok(placed.and_then(|(computer, generation)| {
+            Some(Placement {
+                todo,
+                computer: MachineId::parse(&computer?)?,
+                generation,
+            })
+        }))
+    }
+
+    /// Places `slug` on `computer`, or with `None` takes it back to this one.
+    /// Every command issued under an earlier placement is refused from here
+    /// on. Returns the new generation.
+    pub fn place(
+        &self,
+        project: &ProjectRef,
+        slug: &TodoSlug,
+        computer: Option<&MachineId>,
+    ) -> Result<u32, WorkError> {
+        if self.remote.is_some() {
+            return Err(outside());
+        }
+        let mut s = Session::open(self, project)?;
+        let index = s.enter(slug)?;
+        let todo = s.items[index].record.id.clone();
+        let computer = computer.map(MachineId::as_str);
+        s.store.write(|tx, path, _| {
+            let generation: u32 = tx
+                .query_row(
+                    "INSERT INTO todo_placements (todo_id, computer, generation)
+                     VALUES (?1, ?2, 1)
+                     ON CONFLICT (todo_id) DO UPDATE
+                     SET computer = excluded.computer, generation = generation + 1
+                     RETURNING generation",
+                    params![todo.as_str(), computer],
+                    |row| row.get(0),
+                )
+                .map_err(StateDbError::sqlite(path))?;
+            if let Some(computer) = computer {
+                tx.execute(
+                    "INSERT INTO todo_placement_history (todo_id, generation, computer)
+                     VALUES (?1, ?2, ?3)",
+                    params![todo.as_str(), generation, computer],
+                )
+                .map_err(StateDbError::sqlite(path))?;
+            }
+            Ok(generation)
+        })
+    }
+}

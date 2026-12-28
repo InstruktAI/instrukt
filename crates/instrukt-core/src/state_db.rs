@@ -2083,4 +2083,28 @@ mod tests {
             .unwrap();
         assert_eq!(kept, ("1.0".into(), None, None));
     }
+
+    #[test]
+    fn version_75_places_no_earlier_todo_elsewhere_and_drops_a_placement_with_its_todo() {
+        let mut conn = at_version(74);
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        conn.execute(
+            "INSERT INTO todos(id,project,slug,kind,status,created_at,created_by,revision,catch_up,sequence)
+             VALUES ('t1','demo','kept','change','active','2030-01-01T10:00:00Z','{}',1,'skip',1)",
+            [],
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+
+        let placements = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT count(*) FROM todo_placements", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(placements(&conn), 0);
+        conn.execute("INSERT INTO todo_placements VALUES ('t1','aa',1)", [])
+            .unwrap();
+        conn.execute("DELETE FROM todos WHERE id='t1'", []).unwrap();
+        assert_eq!(placements(&conn), 0);
+    }
 }

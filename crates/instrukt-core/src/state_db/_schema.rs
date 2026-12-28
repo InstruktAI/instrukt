@@ -210,6 +210,30 @@ pub(super) const SCHEMA: Schema = Schema {
             "ALTER TABLE conversation_turns ADD COLUMN edited_at TEXT;
              ALTER TABLE conversation_turns ADD COLUMN edit_feedback_at TEXT;",
         ),
+        // Version 75: the other computer a todo's sessions run on, with the
+        // generation that fences off commands of an earlier placement, the
+        // computers of earlier generations, and the commands from there that
+        // were applied. No earlier todo ran elsewhere, so none has a row.
+        Migration::Sql(
+            "CREATE TABLE todo_placements (
+                 todo_id    TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE,
+                 computer   TEXT,
+                 generation INTEGER NOT NULL
+             );
+             CREATE TABLE todo_placement_history (
+                 todo_id    TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+                 generation INTEGER NOT NULL,
+                 computer   TEXT NOT NULL,
+                 PRIMARY KEY (todo_id, generation)
+             );
+             CREATE TABLE todo_remote_commands (
+                 todo_id   TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+                 operation TEXT NOT NULL,
+                 request   TEXT NOT NULL,
+                 revision  INTEGER NOT NULL,
+                 PRIMARY KEY (todo_id, operation)
+             );",
+        ),
     ],
 };
 

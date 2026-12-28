@@ -208,7 +208,7 @@ impl Store {
     /// transaction: every query of a compound read sees the same committed
     /// state, while writers still commit beside it. `empty` when no
     /// database exists yet.
-    fn read<T>(
+    pub(super) fn read<T>(
         &self,
         empty: T,
         read: impl FnOnce(&Connection, &Path, &ProjectSlug) -> Result<T, WorkError>,
