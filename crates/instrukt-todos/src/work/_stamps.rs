@@ -21,7 +21,8 @@ use crate::evidence::{
 };
 
 /// One admitted stamp form, as `instrukt todo stamp <slug>` takes it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StampRequest {
     /// `--verdict approve|needs_work --phase prd_review|architecture_review|plan_review`.
     PreparationVerdict {

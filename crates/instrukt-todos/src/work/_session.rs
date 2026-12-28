@@ -29,7 +29,8 @@ use crate::evidence::{Actor, ModelIdentity, ModelProvenance, TodoStatus};
 pub(crate) const RECOVERY_WINDOW: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 /// Why reflection is pending.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PendingReason {
     /// The machine has no usable App credentials.
     NoCredentials,
@@ -45,7 +46,8 @@ pub enum PendingReason {
 }
 
 /// Where an item's reflection stands, read from the local state database.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReflectionStatus {
     Reflected,
     Pending(PendingReason),

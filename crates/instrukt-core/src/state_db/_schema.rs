@@ -234,6 +234,18 @@ pub(super) const SCHEMA: Schema = Schema {
                  PRIMARY KEY (todo_id, operation)
              );",
         ),
+        // Version 76: the todos whose sessions run here while their record is
+        // on another computer. None did before.
+        Migration::Sql(
+            "CREATE TABLE hosted_todos (
+                 todo_id    TEXT PRIMARY KEY,
+                 project    TEXT NOT NULL,
+                 slug       TEXT NOT NULL,
+                 home       TEXT NOT NULL,
+                 generation INTEGER NOT NULL
+             );
+             CREATE UNIQUE INDEX hosted_todos_name ON hosted_todos (project, slug);",
+        ),
     ],
 };
 

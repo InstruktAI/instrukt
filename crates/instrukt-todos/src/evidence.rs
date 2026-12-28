@@ -894,7 +894,7 @@ pub struct HoldRecord {
 }
 
 /// One prerequisite after structural-holder expansion.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Prerequisite {
     /// A todo whose milestone gates the dependent; read its own evidence
     /// for its status and preparation.

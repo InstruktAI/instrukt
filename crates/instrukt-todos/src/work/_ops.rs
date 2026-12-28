@@ -21,6 +21,7 @@ use super::_model::{
     Artifact, Delivery, ReleasedHold, SCHEMA, TodoAddress, TodoId, TodoRecord, TodoRef, Version,
     digest_of, valid_artifact_name,
 };
+use super::_remote::RemoteOperation;
 use super::_session::{ReflectionStatus, Session, exact_local, find_in, past_recovery, status_of};
 use super::_stamps::{self, StampInputs, StampRequest};
 use super::_store::{LocalItem, Store};
@@ -98,7 +99,7 @@ pub struct StampOptions<'a> {
 }
 
 /// A change's result and where its reflection stands.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Outcome<T> {
     pub value: T,
     pub reflection: ReflectionStatus,
@@ -116,12 +117,12 @@ pub struct UpdateReport {
 }
 
 /// A todo as `instrukt todo show` presents it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TodoView {
     pub record: TodoRecord,
     /// The record status — active, iceboxed, held, delivered or withdrawn —
     /// exactly as reflection writes it to GitHub.
-    pub record_status: &'static str,
+    pub record_status: String,
     /// Where the todo's reflection stands.
     pub reflection: ReflectionStatus,
     pub issue: Option<u64>,
@@ -136,7 +137,7 @@ pub struct TodoView {
 }
 
 /// One prerequisite with the status this computer knows of it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PrerequisiteView {
     pub slug: TodoSlug,
     pub status: Option<TodoStatus>,
@@ -312,6 +313,9 @@ impl Work {
     /// Reads only this computer's local record without contacting GitHub
     /// or acquiring locks on a current-schema database.
     pub fn show(&self, project: &ProjectRef, address: &TodoAddress) -> Result<TodoView, WorkError> {
+        if let Some(home) = self.elsewhere(project, &address.slug)? {
+            return home.read(RemoteOperation::Show);
+        }
         let s = Session::open_read(self, project)?;
         let index = s.locate(address)?;
         Ok(view(&s, index))
@@ -695,6 +699,9 @@ impl Work {
         events: Option<&dyn EventLog>,
         options: &StampOptions<'_>,
     ) -> Result<Outcome<StampRecord>, WorkError> {
+        if let Some(home) = self.elsewhere(project, slug)? {
+            return home.stamp(request);
+        }
         // Check active-turn provenance outside `writer.lock` before admitting
         // local human approvals (`--by human`) or `--carry-from` (`approvals`).
         if matches!(
@@ -1260,6 +1267,9 @@ impl Work {
         if content.trim().is_empty() {
             return Err(WorkError::refused("an artifact version needs content"));
         }
+        if let Some(home) = self.elsewhere(project, slug)? {
+            return home.write_artifact(name, content);
+        }
         let mut s = Session::open(self, project)?;
         let index = s.enter(slug)?;
         let record = &s.items[index].record;
@@ -1384,6 +1394,10 @@ impl Work {
         project: &ProjectRef,
         address: &TodoAddress,
     ) -> Result<Vec<Artifact>, WorkError> {
+        if let Some(home) = self.elsewhere(project, &address.slug)? {
+            let view: TodoView = home.read(RemoteOperation::Show)?;
+            return Ok(view.record.artifacts);
+        }
         Ok(self.local_record(project, address)?.artifacts)
     }
 
@@ -1394,6 +1408,9 @@ impl Work {
         address: &TodoAddress,
         name: &str,
     ) -> Result<String, WorkError> {
+        if let Some(home) = self.elsewhere(project, &address.slug)? {
+            return home.read(RemoteOperation::ReadArtifact { name: name.into() });
+        }
         let record = self.local_record(project, address)?;
         let version = record
             .artifact(name)
@@ -2221,7 +2238,7 @@ fn view(s: &Session<'_>, index: usize) -> TodoView {
         .collect();
     children.sort_by(|a, b| a.slug.cmp(&b.slug).then_with(|| a.id.cmp(&b.id)));
     TodoView {
-        record_status: super::_envelope::record_status(&record).as_str(),
+        record_status: super::_envelope::record_status(&record).as_str().to_owned(),
         reflection: s.status(index),
         issue: item.reflection.issue.map(|i| i.number),
         pull: item.reflection.pull,

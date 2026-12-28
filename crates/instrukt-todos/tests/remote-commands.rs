@@ -27,7 +27,8 @@ use instrukt_test_support::repo;
 use instrukt_todos::evidence::{Actor, StampFact};
 use instrukt_todos::work::{
     Checkout, CreateRequest, RemoteCommand, RemoteError, RemoteOperation, RemoteReply,
-    RemoteRequest, TodoAddress, TodoId, TodoRecord, Work, WorkError, publish, send,
+    RemoteRequest, ReservedAttempt, StampRequest, TodoAddress, TodoId, TodoRecord, Work, WorkError,
+    publish, send,
 };
 use jiff::Timestamp;
 use nkeys::KeyPair;
@@ -389,6 +390,10 @@ impl HomeComputer {
     }
 }
 
+fn is_done(reply: &RemoteReply) -> bool {
+    matches!(reply, RemoteReply::Done { .. })
+}
+
 fn is_refused(reply: &RemoteReply) -> bool {
     matches!(reply, RemoteReply::Refused { .. })
 }
@@ -401,9 +406,17 @@ fn a_build_started_elsewhere_records_that_checkouts_branch_and_base() -> TestRes
     let built = elsewhere.commit("built")?;
     elsewhere.publish(&built)?;
 
-    let started = elsewhere.ask(&home, "one", HERE, &built, RemoteOperation::StartBuild)?;
+    let started = elsewhere.ask(
+        &home,
+        "one",
+        HERE,
+        &built,
+        RemoteOperation::Stamp {
+            request: StampRequest::BuildStarted,
+        },
+    )?;
 
-    assert_eq!(started, RemoteReply::Recorded);
+    assert!(is_done(&started), "{started:?}");
     let record = home.record("placed")?;
     assert_eq!(record.branch.as_deref(), Some("placed/work"));
     let base = record.stamps.iter().find_map(|stamp| match &stamp.fact {
@@ -433,9 +446,19 @@ fn only_published_commits_on_the_todos_own_branch_are_taken() -> TestResult {
         "one",
         HERE,
         &unpublished,
-        RemoteOperation::StartBuild,
+        RemoteOperation::Stamp {
+            request: StampRequest::BuildStarted,
+        },
     )?;
-    let other = elsewhere.ask(&home, "two", HERE, &as_main, RemoteOperation::StartBuild)?;
+    let other = elsewhere.ask(
+        &home,
+        "two",
+        HERE,
+        &as_main,
+        RemoteOperation::Stamp {
+            request: StampRequest::BuildStarted,
+        },
+    )?;
 
     assert!(is_refused(&early), "{early:?}");
     assert!(is_refused(&other), "{other:?}");
@@ -451,14 +474,30 @@ fn a_push_from_before_the_todo_continued_here_leaves_its_branch_alone() -> TestR
     let elsewhere = Elsewhere::of(&home, home.place_on(LAPTOP)?)?;
     let first = elsewhere.commit("first")?;
     elsewhere.publish(&first)?;
-    let started = elsewhere.ask(&home, "one", HERE, &first, RemoteOperation::StartBuild)?;
-    assert_eq!(started, RemoteReply::Recorded);
+    let started = elsewhere.ask(
+        &home,
+        "one",
+        HERE,
+        &first,
+        RemoteOperation::Stamp {
+            request: StampRequest::BuildStarted,
+        },
+    )?;
+    assert!(is_done(&started), "{started:?}");
 
     home.work().place(&home.project, &slug("placed")?, None)?;
     // A plain push of this commit to the work branch would fast-forward it.
     let late = elsewhere.commit("late")?;
     elsewhere.publish(&late)?;
-    let reply = elsewhere.ask(&home, "two", HERE, &late, RemoteOperation::StartBuild)?;
+    let reply = elsewhere.ask(
+        &home,
+        "two",
+        HERE,
+        &late,
+        RemoteOperation::Stamp {
+            request: StampRequest::BuildStarted,
+        },
+    )?;
 
     assert!(is_refused(&reply), "{reply:?}");
     assert_eq!(home.work_branch()?.as_deref(), Some(first.head.as_str()));
@@ -479,10 +518,26 @@ fn a_command_refused_after_leaving_a_hold_is_refused_again_when_repeated() -> Te
     let built = elsewhere.commit("built")?;
     elsewhere.publish(&built)?;
 
-    let refused = elsewhere.ask(&home, "one", HERE, &built, RemoteOperation::StartBuild)?;
+    let refused = elsewhere.ask(
+        &home,
+        "one",
+        HERE,
+        &built,
+        RemoteOperation::Stamp {
+            request: StampRequest::BuildStarted,
+        },
+    )?;
     assert!(is_refused(&refused), "{refused:?}");
     assert!(home.record("placed")?.hold.is_some());
-    let repeated = elsewhere.ask(&home, "one", HERE, &built, RemoteOperation::StartBuild)?;
+    let repeated = elsewhere.ask(
+        &home,
+        "one",
+        HERE,
+        &built,
+        RemoteOperation::Stamp {
+            request: StampRequest::BuildStarted,
+        },
+    )?;
     assert!(is_refused(&repeated), "{repeated:?}");
     Ok(())
 }
@@ -654,9 +709,10 @@ fn a_worker_elsewhere_completes_once_with_the_commits_it_made() -> TestResult {
         selection: None,
     };
     let reserved = elsewhere.ask(&home, "reserve", ORCHESTRATOR, &start, reserving)?;
-    let RemoteReply::AttemptReserved { assignment } = reserved else {
+    let RemoteReply::Done { result } = reserved else {
         return Err(format!("not reserved: {reserved:?}").into());
     };
+    let ReservedAttempt { assignment, .. } = serde_json::from_value(result)?;
     let binding = RemoteOperation::BindAttempt {
         role: builder.clone(),
         attempt: assignment.attempt,
@@ -666,7 +722,19 @@ fn a_worker_elsewhere_completes_once_with_the_commits_it_made() -> TestResult {
         base: assignment.base.clone(),
     };
     let bound = elsewhere.ask(&home, "bind", ORCHESTRATOR, &start, binding)?;
-    assert_eq!(bound, RemoteReply::Recorded);
+    assert!(is_done(&bound), "{bound:?}");
+    let hiring = RemoteOperation::ReserveAttempt {
+        role: builder.clone(),
+        procedure: None,
+        args: None,
+        brief: "Do my work.".into(),
+        selection: None,
+    };
+    let beyond_its_role = elsewhere.ask(&home, "hire", WORKER, &start, hiring)?;
+    assert!(
+        matches!(&beyond_its_role, RemoteReply::Refused { reason } if reason.contains("assignment-write")),
+        "{beyond_its_role:?}"
+    );
     let first = elsewhere.commit("first")?;
     let second = elsewhere.commit("second")?;
     elsewhere.publish(&second)?;
@@ -681,12 +749,15 @@ fn a_worker_elsewhere_completes_once_with_the_commits_it_made() -> TestResult {
             command,
             WORKER,
             checkout,
-            RemoteOperation::CompleteRole,
+            RemoteOperation::Stamp {
+                request: StampRequest::RoleComplete,
+            },
         )
     };
     let unsettled = complete("early", &dirty)?;
     assert!(is_refused(&unsettled), "{unsettled:?}");
-    assert_eq!(complete("complete", &second)?, RemoteReply::Recorded);
+    let completed = complete("complete", &second)?;
+    assert!(is_done(&completed), "{completed:?}");
     // Its answer was lost, and the record changed before the repeat.
     work.write_artifact(&home.project, &placed, "log", "written here")?;
     let repeated = complete("complete", &second)?;

@@ -131,7 +131,7 @@ fn serve(
     stopping: &AtomicBool,
     delay: &mut Duration,
 ) -> Result<(), PeerError> {
-    let peers = Peers::new(fleet.cluster()?, computer.clone());
+    let peers = Peers::new(fleet.client()?, computer.clone());
     let mut listener = peers.listen()?;
     tracing::info!(event = "peer_commands_listening");
     while !stopping.load(Ordering::Relaxed) {

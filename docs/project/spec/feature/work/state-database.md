@@ -621,6 +621,12 @@ stored.
 
 The three tables are kept with the todo and deleted with it.
 
+**`hosted_todos`** (added in schema migration 76) — on the computer a todo
+runs on, where its record is. Key: `todo_id`; `project` and `slug` are unique
+together. Columns: `project`, `slug`, `home`, the machine id of the home
+computer, and `generation`, the placement its commands are given under. It
+holds nothing else of the todo.
+
 <!-- /planned:run-todos-on-linked-computers -->
 
 ### Runner tables

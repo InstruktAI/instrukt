@@ -233,29 +233,40 @@ fn native_selection(
     if let Some(remote) = s.work.remote() {
         return Ok(remote.selection.clone());
     }
+    // The orchestrator reserving the check is the author of all of its
+    // todo's work, whoever it had write a part.
+    let makers: Vec<_> = s.caller_session()?.into_iter().collect();
+    selection_here(s.work, &s.config, role, procedure, &makers)
+}
+
+/// What a worker reserved by `makers` runs on with this computer's accounts.
+pub(super) fn selection_here(
+    work: &Work,
+    config: &instrukt_core::config::Configuration,
+    role: &RoleName,
+    procedure: Option<&str>,
+    makers: &[SessionRef],
+) -> Result<Option<instrukt_core::config::AgentSelection>, WorkError> {
     let dispatch = procedure
         .map(|id| id.parse::<instrukt_core::ids::SnippetId>())
         .transpose()
         .map_err(|e| WorkError::refused(e.to_string()))?
         .as_ref()
-        .map(|id| instrukt_runner::launch::procedure(s.home(), id))
+        .map(|id| instrukt_runner::launch::procedure(work.home(), id))
         .transpose()
         .map_err(|e| WorkError::refused(e.to_string()))?;
     let role = dispatch
         .as_ref()
         .and_then(|p| p.role.as_deref())
         .unwrap_or(role.as_str());
-    // The orchestrator reserving the check is the author of all of its
-    // todo's work, whoever it had write a part.
-    let makers: Vec<_> = s.caller_session()?.into_iter().collect();
     instrukt_runner::agents::select_native(
-        s.home(),
-        &s.config,
-        s.work.env(),
-        s.work.runtimes(),
+        work.home(),
+        config,
+        work.env(),
+        work.runtimes(),
         role,
-        &makers,
-        s.now,
+        makers,
+        work.now(),
     )
     .map(Some)
     .map_err(|e| WorkError::refused(e.to_string()))
@@ -289,7 +300,7 @@ pub struct NativeAssignment {
 /// latest attempt when later attempts never bound or bound on another runtime.
 /// Whether the session is still usable is native evidence, not part of this
 /// fact.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PriorSession {
     pub session: SessionRef,
     pub attempt: u64,
@@ -302,7 +313,7 @@ pub struct PriorSession {
 /// A reserved role attempt as its reservation replies: the retained native
 /// inputs and, derived from the record's bindings when the reply is made, the
 /// role's prior session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReservedAttempt {
     #[serde(flatten)]
     pub assignment: NativeAssignment,
@@ -418,6 +429,9 @@ impl Work {
         } = *request;
         if brief.trim().is_empty() {
             return Err(WorkError::refused("an assignment needs a nonempty brief"));
+        }
+        if let Some(home) = self.elsewhere(project, todo)? {
+            return home.prepare_attempt(request);
         }
         let mut s = Session::open(self, project)?;
         let index = s.enter(todo)?;
@@ -594,6 +608,9 @@ impl Work {
             branch,
             base,
         } = *request;
+        if let Some(home) = self.elsewhere(project, todo)? {
+            return home.bind_attempt(request);
+        }
         let mut s = Session::open(self, project)?;
         let index = s.enter(todo)?;
         orchestrator(&s, index)?;
@@ -696,6 +713,9 @@ impl Work {
             return Err(WorkError::refused(
                 "attempt resolution needs a nonempty reason",
             ));
+        }
+        if let Some(home) = self.elsewhere(project, todo)? {
+            return home.resolve_attempt(request);
         }
         let mut s = Session::open(self, project)?;
         let index = s.enter(todo)?;
