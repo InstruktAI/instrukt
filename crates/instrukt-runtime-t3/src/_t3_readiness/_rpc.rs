@@ -1,5 +1,6 @@
 //! T3 WebSocket RPC transport, token issuance/revocation, and command dispatch.
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -12,12 +13,14 @@ use serde::Deserialize;
 use serde_json::json;
 use tungstenite::{Message, client::IntoClientRequest};
 
-use super::{REVOKE_TIMEOUT, ReadTokenLease, TIMEOUT, TOKEN_LIFETIME, refused, server_endpoint};
+use super::{
+    Issuing, REVOKE_TIMEOUT, ReadTokenLease, TIMEOUT, TOKEN_LIFETIME, refused, server_endpoint,
+};
 
 const RPC_REQUEST_ID: &str = "instrukt-readiness";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CommandFailure {
+pub(super) enum CommandFailure {
     Launch,
     Timeout,
     Io,
@@ -31,6 +34,15 @@ impl CommandFailure {
             Self::Timeout => "timeout",
             Self::Io => "io",
             Self::Exit => "exit",
+        }
+    }
+
+    pub(super) fn of(self, operation: &'static str) -> RuntimeError {
+        RuntimeError::Unavailable {
+            cause: instrukt_runtime::NativeCause::CommandFailed {
+                operation,
+                category: self.as_str(),
+            },
         }
     }
 }
@@ -55,67 +67,71 @@ fn command_within(
     args: &[&str],
     operation: &'static str,
     timeout: Duration,
-) -> Result<String, RuntimeError> {
-    match command_output(Invocation::program("t3", args).run(timeout)) {
-        Ok(stdout) => Ok(stdout),
-        Err(failure) => {
-            tracing::warn!(
-                event = "t3_readiness_command_failed",
-                operation,
-                category = failure.as_str()
-            );
-            Err(RuntimeError::Unavailable {
-                cause: instrukt_runtime::NativeCause::CommandFailed {
-                    operation,
-                    category: failure.as_str(),
-                },
-            })
-        }
-    }
+) -> Result<String, CommandFailure> {
+    command_output(Invocation::program("t3", args).run(timeout)).inspect_err(|failure| {
+        tracing::warn!(
+            event = "t3_readiness_command_failed",
+            operation,
+            category = failure.as_str()
+        );
+    })
 }
 
-pub(super) struct Token {
-    pub(super) secret: String,
+pub(crate) struct Token {
+    pub(crate) secret: String,
     session: String,
-    revoked: bool,
+    revoked: AtomicBool,
 }
 
 impl Token {
     pub(super) fn issue() -> Result<Self, RuntimeError> {
-        Self::issue_scoped_within("orchestration:read", "instrukt-readiness", TIMEOUT)
+        Self::issue_scoped(
+            &Issuing::default(),
+            "orchestration:read",
+            "instrukt-readiness",
+        )
     }
 
-    pub(super) fn issue_scoped(scope: &str, label: &str) -> Result<Self, RuntimeError> {
-        Self::issue_scoped_within(scope, label, TIMEOUT)
+    pub(super) fn issue_scoped(
+        issuing: &Issuing,
+        scope: &str,
+        label: &str,
+    ) -> Result<Self, RuntimeError> {
+        Self::issue_scoped_within(issuing, scope, label, TIMEOUT)
     }
 
     pub(super) fn issue_scoped_within(
+        issuing: &Issuing,
         scope: &str,
         label: &str,
         timeout: Duration,
     ) -> Result<Self, RuntimeError> {
-        let secret = command_within(
-            &[
-                "auth",
-                "session",
-                "issue",
-                "--scope",
-                scope,
-                "--ttl",
-                TOKEN_LIFETIME,
-                "--token-only",
-                "--label",
-                label,
-            ],
-            if scope == "orchestration:read" {
-                "cannot issue read-scoped token"
-            } else {
-                "cannot issue operate-scoped token"
-            },
-            timeout,
-        )?
-        .trim()
-        .to_owned();
+        let operation = if scope == "orchestration:read" {
+            "cannot issue read-scoped token"
+        } else {
+            "cannot issue operate-scoped token"
+        };
+        let secret = issuing
+            .attempt(operation, || {
+                command_within(
+                    &[
+                        "auth",
+                        "session",
+                        "issue",
+                        "--scope",
+                        scope,
+                        "--ttl",
+                        TOKEN_LIFETIME,
+                        "--token-only",
+                        "--label",
+                        label,
+                    ],
+                    operation,
+                    timeout,
+                )
+            })?
+            .trim()
+            .to_owned();
         let (payload, signature) = secret
             .split_once('.')
             .ok_or_else(|| refused("unrecognized issued token envelope"))?;
@@ -140,10 +156,10 @@ impl Token {
         if claims.sid.is_empty() {
             return Err(refused("issued token has no revocable session identity"));
         }
-        let mut issued = Self {
+        let issued = Self {
             secret,
             session: claims.sid,
-            revoked: false,
+            revoked: AtomicBool::new(false),
         };
         if !matches!(claims.v, 1 | 2) || claims.kind != "session" {
             issued.revoke()?;
@@ -152,33 +168,34 @@ impl Token {
         Ok(issued)
     }
 
-    /// Runs one synchronous revoke attempt, marking `revoked = true` BEFORE
+    /// Runs one synchronous revoke attempt, marking the token revoked BEFORE
     /// invoking the subprocess so `Drop` never attempts a second revoke.
-    pub(super) fn revoke_with_timeout(&mut self, timeout: Duration) -> Result<(), RuntimeError> {
-        if self.revoked {
+    fn revoke_with_timeout(&self, timeout: Duration) -> Result<(), RuntimeError> {
+        if self.revoked.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
-        self.revoked = true;
+        let operation = "cannot revoke readiness session";
         command_within(
             &["auth", "session", "revoke", "--", &self.session],
-            "cannot revoke readiness session",
+            operation,
             timeout,
-        )?;
-        Ok(())
+        )
+        .map(|_| ())
+        .map_err(|failure| failure.of(operation))
     }
 
-    pub(super) fn revoke(&mut self) -> Result<(), RuntimeError> {
+    pub(super) fn revoke(&self) -> Result<(), RuntimeError> {
         self.revoke_with_timeout(TIMEOUT)
     }
 
-    pub(super) fn revoke_quick(&mut self) -> Result<(), RuntimeError> {
+    pub(super) fn revoke_quick(&self) -> Result<(), RuntimeError> {
         self.revoke_with_timeout(REVOKE_TIMEOUT)
     }
 }
 
 impl Drop for Token {
     fn drop(&mut self) {
-        if !self.revoked && self.revoke_quick().is_err() {
+        if self.revoke_quick().is_err() {
             tracing::error!(
                 event = "readiness_token_cleanup_failed",
                 message = "readiness session revocation failed; its five-minute TTL remains"
@@ -233,9 +250,16 @@ pub(super) enum AttachmentsPlacement {
     InitialMessage,
 }
 
+/// Whose server an operation reaches, and how its token is issued.
+#[derive(Clone, Copy)]
+pub(crate) struct Access<'a> {
+    pub(crate) home: &'a Home,
+    pub(crate) env: &'a Env,
+    pub(crate) issuing: &'a Issuing,
+}
+
 pub(super) struct OperateRpc<'a> {
-    pub(super) home: &'a Home,
-    pub(super) env: &'a Env,
+    pub(super) access: Access<'a>,
     pub(super) token_label: &'a str,
     pub(super) rpc_tag: &'static str,
     pub(super) operation: &'a str,
@@ -257,11 +281,15 @@ pub(super) fn operate_rpc_with_files(
     if let Err(error) = crate::_t3_attachments::validate_turn_files(files) {
         return OperateOutcome::PreRpc(error);
     }
-    let endpoint = match server_endpoint(spec.home, spec.env) {
+    let endpoint = match server_endpoint(spec.access.home, spec.access.env) {
         Ok(endpoint) => endpoint,
         Err(error) => return OperateOutcome::PreRpc(error),
     };
-    let mut token = match Token::issue_scoped("orchestration:operate", spec.token_label) {
+    let token = match Token::issue_scoped(
+        spec.access.issuing,
+        "orchestration:operate",
+        spec.token_label,
+    ) {
         Ok(token) => token,
         Err(error) => return OperateOutcome::PreRpc(error),
     };
@@ -312,8 +340,7 @@ pub(super) fn operate_rpc_with_files(
 }
 
 pub(crate) fn dispatch(
-    home: &Home,
-    env: &Env,
+    access: Access<'_>,
     label: &str,
     operation: &str,
     payload: serde_json::Value,
@@ -322,8 +349,7 @@ pub(crate) fn dispatch(
 ) -> Result<(), DispatchError> {
     let rpc_result = match operate_rpc_with_files(
         OperateRpc {
-            home,
-            env,
+            access,
             token_label: label,
             rpc_tag: "orchestration.dispatchCommand",
             operation,
@@ -348,7 +374,8 @@ pub(crate) fn dispatch(
 }
 
 /// Calls `orchestration.getThreadProjection` over a held `ReadTokenLease` (in long-lived mode)
-/// or a short-lived one-shot `orchestration:read` token bounded to `timeout`.
+/// or a short-lived one-shot `orchestration:read` token, issue and read bounded to
+/// `timeout` and its revocation bounded apart.
 pub(crate) fn get_thread_projection(
     home: &Home,
     env: &Env,
@@ -377,7 +404,8 @@ struct NativeRead {
 }
 
 /// Calls `orchestration.getThreadFamily` over a held `ReadTokenLease` (in long-lived mode)
-/// or a short-lived one-shot `orchestration:read` token bounded to `timeout`.
+/// or a short-lived one-shot `orchestration:read` token, issue and read bounded to
+/// `timeout` and its revocation bounded apart.
 pub(crate) fn get_thread_family(
     home: &Home,
     env: &Env,
@@ -400,7 +428,7 @@ pub(crate) fn get_thread_family(
 
 enum ReadSessionAuth<'a> {
     Lease(&'a ReadTokenLease),
-    OneShot(Option<Token>),
+    OneShot(Token),
 }
 
 /// A bounded read session that reuses one `ReadTokenLease` (in long-lived mode)
@@ -411,7 +439,6 @@ pub(crate) struct ReadSession<'a> {
     endpoint: url::Url,
     auth: ReadSessionAuth<'a>,
     deadline: Instant,
-    revoke_reserve: Duration,
 }
 
 impl<'a> ReadSession<'a> {
@@ -423,34 +450,24 @@ impl<'a> ReadSession<'a> {
     ) -> Result<Self, RuntimeError> {
         let endpoint = server_endpoint(home, env)?;
         let deadline = Instant::now() + timeout;
-        let (auth, revoke_reserve) = match lease {
-            Some(lease) => (ReadSessionAuth::Lease(lease), Duration::ZERO),
-            None => {
-                let revoke_reserve = REVOKE_TIMEOUT.min(timeout / 3);
-                let issue_budget = timeout
-                    .saturating_sub(revoke_reserve)
-                    .max(Duration::from_millis(250));
-                let token = Token::issue_scoped_within(
-                    "orchestration:read",
-                    "instrukt-thread-read",
-                    issue_budget,
-                )?;
-                (ReadSessionAuth::OneShot(Some(token)), revoke_reserve)
-            }
+        let auth = match lease {
+            Some(lease) => ReadSessionAuth::Lease(lease),
+            None => ReadSessionAuth::OneShot(Token::issue_scoped_within(
+                &Issuing::default(),
+                "orchestration:read",
+                "instrukt-thread-read",
+                timeout,
+            )?),
         };
         Ok(Self {
             endpoint,
             auth,
             deadline,
-            revoke_reserve,
         })
     }
 
     pub(crate) fn has_budget(&self) -> bool {
-        self.deadline
-            .saturating_duration_since(Instant::now())
-            .saturating_sub(self.revoke_reserve)
-            > Duration::ZERO
+        Instant::now() < self.deadline
     }
 
     fn call_rpc(
@@ -468,14 +485,13 @@ impl<'a> ReadSession<'a> {
         let remaining = self
             .deadline
             .saturating_duration_since(now)
-            .saturating_sub(self.revoke_reserve)
             .max(Duration::from_millis(200));
         match &self.auth {
             ReadSessionAuth::Lease(lease) => {
                 let token = lease.get_or_issue(remaining)?;
                 match rpc_within(
                     &self.endpoint,
-                    &token,
+                    &token.secret,
                     tag,
                     operation,
                     payload.clone(),
@@ -484,7 +500,7 @@ impl<'a> ReadSession<'a> {
                 ) {
                     Ok(value) => Ok(value),
                     Err(RpcFailure::Unauthorized(_)) => {
-                        lease.invalidate_if_matching(&token);
+                        lease.invalidate_if_matching(&token.secret);
                         let fresh_remaining = self
                             .deadline
                             .saturating_duration_since(Instant::now())
@@ -492,7 +508,7 @@ impl<'a> ReadSession<'a> {
                         let fresh = lease.get_or_issue(fresh_remaining)?;
                         rpc_within(
                             &self.endpoint,
-                            &fresh,
+                            &fresh.secret,
                             tag,
                             operation,
                             payload,
@@ -504,7 +520,7 @@ impl<'a> ReadSession<'a> {
                     Err(err) => Err(err.into_dispatch().into_inner()),
                 }
             }
-            ReadSessionAuth::OneShot(Some(token)) => rpc_within(
+            ReadSessionAuth::OneShot(token) => rpc_within(
                 &self.endpoint,
                 &token.secret,
                 tag,
@@ -514,9 +530,6 @@ impl<'a> ReadSession<'a> {
                 &mut || Ok(()),
             )
             .map_err(|err| err.into_dispatch().into_inner()),
-            ReadSessionAuth::OneShot(None) => Err(RuntimeError::Observation(
-                "T3 one-shot read session token already closed".into(),
-            )),
         }
     }
 
@@ -545,17 +558,10 @@ impl<'a> ReadSession<'a> {
 
 impl Drop for ReadSession<'_> {
     fn drop(&mut self) {
-        if let ReadSessionAuth::OneShot(slot) = &mut self.auth
-            && let Some(mut token) = slot.take()
+        if let ReadSessionAuth::OneShot(token) = &self.auth
+            && let Err(error) = token.revoke_quick()
         {
-            let revoke_bound = self
-                .deadline
-                .saturating_duration_since(Instant::now())
-                .min(REVOKE_TIMEOUT)
-                .max(Duration::from_millis(100));
-            if let Err(error) = token.revoke_with_timeout(revoke_bound) {
-                tracing::warn!(event = "t3_thread_read_token_cleanup_failed", %error);
-            }
+            tracing::warn!(event = "t3_thread_read_token_cleanup_failed", %error);
         }
     }
 }

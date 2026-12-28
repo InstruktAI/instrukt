@@ -1659,6 +1659,12 @@ fn wake(
         for considered in considered {
             let project = &considered.project;
             if considered.todos && code_on_github(cx.home, considered) {
+                // Dispatching one project can take many minutes. What waits
+                // for a session is handed over before each, so no pass of
+                // new work holds it back.
+                if let Err(error) = deliver(cx, state, clock(), invocation) {
+                    tracing::error!(event = "runner_delivery_failed", %error);
+                }
                 let mut noticed = owed.take_reflection(&project.slug);
                 let reflection_sweep_owed = owed.take_reflection_sweep(&project.slug);
                 if let Some(project_notices) = round_notices.get(&project.slug) {
@@ -1710,7 +1716,7 @@ fn wake(
             platform.runtime.drain_scope(EventScope::Local, now);
         }
     }
-    deliver(cx, state, now, invocation)?;
+    deliver(cx, state, clock(), invocation)?;
     tracing::debug!(event = "runner_wakeup_done", at = %now, sweep, feedback_due);
     Ok(WakeOutcome {
         feedback_due,
@@ -1808,8 +1814,10 @@ fn scheduled_company_procedure_envelopes(
 }
 
 /// The delivery part of a wake: hands what is pending to its sessions and
-/// settles what they took. The run loop also runs it alone when an
-/// activation is accepted (`procedure-event-delivery`).
+/// settles what they took. A wake runs it before each project's dispatch and
+/// after the last; the run loop also runs it alone when an activation is
+/// accepted (`procedure-event-delivery`). `now` is the time of this
+/// hand-over, which a long wake leaves far behind its own start.
 fn deliver(
     cx: &RunnerContext<'_>,
     state: &RunnerState,

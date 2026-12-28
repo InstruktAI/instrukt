@@ -255,3 +255,31 @@ fn long_lived_t3_reuses_read_lease_refreshes_on_401_and_revokes_on_shutdown() ->
     );
     Ok(())
 }
+
+#[test]
+fn one_token_issue_that_times_out_is_not_repeated_for_each_waiting_agent() {
+    let r = crate::procedure_event_delivery::Responsibility::beside_a_watcher();
+    r.append("initial");
+    r.tick();
+    let agents = r.runtime.threads();
+    assert_eq!(agents.len(), 2);
+    for agent in &agents {
+        r.runtime.consume(agent);
+    }
+
+    // T3's command line answers no issue: the round starts one, and both
+    // agents' events wait.
+    r.runtime.flag("hold-every-issue", true);
+    r.append("next");
+    r.tick();
+    assert_eq!(r.runtime.held_issues(), 1);
+    for agent in &agents {
+        assert_eq!(r.runtime.message_count(agent), 1);
+    }
+
+    r.runtime.flag("hold-every-issue", false);
+    r.tick();
+    for agent in &agents {
+        assert_eq!(r.runtime.message_count(agent), 2);
+    }
+}
