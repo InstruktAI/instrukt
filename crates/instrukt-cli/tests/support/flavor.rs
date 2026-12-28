@@ -113,6 +113,11 @@ impl Tracked {
         Self::build(false, "", "todos: true", true, true)
     }
 
+    /// As [`Tracked::integrating`], with todos picked up on their own.
+    pub fn integrating_with_pickup() -> Self {
+        Self::build(true, "", "todos: true", true, true)
+    }
+
     fn build(
         autostart: bool,
         modules: &str,

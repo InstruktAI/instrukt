@@ -1997,12 +1997,16 @@ fn github_mention_delivery_isolates_envelopes_and_preserves_identity_across_retr
     }
     // Keep `s1` running so idle-recovery nudges do not run a second `pump` inside the same tick;
     // `Intent::Asap` delivers onto running T3 sessions via `queue_after_active`.
-    // First send loses acknowledgment: uncertain-send path.
-    project
-        .rt
-        .fake()
-        .flag(&format!("{native_s1}.lose-next-send"), true);
+    // Every send of this tick loses its acknowledgment: uncertain-send path.
+    let lose_sends = |lost: bool| {
+        project
+            .rt
+            .fake()
+            .flag(&format!("{native_s1}.lose-sends"), lost);
+    };
+    lose_sends(true);
     project.tick_sweep();
+    lose_sends(false);
 
     let db = Connection::open(&db_path).unwrap();
     // Regular notification had earliest arrived_at (2020-01-01T00:00:00Z) so it was selected
@@ -2036,12 +2040,10 @@ fn github_mention_delivery_isolates_envelopes_and_preserves_identity_across_retr
     project.tick();
     project.rt.consume("s1");
 
-    // Now mention 1 is selected alone (never batched with mention 2) and hits lose-next-send.
-    project
-        .rt
-        .fake()
-        .flag(&format!("{native_s1}.lose-next-send"), true);
+    // Now mention 1 is selected alone (never batched with mention 2) and its sends are lost.
+    lose_sends(true);
     project.tick();
+    lose_sends(false);
 
     let (m1_id, m1_state, m1_cmd, m1_content): (String, String, String, String) = db
         .query_row(
@@ -2302,16 +2304,16 @@ fn delayed_github_mentions_refresh_rotate_rejected_commands_and_close_blocked_in
         .unwrap();
     assert!(!run_a.is_empty());
 
-    // `CommandPreviouslyRejected`: mention 2 was selected and rejected on its first
-    // receipt (`reject-next-command` stored a rejected receipt and returned lost ack).
-    let (m2_id, m2_cmd_1, m2_content_1): (String, String, String) = db
-        .query_row(
-            "SELECT input_id, dispatch_command_id, selected_content
-             FROM runtime_inputs WHERE session=?1 AND kind='github_mention' AND waiting=1",
-            [&native_s1],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
+    // Mention 2 was selected and rejected on its first receipt (`reject-next-command`
+    // stored a rejected receipt and returned lost ack). The tick's next hand-over
+    // retried that command → T3 returned PREVIOUSLY_REJECTED → the runner refreshed
+    // the mention and rotated cmd + boundary.
+    let received = |name: &str| {
+        std::fs::read_to_string(project.rt.state_dir().join(name))
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+    };
+    let m2_cmd_1 = received("rejected-commands").trim_end().to_owned();
+    let m2_content_1 = received(&format!("{native_s1}.rejected-input"));
     insta::assert_snapshot!(
         "ped17-mention-2-edited-while-pending",
         redact_delivered_mention(&m2_content_1)
@@ -2320,14 +2322,12 @@ fn delayed_github_mentions_refresh_rotate_rejected_commands_and_close_blocked_in
         .unwrap()
         .to_owned();
 
-    // Next tick retries `m2_cmd_1` → T3 returns PREVIOUSLY_REJECTED → runner refreshes & rotates cmd + boundary!
-    project.tick();
-    let (m2_state_after_reject, m2_cmd_2, m2_content_2): (String, String, String) = db
-        .query_row(
-            "SELECT state, dispatch_command_id, selected_content
-             FROM runtime_inputs WHERE session=?1 AND input_id=?2",
-            [&native_s1, &m2_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    let (m2_id, m2_state_after_reject, m2_cmd_2, m2_content_2): (String, String, String, String) =
+        db.query_row(
+            "SELECT input_id, state, dispatch_command_id, selected_content
+             FROM runtime_inputs WHERE session=?1 AND kind='github_mention' AND waiting=1",
+            [&native_s1],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .unwrap();
     assert_eq!(m2_state_after_reject, "selected");
@@ -2574,4 +2574,59 @@ fn migrated_manual_reservation_reselects_only_on_an_admitted_retry() {
     let kept:bool=db.query_row("SELECT retry_allowed=0 AND json_extract(request,'$.retired_preferences[0].agent')='claude' AND json_type(request,'$.preferences') IS NULL FROM manual_standing_reservations",[],|row|row.get(0)).unwrap();
     assert!(kept);
     assert_eq!(r.runtime.threads(), before);
+}
+
+// spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED18
+#[test]
+fn a_pending_event_reaches_its_agent_while_a_todo_is_still_being_started() {
+    use crate::common::github::{CheckRun, Conclusion};
+    use crate::fixtures::conversing::{Running, wait};
+    use crate::fixtures::flavor::{REPOSITORY, Tracked, change};
+
+    let project = Tracked::integrating_with_pickup();
+    let candidate = |name: &str| {
+        project
+            .repo
+            .git(["checkout", "--quiet", "-B", "integrate", "main"]);
+        project.repo.write(name, "candidate\n");
+        let head = project.repo.commit("feat: a candidate");
+        project
+            .repo
+            .git(["push", "--quiet", "--force", "origin", "integrate"]);
+        project.repo.git(["checkout", "--quiet", "main"]);
+        project
+            .github
+            .set_check_run(
+                REPOSITORY,
+                &head,
+                "ci",
+                CheckRun::Completed(Conclusion::Success),
+            )
+            .unwrap();
+    };
+    project.tick();
+    candidate("first.txt");
+    project.tick();
+    assert_eq!(project.rt.started_count(), 1, "the integrator is started");
+
+    // Its second event arrives during its first turn and waits for the end.
+    candidate("second.txt");
+    project.tick();
+    assert_eq!(project.rt.sent_count("s1"), 0);
+    project.rt.set_status("s1", "ended ok");
+
+    change(&project, "tidy-imports");
+    project.rt.fake().flag("hold-start", true);
+    let mut round = Running::spawn(project.env.instrukt_process(project.env.home()).arg("tick"));
+    wait("the todo's start under way", || {
+        project.rt.fake().start_held()
+    });
+    let received = project.rt.sent_count("s1");
+    let started = project.rt.started_count();
+    project.rt.fake().flag("hold-start", false);
+    wait("the round's end", || round.exited().is_some());
+
+    assert_eq!(started, 1, "the todo's session is not started yet");
+    assert_eq!(received, 1, "the event waited for the todo's start");
+    assert_eq!(project.rt.started_count(), 2);
 }

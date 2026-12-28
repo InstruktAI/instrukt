@@ -63,6 +63,8 @@ contains at most 32 entries and 64 KiB including its header, metadata and final
 observed consumption. A single entry larger than that limit is set aside with a
 visible size failure in `instrukt events status` and the entries after it proceed;
 no event payload is truncated.
+
+<!-- planned-change:fix-standing-delivery-starved-under-load -->
 No collection delay is added. In continuous `run`, durable activation acceptance
 signals the existing runner loop immediately, and the loop hands the pending
 input over at once with the delivery part of a wake alone (standing
@@ -70,6 +72,19 @@ deliveries, approval attention, the input pump and their settlement), not a
 whole wake; its normal periodic wake still observes runtime state when no new
 fact arrives. Routing performs no runtime
 operation inside acceptance or its write transaction.
+
+<!-- change:fix-standing-delivery-starved-under-load -->
+No collection delay is added. In continuous `run`, durable activation acceptance
+signals the existing runner loop immediately, and the loop hands the pending
+input over at once with the delivery part of a wake alone (standing
+deliveries, approval attention, the input pump and their settlement), not a
+whole wake. A wake runs that same part before it dispatches each project's
+todos and once more after the last, each time at the current time, so what
+waits for any session is held back by one project's dispatch at most. Its
+normal periodic wake still observes runtime state when no new fact arrives.
+Routing performs no runtime operation inside acceptance or its write
+transaction.
+<!-- /planned-change:fix-standing-delivery-starved-under-load -->
 
 Identity deduplication retains occurrence IDs, ingress claims and consumer handled
 marks. In addition, every catalog type declares `occurrence` or `state` under
@@ -394,6 +409,17 @@ Then each GitHub mention is delivered alone in its own runtime turn with no trai
 And any accompanying prior thread context is framed inside a boundary-delimited Instrukt GitHub Context data envelope separate from the boundary-delimited GitHub Mention envelope
 And the active turn's recorded input identity correlates uniquely to that single GitHub mention across retries and interrupted-turn replays
 ```
+
+<!-- planned:fix-standing-delivery-starved-under-load -->
+### UC-PED18: Receive attention while new work is being started
+
+```gherkin
+Given a developer's idle procedure agent has a pending event
+And new work is ready to start in the same round
+When starting that work takes long
+Then the agent receives its event before that work has started
+```
+<!-- /planned:fix-standing-delivery-starved-under-load -->
 
 ## Known caveats
 

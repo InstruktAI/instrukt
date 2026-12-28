@@ -1,5 +1,6 @@
 //! Protocol- and shape-validated T3 WebSocket RPC, HTTP project snapshot,
 //! readiness, and shared `orchestration:read` token lease lifecycle.
+mod _issuing;
 mod _projects;
 mod _rpc;
 mod _snapshot;
@@ -13,10 +14,11 @@ use instrukt_runtime::{ObservedSnapshot, RuntimeError};
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 
+pub(crate) use _issuing::Issuing;
 pub(crate) use _projects::{admit_selection, exact_project_id, launch, resolve_launch};
 pub(crate) use _rpc::{
-    ReadSession, RpcFailure, dispatch, get_thread_family, get_thread_projection, rpc_within,
-    stream_while,
+    Access, ReadSession, RpcFailure, dispatch, get_thread_family, get_thread_projection,
+    rpc_within, stream_while,
 };
 pub(crate) use _snapshot::{configured, snapshot};
 
@@ -25,8 +27,9 @@ use _snapshot::{acquire, read_rpc, translate};
 
 /// Default limit on one T3 CLI launch and on one snapshot read.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
-/// Bounded single-attempt synchronous revoke cap for one-shot live reads and drop cleanup.
-const REVOKE_TIMEOUT: Duration = Duration::from_secs(1);
+/// Limit on the one attempt to revoke a token. It covers the start of T3's
+/// command line, which alone takes one to two seconds on a busy computer.
+const REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The lifetime T3 gives a readiness / live-read token (`--ttl`).
 const TOKEN_LIFETIME: &str = "5m";
 const TOKEN_LIFETIME_SECONDS: i64 = 300;
@@ -70,29 +73,40 @@ struct RuntimeState {
     server_version: Option<String>,
 }
 
-/// Shared `orchestration:read` session-token lease held by long-lived `T3` adapters
-/// and readiness refreshers, eliminating per-poll auth subprocesses while refreshing
-/// once on HTTP 401 and revoking cleanly on shutdown or drop.
 #[derive(Default)]
 struct LeaseSlot {
-    kept: Option<(Token, Timestamp)>,
+    kept: Option<(Arc<Token>, Timestamp)>,
     closed: bool,
 }
 
+/// Shared `orchestration:read` session-token lease held by long-lived `T3` adapters
+/// and readiness refreshers, eliminating per-poll auth subprocesses while refreshing
+/// once on HTTP 401 and revoking cleanly on shutdown or drop. A token it replaces
+/// is revoked once its last reader is done with it.
 pub(crate) struct ReadTokenLease {
     label: &'static str,
+    issuing: Issuing,
     slot: Mutex<LeaseSlot>,
+    /// Held while a token is issued, so that concurrent readers wait for the
+    /// one issue instead of starting their own.
+    turn: Mutex<()>,
 }
 
 impl ReadTokenLease {
-    pub(crate) fn new() -> Self {
-        Self::with_label("instrukt-live-read")
+    pub(crate) fn new(issuing: Issuing) -> Self {
+        Self::with_label("instrukt-live-read", issuing)
     }
 
-    pub(crate) fn with_label(label: &'static str) -> Self {
+    pub(crate) fn for_readiness(issuing: Issuing) -> Self {
+        Self::with_label("instrukt-readiness", issuing)
+    }
+
+    pub(crate) fn with_label(label: &'static str, issuing: Issuing) -> Self {
         Self {
             label,
-            slot: Mutex::new(LeaseSlot::default()),
+            issuing,
+            slot: Mutex::default(),
+            turn: Mutex::default(),
         }
     }
 
@@ -103,7 +117,20 @@ impl ReadTokenLease {
         }
     }
 
-    pub(crate) fn get_or_issue(&self, timeout: Duration) -> Result<String, RuntimeError> {
+    /// The kept token while it is not due for renewal.
+    fn current(&self, now: Timestamp) -> Result<Option<Arc<Token>>, RuntimeError> {
+        let slot = self.lock_slot();
+        if slot.closed {
+            return Err(refused("the runner is stopping"));
+        }
+        Ok(slot
+            .kept
+            .as_ref()
+            .filter(|(_, renew_at)| now < *renew_at)
+            .map(|(token, _)| Arc::clone(token)))
+    }
+
+    pub(crate) fn get_or_issue(&self, timeout: Duration) -> Result<Arc<Token>, RuntimeError> {
         self.get_or_issue_at(Timestamp::now(), timeout)
     }
 
@@ -111,25 +138,28 @@ impl ReadTokenLease {
         &self,
         now: Timestamp,
         timeout: Duration,
-    ) -> Result<String, RuntimeError> {
-        {
-            let slot = self.lock_slot();
-            if slot.closed {
-                return Err(refused("the runner is stopping"));
-            }
-            if let Some((token, renew_at)) = &slot.kept
-                && now < *renew_at
-            {
-                return Ok(token.secret.clone());
-            }
+    ) -> Result<Arc<Token>, RuntimeError> {
+        if let Some(token) = self.current(now)? {
+            return Ok(token);
         }
-        let next = Token::issue_scoped_within("orchestration:read", self.label, timeout)?;
+        let _turn = match self.turn.lock() {
+            Ok(turn) => turn,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(token) = self.current(now)? {
+            return Ok(token);
+        }
+        let next = Arc::new(Token::issue_scoped_within(
+            &self.issuing,
+            "orchestration:read",
+            self.label,
+            timeout,
+        )?);
         let renew_at = now
             .checked_add(SignedDuration::from_secs(
                 TOKEN_LIFETIME_SECONDS - RENEW_BEFORE_SECONDS,
             ))
             .map_err(|_| refused("cannot compute the token's renewal time"))?;
-        let secret = next.secret.clone();
         let earlier = {
             let mut slot = self.lock_slot();
             if slot.closed {
@@ -137,10 +167,10 @@ impl ReadTokenLease {
                 drop(next);
                 return Err(refused("the runner is stopping"));
             }
-            slot.kept.replace((next, renew_at))
+            slot.kept.replace((Arc::clone(&next), renew_at))
         };
         drop(earlier);
-        Ok(secret)
+        Ok(next)
     }
 
     /// Whether `secret` is still the token to use: not replaced, not due for
@@ -170,7 +200,7 @@ impl ReadTokenLease {
                 None
             }
         };
-        if let Some((mut token, _)) = stale_token
+        if let Some((token, _)) = stale_token
             && let Err(error) = token.revoke_quick()
         {
             tracing::warn!(event = "t3_live_read_token_cleanup_failed", %error);
@@ -183,7 +213,7 @@ impl ReadTokenLease {
             slot.closed = true;
             slot.kept.take()
         };
-        if let Some((mut token, _)) = kept
+        if let Some((token, _)) = kept
             && let Err(error) = token.revoke_quick()
         {
             tracing::warn!(event = "t3_live_read_token_cleanup_failed", %error);
@@ -255,13 +285,14 @@ impl instrukt_runtime::Readiness for Readiness {
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<Arc<ObservedSnapshot>, RuntimeError> {
         let endpoint = server_endpoint(home, &self.env)?;
-        let secret = self.lease.get_or_issue_at(clock(), TIMEOUT)?;
-        let source = match read_rpc(&endpoint, &secret) {
+        let token = self.lease.get_or_issue_at(clock(), TIMEOUT)?;
+        let source = match read_rpc(&endpoint, &token.secret) {
             Ok(snapshot) => snapshot,
             Err(RpcFailure::Unauthorized(_)) => {
-                self.lease.invalidate_if_matching(&secret);
+                self.lease.invalidate_if_matching(&token.secret);
                 let fresh = self.lease.get_or_issue_at(clock(), TIMEOUT)?;
-                read_rpc(&endpoint, &fresh).map_err(|err| err.into_dispatch().into_inner())?
+                read_rpc(&endpoint, &fresh.secret)
+                    .map_err(|err| err.into_dispatch().into_inner())?
             }
             Err(err) => return Err(err.into_dispatch().into_inner()),
         };

@@ -10,10 +10,12 @@ use crate::{RuntimeAdapter, RuntimeError};
 pub trait RuntimeFactory: Send + Sync {
     fn runtime_name(&self) -> &'static str;
 
-    /// One-shot adapter for interactive CLI commands (bounded short-lived tokens).
+    /// The runtime's ordinary adapter: with bounded short-lived tokens for a
+    /// command, or with what a factory made for a runner keeps between calls.
     fn create(&self, env: &Env) -> Arc<dyn RuntimeAdapter>;
 
-    /// Long-lived adapter for daemon loops (`instrukt run`), reusing a shared read lease.
+    /// An adapter keeping a read lease of its own until it is shut down, for a
+    /// bounded pass of many reads.
     fn create_long_lived(&self, env: &Env) -> Arc<dyn RuntimeAdapter> {
         self.create(env)
     }
