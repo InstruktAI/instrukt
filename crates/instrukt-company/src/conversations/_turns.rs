@@ -22,6 +22,14 @@ pub const TURN_AWAY: &str = "I only answer members of this workspace.";
 /// Fixed reply posted when a non-administrator addresses an `admins_only` connector.
 pub const TURN_AWAY_NOT_ADMIN: &str = "I only answer workspace administrators.";
 
+/// Fixed reply to an edit of a message the agent already received (`UC-CV37`).
+pub const EDIT_AFTER_ACCEPTANCE: &str =
+    "I've already received your original message. Please send any corrections as a new message.";
+
+/// Fixed reply to an edit that newly addresses the agent on a message not
+/// established as the latest in its conversation (`UC-CV38`).
+pub const EDIT_NOT_LATEST: &str = "Please mention me in a new message so I can pick this up.";
+
 /// Fixed unavailable notice sentence posted after the waiting person's provider mention.
 pub const NOTICE: &str = "The assistant is temporarily unavailable. Your message is saved and you'll get the answer here when it's back — no need to send it again.";
 

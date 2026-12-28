@@ -8,10 +8,11 @@
 use std::sync::Arc;
 
 use instrukt_connector::{
-    Attachment, ConnectorError, Incoming, IngressRoute, MAX_REPLY_REFERENCE_BYTES,
+    Attachment, ConnectorError, Edit, Incoming, IngressRoute, MAX_REPLY_REFERENCE_BYTES,
     REPLY_REFERENCE_VERSION, ReplyReferenceEnvelope, RequestContext,
 };
 use instrukt_outside::Wait;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use teams_protocol::{
     ActivityAttachment, BotCredentials, BotTokenVerifier, ConnectorClient, ConversationShape,
@@ -204,10 +205,11 @@ impl TeamsAttachmentLocator {
 /// Result of verifying and translating one inbound Bot Framework HTTP delivery.
 #[derive(Debug, Clone)]
 pub enum IntakeOutcome {
-    /// Verified new user message addressed to this bot.
-    Addressed(Box<Incoming>),
+    /// Verified new user message addressed to this bot, or a user's edit of a
+    /// message, addressed or not ([`Incoming::edit`]).
+    Message(Box<Incoming>),
     /// Authenticated Teams activity that does not start a turn (service
-    /// notice, edit, self-post, unmentioned shared message, lookalike text, or
+    /// notice, self-post, unmentioned new shared message, lookalike text, or
     /// mention of another participant). Respond HTTP 200 without publishing.
     Ignored { reason: &'static str },
 }
@@ -245,7 +247,8 @@ impl TeamsIngressVerifier {
 
     /// Verify the inbound Bot Framework `Authorization` bearer token and JSON
     /// activity body strictly against the route's public `TeamsRouteIdentity`,
-    /// translating verified addressed user messages into neutral [`Incoming`].
+    /// translating verified addressed user messages, and edits of any user
+    /// message, into neutral [`Incoming`].
     pub async fn verify_and_translate(
         &self,
         route: &TeamsRouteIdentity,
@@ -295,15 +298,15 @@ impl TeamsIngressVerifier {
                 VerifiedActivity::Message(msg) => {
                     // Personal chat accepts without mention; group chat and channel
                     // strictly require the verified bot mention entity.
-                    let is_personal =
-                        matches!(msg.conversation(), ConversationShape::Personal { .. });
-                    if !is_personal && !msg.bot_mentioned() {
+                    let addressed = msg.bot_mentioned()
+                        || matches!(msg.conversation(), ConversationShape::Personal { .. });
+                    if !addressed && !msg.edited() {
                         return Ok(IntakeOutcome::Ignored {
                             reason: "shared Teams message without matching bot mention entity",
                         });
                     }
-                    let incoming = translate_addressed(route, connector_key, &msg)?;
-                    Ok(IntakeOutcome::Addressed(Box::new(incoming)))
+                    let incoming = translate(route, connector_key, &msg, addressed)?;
+                    Ok(IntakeOutcome::Message(Box::new(incoming)))
                 }
             }
         })
@@ -333,13 +336,21 @@ pub fn canonical_provider_conversation(msg: &VerifiedMessageActivity) -> (String
     }
 }
 
-/// Translate a verified addressed Teams message into neutral [`Incoming`] with
+/// When Teams message `id` was written: Teams names a message by its creation
+/// time in Unix milliseconds. `None` for an id of another form.
+pub(crate) fn message_time(id: &str) -> Option<Timestamp> {
+    Timestamp::from_millisecond(id.parse().ok()?).ok()
+}
+
+/// Translate a verified Teams message into neutral [`Incoming`] with
 /// a bounded credential-free [`ReplyReferenceEnvelope`]. Discards raw cards,
-/// download URLs, and credentials.
-pub(crate) fn translate_addressed(
+/// download URLs, and credentials, and what an edit that is not `addressed`
+/// says.
+fn translate(
     route: &TeamsRouteIdentity,
     connector_key: &str,
     msg: &VerifiedMessageActivity,
+    addressed: bool,
 ) -> Result<Incoming, IntakeError> {
     let (conversation, thread) = canonical_provider_conversation(msg);
     let target = match msg.conversation() {
@@ -387,7 +398,24 @@ pub(crate) fn translate_addressed(
         ));
     }
 
-    let attachments = translate_attachments(msg.attachments());
+    let edit = msg.edited().then(|| Edit {
+        at: msg.timestamp(),
+        addressed,
+    });
+    let written_at = match edit {
+        Some(edit) => message_time(msg.id())
+            .filter(|written| *written <= edit.at)
+            .unwrap_or(edit.at),
+        None => msg.timestamp(),
+    };
+    let (text, attachments) = if addressed {
+        (
+            msg.text().to_owned(),
+            translate_attachments(msg.attachments()),
+        )
+    } else {
+        (String::new(), Vec::new())
+    };
 
     Ok(Incoming {
         connector: connector_key.to_owned(),
@@ -396,12 +424,13 @@ pub(crate) fn translate_addressed(
         message: msg.id().to_owned(),
         sender: msg.sender().aad_object_id.clone(),
         sender_display: None,
-        text: msg.text().to_owned(),
-        written_at: msg.timestamp(),
+        text,
+        written_at,
         is_direct,
         attachments,
         registration: Some(route.registration().to_owned()),
         reply_reference: Some(reply_reference),
+        edit,
     })
 }
 

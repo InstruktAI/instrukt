@@ -160,7 +160,22 @@ pub trait Connector: Send + Sync {
         origin: Option<&PostOrigin>,
         context: RequestContext<'_>,
     ) -> Result<AnswerReceipt, AnswerError>;
-    /// Post the core-supplied fixed refusal `text` to someone who is not answered.
+    /// Whether `message` is established as the latest message a person had
+    /// written in `conversation` when it was edited at `edited_at`. `false`
+    /// also when the access already granted never covers the question. An error
+    /// names why the reads did not answer it; only one with a wait is worth
+    /// asking again.
+    async fn latest_when_edited(
+        &self,
+        _conversation: &str,
+        _message: &str,
+        _edited_at: Timestamp,
+        _context: RequestContext<'_>,
+    ) -> Result<bool, ConnectorError> {
+        Ok(false)
+    }
+    /// Post the core-supplied fixed `text` that answers a message without the
+    /// agent: a refusal, or the reply to an edit that is not taken up.
     async fn turn_away(
         &self,
         conversation: &str,

@@ -1,5 +1,6 @@
 //! Keyed-concurrency JetStream handler (`DeliveryMode::Keyed`) for company
 //! inbound conversations (`INSTRUKT_CONVERSATIONS`).
+mod _edit;
 mod _observe;
 
 use std::future::Future;
@@ -34,9 +35,9 @@ use super::_ephemeral::{ActiveTurnRef, EphemeralTracker};
 use super::_intake::InboundConversationMessage;
 use super::_outbound::{post_direct_pieces, split};
 use super::_store::{
-    AttemptStatus, Conversation, TurnKey, TurnRecord, binding_key_for, clear_rejected_dispatch,
-    delete_undispatched_turn, ensure_binding, load_turn, lock, micros, record_waiting_failure,
-    set_binding_failure,
+    AttemptStatus, Conversation, TurnKey, TurnRecord, binding_key_for, claim_edit,
+    clear_rejected_dispatch, delete_undispatched_turn, ensure_binding, load_turn, lock, micros,
+    record_waiting_failure, set_binding_failure,
 };
 use super::_transcribe::Transcriber;
 use super::_turns::{
@@ -966,7 +967,7 @@ impl KeyedHandler for ConversationHandler {
 
     fn order_key(&self, payload: &[u8]) -> Option<i64> {
         let wire: InboundConversationMessage = serde_json::from_slice(payload).ok()?;
-        Some(micros(wire.incoming.written_at))
+        Some(micros(wire.incoming.occurred_at()))
     }
 
     fn handle(
@@ -1014,6 +1015,9 @@ impl KeyedHandler for ConversationHandler {
                     .connector_policy(&initial_admitted, &company, &incoming.connector)
                     .is_some_and(|(_, admit, _)| admit == ConnectorAdmit::PublicVisitors);
             if is_public_visitor {
+                if incoming.edit.is_some() {
+                    return KeyedOutcome::Ack;
+                }
                 if !self
                     .wait_for_ready(&company, &incoming.connector, &mut shutdown)
                     .await
@@ -1088,10 +1092,7 @@ impl KeyedHandler for ConversationHandler {
                     return KeyedOutcome::Interrupted;
                 }
             };
-            if let Some(ref turn) = existing
-                && turn.attempt_status == AttemptStatus::Settled
-            {
-                self.clear_ephemeral(&tentative_key);
+            if self.nothing_left_to_do(&tentative_key, &incoming, existing.as_ref()) {
                 return KeyedOutcome::Ack;
             }
             if !self
@@ -1128,11 +1129,29 @@ impl KeyedHandler for ConversationHandler {
             } else {
                 existing
             };
-            if let Some(ref turn) = existing
-                && turn.attempt_status == AttemptStatus::Settled
-            {
-                self.clear_ephemeral(&k);
+            if self.nothing_left_to_do(&k, &incoming, existing.as_ref()) {
                 return KeyedOutcome::Ack;
+            }
+            match _edit::course(incoming.edit, existing.as_ref()) {
+                _edit::Course::Correct => {
+                    return self
+                        .reply_to_accepted_edit(&k, &incoming, &mut shutdown)
+                        .await;
+                }
+                _edit::Course::Claim(edit) => {
+                    if let Err(error) = claim_edit(
+                        &state,
+                        &k,
+                        &incoming.sender,
+                        incoming.is_direct,
+                        edit.at,
+                        self.now(),
+                    ) {
+                        tracing::warn!(target: LOG_TARGET, event = "conversation_edit_unclaimed", %error);
+                        return KeyedOutcome::Interrupted;
+                    }
+                }
+                _edit::Course::Deliver | _edit::Course::Done => {}
             }
 
             let admitted_sender = if let Some(ref turn) = existing
@@ -1160,6 +1179,22 @@ impl KeyedHandler for ConversationHandler {
             } else {
                 match self.admit_sender(&k, &incoming, &mut shutdown).await {
                     AdmitOutcome::Admitted(admitted) => {
+                        let undelivered =
+                            existing.as_ref().is_none_or(|turn| turn.boundary.is_none());
+                        if let Some(edit) = incoming.edit
+                            && undelivered
+                        {
+                            match self
+                                .latest_when_edited(&k, &incoming, edit, &mut shutdown)
+                                .await
+                            {
+                                Ok(true) => {}
+                                Ok(false) => {
+                                    return self.decline_edit(&k, &incoming, &mut shutdown).await;
+                                }
+                                Err(outcome) => return outcome,
+                            }
+                        }
                         self.ephemeral.register_admitted_with_context(
                             &k,
                             &incoming.sender,
@@ -1230,9 +1265,11 @@ impl KeyedHandler for ConversationHandler {
             conversation: &incoming.conversation,
             message: &incoming.message,
         };
-        if let Ok(Some(turn)) = load_turn(&state, &k)
-            && turn.attempt_status == AttemptStatus::Settled
-        {
+        let turn = load_turn(&state, &k).ok().flatten();
+        if matches!(
+            _edit::course(incoming.edit, turn.as_ref()),
+            _edit::Course::Done | _edit::Course::Correct
+        ) {
             return;
         }
         let reference = format!(

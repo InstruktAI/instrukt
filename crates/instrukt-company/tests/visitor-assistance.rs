@@ -1061,6 +1061,7 @@ impl VisitorHarness {
                 attachments: Vec::new(),
                 registration: None,
                 reply_reference: None,
+                edit: None,
             },
             visitor_trigger: None,
         })
@@ -1090,6 +1091,7 @@ impl VisitorHarness {
                 attachments: Vec::new(),
                 registration: None,
                 reply_reference: None,
+                edit: None,
             },
             visitor_trigger: Some(VisitorTrigger::VerificationCompleted {
                 channel_ref: channel_ref.to_owned(),

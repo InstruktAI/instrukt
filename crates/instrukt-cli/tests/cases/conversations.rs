@@ -10,7 +10,9 @@ use crate::fixtures::mcp::FakeMcp;
 use crate::fixtures::slack::Fate;
 use common::clock::OperatorClock;
 use instrukt_company::conversations::{self, FailureStatus, STANDARD_ERROR_REPLY};
-use instrukt_company::conversations::{NOTICE, TURN_AWAY, UNAVAILABLE, WORKING};
+use instrukt_company::conversations::{
+    EDIT_AFTER_ACCEPTANCE, EDIT_NOT_LATEST, NOTICE, TURN_AWAY, UNAVAILABLE, WORKING,
+};
 use instrukt_connector_slack::SLACK_MESSAGE_LIMIT;
 use instrukt_runner::transport::EventScope;
 
@@ -4613,7 +4615,7 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
     }
   ],
   "conversations": null,
-  "state_database": "the state database at [DB] is at schema version 72, older than the 73 this instrukt requires; migrate it with `instrukt install`"
+  "state_database": "the state database at [DB] is at schema version 73, older than the 74 this instrukt requires; migrate it with `instrukt install`"
 }
 "#);
 }
@@ -6122,4 +6124,91 @@ fn an_administrator_who_accepts_gets_the_thread_link_privately_and_a_colleague_d
         @"instrukt: conversation: nothing was posted: the thread link goes only to a workspace administrator whose message is being answered in this conversation"
     );
     assert_eq!(c.slack.posts(), posts);
+}
+
+// spec: project/instrukt/spec/feature/company/conversations UC-CV38
+#[test]
+fn an_edit_that_addresses_the_agent_is_taken_up_only_while_the_message_is_the_latest() {
+    let mut c = Company::new("");
+    c.run();
+    let channel = "C1";
+    let asked = c.slack.say(channel, "UANNA", "Is the invoice paid?", None);
+    c.slack.edit_into_mention(
+        channel,
+        "UANNA",
+        &asked,
+        "<@UAGENT> Is the invoice paid?",
+        None,
+    );
+    let session = c.session();
+    insta::assert_snapshot!("edited-message-delivered", c.input(&session, 0));
+    c.finish_turn(&session, 0, "It is paid.");
+    wait("the answer's post", || c.slack.posts().len() == 1);
+    // Someone else writes before the next message is edited.
+    let passed = c.slack.say(channel, "UANNA", "And the receipt?", None);
+    c.slack
+        .say(channel, "USTEVEN", "I am out this afternoon.", None);
+    for text in ["<@UAGENT> And the receipt?", "<@UAGENT> And its receipt?"] {
+        c.slack
+            .edit_into_mention(channel, "UANNA", &passed, text, None);
+    }
+    // A mention in the same thread is handled after both edits.
+    c.slack.mention(
+        channel,
+        "UANNA",
+        "<@UAGENT> Where is the receipt?",
+        Some(&passed),
+    );
+    wait("the new mention's session", || c.sessions().len() == 2);
+    let later = c
+        .sessions()
+        .into_iter()
+        .find(|other| *other != session)
+        .unwrap();
+    assert_eq!(c.runtime.message_count(&later), 1);
+    assert_eq!(c.runtime.message_count(&session), 1);
+    let posts: Vec<_> = c
+        .slack
+        .posts()
+        .into_iter()
+        .map(|post| (post.thread, post.text.or(post.markdown)))
+        .collect();
+    assert_eq!(
+        posts,
+        [
+            (Some(asked), Some("It is paid.".to_owned())),
+            (Some(passed), Some(EDIT_NOT_LATEST.to_owned())),
+        ]
+    );
+}
+
+// spec: project/instrukt/spec/feature/company/conversations UC-CV37
+#[test]
+fn edits_of_a_message_the_agent_received_get_one_reply_and_change_nothing() {
+    let mut c = Company::new("");
+    c.run();
+    let channel = "C1";
+    let asked = c
+        .slack
+        .mention(channel, "UANNA", "<@UAGENT> Book room one.", None);
+    let session = c.session();
+    let received = c.input(&session, 0);
+    for text in ["<@UAGENT> Book room two.", "<@UAGENT> Book room three."] {
+        c.slack
+            .edit_into_mention(channel, "UANNA", &asked, text, None);
+    }
+    c.finish_turn(&session, 0, "Room one is booked.");
+    // A mention in the same thread is handled after both edits.
+    c.slack.mention(
+        channel,
+        "UANNA",
+        "<@UAGENT> Room two instead, please.",
+        Some(&asked),
+    );
+    wait("the new mention", || c.runtime.message_count(&session) == 2);
+    assert_eq!(c.input(&session, 0), received);
+    assert_eq!(
+        c.answer_bodies(),
+        ["Room one is booked.", EDIT_AFTER_ACCEPTANCE]
+    );
 }

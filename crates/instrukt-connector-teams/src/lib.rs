@@ -11,6 +11,7 @@ mod _context;
 mod _declaration;
 mod _files;
 mod _intake;
+mod _latest;
 mod _outbound;
 mod _outside;
 mod _standing;
@@ -27,6 +28,7 @@ use instrukt_connector::{
     Limits, PermissionCheck, Place, PostOrigin, RequestContext, SecretResolver, VoiceTranscript,
 };
 use instrukt_outside::{CallMeter, Gate};
+use jiff::Timestamp;
 use sha2::{Digest, Sha256};
 use teams_protocol::{
     BotCredentials, ConnectorClient, GraphClient, SharePointClient, SiteReaderCredentials,
@@ -272,7 +274,7 @@ impl Kind for TeamsKind {
             .verify_and_translate(&identity, route.connector, authorization, body)
             .await
         {
-            Ok(IntakeOutcome::Addressed(incoming)) => Ok(IngressOutcome::Messages(vec![*incoming])),
+            Ok(IntakeOutcome::Message(incoming)) => Ok(IngressOutcome::Messages(vec![*incoming])),
             Ok(IntakeOutcome::Ignored { .. }) => Ok(IngressOutcome::Ignored),
             Err(IntakeError::Unauthorized(msg)) => Err(IngressVerifyError::Unauthorized(msg)),
             Err(IntakeError::Malformed(msg)) => Err(IngressVerifyError::Malformed(msg)),
@@ -454,6 +456,18 @@ impl TeamsConnector {
             clock: &self.cache.clock,
         }
     }
+
+    fn capture_inputs(&self) -> _context::CaptureInputs<'_> {
+        _context::CaptureInputs {
+            registration: &self.registration,
+            tenant_id: &self.standing.tenant_id,
+            bot_app_id: &self.app_id,
+            creds: &self.standing.bot_credentials,
+            context_messages: self.context_messages,
+            graph: &self.cache.graph,
+            connector: &self.cache.connector,
+        }
+    }
 }
 
 #[async_trait]
@@ -540,16 +554,32 @@ impl Connector for TeamsConnector {
         context: RequestContext<'_>,
         selector: &mut dyn ContextSelector,
     ) -> Result<CapturedSource, ConnectorError> {
-        let inputs = _context::CaptureInputs {
-            registration: &self.registration,
-            tenant_id: &self.standing.tenant_id,
-            bot_app_id: &self.app_id,
-            creds: &self.standing.bot_credentials,
-            context_messages: self.context_messages,
-            graph: &self.cache.graph,
-            connector: &self.cache.connector,
-        };
-        _context::capture_discussion(&inputs, conversation, message, text, context, selector).await
+        _context::capture_discussion(
+            &self.capture_inputs(),
+            conversation,
+            message,
+            text,
+            context,
+            selector,
+        )
+        .await
+    }
+
+    async fn latest_when_edited(
+        &self,
+        conversation: &str,
+        message: &str,
+        edited_at: Timestamp,
+        context: RequestContext<'_>,
+    ) -> Result<bool, ConnectorError> {
+        _latest::latest_when_edited(
+            &self.capture_inputs(),
+            conversation,
+            message,
+            edited_at,
+            context,
+        )
+        .await
     }
 
     async fn answer(

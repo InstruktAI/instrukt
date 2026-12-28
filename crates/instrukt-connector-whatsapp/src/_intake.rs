@@ -476,6 +476,7 @@ fn translate_message(
         attachments,
         registration: Some(route.canonical_registration.to_owned()),
         reply_reference: Some(reply_reference),
+        edit: None,
     }))
 }
 

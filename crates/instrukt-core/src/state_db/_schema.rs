@@ -203,6 +203,13 @@ pub(super) const SCHEMA: Schema = Schema {
              SET display_title = 'DM ' || substr(display_title, length('DM with ') + 1)
              WHERE substr(display_title, 1, length('DM with ')) = 'DM with ';",
         ),
+        // Version 74: the edit whose text a turn carries, and the one fixed
+        // reply to an edit of its message. NULL on every earlier row: its turn
+        // carries the message as first written, and no edit was answered.
+        Migration::Sql(
+            "ALTER TABLE conversation_turns ADD COLUMN edited_at TEXT;
+             ALTER TABLE conversation_turns ADD COLUMN edit_feedback_at TEXT;",
+        ),
     ],
 };
 

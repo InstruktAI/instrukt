@@ -13,6 +13,7 @@ hex.workspace = true
 http.workspace = true
 instrukt-connector.workspace = true
 instrukt-outside.workspace = true
+jiff.workspace = true
 percent-encoding.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -27,7 +28,6 @@ url.workspace = true
 aws-lc-rs.workspace = true
 base64.workspace = true
 insta.workspace = true
-jiff.workspace = true
 jsonwebtoken.workspace = true
 tiny_http.workspace = true
 
