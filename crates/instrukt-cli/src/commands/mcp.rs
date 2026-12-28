@@ -15,6 +15,11 @@ pub struct McpArgs {
     /// company whose own login it lists, requests or ends.
     #[arg(long, global = true, value_name = "NAME")]
     company: Option<String>,
+    /// In a company conversation, use the access of whoever administers this
+    /// environment for this one command, to carry out what they typed into its
+    /// thread. Refused when nobody typed there during the running work.
+    #[arg(long, global = true)]
+    operator: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -96,12 +101,23 @@ pub fn run(args: McpArgs, ctx: &mut Ctx, caller: Caller) -> anyhow::Result<ExitC
         .as_deref()
         .map(ProjectSlug::parse)
         .transpose()?;
+    let caller = if args.operator {
+        let own = wiring::admit_administrators_access(ctx, caller.session.as_ref())?;
+        caller.for_administrator(&own, asked.as_ref())?
+    } else {
+        caller
+    };
     let access = mcp::Access {
         home: &ctx.home,
         caller: &caller,
         company: asked.as_ref(),
         meter: &ctx.meter,
-        speaker: &|session| wiring::active_speaker(ctx, session),
+        // The administrator's own request serves no member, whoever the turn
+        // it is carried out in belongs to.
+        speaker: &|session| match args.operator {
+            true => Ok(None),
+            false => wiring::active_speaker(ctx, session),
+        },
         sign_in_dm: &|msg| wiring::send_sign_in_dm(ctx, msg),
     };
 

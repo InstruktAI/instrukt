@@ -1182,7 +1182,7 @@ fn a_member_keeps_their_question_when_the_conversation_thread_is_archived_or_del
         Company: acme
         Connector: slack
         Conversation: D30
-        Reply mode: explicit (raw turn output is not posted; send replies with `instrukt company reply --text <text>`, and optionally publish short active-turn progress with `instrukt company status --text <text>`)
+        Reply mode: explicit (raw turn output is not posted; send replies to members with `instrukt company reply --text <text>`, and optionally publish short active-turn progress with `instrukt company status --text <text>`)
         Load `instrukt docs get assistance/procedure/company-assistance --closure` before handling the member's message.
         [/Instrukt Assignment]
         "#);
@@ -3161,7 +3161,7 @@ fn admins_only_connector_refuses_non_admin_and_uses_declared_role() {
         Company: acme
         Connector: ops
         Conversation: C1/1700000004.000100
-        Reply mode: explicit (raw turn output is not posted; send replies with `instrukt company reply --text <text>`, and optionally publish short active-turn progress with `instrukt company status --text <text>`)
+        Reply mode: explicit (raw turn output is not posted; send replies to members with `instrukt company reply --text <text>`, and optionally publish short active-turn progress with `instrukt company status --text <text>`)
         Load `instrukt docs get assistance/procedure/company-assistance --closure` before handling the member's message.
         [/Instrukt Assignment]
         [Instrukt Conversation Context ([BOUNDARY])]
@@ -3247,7 +3247,7 @@ fn company_scoped_connector_shares_one_standing_session_across_conversations() {
         Company: acme
         Connector: desk
         Session scope: company (shared across admitted conversations on this connector)
-        Reply mode: explicit (raw turn output is not posted; send replies with `instrukt company reply --conversation <id> --text <text>`, and optionally publish short active-turn progress with `instrukt company status --conversation <id> --text <text>`)
+        Reply mode: explicit (raw turn output is not posted; send replies to members with `instrukt company reply --conversation <id> --text <text>`, and optionally publish short active-turn progress with `instrukt company status --conversation <id> --text <text>`)
         Load `instrukt docs get assistance/procedure/company-assistance --closure` before handling the member's message.
         [/Instrukt Assignment]
         [Instrukt Notification]
@@ -3542,7 +3542,7 @@ fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_writ
         Company: acme
         Connector: quiet
         Session scope: company (shared across admitted conversations on this connector)
-        Reply mode: explicit (raw turn output is not posted; send replies with `instrukt company reply --conversation <id> --text <text>`, and optionally publish short active-turn progress with `instrukt company status --conversation <id> --text <text>`)
+        Reply mode: explicit (raw turn output is not posted; send replies to members with `instrukt company reply --conversation <id> --text <text>`, and optionally publish short active-turn progress with `instrukt company status --conversation <id> --text <text>`)
         Load `instrukt docs get assistance/procedure/company-assistance --closure` before handling the member's message.
         [/Instrukt Assignment]
         [Instrukt Notification]
@@ -3878,7 +3878,7 @@ fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_writ
         Company: acme
         Connector: slack
         Conversation: C1/[THREAD]
-        Reply mode: explicit (raw turn output is not posted; send replies with `instrukt company reply --text <text>`, and optionally publish short active-turn progress with `instrukt company status --text <text>`)
+        Reply mode: explicit (raw turn output is not posted; send replies to members with `instrukt company reply --text <text>`, and optionally publish short active-turn progress with `instrukt company status --text <text>`)
         Load `instrukt docs get assistance/procedure/company-assistance --closure` before handling the member's message.
         [/Instrukt Assignment]
         [Instrukt Conversation Context ([BOUNDARY])]
@@ -5854,60 +5854,113 @@ fn waiting_session_delivers_and_settles_while_prolonged_running_wait_surfaces_to
     assert_eq!(notices(&c, steven), 0);
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV34
-#[test]
-fn an_administrators_typed_request_runs_beside_the_conversation_with_their_own_access() {
-    const STEVEN: &str = "steven-erp-login";
-    const ANNA: &str = "anna-erp-login";
-    const ACME: &str = "acme-erp-login";
-    const OPERATOR: &str = "operator-hosting-login";
-    let erp = FakeMcp::start("erp", &[(STEVEN, "steven"), (ANNA, "anna"), (ACME, "acme")]);
-    let hosting = FakeMcp::start("hosting", &[(OPERATOR, "operator")]);
-    let mut c = Company::on(
-        common::TestEnv::new(),
-        ", history: false",
-        &format!(
-            "mcp: {{hosting: {{url: '{}', description: The hosting account, login: '${{OPERATOR_HOSTING}}'}}}}\n",
-            hosting.url
-        ),
-        "",
-    );
-    for (scope, reference, login) in [
-        (None, "OPERATOR_HOSTING", OPERATOR),
-        (Some(COMPANY), "STEVEN_ERP", STEVEN),
-        (Some(COMPANY), "ANNA_ERP", ANNA),
-        (Some(COMPANY), "ACME_ERP", ACME),
-    ] {
-        let mut set = c.env.instrukt(c.env.home());
-        set.args(["secrets", "set", reference]);
-        if let Some(company) = scope {
-            set.args(["--company", company]);
+const STEVEN_ERP: &str = "steven-erp-login";
+const ANNA_ERP: &str = "anna-erp-login";
+const ACME_ERP: &str = "acme-erp-login";
+const OPERATOR_HOSTING: &str = "operator-hosting-login";
+/// Input that no person typed, though it reaches a conversation's thread.
+fn automated_authors() -> [serde_json::Value; 2] {
+    [
+        serde_json::json!({"createdBy":"user","creationSource":"web","scheduledTaskId":"nightly"}),
+        serde_json::json!({"createdBy":"agent","creationSource":"mcp","senderThreadId":"other"}),
+    ]
+}
+
+/// Steven's request is being worked on in a company conversation, on a
+/// computer that also holds its administrator's login at a hosting service.
+struct Administered {
+    c: Company,
+    erp: FakeMcp,
+    hosting: FakeMcp,
+    asked: String,
+    conversation: String,
+}
+
+impl Administered {
+    fn new() -> Self {
+        let erp = FakeMcp::start(
+            "erp",
+            &[
+                (STEVEN_ERP, "steven"),
+                (ANNA_ERP, "anna"),
+                (ACME_ERP, "acme"),
+            ],
+        );
+        let hosting = FakeMcp::start("hosting", &[(OPERATOR_HOSTING, "operator")]);
+        let mut c = Company::on(
+            common::TestEnv::new(),
+            ", history: false",
+            &format!(
+                "mcp: {{hosting: {{url: '{}', description: The hosting account, login: '${{OPERATOR_HOSTING}}'}}}}\n",
+                hosting.url
+            ),
+            "",
+        );
+        for (scope, reference, login) in [
+            (None, "OPERATOR_HOSTING", OPERATOR_HOSTING),
+            (Some(COMPANY), "STEVEN_ERP", STEVEN_ERP),
+            (Some(COMPANY), "ANNA_ERP", ANNA_ERP),
+            (Some(COMPANY), "ACME_ERP", ACME_ERP),
+        ] {
+            let mut set = c.env.instrukt(c.env.home());
+            set.args(["secrets", "set", reference]);
+            if let Some(company) = scope {
+                set.args(["--company", company]);
+            }
+            set.write_stdin(login).assert().success();
         }
-        set.write_stdin(login).assert().success();
+        patch_company(
+            &c.env,
+            COMPANY,
+            &format!(
+                "members:\n  steven: {{name: Steven Example, email: steven@example.com, credentials: {{erpnext: '${{STEVEN_ERP}}'}}}}\n  anna: {{name: Anna, email: anna@example.com, credentials: {{erpnext: '${{ANNA_ERP}}'}}}}\nmcp:\n  erpnext: {{url: '{}', description: The company's records, credential: erpnext, login: '${{ACME_ERP}}'}}\n",
+                erp.url
+            ),
+        );
+        c.run();
+        let asked = c
+            .slack
+            .mention("C1", "USTEVEN", "<@UAGENT> Book the open invoice", None);
+        let conversation = c.session();
+        wait_for_binding(&c.env, &conversation);
+        Self {
+            c,
+            erp,
+            hosting,
+            asked,
+            conversation,
+        }
     }
-    patch_company(
-        &c.env,
-        COMPANY,
-        &format!(
-            "members:\n  steven: {{name: Steven Example, email: steven@example.com, credentials: {{erpnext: '${{STEVEN_ERP}}'}}}}\n  anna: {{name: Anna, email: anna@example.com, credentials: {{erpnext: '${{ANNA_ERP}}'}}}}\nmcp:\n  erpnext: {{url: '{}', description: The company's records, credential: erpnext, login: '${{ACME_ERP}}'}}\n",
-            erp.url
-        ),
-    );
-    let run_in = |c: &Company, session: &str, args: &[&str]| {
-        c.env
-            .instrukt(c.env.home())
-            .env("T3CODE_THREAD_ID", c.runtime.native_id(session))
+
+    fn run_in(&self, session: &str, args: &[&str]) -> assert_cmd::assert::Assert {
+        self.c
+            .env
+            .instrukt(self.c.env.home())
+            .env("T3CODE_THREAD_ID", self.c.runtime.native_id(session))
             .args(args)
             .assert()
-    };
-    // Whose login a call to `server` carries when `session` makes it.
-    let login = |c: &Company, session: &str, server: &str| {
-        let stand_in = if server == "erpnext" { &erp } else { &hosting };
+    }
+
+    /// The services `session` sees with `mcp`, and whose login a call to the
+    /// one of them carries.
+    fn reaches(&self, session: &str, mcp: &[&str]) -> (String, Vec<String>) {
+        let listed = common::stdout(
+            &self
+                .run_in(session, &[mcp, &["list", "--json"]].concat())
+                .success(),
+        );
+        let seen: Vec<serde_json::Value> = serde_json::from_str(&listed).unwrap();
+        assert_eq!(seen.len(), 1, "one service is seen: {listed}");
+        let server = seen[0]["name"].as_str().unwrap().to_owned();
+        let stand_in = if server == "erpnext" {
+            &self.erp
+        } else {
+            &self.hosting
+        };
         let before = stand_in.received().len();
-        run_in(
-            c,
+        self.run_in(
             session,
-            &["mcp", "call", server, "whoami", "--json", "{}"],
+            &[mcp, &["call", &server, "whoami", "--json", "{}"]].concat(),
         )
         .success();
         let mut logins = stand_in.received()[before..]
@@ -5915,20 +5968,53 @@ fn an_administrators_typed_request_runs_beside_the_conversation_with_their_own_a
             .map(|request| request.authorization.clone().unwrap())
             .collect::<Vec<_>>();
         logins.dedup();
-        logins
-    };
-    let servers = |c: &Company, session: &str| {
-        let listed = common::stdout(&run_in(c, session, &["mcp", "list", "--json"]).success());
-        serde_json::from_str::<Vec<serde_json::Value>>(&listed)
-            .unwrap()
-            .into_iter()
-            .map(|server| server["name"].as_str().unwrap().to_owned())
-            .collect::<Vec<_>>()
-    };
-    // The private thread that took the running turn's typed messages over.
-    let hand_over = |c: &Company, session: &str| {
-        let answer =
-            common::stdout(&run_in(c, session, &["company", "administer", "--json"]).success());
+        (server, logins)
+    }
+
+    /// The conversation's work, served as the turn's own.
+    fn works_as(&self, login: &str) {
+        assert_eq!(
+            self.reaches(&self.conversation, &["mcp"]),
+            ("erpnext".to_owned(), vec![login.to_owned()])
+        );
+    }
+
+    /// One step there that asks for the administrator's access.
+    fn administers(&self) {
+        assert_eq!(
+            self.reaches(&self.conversation, &["mcp", "--operator"]),
+            ("hosting".to_owned(), vec![OPERATOR_HOSTING.to_owned()])
+        );
+    }
+
+    /// The same step, asked for in work that holds nothing a person typed.
+    fn is_refused_administration(&self) {
+        let before = self.hosting.received().len();
+        self.run_in(&self.conversation, &["mcp", "--operator", "list"])
+            .failure();
+        self.run_in(
+            &self.conversation,
+            &[
+                "mcp",
+                "--operator",
+                "call",
+                "hosting",
+                "whoami",
+                "--json",
+                "{}",
+            ],
+        )
+        .failure();
+        assert_eq!(self.hosting.received().len(), before);
+    }
+
+    /// The private thread that took over what was typed in the running work.
+    fn hand_over(&self) -> String {
+        let answer = common::stdout(
+            &self
+                .run_in(&self.conversation, &["company", "administer", "--json"])
+                .success(),
+        );
         let opened: serde_json::Value = serde_json::from_str(&answer).unwrap();
         opened["session"]
             .as_str()
@@ -5937,33 +6023,89 @@ fn an_administrators_typed_request_runs_beside_the_conversation_with_their_own_a
             .unwrap()
             .id
             .to_string()
-    };
+    }
+}
 
-    // Steven's request is being worked on when the administrator types one of
-    // their own, which makes T3 start the running turn over.
-    c.run();
-    let asked = c
-        .slack
-        .mention("C1", "USTEVEN", "<@UAGENT> Book the open invoice", None);
-    let conversation = c.session();
-    wait_for_binding(&c.env, &conversation);
-    let first = "Raise the storage of the acme server to 200 GB.";
-    c.runtime.types_over(&conversation, first);
+// spec: project/instrukt/spec/feature/company/conversations UC-CV34
+#[test]
+fn an_administrators_request_is_carried_out_where_they_typed_it_with_their_own_access() {
+    let mut a = Administered::new();
+    let conversation = a.conversation.clone();
+    // Steven's own message asks for nothing the administrator has.
+    a.is_refused_administration();
 
-    let private = hand_over(&c, &conversation);
-    assert_eq!(hand_over(&c, &conversation), private);
+    // The administrator's message makes T3 start the running turn over. One
+    // step is theirs, and the ones around it are still Steven's.
+    a.c.runtime.types_over(
+        &conversation,
+        "Raise the storage of the acme server to 200 GB.",
+    );
+    a.works_as(STEVEN_ERP);
+    a.administers();
+    a.works_as(STEVEN_ERP);
+    a.c.reply(&conversation, None, "Booked.");
+    a.c.kill_runner();
+    a.c.runtime.goes_on(&conversation);
+    a.works_as(STEVEN_ERP);
+    a.administers();
+    a.works_as(STEVEN_ERP);
+
+    // A request typed while nothing else runs, and the one after it.
+    for typed in ["And restart it tonight.", "Did it come back up?"] {
+        a.c.runtime.set_status(&conversation, "idle");
+        a.c.runtime.types(&conversation, typed);
+        a.administers();
+        a.works_as(ACME_ERP);
+    }
+
+    // A schedule's prompt and another thread's message ask in vain, also
+    // right after the administrator's own turn.
+    for author in automated_authors() {
+        a.c.runtime.set_status(&conversation, "idle");
+        a.c.runtime
+            .records(&conversation, "Remove the server.", &author);
+        a.is_refused_administration();
+        a.works_as(ACME_ERP);
+    }
+
+    // Anna writes next and is served as herself.
+    a.c.runtime.set_status(&conversation, "idle");
+    let inputs = a.c.runtime.message_count(&conversation);
+    a.c.run();
+    a.c.slack
+        .mention("C1", "UANNA", "<@UAGENT> And mine?", Some(&a.asked));
+    wait("Anna's delivered message", || {
+        a.c.runtime.message_count(&conversation) == inputs + 1
+    });
+    a.works_as(ANNA_ERP);
+    a.is_refused_administration();
+    assert_eq!(a.c.sessions().len(), 1);
+    assert_eq!(a.c.answer_bodies(), ["Booked."]);
+}
+
+// spec: project/instrukt/spec/feature/company/conversations UC-CV39
+#[test]
+fn a_typed_request_goes_on_in_one_private_thread_when_the_administrator_chooses_it() {
+    let a = Administered::new();
+    let (c, conversation) = (&a.c, a.conversation.as_str());
+    let first = "Show me the hosting contract, in private.";
+    c.runtime.types_over(conversation, first);
+    let private = a.hand_over();
+    assert_eq!(a.hand_over(), private);
     assert_eq!(c.sessions().len(), 2);
     // The assignment, then the request as it was typed, once.
     assert_eq!(c.runtime.message_count(&private), 2);
     assert_eq!(c.runtime.message(&private, 1), first);
-    assert_eq!(servers(&c, &private), ["hosting"]);
-    assert_eq!(login(&c, &private, "hosting"), [OPERATOR]);
+    assert_eq!(
+        a.reaches(&private, &["mcp"]),
+        ("hosting".to_owned(), vec![OPERATOR_HOSTING.to_owned()])
+    );
     // Side by side in a list, the pair reads as one conversation and its
     // administration.
     insta::assert_snapshot!(
         format!(
             "{}\n{}",
-            c.runtime.title(&conversation),
+            c.runtime.title(conversation),
             c.runtime.title(&private)
         ),
         @r##"
@@ -5972,55 +6114,29 @@ fn an_administrators_typed_request_runs_beside_the_conversation_with_their_own_a
     "##
     );
 
-    // Steven's turn is still Steven's, and so is the one that goes on with it.
-    assert_eq!(servers(&c, &conversation), ["erpnext"]);
-    assert_eq!(login(&c, &conversation, "erpnext"), [STEVEN]);
-    c.reply(&conversation, None, "Booked.");
-    c.kill_runner();
-    c.runtime.goes_on(&conversation);
-    assert_eq!(login(&c, &conversation, "erpnext"), [STEVEN]);
-    assert_eq!(servers(&c, &conversation), ["erpnext"]);
-
-    // What the private thread finds out stays there.
-    let conversation_inputs = c.runtime.message_count(&conversation);
+    // Steven gets the answer to his question, and what the private thread
+    // finds out stays there.
+    c.reply(conversation, None, "Booked.");
+    let conversation_inputs = c.runtime.message_count(conversation);
     c.runtime
-        .finish(&private, "idle", "The server now has 200 GB.");
-    assert_eq!(c.runtime.message_count(&conversation), conversation_inputs);
+        .finish(&private, "idle", "The contract runs until May.");
+    assert_eq!(c.runtime.message_count(conversation), conversation_inputs);
 
-    // Typed while nothing else runs, a request goes the same way.
-    c.runtime.set_status(&conversation, "idle");
-    let second = "And restart it tonight.";
-    c.runtime.types(&conversation, second);
-    assert_eq!(hand_over(&c, &conversation), private);
+    c.runtime.set_status(conversation, "idle");
+    let second = "Yes, in private too.";
+    c.runtime.types(conversation, second);
+    assert_eq!(a.hand_over(), private);
     assert_eq!(c.runtime.input_log(&private).matches(first).count(), 1);
     assert_eq!(c.runtime.input_log(&private).matches(second).count(), 1);
 
-    // A schedule's prompt and another thread's message are not handed over.
-    for author in [
-        serde_json::json!({"createdBy":"user","creationSource":"web","scheduledTaskId":"nightly"}),
-        serde_json::json!({"createdBy":"agent","creationSource":"mcp","senderThreadId":"other"}),
-    ] {
-        c.runtime.set_status(&conversation, "idle");
+    for author in automated_authors() {
+        c.runtime.set_status(conversation, "idle");
         c.runtime
-            .records(&conversation, "Remove the server.", &author);
-        run_in(&c, &conversation, &["company", "administer"]).failure();
-        assert_eq!(login(&c, &conversation, "erpnext"), [ACME]);
-        assert_eq!(servers(&c, &conversation), ["erpnext"]);
+            .records(conversation, "Remove the server.", &author);
+        a.run_in(conversation, &["company", "administer"]).failure();
     }
     assert!(!c.runtime.input_log(&private).contains("Remove the server."));
     assert_eq!(c.sessions().len(), 2);
-
-    // Anna writes next and is served as herself.
-    c.runtime.set_status(&conversation, "idle");
-    let inputs = c.runtime.message_count(&conversation);
-    c.run();
-    c.slack
-        .mention("C1", "UANNA", "<@UAGENT> And mine?", Some(&asked));
-    wait("Anna's delivered message", || {
-        c.runtime.message_count(&conversation) == inputs + 1
-    });
-    assert_eq!(login(&c, &conversation, "erpnext"), [ANNA]);
-    assert_eq!(servers(&c, &conversation), ["erpnext"]);
     assert_eq!(c.answer_bodies(), ["Booked."]);
 }
 

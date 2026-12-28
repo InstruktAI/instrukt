@@ -489,6 +489,7 @@ pub fn check_with_caller(
         (["repo", "reclaim"], _) => TargetAddress::Reclaim,
         (["review", ..], _) => TargetAddress::Review,
         (["bugs", "report"], _) => TargetAddress::Report(leaf.get_one("project")),
+        (["mcp", ..], _) if leaf.get_flag("operator") => TargetAddress::EnvironmentMcp,
         (["mcp", ..], _) => TargetAddress::Mcp(raw("company")),
         (["company", "members" | "channels" | "message"], _)
         | (["company", "scheduled", "list" | "cancel"], _) => {

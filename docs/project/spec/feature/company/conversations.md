@@ -476,6 +476,8 @@ follows the bounded retry above.
 
 ### Administrative requests typed into the thread
 
+<!-- planned-change:keep-operator-requests-in-conversation -->
+
 A person who types into a conversation's thread in the runtime administers the
 environment that runs it, and may ask there for work that needs that access.
 The company conversation keeps its assignment and its members' logins
@@ -510,6 +512,54 @@ throughout; the request is carried out in a private thread of its own.
 - **What comes back.** The command answers with the private thread's address.
   Its work and results stay there: they reach neither the company
   conversation's context nor its connector.
+
+<!-- change:keep-operator-requests-in-conversation -->
+
+A person who types into a conversation's thread in the runtime administers the
+environment that runs it. The conversation's own agent answers them there. The
+company conversation keeps its assignment and its members' logins throughout.
+
+- **What a typed message changes.** Nothing in the turn it joins. The turn
+  stays that of the input that began it, also when the message makes the
+  runtime start the turn over and when a later run continues its work, so a
+  member's work keeps that member's login. A turn that a typed message began
+  has no member speaker, whatever envelope the message quotes.
+- **Who sees the answer.** What the agent writes in the thread is raw turn
+  output, which no connector posts. Members receive only what the agent sends
+  with the `instrukt company` commands.
+- **The administrator's access.** One operation of `instrukt mcp` can be asked
+  to use it (`project/instrukt/spec/feature/runner/mcp-access`). Company
+  admits that for a session bound to a conversation while the runtime's own
+  record shows a message that a person typed in the running turn, or in an
+  earlier one whose work it continues
+  (`project/instrukt/spec/feature/runtime/adapter`). It takes no text, name or
+  role from its caller. Nothing of the admission is kept: the next operation
+  is served as the turn's own unless it asks again, and is then checked again.
+- **What is refused.** A turn without a typed message and a turn that cannot
+  be observed are refused before a secret is read or a server is contacted.
+  Input of a schedule, another thread, a linked environment, a guest or the
+  runtime itself is no typed message; its work keeps the authority it has.
+- **A private conversation on request.** `instrukt company administer` sends
+  every message a person typed in that work to the conversation's private
+  administrative thread, one by one and word for word, under the same
+  admission. The same message is handed over once, however often the command
+  runs.
+- **The private thread.** Each conversation thread has at most one, in the
+  company's home and under a key of its own
+  (`project/instrukt/spec/feature/runner/session-continuity`). Its title is
+  the conversation's title followed by ` · administration`, so a flat list
+  shows which conversation it belongs to. It opens with an assignment that
+  names `company/procedure/administration`, the company and the thread the
+  request came from, and carries no company role. It therefore reaches the
+  servers any session outside a company reaches
+  (`project/instrukt/spec/feature/runner/mcp-access`), under the login of
+  whoever administers this environment and no other. After its deletion or
+  archival, the next request opens a successor that repeats no earlier one.
+- **What comes back.** The command answers with the private thread's address.
+  Its work and results stay there: they reach neither the company
+  conversation's context nor its connector.
+
+<!-- /planned-change:keep-operator-requests-in-conversation -->
 
 
 ### Direct outreach and target discovery
@@ -1020,6 +1070,8 @@ And a question that no conversation waits for, or that is scheduled for later, i
 ```
 
 
+<!-- planned-change:keep-operator-requests-in-conversation -->
+
 ### UC-CV34: Ask for administrative work inside a company conversation
 
 ```gherkin
@@ -1034,6 +1086,25 @@ And a request that the administrator types while nothing else runs is handed ove
 And work that a schedule or another conversation starts there is not handed over, and keeps the company's access
 And the member who writes next is served under their own access
 ```
+
+<!-- change:keep-operator-requests-in-conversation -->
+
+### UC-CV34: Ask for administrative work inside a company conversation
+
+```gherkin
+Given a member's request is being worked on in a company conversation
+And the administrator of the environment types a request into that conversation's thread, even one that makes the running work start over
+When the agent uses the administrator's access for a step of that request
+Then the step is carried out with the administrator's own access, in that same conversation
+And every step that does not ask for it, in the member's work and in what continues it, still uses that member's access and sees none of the administrator's services
+And no member is sent the request or its outcome
+And a request that the administrator types while nothing else runs, and each one that follows it, is carried out there the same way
+And no other conversation is started for any of them
+And work that a member, a schedule or another conversation starts there is refused the administrator's access when it asks for it, and keeps the access it has
+And the member who writes next is served under their own access
+```
+
+<!-- /planned-change:keep-operator-requests-in-conversation -->
 
 ### UC-CV35: Greet a colleague only when no conversation with them has begun
 
@@ -1057,6 +1128,22 @@ And the channel shows the agent's reply without the link
 When a colleague who is not an administrator asks for the link in the same conversation
 Then nobody is sent it and no reply claims it was sent
 ```
+
+<!-- planned:keep-operator-requests-in-conversation -->
+
+### UC-CV39: Take an administrative request out of a company conversation
+
+```gherkin
+Given the administrator of the environment typed a request into a company conversation's thread
+When they choose a private conversation for it and the agent hands it over
+Then a private thread has what they typed word for word, once, and works on it with the administrator's own access
+And a later message they type and hand over reaches that same private thread
+And its outcome stays there: neither the company conversation nor a member is sent it
+And a list of the company's threads shows which conversation the private thread belongs to
+And work that a schedule or another conversation starts there is not handed over
+```
+
+<!-- /planned:keep-operator-requests-in-conversation -->
 
 
 
@@ -1107,6 +1194,23 @@ Then nobody is sent it and no reply claims it was sent
   used it. Whoever can type into the runtime of an environment counts as its
   administrator, as everywhere else in it
   (`project/instrukt/design/architecture/company-hosting`).
+
+<!-- planned:keep-operator-requests-in-conversation -->
+
+- That a person typed into the running work is what instrukt establishes. That
+  a step asked for with the administrator's access carries out what they typed
+  is the agent's judgment under its procedure. While such work runs, its
+  context also holds what members and services wrote, and a text among it that
+  misleads the agent can reach that access. Work that no person typed into
+  cannot, another company's login is never within reach, and each admission is
+  logged. An administrator who wants the access apart from members' text
+  chooses the private thread.
+- What a command prints in a conversation's thread stays in that session's
+  context, which also serves the members who write later. instrukt removes
+  nothing from it; a result that must stay out of it belongs in the private
+  thread from the start.
+
+<!-- /planned:keep-operator-requests-in-conversation -->
 
 
 ## See Also

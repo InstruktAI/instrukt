@@ -40,7 +40,9 @@ pub mod envelopes {
     };
 }
 
-pub use _administration::{AdministrationThread, hand_to_administration};
+pub use _administration::{
+    AdministrationThread, admit_administrators_access, hand_to_administration,
+};
 pub use _availability::{
     INTAKE_INTERVAL, NOTICE_AFTER, Notice, NoticeStep, Unfinished, effective_since, notice_step,
     notices, unfinished,
