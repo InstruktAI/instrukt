@@ -65,12 +65,14 @@ if args[:3]==['auth','session','issue']:
     # The next session number is reserved under the counter's lock, which
     # FakeT3::issued takes too: a late issue takes the next unused number and
     # never writes a lower one. The runner's watch is numbered apart: it takes
-    # its session whenever its thread gets there.
+    # its session whenever its thread gets there. A runner's stop ends a running
+    # issue anywhere, so the counter is replaced whole and never left empty.
     import fcntl
     series,name=('9000','watch-sessions') if label=='instrukt-run-watch' else ('8000','sessions')
     with open(root/'sessions.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
-        counter=root/name; n=int(counter.read_text())+1 if counter.exists() else 1; counter.write_text(str(n))
+        counter=root/name; n=int(counter.read_text())+1 if counter.exists() else 1
+        temporary=root/(name+'.tmp'); temporary.write_text(str(n)); temporary.replace(counter)
     sid='00000000-0000-4000-%s-%012d'%(series,n)
     ttl=args[args.index('--ttl')+1]
     seconds=int(ttl[:-1])*{'s':1,'m':60,'h':3600}[ttl[-1]]
