@@ -103,7 +103,7 @@ current result the computer is not ready.
 
 - A build computer is away while its home computer cannot reach it. A todo
   resumes where it was when the computer returns in time.
-- After 30 minutes away while the todo has work to do, the home computer
+- After 90 minutes away while the todo has work to do, the home computer
   continues the todo with a new orchestrator, from the record and the last
   pushed code. Time during which the todo waits on a person does not count.
 - From then on the earlier session's record commands are refused, naming that
@@ -152,10 +152,10 @@ Then the developer sees the reason and the project's todos keep running elsewher
 
 ```gherkin
 Given a developer's todo runs on a build computer and has work to do
-When the developer takes that computer away for longer than 30 minutes
+When the developer takes that computer away for longer than 90 minutes
 Then the home computer continues the todo from its record and the last pushed code
 And what the earlier session records or pushes after its return leaves the continuation unchanged
-But when the computer returns within 30 minutes
+But when the computer returns within 90 minutes
 Then the todo goes on there
 And when the todo was waiting for the developer's answer
 Then the home computer does not take it over while that wait lasts
