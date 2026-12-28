@@ -6,6 +6,10 @@ expression: "work::redact(&rt.sent(\"s1\", 1).replace(&second, \"<revision>\"))"
 instrukt delivery log
 Composed: <time>
 
+Published knowledge when this was composed
+Procedure `fork/procedure/upstream-watch`: revision <revision 1>
+`instrukt docs get fork/procedure/upstream-watch --closure` states the revision it returns. Unless the last one you read in full stated the revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
+
 Entry: event:<event 1>:fork/procedure/upstream-watch:project:fork
 Kind: event
 Source time: <time>

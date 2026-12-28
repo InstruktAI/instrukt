@@ -197,6 +197,17 @@ A change that needs one of these returns it to its dispatcher as an architecture
 5. The agent acts. What it records is a fact again, and the flow repeats from
    step 2.
 
+<!-- planned:refresh-standing-knowledge -->
+
+What a standing agent works under can change between two of these wakes.
+Publication (`instrukt docs`) owns which knowledge is current, the input log
+states its revision with every delivery, and the agent compares it with the
+revision its last read returned
+(`project/instrukt/spec/feature/runner/procedure-event-delivery`). A feature
+adds no event, stored marker or restart of its own to refresh an agent.
+
+<!-- /planned:refresh-standing-knowledge -->
+
 ## Failure modes
 
 - **A feature bypasses a home.** Its messages are outside event retry and

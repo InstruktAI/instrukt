@@ -440,8 +440,11 @@ fn deliver_group(delivery: &GroupDelivery<'_>) -> Result<(), SessionsError> {
             .map_err(|e| SessionsError::Refused(e.to_string()))?
     } else {
         let prefix = loader(state.home(), &fixed, &first.home, subject)?;
-        let content = state
-            .write::<_, SessionsError>(|tx| compose_opening(tx, now, &prefix, &mut selected))?;
+        let knowledge =
+            crate::_standing_knowledge::notice(state.home(), fixed.id.as_str(), &first.home);
+        let content = state.write::<_, SessionsError>(|tx| {
+            compose_opening(tx, now, &prefix, &knowledge, &mut selected)
+        })?;
         if selected.is_empty() {
             return Ok(());
         }
@@ -1593,6 +1596,8 @@ fn prepare_successor(
     cx: Successor<'_>,
 ) -> Result<(RuntimeStart, Vec<Pending>), SessionsError> {
     let prefix = loader(state.home(), cx.current, cx.home, cx.subject)?;
+    let knowledge =
+        crate::_standing_knowledge::notice(state.home(), cx.current.id.as_str(), cx.home);
     let candidates = _choice::candidates_in(
         state,
         adapter,
@@ -1638,7 +1643,7 @@ fn prepare_successor(
         tx.execute("UPDATE standing_deliveries SET state='pending',target=NULL,input_id=NULL WHERE responsibility=?1 AND EXISTS (SELECT 1 FROM procedure_activations a WHERE a.event_id=standing_deliveries.event_id AND a.procedure=standing_deliveries.procedure AND a.exact_home=standing_deliveries.exact_home AND a.state='pending')",[cx.responsibility]).map_err(state::sql(&path))?;
         let mut pending=Vec::new();for item in pending_on(tx,&path)? {if responsibility(&item)?.0==cx.responsibility{pending.push(item);}}
         let newest=pending.iter().map(|p|p.position).max().unwrap_or(0);
-        let content=compose_opening(tx,cx.now,&prefix,&mut pending)?;
+        let content=compose_opening(tx,cx.now,&prefix,&knowledge,&mut pending)?;
         let request=RuntimeStart{selection,selection_evidence:Some(realization),checkout:cx.root.into(),title:standing_title(cx.current.id.as_str(), cx.current.role.as_deref(), cx.subject),key:next_key.clone(),brief:content,worktree:None,launch_modes:None,native_launch:None,candidates:None};
         let encoded=serde_json::to_string(&request).map_err(|e|SessionsError::Refused(e.to_string()))?;
         let declaration=serde_json::to_string(cx.current).map_err(|e|SessionsError::Refused(e.to_string()))?;
@@ -1654,6 +1659,7 @@ fn compose_opening(
     tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
     now: Timestamp,
     prefix: &str,
+    knowledge: &str,
     pending: &mut Vec<Pending>,
 ) -> Result<String, SessionsError> {
     let path = state::db_path(tx);
@@ -1663,7 +1669,7 @@ fn compose_opening(
         .collect::<Result<Vec<_>, _>>()?;
     let mut offset = 0;
     loop {
-        let (count, content) = inputs::compose(now, prefix, &entries[offset..])?;
+        let (count, content) = inputs::compose(now, prefix, knowledge, &entries[offset..])?;
         if count != 0 || offset == entries.len() {
             pending.drain(..offset);
             pending.truncate(count);

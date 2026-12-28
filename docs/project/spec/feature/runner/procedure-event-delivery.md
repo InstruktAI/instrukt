@@ -36,6 +36,44 @@ Delivery metadata states the session's fixed settings and the governing
 procedure. Handling instructions come from that procedure's Required reads
 through ordinary closure. Reading a supporting procedure changes no assignment.
 
+<!-- planned:refresh-standing-knowledge -->
+
+### Current knowledge with every delivery
+
+A responsibility outlives the publications it works under. Every delivery to
+its session, the opening one and each later one, therefore states ahead of its
+entries which published knowledge was current when it was composed:
+
+- the **knowledge revision** of the governing procedure's closure, as
+  `project/instrukt/spec/feature/docs/progressive-retrieval` defines it, for
+  what the session itself may read;
+- for a responsibility of a company, also the revision of the documents that
+  company publishes about itself, and of no other project's.
+
+A closure read states the revision it returned. The delivery directs the
+session to compare the two and, when they differ, to read the closure again
+before it handles an entry, with every read the closure names as omitted, and
+to read again any company document it relies on. An unchanged publication
+states the same revision, so an ordinary wake costs its session no read.
+
+The statement is a signal: it shows neither that the session read again nor
+what it read. The read that returned the revision shows that. No record of
+what a session was told or has read decides what a delivery states, so a
+failed, repeated or replaced turn leaves no wrong conclusion behind.
+
+The delivery names no document, no change and no other company. It changes
+neither the entries, their identities and order, nor the assignment's fixed
+settings; it starts no session and no delivery of its own. A publication that
+follows the composition is stated by the next delivery, and a retained message
+repeated to the runtime keeps the revision it was composed with.
+
+Knowledge that cannot be read when the delivery is composed is stated as
+unavailable. The delivery still goes out, and directs the session to make the
+read itself and to leave the work that depends on it unfinished until that
+read succeeds.
+
+<!-- /planned:refresh-standing-knowledge -->
+
 ### Intent, capability and bounded batches
 
 Delivery is always a batch. `interruptible: true` (default) requests attention
@@ -55,6 +93,8 @@ domain completion remain different outcomes.
 
 ### Combining and supersession
 
+<!-- planned-change:refresh-standing-knowledge -->
+
 Each eligible handover selects the oldest pending snapshot into one ordered log,
 shared across events (including NATS-delivered review verdict and author-decision
 events), approvals, and recovery of runner-owned executions. A delivery
@@ -70,6 +110,28 @@ deliveries, approval attention, the input pump and their settlement), not a
 whole wake; its normal periodic wake still observes runtime state when no new
 fact arrives. Routing performs no runtime
 operation inside acceptance or its write transaction.
+
+<!-- change:refresh-standing-knowledge -->
+
+Each eligible handover selects the oldest pending snapshot into one ordered log,
+shared across events (including NATS-delivered review verdict and author-decision
+events), approvals, and recovery of runner-owned executions. A delivery
+contains at most 32 entries and 64 KiB including its header, metadata and final
+`N more pending` entry. What a delivery states about current knowledge
+(Current knowledge with every delivery, above) comes on top of that limit, so
+stating it sets no entry aside. The rest stays durable for the next handover after
+observed consumption. A single entry larger than that limit is set aside with a
+visible size failure in `instrukt events status` and the entries after it proceed;
+no event payload is truncated.
+No collection delay is added. In continuous `run`, durable activation acceptance
+signals the existing runner loop immediately, and the loop hands the pending
+input over at once with the delivery part of a wake alone (standing
+deliveries, approval attention, the input pump and their settlement), not a
+whole wake; its normal periodic wake still observes runtime state when no new
+fact arrives. Routing performs no runtime
+operation inside acceptance or its write transaction.
+
+<!-- /planned-change:refresh-standing-knowledge -->
 
 Identity deduplication retains occurrence IDs, ingress claims and consumer handled
 marks. In addition, every catalog type declares `occurrence` or `state` under
@@ -394,6 +456,25 @@ Then each GitHub mention is delivered alone in its own runtime turn with no trai
 And any accompanying prior thread context is framed inside a boundary-delimited Instrukt GitHub Context data envelope separate from the boundary-delimited GitHub Mention envelope
 And the active turn's recorded input identity correlates uniquely to that single GitHub mention across retries and interrupted-turn replays
 ```
+
+<!-- planned:refresh-standing-knowledge -->
+
+### UC-PED18: Work under a correction as soon as it is published
+
+```gherkin
+Given a company's running responsibility has handled work under its published instructions
+When the company's operator publishes a correction to something those instructions require
+And the next work reaches that same responsibility
+Then ahead of that work it is told a different revision of its instructions than before and how to read them again
+And reading them as directed returns the correction and states the revision it was told
+And the work keeps its identity and the responsibility keeps its session and settings
+But when nothing it works under has changed since, including when another company published a change
+Then the next work states the same revisions again
+And when its instructions cannot be read
+Then the next work still arrives and says that they are unavailable and that dependent work waits for them
+```
+
+<!-- /planned:refresh-standing-knowledge -->
 
 ## Known caveats
 

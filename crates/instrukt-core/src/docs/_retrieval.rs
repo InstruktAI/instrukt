@@ -13,6 +13,9 @@
 //! checkout it was published from.
 
 mod _closure;
+mod _revision;
+
+pub use _revision::{closure_revision, company_revision};
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};

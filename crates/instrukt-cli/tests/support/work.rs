@@ -280,6 +280,7 @@ pub fn redact(text: &str) -> String {
             64 => Some("event"),
             40 => Some("commit"),
             32 => Some("id"),
+            12 if out.ends_with("revision ") => Some("revision"),
             _ => None,
         };
         let preceded_by_word = out

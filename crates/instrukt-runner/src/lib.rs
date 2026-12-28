@@ -79,6 +79,7 @@ pub mod webhooks;
 mod _attention;
 mod _command_inputs;
 mod _mention_dispatch;
+mod _standing_knowledge;
 mod _task_dispatch;
 mod _task_interfaces;
 pub mod inputs;

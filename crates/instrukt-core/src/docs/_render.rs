@@ -275,7 +275,8 @@ pub(super) fn dependency_reads(
     Ok(section_reads(&lensed(body, lens), cx))
 }
 
-fn lensed(body: &str, lens: Lens<'_>) -> String {
+/// `body` as `lens` reads it, before any configured value resolves.
+pub(super) fn lensed(body: &str, lens: Lens<'_>) -> String {
     let scan = _markers::scan(body);
     _markers::resolve(body, &scan, |block| match lens {
         Lens::Target(slug) if block.slug == slug.as_str() => Side::Delivered,

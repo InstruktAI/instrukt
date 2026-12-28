@@ -169,12 +169,20 @@ pub(crate) fn oldest_first<T>(
 pub(crate) fn compose(
     now: Timestamp,
     prefix: &str,
+    knowledge: &str,
     entries: &[LogEntry],
 ) -> Result<(usize, String), SessionsError> {
     let mut content = format!("instrukt delivery log\nComposed: {now}\n");
     if !prefix.is_empty() {
         content.push_str(&format!("\n{prefix}"));
     }
+    let unstated = content.len();
+    if !knowledge.is_empty() {
+        content.push_str(&format!("\n{knowledge}"));
+    }
+    // What is said about knowledge is outside the limit: stating it sets no
+    // entry aside.
+    let limit = MAX_MESSAGE_BYTES + content.len() - unstated;
     let mut selected = 0;
     for entry in entries {
         let assignment = entry
@@ -210,9 +218,7 @@ pub(crate) fn compose(
                 .escape_debug(),
             entry.arrived_at
         );
-        if selected == MAX_ENTRIES
-            || content.len() + text.len() + CLOSING.len() + 128 > MAX_MESSAGE_BYTES
-        {
+        if selected == MAX_ENTRIES || content.len() + text.len() + CLOSING.len() + 128 > limit {
             break;
         }
         content.push_str(&text);
@@ -875,6 +881,7 @@ fn pump_inner(
         }
     }
 
+    let knowledge = crate::_standing_knowledge::for_waiting(state, target)?.unwrap_or_default();
     let selected=state.write::<_,StateError>(|tx| {
         let path=state::db_path(tx);
         let sql = format!("SELECT input_id,content,kind,source_at,arrived_at,assignment,({UNOWNED_EVENT_SQL}) FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='pending' AND ((intent='asap' AND ?4) OR ?3) AND kind NOT IN ('github_mention','task','selection') ORDER BY rowid");
@@ -894,7 +901,7 @@ fn pump_inner(
                     .take_while(|item| item.6 == is_unowned)
                     .count();
             let batch =
-                compose(now, "", &entries[offset..run_end]).map_err(|e| state::invalid(&path, e))?;
+                compose(now, "", &knowledge, &entries[offset..run_end]).map_err(|e| state::invalid(&path, e))?;
             if batch.0 != 0 {
                 break (batch.0, batch.1);
             }
@@ -1365,7 +1372,7 @@ mod tests {
             arrived_at: "2026-11-27T10:00:00Z".into(),
         };
         assert!(matches!(
-            compose(now, "", &[unknown]),
+            compose(now, "", "", &[unknown]),
             Err(SessionsError::Refused(_))
         ));
     }
