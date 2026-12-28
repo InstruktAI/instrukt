@@ -8,6 +8,7 @@
 //! [`Layer`]: [`init`], [`migrate`], [`patch`] against a [`revision`], and
 //! [`validate`].
 
+mod _active_todos;
 mod _admitted;
 mod _agents;
 mod _agents_file;
@@ -68,6 +69,7 @@ pub use _agents::{
 pub use _agents_file::{agents_revision, agents_value, patch_agents};
 pub use _vendor::ModelVendor;
 
+pub use _active_todos::{DEFAULT_MAX_ACTIVE_TODOS, RUNNER_MAX_ACTIVE_TODOS_KEY};
 pub use _admitted::{
     AdmissionError, Admitted, AdmittedCompany, AdmittedProject, AdmittedSecrets, Candidate,
     Current, Offer, serve, served,

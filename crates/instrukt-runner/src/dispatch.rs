@@ -24,6 +24,7 @@ use instrukt_core::state_db::rusqlite::{Transaction, params};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
+use crate::active_todos::{self, Places};
 use crate::anomaly;
 use crate::events::{Event, StalledCause};
 use crate::executions::{Execution, Executions};
@@ -248,8 +249,22 @@ fn pickup(
             return Vec::new();
         }
     };
+    let places = match config.runner_max_active_todos() {
+        Ok(limit) => match active_todos::count(cx.state, work, workflow, project) {
+            Ok(running) => Places::beside(running, limit),
+            Err(err) => {
+                tracing::warn!(event = "active_todos_unreadable", project = %project.slug, error = %err);
+                return Vec::new();
+            }
+        },
+        Err(err) => {
+            tracing::warn!(event = "active_todo_limit_unreadable", project = %project.slug, error = %err);
+            return Vec::new();
+        }
+    };
     let env = PickupEnv {
         config,
+        places: &places,
         autostart: &autostart,
         work,
         workflow,
@@ -264,6 +279,7 @@ fn pickup(
 
 pub(crate) struct PickupEnv<'a> {
     pub(crate) config: &'a Configuration,
+    pub(crate) places: &'a Places,
     pub(crate) autostart: &'a AutostartConfig,
     pub(crate) work: &'a WorkPorts,
     pub(crate) workflow: &'a dyn WorkflowAssignments,
@@ -278,6 +294,7 @@ fn dispatch_one(
 ) -> Option<Dispatched> {
     let PickupEnv {
         config,
+        places,
         autostart,
         work,
         workflow,
@@ -319,13 +336,22 @@ fn dispatch_one(
     {
         return None;
     }
+    // A todo this runner already claimed has its place.
+    if !candidate.claimed_here && !places.free() {
+        tracing::debug!(event = "todo_active_limit_deferred", project = %project.slug, todo = %todo);
+        return None;
+    }
     let role = assignment.orchestrator?;
     let Some(procedure) = procedure_for_role(index, config, &role) else {
         tracing::warn!(event = "no_procedure_for_role", project = %project.slug, todo = %todo, role = %role, "no procedure of the selected flavor's domain declares this role");
         return None;
     };
     match work.claims.record_claim(project, todo, &Claimant::Runner) {
-        Ok(ClaimOutcome::Claimed | ClaimOutcome::AlreadyHeld) => {}
+        Ok(ClaimOutcome::Claimed | ClaimOutcome::AlreadyHeld) => {
+            if !candidate.claimed_here {
+                places.take();
+            }
+        }
         Ok(ClaimOutcome::ClaimedElsewhere) => {
             tracing::info!(event = "todo_claimed_elsewhere", project = %project.slug, todo = %todo);
             return Some(Dispatched::ClaimedElsewhere { todo: todo.clone() });

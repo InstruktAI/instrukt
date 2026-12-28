@@ -1384,6 +1384,51 @@ fn master_autostart_disabled_stops_both_prep_and_work_pickup() {
     insta::assert_snapshot!("master-autostart-disabled-list", listing);
 }
 
+// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD9
+#[test]
+fn pickup_starts_todos_up_to_the_projects_limit_and_the_next_when_one_is_held() {
+    let project = Tracked::new(true);
+    project.repo.write(
+        "instrukt.yaml",
+        &project.repo.read("instrukt.yaml").replace(
+            "autostart: {enabled: true}",
+            "autostart: {enabled: true}, max_active_todos: 2",
+        ),
+    );
+    project.repo.commit("chore: work on two todos at once");
+    project.repo.git(["push", "--quiet", "origin", "main"]);
+    for slug in ["first-item", "second-item", "third-item"] {
+        project.todo([
+            "create",
+            slug,
+            "Sort the imports of every module.",
+            "--kind",
+            "change",
+            "--approved",
+        ]);
+    }
+
+    project.tick();
+    project.tick();
+
+    assert_eq!(project.rt.started_count(), 2, "{:?}", project.rt.calls());
+    insta::assert_snapshot!("active-limit-reached", project.todo(["list"]));
+
+    project.todo([
+        "update",
+        "first-item",
+        "--hold",
+        "--reason",
+        "Waits for the module layout.",
+        "--needs-human",
+        "true",
+    ]);
+    project.tick();
+
+    assert_eq!(project.rt.started_count(), 3, "{:?}", project.rt.calls());
+    insta::assert_snapshot!("active-limit-freed", project.todo(["list"]));
+}
+
 // spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD7
 #[test]
 fn waiting_for_human_approval_wakes_only_on_mention_preserves_task_placement_and_skips_finalized() {
