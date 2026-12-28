@@ -12,8 +12,6 @@ use instrukt_core::state_db::rusqlite::{OptionalExtension as _, params};
 
 use crate::state::{self, RunnerState, StateError};
 
-const UNAVAILABLE: &str = "unavailable";
-
 /// The paragraph that precedes the entries of every delivery to the session
 /// answering `procedure` for `exact_home`.
 pub(crate) fn notice(config_home: &Home, procedure: &str, exact_home: &str) -> String {
@@ -70,7 +68,7 @@ fn stated(procedure: &str, exact_home: &str, revision: Result<String, String>) -
             home = exact_home,
             error
         );
-        UNAVAILABLE.to_owned()
+        "unavailable".to_owned()
     })
 }
 
