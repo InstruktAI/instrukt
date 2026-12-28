@@ -421,10 +421,9 @@ onboarded company runs step 12, then step 7, then step 11.
 - **A messaging app lacks a permission.** After an upgrade a connector can go
   on serving while `instrukt events status` names a permission its app does not
   have yet. What needs that permission fails until it is granted.
-  - Compare the app with its kind's setup
-    (`instrukt config schema --company <key> connectors.<kind>`) and prepare
-    the exact change. Tell the company's administrator what the app can do with
-    it that it could not do before.
+  - Compare the app with the setup `instrukt config schema` shows for that
+    company's connector, and prepare the exact change. Tell the company's
+    administrator what the app can do with it that it could not do before.
   - Hand over to the person who may manage the workspace's apps: they add the
     permission in the provider's own settings and install the app again. You
     continue when they see the permission listed there as granted.
