@@ -7,6 +7,7 @@ use instrukt_core::{
     machine::MachineId,
 };
 use instrukt_runner::{
+    control::Control,
     interfaces::{AssignmentKind, ProjectRef},
     keyed,
 };
@@ -428,7 +429,7 @@ impl Work {
             if &active.role != role
                 || assignment.procedure.as_deref() != procedure
                 || assignment.args.as_deref() != args
-                || assignment.brief != brief
+                || !Control::Assignment.same_content(&assignment.brief, brief)
             {
                 return Err(WorkError::refused(
                     "an outstanding role attempt blocks changed inputs or another workspace role",

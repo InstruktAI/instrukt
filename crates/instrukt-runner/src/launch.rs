@@ -61,9 +61,44 @@ pub fn compose_assignment(
     args: Option<&str>,
     brief: Option<&str>,
 ) -> Result<String, LaunchError> {
+    Ok(crate::control::Control::Assignment.frame(&assignment(entry, args, brief)?))
+}
+
+/// Binds `args` against `entry`'s declared parameters and writes the
+/// assignment text.
+fn assignment(
+    entry: &IndexEntry,
+    args: Option<&str>,
+    brief: Option<&str>,
+) -> Result<String, LaunchError> {
     let raw = args.unwrap_or("");
     let bound = bind_arguments(&entry.id, &entry.parameters, raw)?;
     Ok(compose(&entry.id, &bound, raw, brief))
+}
+
+/// The whole text a launch of `entry` opens with, before framing: the
+/// assignment, then the capabilities its role resolves to unless the
+/// procedure answers events, whose standing assignment states them.
+pub(crate) fn opening(
+    home: &Home,
+    entry: &IndexEntry,
+    args: Option<&str>,
+    brief: Option<&str>,
+) -> Result<String, LaunchError> {
+    if entry.jail.is_some() {
+        return Err(LaunchError::JailedProcedure(entry.id.clone()));
+    }
+    let mut text = assignment(entry, args, brief)?;
+    if let Some(role) = entry.role.as_deref()
+        && entry.subscriptions.is_empty()
+    {
+        let capabilities = instrukt_core::config::Agents::load(home)?.capabilities(role)?;
+        let resolved = capabilities.describe();
+        text.push_str(&format!(
+            "\nResolved role capabilities: {resolved}\nAssignment scope: the fixed todo, home and workspace evidence supplied with this assignment. Object claims, phase and writer constraints apply.\n"
+        ));
+    }
+    Ok(text)
 }
 
 /// Prepares the launch of `entry` with the raw argument text `args` and
@@ -74,29 +109,14 @@ pub fn prepare(
     args: Option<&str>,
     brief: Option<&str>,
 ) -> Result<Launch, LaunchError> {
-    if entry.jail.is_some() {
-        return Err(LaunchError::JailedProcedure(entry.id.clone()));
-    }
-    let mut message = compose_assignment(entry, args, brief)?;
-    if let Some(role) = entry.role.as_deref()
-        && entry.subscriptions.is_empty()
-    {
-        let capabilities = instrukt_core::config::Agents::load(home)?.capabilities(role)?;
-        let resolved = capabilities.describe();
-        message.push_str(&format!(
-            "\n{}",
-            crate::control::Control::Assignment.frame(&format!(
-                "Resolved role capabilities: {resolved}\nAssignment scope: the fixed todo, home and workspace evidence supplied with this assignment. Object claims, phase and writer constraints apply."
-            ))
-        ));
-    }
+    let text = opening(home, entry, args, brief)?;
     Ok(Launch {
         procedure: entry.id.clone(),
         role: entry
             .role
             .as_deref()
             .and_then(|role| RoleName::parse(role).ok()),
-        message,
+        message: crate::control::Control::Assignment.frame(&text),
     })
 }
 
@@ -147,10 +167,10 @@ fn missing(procedure: &SnippetId, parameter: &IndexParameter) -> LaunchError {
     }
 }
 
-/// The opening message: the command that loads the procedure with its
+/// The assignment text: the command that loads the procedure with its
 /// closure, a preamble mapping each bound name to its value and naming
 /// the raw argument text as `$ARGUMENTS`, then the briefing.
-pub fn compose(
+fn compose(
     procedure: &SnippetId,
     bound: &[(String, String)],
     raw: &str,
@@ -170,7 +190,7 @@ pub fn compose(
         text.push_str(brief.trim_end());
         text.push('\n');
     }
-    crate::control::Control::Assignment.frame(&text)
+    text
 }
 
 #[cfg(test)]

@@ -2575,3 +2575,46 @@ fn migrated_manual_reservation_reselects_only_on_an_admitted_retry() {
     assert!(kept);
     assert_eq!(r.runtime.threads(), before);
 }
+
+#[test]
+fn a_manual_reservation_recorded_in_two_envelopes_answers_a_repeated_reserve() {
+    let r = Responsibility::new("subscription_attendance: unattended\n");
+    let env = &r.computer.env;
+    let reserve = |brief: &'static str| {
+        env.instrukt(r.computer.project.path())
+            .env("T3CODE_THREAD_ID", "manual-parent")
+            .args([
+                "events",
+                "bind",
+                "reactions/procedure/respond",
+                "--reserve",
+                "--json",
+                "--brief",
+                "-",
+            ])
+            .write_stdin(brief)
+            .assert()
+    };
+    let first: serde_json::Value =
+        serde_json::from_slice(&reserve("Watch the demo.").success().get_output().stdout).unwrap();
+    let sent = first["brief"].as_str().unwrap();
+    let recorded = common::in_two_envelopes(sent, "Run `instrukt docs get");
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let updated = db
+        .execute(
+            "UPDATE manual_standing_reservations SET request=json_set(request,'$.brief',?1)",
+            [&recorded],
+        )
+        .unwrap();
+    assert_eq!(updated, 1);
+    drop(db);
+
+    let repeat: serde_json::Value =
+        serde_json::from_slice(&reserve("Watch the demo.").success().get_output().stdout).unwrap();
+    assert_eq!(repeat["reservation"], first["reservation"]);
+    assert_eq!(repeat["brief"].as_str(), Some(recorded.as_str()));
+    reserve("Watch another demo.").failure();
+}

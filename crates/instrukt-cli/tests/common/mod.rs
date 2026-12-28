@@ -1504,6 +1504,17 @@ fn is_not_found(err: Option<&std::io::Error>) -> bool {
     err.is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound)
 }
 
+/// The assignment `framed` as a brief recorded before launches used one
+/// envelope: the paragraph starting with `second` stands in its own.
+pub fn in_two_envelopes(framed: &str, second: &str) -> String {
+    let boundary = format!("\n\n{second}");
+    assert_eq!(framed.matches(&boundary).count(), 1, "{framed}");
+    framed.replace(
+        &boundary,
+        &format!("\n[/Instrukt Assignment]\n[Instrukt Assignment]\n{second}"),
+    )
+}
+
 /// Edit a complete current agents fixture, inheriting the shipped native
 /// shapes. Every shipped role the patch does not name resolves to the
 /// fixture's `default` entry; one it names takes its omitted class and grants
