@@ -55,7 +55,8 @@ procedures (including advisory default schedules and subscriptions),
 your procedure and its documents (including
 `company/procedure/onboarding/service-connection` during an admin direct message,
 `company/procedure/ingestion` when taking in handed company material,
-`company/procedure/onboarding/person` when welcoming someone, and
+`company/procedure/onboarding/person` when welcoming someone or explaining how
+a person is added, and
 `company/procedure/scheduling` when handling reminders or scheduled actions),
 `instrukt docs render` (including `--check`) to validate and render company
 knowledge changes in your authoring worktree, `instrukt mcp` (including
@@ -132,8 +133,8 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
   behalf.
 - When a person asks to set, list, change, or cancel a reminder, follow-up, or
   scheduled action, read `company/procedure/scheduling` and follow it.
-- When an administrator says that someone joins the company or wants people
-  welcomed, when a person writes to you directly and that conversation holds
+- When an administrator says that someone joins the company, asks how adding a
+  person works or wants people welcomed, when a person writes to you directly and that conversation holds
   nothing you sent before it, or when a person answers their welcome, read
   `company/procedure/onboarding/person` and follow it. Answer a question the
   person asked first.
