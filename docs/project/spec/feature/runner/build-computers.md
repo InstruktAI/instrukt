@@ -28,7 +28,7 @@ wherever it runs.
   is off by default. Linking a computer in the runtime, or joining it to the
   computer fleet (`project/instrukt/spec/domain/runner`), designates nothing.
 - The home computer always takes part and needs no designation. Without a build
-  computer, todos run on the home computer and nothing else changes.
+  computer, todos run on the home computer.
 - Projects carry no setting of their own. A build computer takes any project it
   is ready for.
 - A build computer runs its own runner. That runner announces the computer and
@@ -41,24 +41,27 @@ wherever it runs.
 
 ### Choosing where a todo runs
 
-The home computer's runner chooses once, when it picks the todo up. A build
-computer is eligible while all of these hold:
+The home computer's runner chooses once, when it picks the todo up. It judges
+every computer that takes part, itself included, by the same conditions:
 
-- it is designated and present;
-- the runtime can start a session there;
-- it is ready for the todo's project;
-- it has room for the work now, as the runtime reports its load;
+- it is present, and the runtime can start a session there;
+- it is ready for the todo's project; the home computer counts as ready;
+- it has room;
 - it is below its own active todo limit for the project
   (`project/instrukt/spec/feature/runner/work-dispatch`).
 
-The home computer is eligible under the limits it already has. Among the
-eligible computers the runner takes the one with the most room. A computer that
-is absent or not ready is passed over: no todo waits for a computer to appear.
-When none is eligible the todo waits as any todo above the limit does,
-unclaimed and unheld.
+A computer has room while the runtime reports no pressure on its processor,
+memory or disk. The runtime's reading is the only source for this, for every
+computer: instrukt measures no processor load, memory, power source or sleep,
+and no rule depends on what kind of computer it is. Keeping a computer awake
+while agents work is the runtime's.
 
-A condition the runner cannot establish counts as not met for a build computer.
-The todo then runs elsewhere.
+Among the computers that meet the conditions the runner takes the one with the
+most room. A condition it cannot establish counts as not met. When no computer
+meets them, the todo waits unclaimed and unheld and is considered again on a
+later wake, and the developer sees why. No todo waits for a particular computer
+to appear. Room, like the limit, decides only whether another todo starts:
+running todos go on.
 
 Task todos run on their home computer. They carry no checkout, and their run
 continues the conversation that prepared them
@@ -66,23 +69,21 @@ continues the conversation that prepared them
 
 ### Readiness for a project
 
-A build computer is ready for a project after the project was built, tested and
-verified there once. A linked project and free capacity show neither.
+Whether a build computer can do a project's work is a recorded result per
+project and computer: **ready**, or **not ready** with the reason. Without a
+current result the computer is not ready.
 
-- The check starts by itself when a todo comes up for a project the build
-  computer has no current result for. The todo starts elsewhere meanwhile.
-- An agent on the build computer carries it out. It gets the project's code,
-  installs what is missing, builds, tests and verifies, and records **ready**,
-  or **not ready** with the reason.
-- A result holds until the project's stated needs change, or until a todo fails
-  there because of the computer itself. Either starts a new check. The
-  developer can ask for one at any time. A result of not ready starts no
-  repeat on its own.
-- One check runs per project and computer at a time.
-- The agent installs development tools that need no password of the developer.
-  Where the project needs a password, a licence, an account or a secret, it
-  stops, asks the developer, and the project stays not ready there until the
-  developer supplies it. No secret travels from the home computer.
+- When a todo comes up for a project a build computer has no current result
+  for, the runner starts a readiness check there and the todo starts elsewhere
+  without waiting. A developer can also ask for a check.
+- An agent carries the check out on the build computer under its procedure and
+  records the result.
+- A result stops being current when the project's stated needs change, and when
+  a todo is recorded as failed there because of the computer itself. A current
+  result of not ready starts no new check by itself.
+- At most one check runs per project and computer.
+- The home computer sends no secret to a build computer, for a check or for a
+  todo.
 
 ### A todo on a build computer
 
@@ -113,12 +114,12 @@ verified there once. A linked project and free capacity show neither.
 
 ### Assigning a todo to a computer
 
-A person can name the computer a todo runs on. Their choice stands above the
-active todo limit, the room available and the readiness result; the start
-reports a result that is not ready. It is refused, with the reason, when that
-computer is not a build computer, is away, or lacks the project's code. The
-refused todo stays as it was and waits for no computer. An assigned todo
-follows the same rules once its computer goes away.
+A person can name the computer a todo runs on: its home computer or a build
+computer. Their choice stands above the active todo limit, the room available
+and the readiness result; the start reports a result that is not ready. It is
+refused, with the reason, when that computer does not take part, is away, or
+lacks the project's code. The refused todo stays as it was and waits for no
+computer. An assigned todo follows the same rules once its computer goes away.
 
 ## Use cases
 
@@ -137,24 +138,14 @@ Then no todo waits for it
 ### UC-BC2: Put a computer to work without setting up each project
 
 ```gherkin
-Given a developer has designated a build computer on which their project was never built
+Given a developer has designated a build computer that has no readiness result for their project
 When a todo of that project comes up for pickup
-Then the todo starts on another eligible computer without waiting
-And the build computer sets the project up, builds, tests and verifies it once
-And the developer sees that the computer is ready for the project, or why it is not
-When the computer is ready
+Then the todo starts on another computer that has room, without waiting
+And a readiness check for the project starts on the build computer
+When the check records that the computer is ready
 Then a later todo of that project can run there
-```
-
-### UC-BC3: Supply what only the developer can give
-
-```gherkin
-Given a build computer is being made ready for a project that needs a password, a licence, an account or a secret
-When the check reaches that need
-Then the developer is asked for it
-And the project stays not ready on that computer while its todos run elsewhere
-When the developer supplies it
-Then the check goes on from there
+But when it records that the computer is not ready
+Then the developer sees the reason and the project's todos keep running elsewhere
 ```
 
 ### UC-BC4: Take a computer away while it works on a todo
@@ -173,11 +164,23 @@ Then the home computer does not take it over while that wait lasts
 ### UC-BC5: Choose the computer for a todo
 
 ```gherkin
-Given a developer wants a particular todo to run on a particular build computer
+Given a developer wants a particular todo to run on a particular computer that takes part
 When they assign the todo to it while it is present and has the project's code
 Then the todo runs there, also above that computer's active todo limit
 But when that computer is away
 Then the assignment is refused with that reason and the todo does not wait for it
+```
+
+### UC-BC6: Keep a busy computer from being overloaded
+
+```gherkin
+Given a developer's computer is under pressure on its processor, memory or disk
+And a todo is ready for pickup
+When the runner considers that todo
+Then the todo does not start on that computer, whether it is the home computer or a build computer
+And the todos already running there go on
+When the pressure has passed
+Then the waiting todo can start there
 ```
 
 ## Known caveats
@@ -185,6 +188,8 @@ Then the assignment is refused with that reason and the todo does not wait for i
 - A conversation held on a build computer opens only while that computer is
   reachable. The record carries the todo's decisions and evidence to a
   continuation, not the conversation.
+- The runtime reports no power source. A computer that takes part is assumed to
+  have power, and keeping it powered is its developer's responsibility.
 - A home computer that is off hands out no work, and a todo running elsewhere
   cannot record until it returns.
 
