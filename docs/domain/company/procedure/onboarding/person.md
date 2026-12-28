@@ -71,8 +71,8 @@ An example, for someone who starts at a company that has automatic hours:
 >
 > **Kim:** done
 >
-> **You:** Good, you're all set. If you're ill or running late, post it in #work, so everyone
-> knows.
+> **You:** Good, you're all set. If you'll be away or late, say so in #work. For a job, open
+> the customer's channel. Tag me there when you need me to act, or message me directly.
 >
 > If you have a question or a suggestion, or something isn't clear, just tell me. If it's
 > something for Robin, I'll pass it on.
@@ -133,9 +133,11 @@ An example, for someone who starts at a company that has automatic hours:
    through the agent. Where Google Workspace is connected, use the authenticated
    proof in `company/procedure/onboarding/services/google-workspace` before
    reporting success because its tool list is public.
-6. **Close it.** Name the work channel for being ill or late. Where the company's knowledge
-   says what it expects of everyone who works for it, say that in a sentence or two. Invite
-   their questions and suggestions, and say who you pass things on to.
+6. **Close it.** Show where the team talks about the day and where to find a customer's
+   jobs, following `company/principle/working-in-the-open`. Use a real example the person
+   can see when available. Explain how to address you there and that they can always
+   message you directly. Include the company's expectations in a sentence or two where
+   given. Invite questions and suggestions and say who you pass them on to.
 7. **Tell whoever asked.** Say who was welcomed, and for anyone who was not, what is missing
    and who can solve it.
 
@@ -161,6 +163,9 @@ An example, for someone who starts at a company that has automatic hours:
 - **The work channel is not there.** `instrukt company channels` shows the channels you are
   in. Tell the administrator that everyone needs it and that you need to be invited, and
   leave that sentence out until then.
+- **A customer channel is missing or inaccessible.** Help the person in the current
+  conversation. Tell the administrator privately which access is missing. Point the
+  person to the channel once it is available to them and to you.
 
 ## See Also
 

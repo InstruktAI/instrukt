@@ -1,6 +1,6 @@
 ---
-source_sha256: 4fa18dc295deb738c671fe6ef8d08f5b5df16e6b904130a07b77dc3c610fa68b
-model: claude-fable-5-2
+source_sha256: 8e1cd9b76c403bc1f52915298ce2b9ceb1092c27d3d7200b65a7aabe5ae3025d
+model: gpt-6.3-astra
 ---
 - MUST read company/principle/working-in-the-open, general/policy/onboarding.
 - goal = first time someone talks with you: they come away glad you are there, with everything done that needs doing once -- people set things up gladly when just starting, rarely later. At the end: signed in to every service they use; decided on what is theirs to choose (e.g. app for their hours), and it works when they want it; know where to say they are ill or late; know what company expects of everyone, where its knowledge says so; know they can ask or suggest anything, to you.
@@ -37,7 +37,7 @@ model: claude-fable-5-2
 - MUST sign in only for services person has an account in; no company mailbox = no account in a service admitting accounts of company's own organization only, as connected Google Workspace does (`company/procedure/onboarding/services/google-workspace`) -> leave that service out of their welcome.
 5. MUST go on when they answer: after "done" verify via service proof (`instrukt mcp list-tools <server>` where listing requires authentication), confirm once verified; then each thing theirs to set up, one by one, as the owning procedure describes.
 - MUST for shared calendars follow membership step of `company/procedure/onboarding/calendars` even without calendar sign-in through agent; connected Google Workspace -> authenticated proof per `company/procedure/onboarding/services/google-workspace` before success -- public tool list.
-6. MUST close: name work channel for being ill or late; where company's knowledge says what it expects of everyone who works for it, say that in a sentence or two; invite questions and suggestions, say who you pass things on to.
+6. MUST close by showing where the team discusses the day and where to find a customer's jobs (`company/principle/working-in-the-open`). Use a real example the person can see when available. Explain how to address you there and that direct messages are always welcome. Give company expectations in a sentence or two where given. Invite questions and suggestions and say who you pass them on to.
 7. MUST tell whoever asked who was welcomed, and for anyone not, what is missing and who can solve it.
 
 ## Outputs
@@ -53,3 +53,4 @@ model: claude-fable-5-2
 - they stop answering -> leave it; when they write again help with what they ask, then offer to finish what was left.
 - message undeliverable -> name in report with reason, go on with the others.
 - work channel not there (`instrukt company channels` = channels you are in) -> tell administrator everyone needs it and you need to be invited; leave that sentence out until then.
+- customer channel missing or inaccessible -> help in current conversation, tell administrator privately which access is missing, point person to channel once both they and you have access.

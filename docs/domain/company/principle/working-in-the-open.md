@@ -1,5 +1,5 @@
 ---
-description: What concerns colleagues is said once, in the company's work channel, by the person it is about — which channel that is, what belongs there, what stays private, and what the company's agent does with it.
+description: Where colleagues share the day’s work, where each customer’s projects belong, and how the agent helps someone share a private update with consent.
 visibility: local
 ---
 
@@ -7,13 +7,15 @@ visibility: local
 
 ## Principle
 
-People who trust each other say what concerns others where those others can see it. Every
-company has one **work channel**: the channel in its messaging app where the day's work is
-talked about. Someone who is ill today, runs late, finishes early or found the gate locked
-says so there, once and themselves, and everyone it touches knows.
+People who trust each other say what concerns others where those people can see it.
+Use one work channel for the day across the company. Someone who will be late or away
+says so there once. Use the channel named in company knowledge, otherwise `#work`.
 
-The work channel is the one the company's knowledge names. Where it names none, it is
-`#work`.
+For work with a customer, open that customer's channel inside the company. All of that
+customer's projects belong there, including work arranged at short notice. Name the
+project in the message when there could be a mix-up. Keep the day's work package,
+questions, progress, materials and handover together there. If a change affects other
+crews too, share just what they need to know in the work channel.
 
 ## Rationale
 
@@ -27,10 +29,10 @@ owner included, is also what makes trust visible.
 
 - **That, not why.** "I'm not in today" is enough. A reason, and above all anything about
   someone's health, is theirs to share or to keep, and nobody asks for it in the channel.
-- **The person says it themselves.** When someone tells the agent privately what others need
-  to know, the agent does what follows from it, such as recording the absence, and offers to
-  say it in the work channel. It posts there only after their yes, and only what they agreed
-  to.
+- **Help where asked.** When a member writes privately, handle the request under their
+  permissions. If colleagues need an update, offer the exact words and the channel where
+  they would help. Post only after the person agrees to both. Make it easy to use that
+  channel next time without asking anyone to repeat their report.
 - **Saying it is not recording it.** The channel tells people today; the company's system
   keeps it for whoever plans next week. When someone tells the agent in the channel that they
   are away, the agent records it too.
@@ -44,6 +46,7 @@ owner included, is also what makes trust visible.
 
 - **Openness and privacy.** Openness is about the work, never about the person. Where it is
   unclear which of the two something is, it stays private until the person decides.
-- **One convention and existing habits.** A company that already has a channel or a group for
-  this keeps it: its knowledge names that channel. A second one beside it would split the
-  conversation this principle wants in one place.
+- **One place for each conversation.** Keep an existing channel that serves the purpose.
+  Match it to the right customer and check who can read it before sharing anything.
+  If the channel is missing or uncertain, keep helping the person where they asked
+  and get the destination settled privately with the company administrator.
