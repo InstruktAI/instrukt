@@ -936,6 +936,89 @@ fn project_reads_keep_published_bodies_and_checkout_provenance_after_checkout_ed
     );
 }
 
+/// A reader compares revisions to know whether what it read is current, so
+/// a change it would not see in the text has to show, and a difference
+/// between two callers must not.
+#[test]
+fn a_closure_states_another_revision_only_when_what_it_covers_was_changed() {
+    let mut env = TestEnv::new();
+    machine(&env);
+    let rule = |title: &str, body: &str| snippet("policy", title, "A rule.", "", &[], body);
+    let platform = project(
+        &env,
+        "platform",
+        &[
+            (
+                "docs/system/index.yaml",
+                "compression: off\nexpanded:\n  - system/policy/core\n".to_owned(),
+            ),
+            ("docs/system/policy/core.md", rule("Core", "Follow core.\n")),
+            (
+                "docs/domain/acme/index.yaml",
+                "description: Acme work.\nskill: false\n".to_owned(),
+            ),
+            (
+                "docs/domain/acme/policy/unrelated.md",
+                rule("Unrelated", "Sweep the floor.\n"),
+            ),
+            (
+                "docs/domain/acme/procedure/run.md",
+                snippet(
+                    "procedure",
+                    "Run",
+                    "Run the work.",
+                    "",
+                    &["- system"],
+                    "Report in session:\n\n<!-- @config: runtime.session_id -->\n",
+                ),
+            ),
+        ],
+    );
+    sync(&env, &platform);
+    let closure = |env: &TestEnv| {
+        common::lossy_stdout(
+            &env.run(
+                platform.path(),
+                ["docs", "get", "acme/procedure/run", "--closure"],
+            )
+            .success(),
+        )
+    };
+    let revision = |text: &str| {
+        crate::fixtures::corrected::returned(text)
+            .unwrap()
+            .to_owned()
+    };
+    env.set_env("T3CODE_THREAD_ID", "one");
+    let first = closure(&env);
+    env.set_env("T3CODE_THREAD_ID", "two");
+    let other_caller = closure(&env);
+    assert_ne!(other_caller, first);
+    assert_eq!(revision(&other_caller), revision(&first));
+
+    platform.write(
+        "docs/domain/acme/policy/unrelated.md",
+        &rule("Unrelated", "Sweep the yard.\n"),
+    );
+    platform.commit("docs: change a rule the procedure does not require");
+    sync(&env, &platform);
+    assert_eq!(closure(&env), other_caller);
+
+    platform.write(
+        "docs/system/policy/core.md",
+        &rule("Core", "Follow the corrected core.\n"),
+    );
+    platform.commit("docs: correct a rule every session already holds");
+    sync(&env, &platform);
+    let corrected = closure(&env);
+    // The rendering omits that rule, so only the stated revision differs.
+    assert_ne!(revision(&corrected), revision(&first));
+    assert_eq!(
+        corrected.replace(&revision(&corrected), &revision(&first)),
+        other_caller
+    );
+}
+
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR14
 #[test]
 fn closure_renders_compressed_units_and_omits_ambient_system_while_direct_reads_stay_prose() {
