@@ -1,13 +1,16 @@
 ---
-source_sha256: 1e3ad38e6a5b8e8bc23279c3141933a7035eedd1eb131056713addaf9d7c5ca8
-model: claude-opus-5-6
+source_sha256: 1cce0e954ca4f7fc07d9c03bd451a3811f5a2c6dc3316e0fb15d5e45de0c449d
+model: gpt-6.3-astra
 ---
-- what concerns colleagues is said once, openly, by the person it is about -- relayed news reaches some late and some never, and depends on one person being awake; openness everyone practises, owner included, makes trust visible.
-- work channel = the one channel in company's messaging app where the day's work is talked about (ill today, running late, finishing early, locked gate); the one company knowledge names, otherwise `#work`.
+- openness = say what concerns others where they can see it -- colleagues can step in without waiting for a relay, and openness from everyone including the owner makes trust visible.
+- work channel = one channel for the day across the company, named in company knowledge, otherwise `#work`. Whoever will be late or away says so there once.
+- MUST use the customer's channel inside the company for all their projects, including short-notice work. Name the project in the message when confusion is possible. Keep the day's work package, questions, progress, materials and handover together there.
+- MUST when a change affects other crews too share only what they need to know in the work channel.
 - MUST keep to that, not why: "I'm not in today" is enough; a reason, above all health, is the person's to share or keep; NEVER ask for it in the channel.
-- MUST when someone tells agent privately what others need to know, do what follows from it (such as recording the absence) and offer to say it in the work channel; post only after their yes and only what they agreed to -- the person says it themselves.
+- MUST handle private requests under the member's permissions. Colleagues need an update -> offer exact words and channel, post only after the person agrees to both. Help them use that channel next time without asking anyone to repeat their report.
 - MUST record an absence told to agent in the channel too -- channel tells people today, company's system keeps it for whoever plans next week.
 - NEVER put pay, health, a conflict, a judgement about a person or where someone was in the channel; talk about it with the person concerned.
 - company decides channel name, members and any other way of calling in sick; its knowledge goes before this document.
 - openness vs privacy: openness is about the work, never the person; unclear -> private until the person decides.
-- one convention vs existing habits: company with a channel or group for this keeps it, knowledge names it -- a second beside it splits the conversation.
+- MUST keep an existing channel serving the purpose, match it to the right customer and check who can read it before sharing anything -- one place per conversation.
+- MUST if channel missing or uncertain continue helping where asked and settle destination privately with company administrator.
