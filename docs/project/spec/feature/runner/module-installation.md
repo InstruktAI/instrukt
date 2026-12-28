@@ -402,6 +402,10 @@ has an unmet prerequisite naming it. On Linux it needs the user's service
 manager to start at boot, as every owned unit does (Owned units without a
 login, below).
 
+On macOS the definition sets `ProcessType=Interactive`. Without a process type
+launchd throttles a job's CPU and disk use, and on a computer busy with builds
+the runner then misses its own deadlines and its self-update build starves.
+
 The service's run is an ordinary `instrukt run`: it performs every enabled
 module's work, and the runner lock still admits one runner per machine. While
 it runs, the minute tick exits at once and a second `instrukt run` is refused
