@@ -7,21 +7,28 @@
 //! runs the same operation it runs for its own sessions.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
-use instrukt_core::config::AgentSelection;
-use instrukt_core::ids::{CommitSha, RoleName, SessionRef, TodoSlug};
+use instrukt_core::config::{self, AgentSelection, Env, Module};
+use instrukt_core::home::Home;
+use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
-use instrukt_runner::interfaces::ProjectRef;
+use instrukt_core::publication::PublishedRecord;
+use instrukt_runner::interfaces::{PeerCommands, ProjectRef};
 use instrukt_runner::transport::peers::{PeerError, Peers, Question};
+use instrukt_runtime::RuntimeRegistry;
 use serde::{Deserialize, Serialize};
 
 use super::_error::WorkError;
 use super::_handover;
 use super::_model::{TodoId, digest_of};
-use super::_placement::RemoteCommand;
+use super::_placement::{self, RemoteCommand};
 use super::_session::Session;
-use super::{AttemptRequest, Checkout, NativeAssignment, NativeBinding, StampRequest, Work};
+use super::{
+    AttemptRequest, Checkout, Clock, GitHubAccess, NativeAssignment, NativeBinding, StampRequest,
+    Work,
+};
 use crate::evidence::ContentDigest;
 
 /// An operation a session elsewhere may ask for on its own todo.
@@ -57,6 +64,7 @@ pub enum RemoteOperation {
 /// One operation as it travels.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteRequest {
+    pub project: ProjectSlug,
     pub todo: TodoId,
     pub slug: TodoSlug,
     pub generation: u32,
@@ -238,6 +246,75 @@ impl Work {
             },
             None => Ok(()),
         }
+    }
+}
+
+/// This computer's answers to commands on its todos from the computers they
+/// run on, for the runner to host.
+pub struct RemoteCommands {
+    home: Home,
+    env: Env,
+    clock: Clock,
+    runtimes: RuntimeRegistry,
+    github: Arc<GitHubAccess>,
+}
+
+impl RemoteCommands {
+    pub fn new(
+        home: Home,
+        env: Env,
+        clock: Clock,
+        runtimes: RuntimeRegistry,
+        github: Arc<GitHubAccess>,
+    ) -> Self {
+        Self {
+            home,
+            env,
+            clock,
+            runtimes,
+            github,
+        }
+    }
+
+    /// The checkout of the project `question` names, where this computer
+    /// keeps its todos.
+    fn project(&self, question: &Question) -> Result<Option<ProjectRef>, WorkError> {
+        let Ok(request) = serde_json::from_slice::<RemoteRequest>(&question.body) else {
+            return Ok(None);
+        };
+        let published = PublishedRecord::load(&self.home, &request.project)
+            .map_err(|error| WorkError::refused(error.to_string()));
+        let Some(record) = published.inspect_err(|error| {
+            tracing::warn!(event = "remote_command_project_unreadable", %error);
+        })?
+        else {
+            return Ok(None);
+        };
+        let kept = config::module_enabled(&self.home, Some(&record.checkout), Module::Todos)?;
+        Ok(kept.then_some(ProjectRef {
+            slug: request.project,
+            root: record.checkout,
+        }))
+    }
+}
+
+impl PeerCommands for RemoteCommands {
+    fn answer(&self, question: &Question) -> Option<Vec<u8>> {
+        let answered = match self.project(question) {
+            Ok(Some(project)) => Work::new(
+                self.home.clone(),
+                self.env.clone(),
+                self.clock.clone(),
+                self.runtimes.clone(),
+            )
+            .with_github(self.github.clone())
+            .answer(&project, question),
+            Ok(None) => serde_json::to_vec(&refusal(_placement::outside())),
+            Err(error) => serde_json::to_vec(&refusal(error)),
+        };
+        answered
+            .inspect_err(|error| tracing::error!(event = "remote_command_unanswered", %error))
+            .ok()
     }
 }
 

@@ -181,6 +181,19 @@ pub(super) fn evaluation(
     )))
 }
 
+/// Work's answers to commands on its todos from the computers they run on.
+pub(super) fn peer_commands(
+    ctx: &Ctx,
+) -> anyhow::Result<Arc<dyn instrukt_runner::interfaces::PeerCommands>> {
+    Ok(Arc::new(instrukt_todos::work::RemoteCommands::new(
+        ctx.home.clone(),
+        super::environment(ctx)?,
+        ctx.clock.shared(),
+        ctx.runtimes.clone(),
+        ctx.github.clone(),
+    )))
+}
+
 /// Work's evidence read contract for workflow, wired as the ports are: the
 /// runner's workflow reads it per project.
 pub(super) fn evidence(ctx: &Ctx) -> anyhow::Result<Arc<dyn WorkEvidence>> {

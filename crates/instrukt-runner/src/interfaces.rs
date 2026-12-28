@@ -1106,6 +1106,13 @@ pub trait EvaluationAnswers: Send + Sync {
     fn answer(&self, request: serde_json::Value) -> Result<serde_json::Value, serde_json::Error>;
 }
 
+/// Work's answer to a command on a todo from the computer it runs on
+/// (`project/instrukt/spec/feature/work/todos`), as it travels. `None`
+/// leaves the command unconfirmed for its sender.
+pub trait PeerCommands: Send + Sync {
+    fn answer(&self, question: &crate::transport::peers::Question) -> Option<Vec<u8>>;
+}
+
 /// Exact execution coverage requested from the independent extraction owner.
 /// This carries identities and opaque revisions, never execution payloads.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1329,6 +1336,8 @@ pub struct RunnerWiring {
     /// Work's answers to other computers' evaluation requests, apart from
     /// `work` because answering does not depend on todos pickup.
     pub evaluation: Option<Arc<dyn EvaluationAnswers>>,
+    /// Work's answers to commands from the developer's other computers.
+    pub peer_commands: Option<Arc<dyn PeerCommands>>,
     /// Stateless untrusted-text screening port supplied by the CLI composition root.
     pub screening: Option<Arc<dyn TextScreening>>,
 }

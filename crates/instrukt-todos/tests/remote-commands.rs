@@ -356,6 +356,7 @@ impl Elsewhere {
         operation: RemoteOperation,
     ) -> TestResult<RemoteReply> {
         let request = RemoteRequest {
+            project: home.project.slug.clone(),
             todo: self.todo.clone(),
             slug: slug("placed")?,
             generation: self.generation,
@@ -514,6 +515,7 @@ impl HomeComputer {
     /// A request to write `text` to the log of `placed`, named `command`.
     fn request(&self, generation: u32, command: &str, text: &str) -> TestResult<RemoteRequest> {
         Ok(RemoteRequest {
+            project: self.project.slug.clone(),
             todo: self.record("placed")?.id,
             slug: slug("placed")?,
             generation,

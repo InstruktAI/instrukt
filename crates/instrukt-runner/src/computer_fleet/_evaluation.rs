@@ -27,7 +27,7 @@ use crate::transport::{NatsClient, NatsError};
 /// Whether this home may participate in the operator evaluation fleet.
 /// Company environments never join, advertise, or answer evaluation queries;
 /// unreadable scope fails closed with a warning.
-fn fleet_evaluation_allowed(home: &Home, wiring: &RunnerWiring) -> bool {
+pub(super) fn fleet_allowed(home: &Home, wiring: &RunnerWiring) -> bool {
     match wiring.company.as_ref().map(|c| c.history_scope(home)) {
         None | Some(Ok(HistoryScope::Operator)) => true,
         Some(Ok(HistoryScope::Company(_))) => false,
@@ -105,7 +105,7 @@ pub(crate) fn tick_step(
     wiring: &RunnerWiring,
     now: Timestamp,
 ) {
-    if !fleet_evaluation_allowed(home, wiring) {
+    if !fleet_allowed(home, wiring) {
         return;
     }
     let Some(answers) = &wiring.evaluation else {
@@ -201,7 +201,7 @@ impl EvaluationHost {
         wiring: &RunnerWiring,
         clock: &Clock,
     ) {
-        if !fleet_evaluation_allowed(home, wiring) {
+        if !fleet_allowed(home, wiring) {
             self.responder = None;
             return;
         }
@@ -301,7 +301,7 @@ mod tests {
     use instrukt_core::home::Home;
     use instrukt_core::ids::ProjectSlug;
 
-    use super::{EvaluationHost, fleet_evaluation_allowed, tick_step};
+    use super::{EvaluationHost, fleet_allowed, tick_step};
     use crate::interfaces::{EvaluationAnswers, HistoryScope, RunnerWiring};
     use crate::test_doubles::FakeCompanyPorts;
 
@@ -345,7 +345,7 @@ mod tests {
                 evaluation: Some(Arc::new(StubAnswers)),
                 ..RunnerWiring::default()
             };
-            assert!(!fleet_evaluation_allowed(&home, &wiring));
+            assert!(!fleet_allowed(&home, &wiring));
             tick_step(&home, &config, &wiring, now);
             let mut host = EvaluationHost::default();
             host.refresh(&home, &env, &current, &wiring, &clock);
@@ -364,6 +364,6 @@ mod tests {
             evaluation: Some(Arc::new(StubAnswers)),
             ..RunnerWiring::default()
         };
-        assert!(fleet_evaluation_allowed(&home, &operator_wiring));
+        assert!(fleet_allowed(&home, &operator_wiring));
     }
 }

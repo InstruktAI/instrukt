@@ -93,7 +93,7 @@ pub use _ops::{
 pub use _placement::{Placement, RemoteCommand};
 pub use _ports::WorkExistence;
 pub(crate) use _ports::waits_on_person;
-pub use _remote::{RemoteError, RemoteOperation, RemoteReply, RemoteRequest, send};
+pub use _remote::{RemoteCommands, RemoteError, RemoteOperation, RemoteReply, RemoteRequest, send};
 pub use _session::{PendingReason, ReflectionStatus, describe};
 pub use _stamps::StampRequest;
 

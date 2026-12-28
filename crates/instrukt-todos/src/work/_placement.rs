@@ -63,7 +63,7 @@ enum Standing {
 
 /// One answer for every command outside its placement: it tells the sender
 /// nothing about what this record holds.
-fn outside() -> WorkError {
+pub(super) fn outside() -> WorkError {
     WorkError::refused("this todo does not run on the computer the command came from")
 }
 

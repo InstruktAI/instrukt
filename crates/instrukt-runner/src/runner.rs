@@ -525,6 +525,7 @@ fn run(
     let mut handover_pending = false;
     let mut history = crate::history::Readers::default();
     let mut evaluation = crate::computer_fleet::EvaluationHost::default();
+    let mut peer_commands = crate::computer_fleet::CommandHost::default();
     let (supervise, mut supervision) = tokio::sync::mpsc::channel::<()>(8);
     let company = cx.wiring.company.as_ref();
     let initial = current.get();
@@ -710,6 +711,7 @@ fn run(
         }
         history.refresh(cx.home, cx.env, &current, cx.wiring, Arc::clone(&clock));
         evaluation.refresh(cx.home, cx.env, &current, cx.wiring, &clock);
+        peer_commands.refresh(cx.home, cx.env, &current, cx.wiring);
         let considered = considered(&admitted);
         let (deferred_reclamation_busy, next_deferred) =
             match deferred.settled("worktree_reclamation_thread_ended") {
