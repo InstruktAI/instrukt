@@ -5720,7 +5720,7 @@ fn company_scheduled_messages_schedule_list_cancel_validate_and_refuse_unsupport
     );
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV39
+// spec: project/instrukt/spec/feature/company/conversations UC-CV40
 #[test]
 fn a_requested_check_mark_lands_on_exactly_the_named_message_or_is_reported_as_failed() {
     use crate::fixtures::teams::{

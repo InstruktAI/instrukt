@@ -1182,7 +1182,7 @@ Then the member gets one fixed reply asking them to mention the agent in a new m
 And nothing reaches the agent
 ```
 
-### UC-CV39: Have one particular message checked off
+### UC-CV40: Have one particular message checked off
 
 ```gherkin
 Given a company's agent serves a conversation in which several messages follow one another in one thread
