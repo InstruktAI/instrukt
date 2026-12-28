@@ -31,10 +31,29 @@ domain state, and `general/policy/human-contract` to the scope of the work.
 
 ## Steps
 
+<!-- planned-change:refresh-standing-knowledge -->
+
 1. Finish loading the governing procedure and its required reads before
    processing the initial activation, and carry that contract into later
    activations, loading it again after every summary of your conversation
    (`system/policy/context-retrieval`).
+
+<!-- change:refresh-standing-knowledge -->
+
+1. Finish loading the governing procedure and its required reads before
+   processing the initial activation, and carry that contract into later
+   activations, loading it again after every summary of your conversation
+   (`system/policy/context-retrieval`).
+   Each delivery states the revision of the knowledge that was current when it
+   was composed, and a closure read states the revision it returned. Compare
+   them before you handle an entry. The same revision means you hold the
+   current contract. A different one means it was corrected since you read it:
+   read the closure again first, with the system reads it names as omitted and
+   the company documents this work relies on, then handle the entries, and
+   continue unfinished work, under what you read.
+
+<!-- /planned-change:refresh-standing-knowledge -->
+
 2. Read each supplied event as its own occurrence, including inside a combined
    message. Work through the supplied events in their supplied order. For each
    event,
@@ -76,8 +95,20 @@ domain state, and `general/policy/human-contract` to the scope of the work.
 
 ## Recovery
 
+<!-- planned-change:refresh-standing-knowledge -->
+
 - If the governing context cannot be loaded, report the unavailable dependency
   and preserve the work as unfinished.
+
+<!-- change:refresh-standing-knowledge -->
+
+- If the governing context cannot be loaded, or a delivery states that it is
+  unavailable and your own read fails as well, report the unavailable
+  dependency, hold every effect that depends on it, and preserve the work as
+  unfinished.
+
+<!-- /planned-change:refresh-standing-knowledge -->
+
 - If an event cannot be reconciled with current state, use the governing
   procedure's recovery path and retain its completion criteria.
 - After resumption, recover from durable progress and current evidence before
