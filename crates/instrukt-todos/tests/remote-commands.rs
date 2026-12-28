@@ -4,23 +4,29 @@
 //! computer a todo runs on").
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use instrukt_core::config::{
-    Env, GLOBAL_SCHEMA_VERSION, NativeCapabilities, PROJECT_SCHEMA_VERSION, RuntimeDeclaration,
-    install_runtime_declarations,
+    Env, GLOBAL_SCHEMA_VERSION, NativeCapabilities, NatsSettings, PROJECT_SCHEMA_VERSION,
+    RuntimeDeclaration, install_runtime_declarations,
 };
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
 use instrukt_runner::interfaces::{ProjectRef, TodoKind};
+use instrukt_runner::transport::NatsClient;
+use instrukt_runner::transport::peers::{PeerError, Peers, rights};
 use instrukt_runtime::RuntimeRegistry;
+use instrukt_test_support::nats::{Grant, NatsServer};
 use instrukt_test_support::repo;
 use instrukt_todos::evidence::Actor;
 use instrukt_todos::work::{
-    CreateRequest, RemoteCommand, TodoAddress, TodoRecord, Work, WorkError,
+    CreateRequest, RemoteCommand, RemoteError, RemoteOperation, RemoteReply, RemoteRequest,
+    TodoAddress, TodoRecord, Work, WorkError, send,
 };
 use jiff::Timestamp;
+use nkeys::KeyPair;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -278,5 +284,129 @@ fn once_the_todo_continued_here_commands_from_before_change_nothing() -> TestRes
     assert!(again > generation);
     assert_eq!(home.record("placed")?.revision, before);
     assert_eq!(home.log_versions("placed")?, 1);
+    Ok(())
+}
+
+const HOME: &str = "cccccccccccccccc";
+/// Long enough for a loaded computer to answer; reached only when nothing
+/// answers, which is what the refused askers wait for.
+const PATIENCE: Duration = Duration::from_secs(20);
+const SILENCE: Duration = Duration::from_secs(2);
+
+fn connect(server: &NatsServer, key: &KeyPair, computer: &str) -> TestResult<Peers> {
+    let client = NatsClient::connect_local(&NatsSettings {
+        local: server.url.clone(),
+        cluster: None,
+        seed: key.seed()?,
+    })?;
+    Ok(Peers::new(client, machine(computer)?))
+}
+
+fn grant<'a>(key: &'a KeyPair, computer: &str) -> TestResult<Grant<'a>> {
+    let rights = rights(&machine(computer)?);
+    Ok(Grant {
+        key,
+        publish: rights.publish.into(),
+        subscribe: rights.subscribe.into(),
+    })
+}
+
+impl HomeComputer {
+    /// A request to write `text` to the log of `placed`, named `command`.
+    fn request(&self, generation: u32, command: &str, text: &str) -> TestResult<RemoteRequest> {
+        Ok(RemoteRequest {
+            todo: self.record("placed")?.id,
+            slug: slug("placed")?,
+            generation,
+            command: command.into(),
+            session: SessionRef::parse(HERE)?,
+            operation: RemoteOperation::WriteArtifact {
+                name: "log".into(),
+                content: text.into(),
+            },
+        })
+    }
+}
+
+#[test]
+fn a_command_whose_answer_is_lost_on_the_way_is_recorded_once() -> TestResult {
+    let home = HomeComputer::new()?;
+    let generation = home.place_on(LAPTOP)?;
+    let request = home.request(generation, "one", "first")?;
+    let (home_key, laptop_key) = (KeyPair::new_user(), KeyPair::new_user());
+    let server = NatsServer::granting(&[grant(&home_key, HOME)?, grant(&laptop_key, LAPTOP)?])?;
+    let mut questions = connect(&server, &home_key, HOME)?.listen()?;
+    let laptop = connect(&server, &laptop_key, LAPTOP)?;
+
+    let reply = std::thread::scope(|scope| -> TestResult<RemoteReply> {
+        let asking = scope.spawn(move || {
+            let home = MachineId::parse(HOME).ok_or(PeerError::Unconfirmed);
+            home.map_err(RemoteError::Peer)
+                .and_then(|home| send(&laptop, &home, &request, SILENCE, 10))
+        });
+        // The first answer never leaves home; the record holds the change.
+        questions.answer_next(PATIENCE, |question| {
+            home.work().answer(&home.project, &question).ok();
+            None
+        })?;
+        assert_eq!(home.log_versions("placed")?, 1);
+        questions.answer_next(PATIENCE, |question| {
+            home.work().answer(&home.project, &question).ok()
+        })?;
+        Ok(asking.join().map_err(|_| "the asker panicked")??)
+    })?;
+
+    let revision = home.record("placed")?.revision;
+    assert_eq!(reply, RemoteReply::AlreadyApplied { revision });
+    assert_eq!(home.log_versions("placed")?, 1);
+    Ok(())
+}
+
+#[test]
+fn a_key_without_the_grant_of_a_computer_never_reaches_the_home_computer() -> TestResult {
+    let home = HomeComputer::new()?;
+    let generation = home.place_on(LAPTOP)?;
+    let body = serde_json::to_vec(&home.request(generation, "one", "forged")?)?;
+    let (home_key, stranger_key, company_key) = (
+        KeyPair::new_user(),
+        KeyPair::new_user(),
+        KeyPair::new_user(),
+    );
+    let server = NatsServer::granting(&[
+        grant(&home_key, HOME)?,
+        grant(&stranger_key, STRANGER)?,
+        Grant {
+            key: &company_key,
+            publish: vec!["company.sign_in.asked".into()],
+            subscribe: vec!["company.sign_in.returned".into()],
+        },
+    ])?;
+    let mut questions = connect(&server, &home_key, HOME)?.listen()?;
+    let of = machine(HOME)?;
+
+    // Each names itself the computer the todo is placed on.
+    for key in [&stranger_key, &company_key] {
+        let forged = connect(&server, key, LAPTOP)?.ask(&of, body.clone(), SILENCE);
+        assert!(matches!(forged, Err(PeerError::Unconfirmed)), "{forged:?}");
+    }
+    // The first question home hears is one asked under its sender's own name.
+    let stranger = connect(&server, &stranger_key, STRANGER)?;
+    std::thread::scope(|scope| -> TestResult {
+        let asking = scope.spawn(move || stranger.ask(&of, b"own name".to_vec(), PATIENCE));
+        let mut heard = None;
+        questions.answer_next(PATIENCE, |question| {
+            heard = Some(question.clone());
+            Some(question.body)
+        })?;
+        let heard = heard.ok_or("home heard nothing")?;
+        assert_eq!(heard.from, machine(STRANGER)?);
+        assert_eq!(heard.body, b"own name");
+        assert_eq!(
+            asking.join().map_err(|_| "the asker panicked")??,
+            b"own name"
+        );
+        Ok(())
+    })?;
+    assert_eq!(home.log_versions("placed")?, 0);
     Ok(())
 }

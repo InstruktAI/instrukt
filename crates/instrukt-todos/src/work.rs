@@ -46,6 +46,7 @@ mod _reclamation;
 mod _reflect;
 mod _reflection_inbound;
 mod _reflection_session;
+mod _remote;
 mod _session;
 mod _stamps;
 mod _store;
@@ -87,6 +88,7 @@ pub use _ops::{
 pub use _placement::{Placement, RemoteCommand};
 pub use _ports::WorkExistence;
 pub(crate) use _ports::waits_on_person;
+pub use _remote::{RemoteError, RemoteOperation, RemoteReply, RemoteRequest, send};
 pub use _session::{PendingReason, ReflectionStatus, describe};
 pub use _stamps::StampRequest;
 

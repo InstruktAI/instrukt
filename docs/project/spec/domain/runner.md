@@ -1575,6 +1575,28 @@ The fleet membership record is durable state (`sdlc/policy/state-storage`):
 | Durability | As the cluster NATS server persists its JetStream store on disk. |
 | Bound and retirement | One bounded entry (a few hundred bytes, capped at decode) per computer identity that ever ran a runner with a cluster endpoint; a re-created identity adds an entry. Entries are not retired. |
 
+<!-- planned:run-todos-on-linked-computers -->
+
+### Questions between a developer's computers
+
+A question asks one computer of the developer to act on what it holds and to
+say what came of it, such as a command on a todo from the computer it runs on
+(`project/instrukt/spec/feature/work/todos`). It travels over the cluster NATS
+endpoint beside the fleet query and differs from it in two ways: the answer may
+follow a change, and the messaging server vouches for who asks and who answers.
+
+- Each subject names both computers. The server grants a computer's key only
+  the subjects that name it as the one asking or answering, and only those
+  addressed to it for listening. A key without this grant, as a company
+  environment's, neither reaches a computer nor learns of one.
+- Nothing is kept on the endpoint. A question reaches a computer that listens
+  at that moment. Without an answer in time the asker reports the outcome as
+  unconfirmed, never as refused.
+- The exchange carries what the owner of the operation defined and does not
+  repeat a question by itself. Repeating one safely is that owner's rule.
+
+<!-- /planned:run-todos-on-linked-computers -->
+
 ### Home backup and guarded restore
 
 `instrukt backup run`, `instrukt backup list`, and `instrukt backup restore`

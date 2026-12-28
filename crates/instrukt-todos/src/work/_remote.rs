@@ -1,0 +1,140 @@
+//! What a session on the computer a todo runs on sends to the todo's home
+//! computer, and how home carries it out
+//! (`project/instrukt/spec/feature/work/todos`, "Commands from the computer
+//! a todo runs on").
+//!
+//! A request is one typed operation on one todo, never a command line. Home
+//! runs the same operation it runs for its own sessions.
+
+use std::time::Duration;
+
+use instrukt_core::ids::{SessionRef, TodoSlug};
+use instrukt_core::machine::MachineId;
+use instrukt_runner::interfaces::ProjectRef;
+use instrukt_runner::transport::peers::{PeerError, Peers, Question};
+use serde::{Deserialize, Serialize};
+
+use super::_error::WorkError;
+use super::_model::{TodoId, digest_of};
+use super::_placement::RemoteCommand;
+use super::Work;
+use crate::evidence::ContentDigest;
+
+/// An operation a session elsewhere may ask for on its own todo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum RemoteOperation {
+    WriteArtifact { name: String, content: String },
+}
+
+/// One operation as it travels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteRequest {
+    pub todo: TodoId,
+    pub slug: TodoSlug,
+    pub generation: u32,
+    /// Names this command, the same each time it is sent.
+    pub command: String,
+    pub session: SessionRef,
+    pub operation: RemoteOperation,
+}
+
+/// What home answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum RemoteReply {
+    ArtifactWritten {
+        digest: ContentDigest,
+    },
+    /// The command was applied when it first arrived.
+    AlreadyApplied {
+        revision: u64,
+    },
+    Refused {
+        reason: String,
+    },
+    /// Home could not carry it out now; nothing was recorded.
+    Failed {
+        reason: String,
+    },
+}
+
+/// Why a command did not get home's answer.
+#[derive(Debug, thiserror::Error)]
+pub enum RemoteError {
+    #[error("the todo's home computer did not confirm this command; it may have recorded it")]
+    Unconfirmed,
+    #[error(transparent)]
+    Peer(PeerError),
+    #[error("the todo's home computer sent something this instrukt cannot read: {0}")]
+    Unreadable(#[from] serde_json::Error),
+}
+
+/// Sends `request` to `home`, up to `attempts` times under its one name, and
+/// returns the first answer.
+pub fn send(
+    peers: &Peers,
+    home: &MachineId,
+    request: &RemoteRequest,
+    patience: Duration,
+    attempts: usize,
+) -> Result<RemoteReply, RemoteError> {
+    let body = serde_json::to_vec(request)?;
+    for _ in 0..attempts {
+        match peers.ask(home, body.clone(), patience) {
+            Ok(answer) => return Ok(serde_json::from_slice(&answer)?),
+            Err(PeerError::Unconfirmed) => {}
+            Err(error) => return Err(RemoteError::Peer(error)),
+        }
+    }
+    Err(RemoteError::Unconfirmed)
+}
+
+impl Work {
+    /// Carries out the request in `question` on this record and returns the
+    /// answer as it travels. The computer it came from is the one the
+    /// transport vouches for.
+    pub fn answer(
+        self,
+        project: &ProjectRef,
+        question: &Question,
+    ) -> Result<Vec<u8>, serde_json::Error> {
+        let reply = match serde_json::from_slice::<RemoteRequest>(&question.body) {
+            Ok(request) => self.carry_out(project, question, request),
+            Err(error) => RemoteReply::Refused {
+                reason: format!("this instrukt cannot read the command: {error}"),
+            },
+        };
+        serde_json::to_vec(&reply)
+    }
+
+    fn carry_out(
+        self,
+        project: &ProjectRef,
+        question: &Question,
+        request: RemoteRequest,
+    ) -> RemoteReply {
+        let work = self.for_remote(RemoteCommand {
+            todo: request.todo,
+            computer: question.from.clone(),
+            generation: request.generation,
+            operation: request.command,
+            request: digest_of(&String::from_utf8_lossy(&question.body)).to_string(),
+            session: request.session,
+        });
+        let done = match request.operation {
+            RemoteOperation::WriteArtifact { name, content } => work
+                .write_artifact(project, &request.slug, &name, &content)
+                .map(|written| RemoteReply::ArtifactWritten {
+                    digest: written.value.digest,
+                }),
+        };
+        done.unwrap_or_else(|error| match error {
+            WorkError::AlreadyApplied { revision } => RemoteReply::AlreadyApplied { revision },
+            WorkError::Refused(reason) => RemoteReply::Refused { reason },
+            other => RemoteReply::Failed {
+                reason: other.to_string(),
+            },
+        })
+    }
+}
