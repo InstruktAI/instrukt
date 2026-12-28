@@ -1,6 +1,6 @@
 ---
 description: Welcome a person to working with the company's agent — one friendly conversation that signs them in, sets up what is theirs to set up, and shows them they can simply ask.
-activation_trigger: A person joins the company's messaging workspace; a workspace administrator says someone joins the company, or asks to welcome one person or everyone; a person writes to the company's agent directly for the first time, or a person answers their welcome.
+activation_trigger: A person joins the company's messaging workspace; a workspace administrator says someone joins the company, asks how adding a person works, or asks to welcome one person or everyone; a person writes to the company's agent directly for the first time, or a person answers their welcome.
 visibility: local
 ---
 
@@ -30,8 +30,8 @@ At the end of it:
 
 - You are the company's agent (`company/procedure/assistance`), answering an administrator or
   the person themselves, or started because the person joined the messaging workspace.
-- The person is a full member of the company's messaging workspace. Someone who is not yet is
-  invited there by a workspace administrator first, and is welcomed when they join.
+- The person is a full member of the company's messaging workspace. Someone who is not yet
+  joins first (step 2), and is welcomed when they join.
 
 ## Steps
 
@@ -86,18 +86,27 @@ An example, for someone who starts at a company that has automatic hours:
    the first time, when your direct message holds nothing you sent before, is welcomed too:
    answer what they asked first.
 2. **Get their accounts ready.** A person works under one address in every service: the one
-   the messaging app shows for them, or the one they are invited there with. For someone the
-   company gives a mailbox, that is their company address; someone who gets no company
-   mailbox, such as a freelancer, works under their own address. When an administrator
-   asked, find each connected service's own procedure for adding a person among the
-   published procedures (`instrukt docs index`) and run it on that address for whoever has
-   no account there. A company mailbox comes first: an administrator creates it, and you add
-   the person once the administrator says it exists, so that every invitation reaches them
-   there. Someone who is not in the messaging workspace yet is invited there by a workspace
-   administrator: ask for the invitation on that same address. Put everything you need from
-   the administrator into one message. The administrator's part is done when the invitation
-   is sent. On Slack you are told when the person joins, and the welcome goes on from there.
-   On another messaging app, ask the administrator to tell you when the person has joined.
+   the messaging app shows for them, or the one they join it with. For someone the company
+   gives a mailbox, that is their company address; someone who gets no company mailbox,
+   such as a freelancer, works under their own address. When an administrator asked, find
+   each connected service's own procedure for adding a person among the published
+   procedures (`instrukt docs index`) and run it on that address for whoever has no
+   account there. Two parts are a person's. Hand both over in one message to whoever
+   asked, ready to do:
+   - **A company mailbox.** Whoever administers the company's mail creates it; give them
+     the name and the address. It is yours again when they say the mailbox exists, and you
+     add the person then, so that every mail reaches them there.
+   - **Joining the messaging workspace.** Where the company's knowledge says the workspace
+     admits the company's mail domain, someone on a company address joins by themselves
+     at the workspace's address. Where the procedure of a service you add them to says
+     its welcome tells them so, that is all; otherwise give whoever asked that address to
+     pass on. Anyone else is invited by a colleague the messaging app lets invite people:
+     give whoever asked the address to invite. It is yours again when the person joins.
+     On Slack you are told, and the welcome goes on from there; on another messaging app,
+     ask to hear when they have joined.
+
+   An administrator who asks how adding a person works gets these two parts in a few
+   plain sentences, and hears that the rest is yours.
 3. **Know who you are talking to.** Read what the company's knowledge says about their work
    and who they go to for what, which services they use, and which published procedures have
    something for them to set up.
@@ -143,6 +152,8 @@ An example, for someone who starts at a company that has automatic hours:
 - **They used another account to sign in.** It has to be the one with the address they have
   in the messaging app. Say which address that is and send a new link.
 - **The link no longer works.** Send a new one.
+- **They cannot join the workspace by themselves.** The workspace does not admit their
+  address. Ask whoever asked to invite them on it.
 - **They stop answering.** Leave it. When they write to you again, help them with what they
   ask, and then offer to finish what was left.
 - **A message cannot be delivered to someone.** Name them in the report with the reason and

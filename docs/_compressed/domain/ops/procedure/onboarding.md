@@ -1,6 +1,6 @@
 ---
-source_sha256: c0e127a6d0c2fa797078e9b0b7bb48fb7f70e7efc39551cb7be1fabb01045629
-model: gpt-6.3-astra
+source_sha256: ee12e720e7b74d2228d04d42e6a995571db3cff51526c146953f8c816d5ef850
+model: claude-fable-5-2
 ---
 - goal = operator's agent onboards every company alike: people address agent where they already talk, answered there from company knowledge and services under each person's own service login; repository holds reviewed knowledge, home = repository checkout on this computer, operator holds proof.
 - platform onboarding = `instrukt` cockpit skill, installs instrukt, adopts repositories, sets up runtime, model profiles, GitHub Apps and computer modules; MUST route host-level changes through it.
@@ -40,6 +40,7 @@ model: gpt-6.3-astra
 - MUST validate company with `instrukt config validate`, resolve missing prerequisites with owners, validate again. Once valid commit change in onboarding worktree (`pre-commit` renders/stages `AGENTS.md`, use `--exempt` for validated config-only commits per `general/policy/commits`). Step 8 pushes and integrates worktree onto `main` so runner admits from committed `main` and CI updates `SKILL.md` on merge.
 - MUST recommend creating `#feedback` channel (or designating existing channel in company knowledge) and inviting agent's channel handle so ideas, complaints and proposals for company's knowledge land in one place from day one and cloud agents without repo access discover same route.
 - MUST recommend the work channel the same way (working in the open): `#work` with everyone in it | the channel company already uses for the day's work, designated in company knowledge; invite agent's channel handle there too; people talking in a group outside this messaging app -> agree with its owner when they move over -- news said in two places is missed in one.
+- MUST recommend, where messaging app can admit a mail domain, that an owner of the workspace lets people with an address at company's domain join by themselves -> new colleague on a company address needs no invitation, company's agent asks for one only for someone on their own address; resume when owner says setting is saved, record in company knowledge that workspace admits company's domain.
 - MUST on Linux and in company guests (not macOS, where `instrukt install` places local speech-to-text server without asking) ask operator whether to bring public OpenAI-compatible speech-to-text endpoint (e.g. OpenAI's) for company messaging voice messages and state voice message then leaves computer; if brought -> store any API key via private secret entry (`instrukt secrets set <NAME> --from-file <file>`), record `llm.transcription` globally via `instrukt config patch --global --revision <rev>`, run `instrukt config validate --global` and ask again what is still missing; if declined -> leave `llm.transcription` unset and continue.
 - no matching kind = company unreachable in messaging yet; report unfinished and continue services.
 - outbound transactional email (when platform flows need it, e.g. help-desk verification links, late widget replies, owner alerts without messaging) = configured via company `email` SMTP settings, never an agent email service (agents send business email via company Google Workspace | M365 MCP under a dedicated company agent seat); run `instrukt config schema --company <key> email` for fields.

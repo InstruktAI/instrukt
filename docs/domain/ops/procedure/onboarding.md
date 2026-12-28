@@ -219,6 +219,12 @@ onboarded company runs step 12, then step 7, then step 11.
      knowledge. Invite the agent's channel handle there too. Where the company's people talk
      in a group outside this messaging app, agree with its owner when they move over: news
      that is said in two places is missed in one.
+   - Recommend, where the messaging app can admit a mail domain, that an owner of the
+     workspace lets people with an address at the company's domain join by themselves.
+     A new colleague on a company address then needs no invitation, and the company's
+     agent asks for one only for someone on their own address. Resume when the owner
+     says the setting is saved, and record in company knowledge that the workspace
+     admits the company's domain.
    - On Linux and in company guests (not on macOS, where `instrukt install`
      places a local speech-to-text server without asking), ask the operator
      whether they want to bring a public OpenAI-compatible speech-to-text
