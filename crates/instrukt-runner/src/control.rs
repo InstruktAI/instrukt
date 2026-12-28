@@ -53,8 +53,33 @@ impl Control {
         )
     }
 
+    /// What `text` says when it consists solely of complete frames of this
+    /// kind: their bodies in order, a blank line between them.
+    fn content(self, text: &str) -> Option<String> {
+        let mut bodies = Vec::new();
+        let mut rest = text.trim();
+        while !rest.is_empty() {
+            let (_, body, tail) = self.split_leading(rest)?;
+            bodies.push(body.trim_end_matches('\n'));
+            rest = tail.trim_start();
+        }
+        (!bodies.is_empty()).then(|| bodies.join("\n\n"))
+    }
+
+    /// True when both texts say the same under this kind, in however many
+    /// frames each says it. A recorded brief stays exactly as it was sent, so
+    /// a repeated request is matched to it by content. Text outside frames of
+    /// this kind matches only itself.
+    pub fn same_content(self, a: &str, b: &str) -> bool {
+        a == b
+            || self
+                .content(a)
+                .is_some_and(|content| self.content(b).as_ref() == Some(&content))
+    }
+
     /// True when `body` consists solely of one or more complete control frames
-    /// separated by optional whitespace (e.g. composed procedure launch blocks).
+    /// separated by optional whitespace (e.g. an assignment followed by the
+    /// notification it is to handle).
     pub fn is_control_only(body: &str) -> bool {
         let mut rest = body.trim();
         if rest.is_empty() {
@@ -98,6 +123,28 @@ mod tests {
         assert!(!Control::Notification.is_framed(truncated));
         assert_eq!(Control::Notification.split_leading(truncated), None);
         assert_eq!(Control::unwrap_any(truncated), None);
+    }
+
+    #[test]
+    fn same_content_ignores_how_many_frames_carry_an_assignment() {
+        let kind = Control::Assignment;
+        let (load, grants) = ("loader\n\nslug: demo\n", "grants");
+        let split = format!("{}\n{}", kind.frame(load), kind.frame(grants));
+        let whole = kind.frame(&format!("{load}\n{grants}"));
+        assert_ne!(split, whole);
+        assert!(kind.same_content(&split, &whole));
+        assert!(kind.same_content(&whole, &split));
+    }
+
+    #[test]
+    fn same_content_tells_different_assignments_apart() {
+        let kind = Control::Assignment;
+        let framed = kind.frame("loader");
+        assert!(!kind.same_content(&framed, &kind.frame("other")));
+        assert!(!kind.same_content(&framed, &Control::Notification.frame("loader")));
+        assert!(!kind.same_content(&framed, "loader"));
+        assert!(!kind.same_content("plain brief", "another brief"));
+        assert!(kind.same_content("plain brief", "plain brief"));
     }
 
     #[test]
