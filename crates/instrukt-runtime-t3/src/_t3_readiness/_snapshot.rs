@@ -183,17 +183,17 @@ pub(super) fn acquire(
     let endpoint = server_endpoint(home, env)?;
     if let Some(lease) = lease {
         let token = lease.get_or_issue(TIMEOUT)?;
-        return match read_rpc(&endpoint, &token) {
+        return match read_rpc(&endpoint, &token.secret) {
             Ok(snapshot) => Ok(snapshot),
             Err(RpcFailure::Unauthorized(_)) => {
-                lease.invalidate_if_matching(&token);
+                lease.invalidate_if_matching(&token.secret);
                 let fresh = lease.get_or_issue(TIMEOUT)?;
-                read_rpc(&endpoint, &fresh).map_err(|err| err.into_dispatch().into_inner())
+                read_rpc(&endpoint, &fresh.secret).map_err(|err| err.into_dispatch().into_inner())
             }
             Err(err) => Err(err.into_dispatch().into_inner()),
         };
     }
-    let mut token = Token::issue()?;
+    let token = Token::issue()?;
     let result = read_rpc(&endpoint, &token.secret).map_err(|err| err.into_dispatch().into_inner());
     let cleanup = token.revoke();
     match (result, cleanup) {

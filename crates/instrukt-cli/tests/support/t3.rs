@@ -51,10 +51,10 @@ if args[:3]==['auth','session','issue']:
     # A held issue waits until the test releases it; its pid tells whether
     # the launch is still running or was ended by its caller. A test that
     # failed before releasing it leaves no launch behind: it gives up after a
-    # minute.
+    # minute. `hold-issue` holds the readiness token's, `hold-every-issue` all.
     label=args[args.index('--label')+1] if '--label' in args else ''
     readiness_issue=label=='instrukt-readiness'
-    if (root/'hold-issue').exists() and readiness_issue:
+    if ((root/'hold-issue').exists() and readiness_issue) or (root/'hold-every-issue').exists():
         held=root/'held-issues'; held.mkdir(exist_ok=True)
         (held/str(len(list(held.iterdir()))+1)).write_text(str(os.getpid()))
         given_up=time.monotonic()+60
@@ -372,6 +372,8 @@ elif command=='send':
             (root/(operands[0]+'.lost-response-held')).touch()
             while not (root/(operands[0]+'.release-lost-response')).exists(): time.sleep(0.02)
         print('send acknowledgment lost',file=sys.stderr); sys.exit(1)
+    # Unlike `lose-next-send`, holds for every send until the test lifts it.
+    if (root/(operands[0]+'.lose-sends')).exists(): print('send acknowledgment lost',file=sys.stderr); sys.exit(1)
     if (root/'send-failure').exists(): print('No running T3 Code server uses the fixture store. Start T3 Code, then retry.',file=sys.stderr); sys.exit(1)
     if (root/'send-unreachable').exists():
         print('Could not reach the T3 Code server at http://127.0.0.1:3773. connect ECONNREFUSED 127.0.0.1:3773\nAuthorization: Bearer diagnostic-test-secret\n'+text,file=sys.stderr); sys.exit(1)
@@ -384,6 +386,7 @@ elif command=='send':
         reject.unlink()
         with sqlite3.connect(pathlib.Path(os.environ['T3CODE_HOME'])/'userdata/statev2.sqlite') as db:
             db.execute("INSERT INTO orchestration_command_receipts VALUES (?,'thread',?,'message.dispatch','rejected')", (command_id, operands[0]))
+        (root/(operands[0]+'.rejected-input')).write_text(text)
         with rejected_file.open('a') as rf: rf.write(command_id+'\n')
         print('send acknowledgment lost',file=sys.stderr); sys.exit(1)
     hold_submit=root/(operands[0]+'.hold-next-submit')

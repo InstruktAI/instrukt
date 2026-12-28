@@ -209,7 +209,8 @@ impl Worker {
         // A stop by SIGINT or SIGTERM revokes the kept token first, then marks
         // the worker stopped and removes its failure file under lock so no
         // concurrent or later refresh can recreate it before the process ends.
-        let stopper = readiness.stopper();
+        let stopper: Arc<dyn Fn() + Send + Sync> = Arc::from(readiness.stopper());
+        let ending = Arc::clone(&stopper);
         let stopping_home = home.clone();
         let stopping_failures = Arc::clone(&failures);
         instrukt_core::process::on_stop(Box::new(move || {
@@ -227,7 +228,8 @@ impl Worker {
                 while wakes.recv().is_ok() {
                     refresh_with(&home, readiness.as_mut(), &*clock, &failures);
                 }
-                drop(readiness);
+                // The runner's other parts can still hold the kept token.
+                ending();
                 failures.stop(&home);
             })?;
         Ok(Self {

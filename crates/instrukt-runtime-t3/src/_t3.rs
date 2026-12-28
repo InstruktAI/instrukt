@@ -22,7 +22,7 @@ use serde::Deserialize;
 
 use crate::_projection::{self, ThreadStatus};
 use crate::_t3_readiness::{
-    ReadTokenLease, SharedSnapshot, new_shared_snapshot, read_shared_snapshot,
+    Access, Issuing, ReadTokenLease, SharedSnapshot, new_shared_snapshot, read_shared_snapshot,
 };
 
 const ONE_SHOT_READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -31,6 +31,7 @@ const LONG_LIVED_READ_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct T3 {
     timeout: Duration,
     pub(crate) env: Env,
+    issuing: Issuing,
     read_lease: Option<Arc<ReadTokenLease>>,
     last_snapshot: SharedSnapshot,
 }
@@ -51,6 +52,7 @@ impl T3 {
         Self {
             timeout: RUNTIME_COMMAND_TIMEOUT,
             env,
+            issuing: Issuing::default(),
             read_lease: None,
             last_snapshot,
         }
@@ -58,15 +60,31 @@ impl T3 {
 
     /// Long-lived T3 adapter for daemon loops (`instrukt run`), reusing a shared `ReadTokenLease`.
     pub fn long_lived(env: Env) -> Self {
-        Self::long_lived_with_snapshot(env, new_shared_snapshot())
+        let issuing = Issuing::default();
+        let lease = Arc::new(ReadTokenLease::new(issuing.clone()));
+        Self::leased(env, issuing, lease, new_shared_snapshot())
     }
 
-    pub(crate) fn long_lived_with_snapshot(env: Env, last_snapshot: SharedSnapshot) -> Self {
+    pub(crate) fn leased(
+        env: Env,
+        issuing: Issuing,
+        lease: Arc<ReadTokenLease>,
+        last_snapshot: SharedSnapshot,
+    ) -> Self {
         Self {
             timeout: RUNTIME_COMMAND_TIMEOUT,
             env,
-            read_lease: Some(Arc::new(ReadTokenLease::new())),
+            issuing,
+            read_lease: Some(lease),
             last_snapshot,
+        }
+    }
+
+    pub(crate) fn access<'a>(&'a self, home: &'a Home) -> Access<'a> {
+        Access {
+            home,
+            env: &self.env,
+            issuing: &self.issuing,
         }
     }
 
@@ -230,8 +248,7 @@ impl T3 {
             (None, None) => serde_json::json!({"type":"root"}),
         };
         let value = crate::_t3_readiness::launch(
-            &self.operation_home()?,
-            &self.env,
+            self.access(&self.operation_home()?),
             serde_json::json!({
                 "commandId": launch.command_id,
                 "threadId": launch.thread_id,
@@ -289,6 +306,7 @@ impl RuntimeAdapter for T3 {
     fn capacity_watch(&self) -> Option<Box<dyn instrukt_runtime::CapacityWatch>> {
         Some(Box::new(crate::_t3_capacity_watch::Watch::new(
             self.env.clone(),
+            self.issuing.clone(),
         )))
     }
 
@@ -357,7 +375,7 @@ impl RuntimeAdapter for T3 {
         let lease = self
             .read_lease
             .clone()
-            .unwrap_or_else(|| Arc::new(ReadTokenLease::with_label("instrukt-readiness")));
+            .unwrap_or_else(|| Arc::new(ReadTokenLease::for_readiness(self.issuing.clone())));
         Some(Box::new(crate::_t3_readiness::Readiness::new(
             self.env.clone(),
             lease,
@@ -411,7 +429,13 @@ impl RuntimeAdapter for T3 {
         existing: Option<&SessionRef>,
     ) -> Result<RuntimeStart, RuntimeError> {
         let home = self.operation_home()?;
-        match crate::_t3_readiness::resolve_launch(&home, &self.env, request, existing) {
+        match crate::_t3_readiness::resolve_launch(
+            &home,
+            &self.env,
+            &self.issuing,
+            request,
+            existing,
+        ) {
             Err(RuntimeError::ExecutionRootUnavailable {
                 cause: ExecutionRootCause::Missing,
                 ..
@@ -427,7 +451,13 @@ impl RuntimeAdapter for T3 {
                 if let Some(launch) = registered.native_launch.as_mut() {
                     launch.project_id = project;
                 }
-                crate::_t3_readiness::resolve_launch(&home, &self.env, &registered, existing)
+                crate::_t3_readiness::resolve_launch(
+                    &home,
+                    &self.env,
+                    &self.issuing,
+                    &registered,
+                    existing,
+                )
             }
             result => result,
         }
@@ -643,8 +673,7 @@ impl RuntimeAdapter for T3 {
         }
         let home = self.operation_home().map_err(BeforeFrame)?;
         crate::_t3_readiness::dispatch(
-            &home,
-            &self.env,
+            self.access(&home),
             "instrukt-conversation-send",
             "send",
             serde_json::json!({
@@ -683,14 +712,13 @@ impl RuntimeAdapter for T3 {
             return Err(RuntimeError::UnknownRuntime(session.runtime.to_string()));
         }
         let home = self.operation_home()?;
-        crate::_t3_readiness::admit_selection(&home, &self.env, selection)?;
+        crate::_t3_readiness::admit_selection(&home, &self.env, &self.issuing, selection)?;
         // T3 answers a repeated command ID with its first outcome, a refusal
         // included, so every attempt is a command of its own.
         let command_id = instrukt_core::machine::random_hex(16)
             .map_err(|e| failure("selection change", e.to_string()))?;
         crate::_t3_readiness::dispatch(
-            &home,
-            &self.env,
+            self.access(&home),
             "instrukt-selection-change",
             "selection change",
             serde_json::json!({
@@ -715,13 +743,12 @@ impl RuntimeAdapter for T3 {
             return Err(RuntimeError::UnknownRuntime(session.runtime.to_string()));
         }
         let home = self.operation_home()?;
-        crate::_t3_readiness::admit_selection(&home, &self.env, selection)?;
+        crate::_t3_readiness::admit_selection(&home, &self.env, &self.issuing, selection)?;
         let command_id = instrukt_core::machine::random_hex(16)
             .map_err(|e| failure("run continuation", e.to_string()))?;
         // T3 writes what the agent reads itself, so `text` stays empty.
         crate::_t3_readiness::dispatch(
-            &home,
-            &self.env,
+            self.access(&home),
             "instrukt-run-continuation",
             "run continuation",
             serde_json::json!({

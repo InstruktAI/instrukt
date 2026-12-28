@@ -1353,6 +1353,13 @@ fn native(
         } else {
             "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>".into()
         };
+        // Without a process type launchd throttles a job's CPU and disk below
+        // every session's builds, and the runner misses its own deadlines.
+        let process_type = if name == RUNNER {
+            "<key>ProcessType</key><string>Interactive</string>"
+        } else {
+            ""
+        };
         let work_dir = working_dir.map_or_else(String::new, |dir| {
             format!(
                 "<key>WorkingDirectory</key><string>{}</string>",
@@ -1371,7 +1378,7 @@ fn native(
                 .launch_agents
                 .join(format!("{label}.plist")),
             format!(
-                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{program}</array><key>EnvironmentVariables</key><dict><key>HOME</key><string>{}</string><key>INSTRUKT_HOME</key><string>{}</string><key>INSTRUKT_DEVELOPMENT</key><string>{}</string><key>PATH</key><string>{}</string></dict><key>Umask</key><integer>63</integer>{work_dir}{sockets}</dict></plist>\n",
+                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array>{program}</array><key>EnvironmentVariables</key><dict><key>HOME</key><string>{}</string><key>INSTRUKT_HOME</key><string>{}</string><key>INSTRUKT_DEVELOPMENT</key><string>{}</string><key>PATH</key><string>{}</string></dict><key>Umask</key><integer>63</integer>{process_type}{work_dir}{sockets}</dict></plist>\n",
                 xml(&request.home.machine_user_home().display().to_string()),
                 xml(&request.home.root().display().to_string()),
                 u8::from(request.home.is_development()),
@@ -1978,7 +1985,7 @@ mod tests {
         assert_eq!(runner_def.name, ResourceKind::Runner);
         insta::assert_snapshot!(
             runner_def.files.values().next().unwrap(),
-            @r#"<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>ai.instrukt.runner</string><key>ProgramArguments</key><array><string>/tmp/instrukt-unit-fixture/instrukt</string><string>run</string><string>--service</string></array><key>EnvironmentVariables</key><dict><key>HOME</key><string>/tmp/instrukt-unit-fixture</string><key>INSTRUKT_HOME</key><string>/tmp/instrukt-unit-fixture/.instrukt</string><key>INSTRUKT_DEVELOPMENT</key><string>0</string><key>PATH</key><string>/usr/bin:/bin</string></dict><key>Umask</key><integer>63</integer><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer></dict></plist>"#
+            @r#"<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>ai.instrukt.runner</string><key>ProgramArguments</key><array><string>/tmp/instrukt-unit-fixture/instrukt</string><string>run</string><string>--service</string></array><key>EnvironmentVariables</key><dict><key>HOME</key><string>/tmp/instrukt-unit-fixture</string><key>INSTRUKT_HOME</key><string>/tmp/instrukt-unit-fixture/.instrukt</string><key>INSTRUKT_DEVELOPMENT</key><string>0</string><key>PATH</key><string>/usr/bin:/bin</string></dict><key>Umask</key><integer>63</integer><key>ProcessType</key><string>Interactive</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer></dict></plist>"#
         );
 
         let token_file = home.tunnel_token_file().display().to_string();

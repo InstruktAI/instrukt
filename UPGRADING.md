@@ -2,6 +2,20 @@
 
 ## 0.1.0
 
+### The runner service on a Mac runs without launchd's throttle
+
+The runner's launchd definition now names a process type, so macOS no longer
+holds the runner and its self-update build below other work. A self-update
+does not replace a changed definition of the service it runs in: the runner
+restarts on the new version, still throttled, and the update is reported as
+failed because the definition changed. On each Mac that keeps the runner
+service, once this version is installed:
+
+1. **Run `instrukt install`.** It writes the definition and restarts the
+   runner under it.
+2. **Verify** with `instrukt install --check`, which then reports nothing
+   unmet for the runner service.
+
 ### Catalog entries install the skill's folder alone
 
 A skill's entry in `.claude-plugin/marketplace.json` now names

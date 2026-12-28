@@ -13,7 +13,7 @@ use serde_json::json;
 use super::_rpc::{
     AttachmentsPlacement, OperateOutcome, OperateRpc, Token, operate_rpc_with_files, rpc_within,
 };
-use super::{ReadTokenLease, TIMEOUT, server_endpoint};
+use super::{Access, Issuing, ReadTokenLease, TIMEOUT, server_endpoint};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct LiveProject {
@@ -179,21 +179,25 @@ pub(crate) fn exact_project_id(
         let token = lease
             .get_or_issue(TIMEOUT)
             .map_err(|_| root_unavailable(checkout, ExecutionRootCause::Unreachable))?;
-        match fetch_live_projects(&endpoint, &token) {
+        match fetch_live_projects(&endpoint, &token.secret) {
             Ok(projects) => projects,
             Err(ProjectsFetchError::Unauthorized) => {
-                lease.invalidate_if_matching(&token);
+                lease.invalidate_if_matching(&token.secret);
                 let fresh = lease
                     .get_or_issue(TIMEOUT)
                     .map_err(|_| root_unavailable(checkout, ExecutionRootCause::Unreachable))?;
-                fetch_live_projects(&endpoint, &fresh)
+                fetch_live_projects(&endpoint, &fresh.secret)
                     .map_err(|err| root_unavailable(checkout, err.into_cause()))?
             }
             Err(err) => return Err(root_unavailable(checkout, err.into_cause())),
         }
     } else {
-        let mut token = Token::issue_scoped("orchestration:read", "instrukt-project-snapshot")
-            .map_err(|_| root_unavailable(checkout, ExecutionRootCause::Unreachable))?;
+        let token = Token::issue_scoped(
+            &Issuing::default(),
+            "orchestration:read",
+            "instrukt-project-snapshot",
+        )
+        .map_err(|_| root_unavailable(checkout, ExecutionRootCause::Unreachable))?;
         let result = fetch_live_projects(&endpoint, &token.secret)
             .map_err(|err| root_unavailable(checkout, err.into_cause()));
         if let Err(cleanup) = token.revoke_quick() {
@@ -207,11 +211,12 @@ pub(crate) fn exact_project_id(
 pub(crate) fn resolve_launch(
     home: &Home,
     env: &Env,
+    issuing: &Issuing,
     input: &RuntimeStart,
     existing: Option<&SessionRef>,
 ) -> Result<RuntimeStart, RuntimeError> {
     let endpoint = server_endpoint(home, env)?;
-    let mut token = Token::issue_scoped("orchestration:read", "instrukt-launch-metadata")?;
+    let token = Token::issue_scoped(issuing, "orchestration:read", "instrukt-launch-metadata")?;
     let result = (|| {
         let mut request = input.clone();
         if request
@@ -358,10 +363,11 @@ fn admitted_provider<'a>(
 pub(crate) fn admit_selection(
     home: &Home,
     env: &Env,
+    issuing: &Issuing,
     selection: &AgentSelection,
 ) -> Result<(), RuntimeError> {
     let endpoint = server_endpoint(home, env)?;
-    let mut token = Token::issue_scoped("orchestration:read", "instrukt-launch-metadata")?;
+    let token = Token::issue_scoped(issuing, "orchestration:read", "instrukt-launch-metadata")?;
     let config = rpc_within(
         &endpoint,
         &token.secret,
@@ -387,15 +393,13 @@ fn launch_error(cause: &str) -> RuntimeError {
 }
 
 pub(crate) fn launch(
-    home: &Home,
-    env: &Env,
+    access: Access<'_>,
     payload: serde_json::Value,
     files: &[TurnFile],
 ) -> Result<serde_json::Value, RuntimeError> {
     let rpc_result = match operate_rpc_with_files(
         OperateRpc {
-            home,
-            env,
+            access,
             token_label: "instrukt-keyed-launch",
             rpc_tag: "orchestration.launchThread",
             operation: "launch",

@@ -102,14 +102,17 @@ stating it sets no entry aside. The rest stays durable for the next handover aft
 observed consumption. A single entry larger than that limit is set aside with a
 visible size failure in `instrukt events status` and the entries after it proceed;
 no event payload is truncated.
+
 No collection delay is added. In continuous `run`, durable activation acceptance
 signals the existing runner loop immediately, and the loop hands the pending
 input over at once with the delivery part of a wake alone (standing
 deliveries, approval attention, the input pump and their settlement), not a
-whole wake; its normal periodic wake still observes runtime state when no new
-fact arrives. Routing performs no runtime
-operation inside acceptance or its write transaction.
-
+whole wake. A wake runs that same part before it dispatches each project's
+todos and once more after the last, each time at the current time, so what
+waits for any session is held back by one project's dispatch at most. Its
+normal periodic wake still observes runtime state when no new fact arrives.
+Routing performs no runtime operation inside acceptance or its write
+transaction.
 
 Identity deduplication retains occurrence IDs, ingress claims and consumer handled
 marks. In addition, every catalog type declares `occurrence` or `state` under
@@ -451,6 +454,14 @@ And when its instructions cannot be read
 Then the next work still arrives and says that they are unavailable and that dependent work waits for them
 ```
 
+### UC-PED19: Receive attention while new work is being started
+
+```gherkin
+Given a developer's idle procedure agent has a pending event
+And new work is ready to start in the same round
+When starting that work takes long
+Then the agent receives its event before that work has started
+```
 
 ## Known caveats
 

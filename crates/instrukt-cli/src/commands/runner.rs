@@ -25,6 +25,7 @@ pub struct RunArgs {
 /// Runs the runner until stopped: a wake-up every minute, holding the
 /// runner lock.
 pub fn run_run(args: RunArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    ctx.runtimes = crate::runtimes::runner_registry(&ctx.clock);
     wiring::execute_runner(
         ctx,
         Command::Run {
@@ -63,6 +64,7 @@ pub fn run_tick(args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     } else {
         Command::Tick
     };
+    ctx.runtimes = crate::runtimes::runner_registry(&ctx.clock);
     if wiring::execute_runner(ctx, command)? == TickOutcome::Busy {
         ctx.out
             .line("the runner is busy; this wake-up was skipped")?;

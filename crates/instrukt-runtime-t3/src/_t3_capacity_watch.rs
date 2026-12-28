@@ -11,8 +11,8 @@ use instrukt_runtime::{CapacityReport, CapacityResult, CapacityWatch, NativeCaus
 use serde::Deserialize;
 
 use crate::_t3_readiness::{
-    ReadTokenLease, RpcFailure, TIMEOUT, get_thread_family, get_thread_projection, server_endpoint,
-    stream_while,
+    Issuing, ReadTokenLease, RpcFailure, TIMEOUT, get_thread_family, get_thread_projection,
+    server_endpoint, stream_while,
 };
 
 /// A thread T3 does not have: its family is empty and still names the head of
@@ -52,10 +52,10 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    pub(crate) fn new(env: Env) -> Self {
+    pub(crate) fn new(env: Env, issuing: Issuing) -> Self {
         Self {
             env,
-            lease: Arc::new(ReadTokenLease::with_label("instrukt-run-watch")),
+            lease: Arc::new(ReadTokenLease::with_label("instrukt-run-watch", issuing)),
             read_through: None,
         }
     }
@@ -87,14 +87,14 @@ impl Watch {
         *read_through = Some(after);
         let outcome = stream_while(
             &endpoint,
-            &token,
+            &token.secret,
             "orchestration.subscribeShell",
             &serde_json::json!({
                 "afterSequence": after,
                 "httpSnapshotFallback": true,
                 "requestCompletionMarker": true,
             }),
-            &|| lease.holds(&token),
+            &|| lease.holds(&token.secret),
             &mut |value| {
                 let item = Item::deserialize(value)
                     .map_err(|_| unavailable("unrecognized thread change"))?;
@@ -122,7 +122,7 @@ impl Watch {
             // The next connection starts at the head, with a gap.
             Err(_) if self.read_through.is_none() => Ok(()),
             Err(RpcFailure::Unauthorized(error)) => {
-                self.lease.invalidate_if_matching(&token);
+                self.lease.invalidate_if_matching(&token.secret);
                 Err(error)
             }
             Err(error) => Err(error.into_dispatch().into_inner()),
