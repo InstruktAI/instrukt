@@ -53,11 +53,14 @@ sender of every answer and in front of the status line. A further connector of
 this kind has an app of its own, created from the same manifest with both names
 in it replaced by that connector's handle without the `@`.
 
-The Slack declaration supplies the full app manifest and explains the read
-scopes for public channels, private channels and direct messages. After a
-scope change the administrator reinstalls the app and enters the newly
-issued bot token through private entry. This includes upgrading an app
-that lacks access to shared files (`sdlc/policy/security-awareness`).
+The Slack declaration supplies the full app manifest, explains the read
+scopes for public channels, private channels and direct messages, and names
+`reactions:write` as the scope that places a requested reaction. After a
+scope change, a person who may manage the workspace's Slack apps updates the
+app to the manifest and reinstalls it. When Slack then shows another bot token
+than the stored one, its holder enters it through private entry. This includes
+upgrading an app that lacks access to shared files or to reactions
+(`sdlc/policy/security-awareness`).
 
 The app token is generated in the app's settings as an app-level token with
 the scope `connections:write`. The bot token is issued when the app is
@@ -83,11 +86,13 @@ admitted configuration).
 
 At admission the connector reads the scopes Slack names
 for its bot token; one the manifest requires that is missing withholds the
-connector with a finding naming it, except `files:read`. A bot token without
-`files:read` still serves: the connector names the missing scope in a finding
-and every file it is asked to fetch is one it is not permitted to fetch
-(Files a message carried, below), until the app is reinstalled with the
-manifest's scopes. If Slack cannot provide the scope list,
+connector with a finding naming it, except `files:read` and
+`reactions:write`. A bot token without either or both of these still serves:
+the connector names what is missing and how it is granted in a finding, until
+the app is reinstalled with the manifest's scopes. Without `files:read`, every
+file it is asked to fetch is one it is not permitted to fetch (Files a message
+carried, below). Without `reactions:write`, a requested reaction fails
+(Reactions, below). If Slack cannot provide the scope list,
 the connector retries the check before connecting. Scope findings appear
 in operator status and send no message to members
 (`project/instrukt/spec/feature/configuration/company-homes`). A token Slack
@@ -103,9 +108,10 @@ by that call alone; and a token Slack refuses is waited out for every method
 called with it. At admission a scope list Slack cannot provide and a missing
 scope that withholds the connector are waited out as the scope check: the
 connector stays withheld with its finding and is checked again when the wait
-ends. A missing `files:read` is waited out as the scope check in the same way
-while the connector serves: it is checked again when the wait ends, and its
-finding clears once Slack names the scope for the bot token.
+ends. A missing `files:read` or `reactions:write` is waited out as the scope
+check in the same way while the connector serves: it is checked again when the
+wait ends, and the finding clears once Slack names both scopes for the bot
+token.
 
 The Slack app is subscribed to mentions of the agent, direct messages to it,
 and the notice that a person joined the workspace. Slack sends instrukt nothing
@@ -567,6 +573,33 @@ every outside request is counted under its CLI caller on `instrukt-outside::Call
   `chat.scheduledMessages.list` page calls (stopping on match) plus 1
   `chat.deleteScheduledMessage` call when found (0 delete calls when absent).
 
+### Reactions
+
+The connector places a requested reaction
+(`project/instrukt/spec/feature/company/conversations`, Reaction on a message)
+with `reactions.add`, the bot token and the scope `reactions:write`.
+
+- **The message.** A Slack message is its channel and its own time (`ts`),
+  which is the id the envelopes show. The connector passes that time on
+  unchanged. In a conversation `<channel>/<thread_ts>` only the channel counts.
+  A message link is an `https` address on a `slack.com` workspace host whose
+  path is `/archives/<channel>/p<digits>`: the digits are the message's time
+  without its point. The link of a reply also names its thread in a query,
+  which selects nothing.
+- **The conversation** is checked as a raw conversation identifier is under
+  `resolve_target` above, before anything is placed.
+- **The reaction** is a Slack emoji name, with or without its colons. Without
+  one the connector places `white_check_mark`.
+- **The answer.** Only `ok: true` confirms a reaction, and only
+  `already_reacted` reports it as already present. `missing_scope` names the
+  reinstall that grants the scope. Every other answer fails the request with
+  Slack's own error.
+
+`company.react` makes one `conversations.info` and one `reactions.add` call.
+A direct message adds one `users.info` and one `auth.test` call. The cost
+grows only with the reactions people ask for; there are no idle calls, and a
+failed call is not repeated.
+
 
 ## Use cases
 
@@ -638,15 +671,16 @@ When both connectors receive addressed messages and one hits a provider rate lim
 Then each connector carries its declared connector name, keeps its own bot identity and rate-limit waits, and answers through its own Slack app without colliding with the other
 ```
 
-### UC-SL8: Keep a company's Slack serving until its app is granted file reading
+### UC-SL8: Keep a company's Slack serving until its app is granted new permissions
 
 ```gherkin
-Given a company's Slack connector serves its members through an app installed before it could read files
+Given a company's Slack connector serves its members through an app installed before it could read files or place reactions
 When the runner admits that connector
 Then members who address the agent keep being answered
-And the operator sees a finding naming the missing file-reading scope
+And the operator sees a finding naming both missing permissions and how they are granted
+But a requested reaction fails and names the missing permission
 When the app is reinstalled with the manifest's scopes
-Then the finding clears and the files members send can be fetched
+Then the finding clears, the files members send can be fetched and a requested reaction is placed
 ```
 
 ### UC-SL9: Be met by the company's agent on joining the workspace
@@ -704,7 +738,7 @@ fallback label. Missing optional scope permits normal delivery.
   not answered.
 - The agent reads no more of a conversation than what accompanies an addressed
   message.
-- Reactions are not carried. A message's audio files are transcribed and its
+- Reactions people place do not reach the agent. A message's audio files are transcribed and its
   other files reach the agent readable
   (`project/instrukt/spec/feature/company/message-attachments`).
 - An image the agent writes in an answer shows as a link with its text, not as
@@ -756,3 +790,4 @@ fallback label. Missing optional scope permits normal delivery.
 - https://docs.slack.dev/reference/methods/chat.scheduleMessage/ — native scheduled message delivery with `markdown_text`, `post_at` (up to 120 days), optional `thread_ts`, DM delivery by user ID, and documented `metadata` drop bug.
 - https://docs.slack.dev/reference/methods/chat.scheduledMessages.list/ — paginated pending scheduled message listing for the app's bot token.
 - https://docs.slack.dev/reference/methods/chat.deleteScheduledMessage/ — cancelling a pending scheduled message under `chat:write` (refused within 60 seconds of delivery).
+- https://docs.slack.dev/reference/methods/reactions.add/ — placing a reaction on a message by channel and `timestamp` under `reactions:write`, with its errors, among them `already_reacted`.

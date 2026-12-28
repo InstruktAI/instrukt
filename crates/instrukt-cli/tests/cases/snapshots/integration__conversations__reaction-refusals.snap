@@ -1,0 +1,12 @@
+---
+source: crates/instrukt-cli/tests/cases/conversations.rs
+expression: "format!(\"[absent]\\n{absent}\\n[unreachable]\\n{unreachable}\\n[ungranted]\\n{ungranted}\")"
+---
+[absent]
+instrukt: Slack reactions.add: message_not_found
+
+[unreachable]
+instrukt: connector is not a member of conversation `CFAR`
+
+[ungranted]
+instrukt: Slack reactions.add: missing_scope (the Slack app lacks `reactions:write`; a person who may manage the workspace's Slack apps reinstalls the app with the scopes `instrukt config schema --company <name> connectors.slack` shows)

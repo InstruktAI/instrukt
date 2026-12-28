@@ -650,6 +650,14 @@ knowledge and never published.
     persisting local outbox rows, without settling the calling session's active
     addressed turn, and without creating phantom `connected_conversations`
     bindings.
+  - The reaction operation (`instrukt company react`), admitted under
+    `company-reply`, which resolves its company and connector as direct
+    outreach does and places one reaction on one named message through
+    `Connector::react`, without changing conversation state or settling a turn.
+    The message is named by its id within a conversation or by the provider's
+    link; reading that address, choosing the check mark and checking that the
+    conversation is reachable belong to the connector. A connector that does
+    not implement it refuses.
   - The fail-closed speaker lookup: a function of this context returning a
     company-owned `SpeakerError` (mapped by each consumer seam, such as MCP
     access), called by the CLI for `instrukt mcp`, `post-commit` knowledge

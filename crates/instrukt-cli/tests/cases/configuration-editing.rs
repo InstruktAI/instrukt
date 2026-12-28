@@ -307,6 +307,7 @@ oauth_config:
       - groups:read
       - im:history
       - im:read
+      - reactions:write
       - users:read
       - users:read.email
 settings:

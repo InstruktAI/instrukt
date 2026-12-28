@@ -7,7 +7,7 @@ use crate::common::TestEnv;
 use crate::fixtures::conversing::{
     Company, company_home, publish_company_procedure_answering, slack_settings, wait,
 };
-use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN, Person, Post};
+use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN, Person, Post, Reaction};
 use instrukt_company::conversations::{ConnectionState, EDIT_AFTER_ACCEPTANCE, Status, WORKING};
 use instrukt_connector_slack::API_URL_SETTING;
 use instrukt_core::ids::ProjectSlug;
@@ -611,7 +611,7 @@ fn two_named_slack_connectors_in_one_company_operate_independently() {
 
 // spec: project/instrukt/spec/feature/company/slack-connector UC-SL8
 #[test]
-fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall() {
+fn an_app_missing_file_reading_and_reactions_keeps_serving_and_recovers_after_reinstall() {
     use crate::fixtures::conversing::{TranscriptionStub, patch_global};
     use serde_json::json;
 
@@ -627,8 +627,8 @@ fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall
         ),
     );
 
-    // Pre-upgrade Slack installation: all serving scopes except `files:read`,
-    // and private file downloads redirect to Slack's login page.
+    // Pre-upgrade Slack installation: all serving scopes except `files:read`
+    // and `reactions:write`, and private file downloads redirect to Slack's login page.
     c.slack.scopes(Some(
         "app_mentions:read,chat:write,channels:history,channels:read,groups:history,groups:read,im:history,im:read,users:read,users:read.email",
     ));
@@ -647,7 +647,7 @@ fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall
             .find(|entry| entry.company == "acme" && entry.connector == "slack")
     };
     wait(
-        "Slack connector stays connected with missing files:read finding",
+        "Slack connector stays connected with the missing scopes finding",
         || {
             connector_status(&c).is_some_and(|entry| {
                 entry.state == ConnectionState::Connected
@@ -663,11 +663,12 @@ fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall
         .and_then(|entry| entry.failure)
         .and_then(|failure| failure.cause().map(str::to_owned))
         .unwrap();
-    insta::assert_snapshot!("degraded-files-read-finding", degraded_finding);
+    insta::assert_snapshot!("degraded-scopes-finding", degraded_finding);
 
     // Typed messages continue to be answered without interruption.
     let dm = "D80";
-    c.slack
+    let asked = c
+        .slack
         .direct(dm, "USTEVEN", "Is typed chat still working?");
     let session = c.session();
     c.finish_turn(&session, 0, "Yes, typed chat works.");
@@ -677,6 +678,19 @@ fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall
             .iter()
             .any(|post| post.markdown.as_deref() == Some("Yes, typed chat works."))
     });
+
+    // A requested reaction fails and names the missing permission.
+    let refused = c
+        .react_cmd(&session, &["--message", &asked])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    assert!(refused.stdout.is_empty() && c.slack.reactions().is_empty());
+    insta::assert_snapshot!(
+        "reaction-without-scope",
+        String::from_utf8_lossy(&refused.stderr)
+    );
 
     // A voice message while `files:read` is missing delivers as untranscribable
     // without calling the transcription endpoint.
@@ -703,7 +717,7 @@ fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall
     c.finish_turn(&session, 1, "Could not hear that voice note.");
     wait("degraded voice reply posts", || c.slack.posts().len() == 2);
 
-    // Reinstall the Slack app with `files:read`, injecting one transient
+    // Reinstall the Slack app with the manifest's scopes, injecting one transient
     // `auth.test` 503 first so the background re-check proves it survives
     // transient errors, clears the finding on Ready, and keeps the single
     // supervised Socket Mode connection alive without reconnecting.
@@ -713,12 +727,28 @@ fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall
     wait("background re-check survives transient 503", || {
         c.slack.failed_auth_test_calls() >= 1
     });
-    wait("background re-check clears files:read finding", || {
-        connector_status(&c).is_some_and(|entry| {
-            entry.state == ConnectionState::Connected && entry.failure.is_none()
-        })
-    });
+    wait(
+        "background re-check clears the missing scopes finding",
+        || {
+            connector_status(&c).is_some_and(|entry| {
+                entry.state == ConnectionState::Connected && entry.failure.is_none()
+            })
+        },
+    );
     assert_eq!(c.slack.connections(), connections_before_recovery);
+
+    // The same request now places the reaction.
+    c.react_cmd(&session, &["--message", &asked])
+        .assert()
+        .success();
+    assert_eq!(
+        c.slack.reactions(),
+        [Reaction {
+            channel: dm.into(),
+            message: asked,
+            name: "white_check_mark".into(),
+        }]
+    );
 
     // A subsequent voice message is downloaded and transcribed normally
     // without sending an Authorization header (no api_key configured).

@@ -423,6 +423,23 @@ onboarded company runs step 12, then step 7, then step 11.
 - **A person is turned away.** Hold the connector against its kind's setup
   in `instrukt config schema --company <key> connectors.<kind>` and correct
   what differs; when it matches, report the person to the operator.
+- **A messaging app lacks a permission.** After an upgrade a connector can go
+  on serving while `instrukt events status` names a permission its app does not
+  have yet. What needs that permission fails until it is granted.
+  - Compare the app with the setup `instrukt config schema` shows for that
+    company's connector, and prepare the exact change. Tell the company's
+    administrator what the app can do with it that it could not do before.
+  - Hand over to the person who may manage the workspace's apps: they add the
+    permission in the provider's own settings and install the app again. You
+    continue when they see the permission listed there as granted.
+  - When the provider then shows another token than the stored one, its holder
+    enters it through private entry under the name the connector already uses.
+    It is never sent in a message. When the token is unchanged, nothing is
+    entered.
+  - The result is shown by use: `instrukt events status` no longer names the
+    permission, and what needed it works. For reactions, ask someone from the
+    company to write a test message, have the agent check it off, and let them
+    confirm that the check mark is on that message.
 - **A request to a service fails for the person.** The person hears only
   that their service could not be reached or refused them, or that a sign-in
   waits for them. Run `instrukt events status`. A company's own servers are

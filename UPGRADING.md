@@ -19,6 +19,27 @@ already publishes a skill:
    unused in its plugin cache. Remove that copy where it holds a document that
    should not be there.
 
+### The company's agent can check off a Slack message
+
+On request, the agent now places a reaction, by default a check mark, on one
+Slack message (`instrukt company react`). The app needs the bot scope
+`reactions:write` for it. A newly created app has it. An existing connector
+keeps serving; until its app is granted the scope, `instrukt events status`
+names what is missing and a requested reaction fails. For each Slack app that
+already exists:
+
+1. **Prepare the change.** `instrukt config schema --company <name>
+   connectors.slack` shows the current manifest and setup.
+2. **Have a person who may manage the workspace's Slack apps grant the scope.**
+   They open the app on `api.slack.com/apps`, add `reactions:write` to the bot
+   token scopes under **OAuth & Permissions** and reinstall the app to the
+   workspace.
+3. **Replace the bot token only when Slack shows a different one.** Its holder
+   enters it with `instrukt secrets set <NAME> --company <name>`, using the
+   name that `bot_token` refers to. Do not send it in a message.
+4. **Verify.** The finding clears by itself once Slack reports the scope. Then
+   have the agent check off a test message and look at that message in Slack.
+   A check mark in the agent's reply does not show that it worked.
 ### Company guest applications run an installed manager
 
 The service of a company guest application now runs a root-owned copy of

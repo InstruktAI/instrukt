@@ -10,7 +10,7 @@ use slack_morphism::SlackEnvelopeMessage;
 use slack_morphism::errors::SlackClientError;
 use tokio::time::error::Elapsed;
 
-use crate::_manifest::NON_WITHHOLDING_SCOPES;
+use crate::_manifest::{GRANT_SCOPES, NON_WITHHOLDING_SCOPES};
 use crate::{SLACK, SlackError};
 
 const REJECTED_POST: [&str; 9] = [
@@ -187,7 +187,7 @@ fn transport<T>(method: &str, cause: &str, transport: TransportFailure) -> Tried
 /// Whether missing scopes withhold the connector or allow degraded serving.
 #[derive(Debug)]
 pub(crate) enum ScopeCheckError {
-    /// Only non-withholding scopes (such as `files:read`) are missing; the
+    /// Only scopes in [`NON_WITHHOLDING_SCOPES`] are missing; the
     /// connector serves while surfacing this finding until cleared.
     Degraded(String),
     /// A withholding scope is missing or Slack failed/refused the check.
@@ -215,7 +215,10 @@ fn scope_finding(required: &[String], reported: Option<&str>) -> Option<ScopeFin
     if missing.is_empty() {
         return None;
     }
-    let message = format!("Slack bot token missing scopes: {}", missing.join(", "));
+    let message = format!(
+        "Slack bot token missing scopes: {}; {GRANT_SCOPES}",
+        missing.join(", ")
+    );
     let only_non_withholding = missing
         .iter()
         .all(|scope| NON_WITHHOLDING_SCOPES.contains(scope));

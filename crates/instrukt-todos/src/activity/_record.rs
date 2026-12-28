@@ -51,6 +51,7 @@ pub enum GovernedAction {
     CompanyStatus,
     CompanyAdminister,
     CompanyMessage,
+    CompanyReact,
     CompanyScheduledList,
     CompanyScheduledCancel,
     CompanyMembers,
@@ -161,6 +162,7 @@ impl GovernedAction {
             Self::CompanyStatus => "company.status",
             Self::CompanyAdminister => "company.administer",
             Self::CompanyMessage => "company.message",
+            Self::CompanyReact => "company.react",
             Self::CompanyScheduledList => "company.scheduled.list",
             Self::CompanyScheduledCancel => "company.scheduled.cancel",
             Self::CompanyMembers => "company.members",
@@ -279,6 +281,7 @@ impl FromStr for GovernedAction {
             "company.status" => Self::CompanyStatus,
             "company.administer" => Self::CompanyAdminister,
             "company.message" => Self::CompanyMessage,
+            "company.react" => Self::CompanyReact,
             "company.scheduled.list" => Self::CompanyScheduledList,
             "company.scheduled.cancel" => Self::CompanyScheduledCancel,
             "company.members" => Self::CompanyMembers,
@@ -548,6 +551,7 @@ mod tests {
             GovernedAction::CompanyScheduledList,
             GovernedAction::CompanyScheduledCancel,
             GovernedAction::CompanyTargets,
+            GovernedAction::CompanyReact,
         ] {
             let parsed: GovernedAction = action.as_str().parse().unwrap();
             assert_eq!(parsed, action);

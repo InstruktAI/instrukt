@@ -14,9 +14,9 @@ use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
     ContextDecision, ContextScope, ContextSelector, Declaration, Declared, DeliveryAdmission,
     DirectMessageError, DirectMessageReceipt, Earlier, EarlierFact, Edit, Field, Inbox, Incoming,
-    Kind, OriginEvidence, OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember,
-    RequestContext, ResolvedTarget, Rule, ScheduledMessage, ScheduledReceipt, SecretResolver,
-    Sender, TargetError, TargetSpec, Transport, VoiceTranscript,
+    Kind, MessageAddress, OriginEvidence, OriginMalformed, Place, PostOrigin, ReachableChannel,
+    ReachableMember, ReactionReceipt, RequestContext, ResolvedTarget, Rule, ScheduledMessage,
+    ScheduledReceipt, SecretResolver, Sender, TargetError, TargetSpec, Transport, VoiceTranscript,
 };
 use instrukt_outside::{CallMeter, Gate, Wait};
 use jiff::Timestamp;
@@ -86,10 +86,11 @@ pub static SLACK_DECLARATION: Declaration = Declaration {
     // How a company sets up its Slack app (`slack-connector` spec, The Slack app).
     setup: "Each company's workspace has its own Slack app, named `office`: Slack shows that name as the sender of every answer and in front of the status line. Create the app from the manifest below and install it to the workspace.
 A further connector of this kind has an app of its own, created from the same manifest with both names in it replaced by that connector's handle without the `@`.
-The manifest includes `channels:read`, `groups:read`, and `im:read` to read public channels, private channels, and direct messages alongside `files:read` and the history scopes.
+The manifest includes `channels:read`, `groups:read`, and `im:read` to read public channels, private channels, and direct messages alongside `files:read` and the history scopes, and `reactions:write` to place a reaction, such as a check mark, on a message when someone asks for it.
 The app token is generated in the app's settings as an app-level token with the scope `connections:write`; its reference goes into `app_token`.
 The bot token is issued when the app is installed to the workspace; its reference goes into `bot_token`.
-After any scope change (including upgrading an existing app for `channels:read`, `groups:read`, `im:read`, or `files:read`), reinstall the app to the workspace and enter the newly issued bot token through private entry (`instrukt secrets set <NAME> --company <name>`).
+After any scope change (including upgrading an existing app for `channels:read`, `groups:read`, `im:read`, `files:read`, or `reactions:write`), a person who may manage the workspace's Slack apps opens the app on `api.slack.com/apps`, adds the manifest's scopes under OAuth & Permissions and reinstalls the app to the workspace. If Slack then shows another bot token than the stored one, its holder enters it through private entry (`instrukt secrets set <NAME> --company <name>`); it never goes into a message.
+An app without `files:read` or `reactions:write` keeps serving: `instrukt events status` names what is missing and stops naming it once Slack grants it. To verify reactions, have the agent check off a test message and look at that message in Slack.
 The agent hears a channel only once it has been invited to it.",
     manifest: Some(MANIFEST),
     fields: &[
@@ -837,6 +838,7 @@ mod _files;
 mod _latest;
 mod _manifest;
 mod _outside;
+mod _reactions;
 mod _scheduled;
 mod _socket_mode;
 mod _targets;
@@ -1132,6 +1134,14 @@ impl Connector for Slack {
         conversation: Option<&str>,
     ) -> Result<String, ConnectorError> {
         _scheduled::cancel_scheduled_message(self, id, conversation).await
+    }
+
+    async fn react(
+        &self,
+        message: MessageAddress<'_>,
+        reaction: Option<&str>,
+    ) -> Result<ReactionReceipt, ConnectorError> {
+        _reactions::react(self, message, reaction).await
     }
 }
 
