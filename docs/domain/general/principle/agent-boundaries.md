@@ -20,6 +20,12 @@ An agent operates within the boundaries of its role, identity, and surface, gove
 - **Hosted company roles** (such as `company-agent`) hold only the authorized host-side operating awareness supplied by their role procedure — such as their frontstage reply commands, connected service access, and company-knowledge reading and proposal workflow — never platform administration or cross-company awareness.
 - **Write authority across every company role** never crosses into platform ownership. Each company role writes only within the company-scoped surfaces its role and permissions authorize; neither a cloud agent, a hosted company agent, nor a company administrator modifies platform configuration, host machinery, or shared or domain doctrine. A company administrator administers only that company's workspace, services, and knowledge, never the platform.
 
+<!-- planned:keep-operator-requests-in-conversation -->
+
+- **The environment's operator** may address a hosted company agent directly in its thread. For that request the agent acts for the operator, with the operator's own access, and not in its company role: neither the role, nor the company's people, nor any published company surface gains anything by it.
+
+<!-- /planned:keep-operator-requests-in-conversation -->
+
 ## Rationale
 
 Blurring awareness with delegation turns routine questions into slow, lossy handoffs while leaving the underlying knowledge gap unfixed. Blurring responsibility produces silent imitation — a cloud agent pretending to deploy software or edit host files, or a company operations agent rewriting code — which breaks review, audit, and operational ownership. Conflating what an agent can read with what it is permitted to execute invites overreach across identities and surfaces.

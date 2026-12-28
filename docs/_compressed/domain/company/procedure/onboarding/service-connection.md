@@ -1,5 +1,5 @@
 ---
-source_sha256: 10b1923f7fd0acd9b14d6b7aab22db29bc4856b732614f9b3b4e05dbdce0f66e
+source_sha256: 50a2e573468420aba1275b583a93946a6c8a693e832b7ea4745b809475f6e87d
 model: claude-opus-5-6
 ---
 ## Required reads
@@ -65,7 +65,7 @@ model: claude-opus-5-6
 - NEVER pre-activate routines automatically; if operator or verified admin chooses any routines, inspect `instrukt config schema --company <name> procedures`, patch `timezone` (when needed) and chosen `procedures.<key>` entries via `instrukt config patch --company <name>` (pointing `procedures.<key>.procedure` directly at shared domain procedure out of box or layering `visibility: local` override under `docs/project/procedure/` when custom rules requested), validate, and commit via step 8-9 worktree flow.
 - access for administering a service (platform operator only) = operator also administers service itself beyond what member's or company's own login may do -> MUST declare it once more among MCP servers in global layer of computer that is to hold that access, with `instrukt config schema` and `instrukt config patch`; company with computer of its own keeps it there.
 - whose account that is and what it may reach = its holder's decision, taken before it is declared.
-- first call from session outside company presents sign-in link where service has OAuth sign-in; no company conversation is offered this declaration or its login (`company/procedure/administration`).
+- first call made with operator's access presents sign-in link where service has OAuth sign-in; work for company's people is offered neither this declaration nor its login; in a company conversation only operator's own request reaches them (`company/procedure/operator-requests`).
 12. Report
 - MUST give each service outcome: connected with server name and tool count | declared awaiting person's first request (or one-time vendor admin trust), with how login obtained | declared unproven with failure as given | not connectable with why, along with any out-of-the-box routines offered or enabled in step 11.
 - MUST company-bound admin caller use company's words, NEVER disclose host internals or secrets.

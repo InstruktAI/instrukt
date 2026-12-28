@@ -260,6 +260,8 @@ gitignored, owner-only `secrets.env` on this computer.
 
 
 
+<!-- planned-change:keep-operator-requests-in-conversation -->
+
     **Access for administering a service (platform operator only).** When the
     operator also administers the service itself, beyond what a member's or
     the company's own login may do, declare it once more among the MCP
@@ -270,6 +272,23 @@ gitignored, owner-only `secrets.env` on this computer.
     first call from a session outside the company presents the sign-in link
     where the service has OAuth sign-in. No company conversation is offered
     this declaration or its login (`company/procedure/administration`).
+
+<!-- change:keep-operator-requests-in-conversation -->
+
+    **Access for administering a service (platform operator only).** When the
+    operator also administers the service itself, beyond what a member's or
+    the company's own login may do, declare it once more among the MCP
+    servers in the global layer of the computer that is to hold that access,
+    with `instrukt config schema` and `instrukt config patch`. Whose account
+    that is and what it may reach is for its holder to decide before you
+    declare it; a company with a computer of its own keeps it there. The
+    first call made with the operator's access presents the sign-in link
+    where the service has OAuth sign-in. Work for the company's people is
+    offered neither this declaration nor its login; in a company conversation
+    only the operator's own request reaches them
+    (`company/procedure/operator-requests`).
+
+<!-- /planned-change:keep-operator-requests-in-conversation -->
 
 
 12. **Report.** Give each service with its outcome: connected, with the
