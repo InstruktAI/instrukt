@@ -717,7 +717,7 @@ impl Work {
             )));
         }
         let completed_head = completion
-            .map(|index| _attempts::completion_head(&record.bindings[index], cwd))
+            .map(|index| _attempts::completion_head(&record.bindings[index], self.checkouts(), cwd))
             .transpose()?
             .flatten();
         let mut workspace_head = completed_head.as_ref();
@@ -728,8 +728,13 @@ impl Work {
         ) {
             let irreversible_sign_off = s.config.workflow_irreversible_sign_off()?;
             if matches!(request, StampRequest::FinalizeReady) {
-                ready_head =
-                    _attempts::readiness(&record, cwd, &project.root, irreversible_sign_off)?;
+                ready_head = _attempts::readiness(
+                    &record,
+                    self.checkouts(),
+                    cwd,
+                    &project.root,
+                    irreversible_sign_off,
+                )?;
                 let owner_approval_required = s.config.review_owner_approval()?;
                 if let Some(pull_number) = s.items[index].reflection.pull {
                     let lacks_owner = super::review::_coreview_store::head_lacks_owner_approval(
@@ -773,7 +778,7 @@ impl Work {
                         let eval_fingerprint =
                             EvalFingerprint::current(self.home())?.map(|f| f.fingerprint);
                         let now = s.now;
-                        s.commit("irreversibility wait", |s| {
+                        s.commit_refusal("irreversibility wait", |s| {
                             let rec = &mut s.items[index].record;
                             let sequence = rec.next_sequence();
                             rec.stamps.push(StampRecord {
@@ -817,7 +822,7 @@ impl Work {
                     let plan = record
                         .current_digest(artifact_names::IMPLEMENTATION_PLAN)
                         .cloned();
-                    s.commit("work gate held", |s| {
+                    s.commit_refusal("work gate held", |s| {
                         place_work_gate_hold(&mut s.items[index].record, plan, &meta);
                         Ok(())
                     })?;
@@ -854,6 +859,7 @@ impl Work {
             request,
             &record,
             &StampInputs {
+                checkouts: self.checkouts(),
                 cwd,
                 project_root: &project.root,
                 base_branch: &base,
@@ -1086,7 +1092,7 @@ impl Work {
         }
         if completion.is_none() {
             let replay = if _attempts::completes_attempt(request) {
-                completion_replay(&record, cwd, &stamp)?
+                completion_replay(&record, self.checkouts(), cwd, &stamp)?
             } else {
                 None
             };
@@ -2054,6 +2060,7 @@ fn writable(record: &TodoRecord) -> Result<(), WorkError> {
 /// An unchanged completion can replay the retained stamp of the caller's attempt.
 fn completion_replay<'r>(
     record: &'r TodoRecord,
+    checkouts: super::Checkouts<'_>,
     cwd: &Path,
     proposed: &StampRecord,
 ) -> Result<Option<&'r StampRecord>, WorkError> {
@@ -2115,7 +2122,10 @@ fn completion_replay<'r>(
         }
         _ => prior.fact == proposed.fact,
     };
-    if same_fact && prior.actor == proposed.actor && _attempts::matches_completion(binding, cwd)? {
+    if same_fact
+        && prior.actor == proposed.actor
+        && _attempts::matches_completion(binding, checkouts, cwd)?
+    {
         Ok(Some(prior))
     } else {
         Ok(None)

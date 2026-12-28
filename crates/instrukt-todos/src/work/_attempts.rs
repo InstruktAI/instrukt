@@ -14,10 +14,10 @@ use instrukt_runner::{
 use serde::{Deserialize, Serialize};
 
 use super::_session::Session;
-use super::{Attempt, Binding, Outcome, TodoRecord, Work, WorkError};
+use super::{Attempt, Binding, Checkouts, Outcome, TodoRecord, Work, WorkError};
 use crate::evidence::TodoStatus;
 
-fn head(root: &Path, revision: &str) -> Result<CommitSha, WorkError> {
+pub(super) fn head(root: &Path, revision: &str) -> Result<CommitSha, WorkError> {
     CommitSha::parse(
         git::run(
             root,
@@ -112,7 +112,7 @@ pub(super) fn clean(root: &Path) -> Result<(), WorkError> {
     }
     Ok(())
 }
-fn canonical(root: &Path) -> Result<PathBuf, WorkError> {
+pub(super) fn canonical(root: &Path) -> Result<PathBuf, WorkError> {
     root.canonicalize().map_err(|source| WorkError::Io {
         path: root.into(),
         source,
@@ -500,14 +500,15 @@ impl Work {
                 .branch
                 .clone()
                 .ok_or_else(|| WorkError::refused("todo branch missing"))?;
-            clean(&path)?;
-            if git::run(&path, ["branch", "--show-current"])? != branch {
+            let checkouts = self.checkouts();
+            checkouts.settled(&path)?;
+            if checkouts.branch(&path)? != branch {
                 return Err(WorkError::refused(
                     "shared workspace is not on the recorded branch",
                 ));
             }
-            let canon = canonical(&path)?;
-            let base = head(&path, "HEAD")?;
+            let canon = checkouts.root(&path)?;
+            let base = checkouts.head(&path)?;
             (
                 lane,
                 Some(canon),
@@ -628,7 +629,8 @@ impl Work {
         }
         if let Some(expected_worktree) = &assignment.worktree {
             let path = worktree.unwrap_or(expected_worktree);
-            if canonical(path)? != *expected_worktree
+            let checkouts = self.checkouts();
+            if checkouts.root(path)? != *expected_worktree
                 || assignment.branch.as_deref() != branch
                 || assignment.base.as_ref() != base
             {
@@ -642,9 +644,9 @@ impl Work {
             if binding.attempt.released_at.is_some() {
                 return Err(WorkError::refused("attempt has been released"));
             }
-            clean(path)?;
-            if Some(head(path, "HEAD")?).as_ref() != base
-                || Some(git::run(path, ["branch", "--show-current"])?.as_str()) != branch
+            checkouts.settled(path)?;
+            if Some(checkouts.head(path)?).as_ref() != base
+                || Some(checkouts.branch(path)?.as_str()) != branch
             {
                 return Err(WorkError::refused(
                     "native child must bind before work at the captured clean head",
@@ -723,7 +725,7 @@ impl Work {
                         let wt_ok = binding.attempt.released_at.is_some()
                             || e.worktree
                                 .as_ref()
-                                .map(|p| canonical(p))
+                                .map(|p| self.checkouts().root(p))
                                 .transpose()?
                                 .as_ref()
                                 == Some(expected_wt);
@@ -742,13 +744,16 @@ impl Work {
                 }
                 let encoded =
                     serde_json::to_string(e).map_err(|e| WorkError::refused(e.to_string()))?;
-                instrukt_runner::sessions::Sessions::new(
-                    self.home(),
-                    &s.config,
-                    self.env(),
-                    self.runtimes(),
-                )
-                .record_capacity(&e.session, s.now);
+                // This computer's runtime knows nothing of a child elsewhere.
+                if self.remote().is_none() {
+                    instrukt_runner::sessions::Sessions::new(
+                        self.home(),
+                        &s.config,
+                        self.env(),
+                        self.runtimes(),
+                    )
+                    .record_capacity(&e.session, s.now);
+                }
                 if binding.attempt.released_at.is_some() {
                     if binding.attempt.failure_workspace.as_deref() != Some(&encoded)
                         || binding.attempt.failure_reason.as_deref() != Some(reason)
@@ -764,9 +769,10 @@ impl Work {
                     });
                 }
                 if let Some(wt) = &e.worktree {
-                    clean(wt)?;
-                    if Some(head(wt, "HEAD")?) != e.head
-                        || Some(git::run(wt, ["branch", "--show-current"])?) != e.branch
+                    let checkouts = self.checkouts();
+                    checkouts.settled(wt)?;
+                    if Some(checkouts.head(wt)?) != e.head
+                        || Some(checkouts.branch(wt)?) != e.branch
                     {
                         return Err(WorkError::refused(
                             "failed child workspace evidence differs from current shared placement",
@@ -822,6 +828,7 @@ pub(super) fn completes_attempt(request: &super::StampRequest) -> bool {
 /// The head in the attempt's bound placement, if it has a workspace.
 pub(super) fn completion_head(
     binding: &Binding,
+    checkouts: Checkouts<'_>,
     cwd: &Path,
 ) -> Result<Option<CommitSha>, WorkError> {
     let Some(path) = binding.worktree.as_deref() else {
@@ -831,39 +838,48 @@ pub(super) fn completion_head(
             Err(WorkError::refused("shared placement missing"))
         };
     };
-    if !matches_placement(binding, cwd, path)? {
+    if !matches_placement(binding, checkouts, cwd, path)? {
         return Err(WorkError::refused(
             "completion requires the bound worktree and branch",
         ));
     }
-    clean(path)?;
-    Ok(Some(head(path, "HEAD")?))
+    checkouts.settled(path)?;
+    Ok(Some(checkouts.head(path)?))
 }
 
-pub(super) fn matches_completion(binding: &Binding, cwd: &Path) -> Result<bool, WorkError> {
+pub(super) fn matches_completion(
+    binding: &Binding,
+    checkouts: Checkouts<'_>,
+    cwd: &Path,
+) -> Result<bool, WorkError> {
     let Some(path) = binding.worktree.as_deref() else {
         return Ok(binding.attempt.assignment == AssignmentKind::Child);
     };
-    if !matches_placement(binding, cwd, path)?
-        || binding.attempt.completed_head.as_ref() != Some(&head(path, "HEAD")?)
+    if !matches_placement(binding, checkouts, cwd, path)?
+        || binding.attempt.completed_head.as_ref() != Some(&checkouts.head(path)?)
     {
         return Ok(false);
     }
-    clean(path)?;
+    checkouts.settled(path)?;
     Ok(true)
 }
 
-fn matches_placement(binding: &Binding, cwd: &Path, path: &Path) -> Result<bool, WorkError> {
-    let Some(root) = git::worktree_root(cwd)? else {
+fn matches_placement(
+    binding: &Binding,
+    checkouts: Checkouts<'_>,
+    cwd: &Path,
+    path: &Path,
+) -> Result<bool, WorkError> {
+    let Some(root) = checkouts.containing(cwd)? else {
         return Ok(false);
     };
-    Ok(canonical(&root)? == canonical(path)?
-        && binding.attempt.branch.as_deref()
-            == Some(git::run(path, ["branch", "--show-current"])?.as_str()))
+    Ok(root == checkouts.root(path)?
+        && binding.attempt.branch.as_deref() == Some(checkouts.branch(path)?.as_str()))
 }
 
 pub(super) fn readiness(
     record: &TodoRecord,
+    checkouts: Checkouts<'_>,
     cwd: &Path,
     root: &Path,
     irreversible_sign_off: bool,
@@ -892,9 +908,9 @@ pub(super) fn readiness(
         .branch
         .as_deref()
         .ok_or_else(|| WorkError::refused("todo branch missing"))?;
-    let candidate = head(path, "HEAD")?;
-    clean(path)?;
-    if !matches_placement(binding, cwd, path)?
+    let candidate = checkouts.head(path)?;
+    checkouts.settled(path)?;
+    if !matches_placement(binding, checkouts, cwd, path)?
         || head(root, branch)? != candidate
         || head(root, &format!("refs/remotes/origin/{branch}"))? != candidate
     {
@@ -1556,12 +1572,12 @@ mod tests {
             None
         );
         assert_eq!(
-            completion_head(&record.bindings[0], repo.path()).unwrap(),
+            completion_head(&record.bindings[0], Checkouts::Here, repo.path()).unwrap(),
             Some(moved)
         );
         std::fs::write(repo.path().join("uncommitted"), "pending").unwrap();
         assert!(matches!(
-            completion_head(&record.bindings[0], repo.path()),
+            completion_head(&record.bindings[0], Checkouts::Here, repo.path()),
             Err(WorkError::Refused(_))
         ));
     }

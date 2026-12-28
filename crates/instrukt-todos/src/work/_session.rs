@@ -73,6 +73,8 @@ pub(crate) struct Session<'w> {
     pub docs_changed: Vec<std::path::PathBuf>,
     /// A group parent's pending documentation owed to its first child.
     pub pending_transfer: Option<(TodoSlug, TodoSlug)>,
+    /// The commit under way records what a refusal leaves behind.
+    refusing: bool,
 }
 
 impl<'w> Session<'w> {
@@ -141,6 +143,7 @@ impl<'w> Session<'w> {
             purged: Vec::new(),
             docs_changed: Vec::new(),
             pending_transfer: None,
+            refusing: false,
         };
         if purge {
             session.purge()?;
@@ -307,6 +310,20 @@ impl<'w> Session<'w> {
         change: impl FnOnce(&mut Self) -> Result<T, WorkError>,
     ) -> Result<T, WorkError> {
         self.commit_with_events(what, None, change)
+    }
+
+    /// [`Session::commit`] for what a refusal leaves behind, such as the
+    /// wait it names. The command itself is not applied: sent again from
+    /// another computer, it is judged and refused again.
+    pub fn commit_refusal<T>(
+        &mut self,
+        what: &'static str,
+        change: impl FnOnce(&mut Self) -> Result<T, WorkError>,
+    ) -> Result<T, WorkError> {
+        self.refusing = true;
+        let committed = self.commit(what, change);
+        self.refusing = false;
+        committed
     }
 
     /// [`Session::commit`], appending `events` to the runner's event log in
@@ -502,7 +519,7 @@ impl<'w> Session<'w> {
                     .map(|&index| &self.items[index].record)
                     .map(|record| (&record.id, record.revision))
                     .collect();
-                _placement::apply(tx, path, remote, &written)?;
+                _placement::apply(tx, path, remote, &written, self.refusing)?;
             }
             // Check membership admission and reactivation detachment against
             // live transaction state before saving new members so a stale

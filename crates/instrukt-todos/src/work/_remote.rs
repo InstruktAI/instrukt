@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use super::_error::WorkError;
 use super::_model::{TodoId, digest_of};
 use super::_placement::RemoteCommand;
-use super::Work;
+use super::{Checkout, Work};
 use crate::evidence::ContentDigest;
 
 /// An operation a session elsewhere may ask for on its own todo.
@@ -36,6 +36,8 @@ pub struct RemoteRequest {
     /// Names this command, the same each time it is sent.
     pub command: String,
     pub session: SessionRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<Checkout>,
     pub operation: RemoteOperation,
 }
 
@@ -121,6 +123,7 @@ impl Work {
             operation: request.command,
             request: digest_of(&String::from_utf8_lossy(&question.body)).to_string(),
             session: request.session,
+            checkout: request.checkout,
         });
         let done = match request.operation {
             RemoteOperation::WriteArtifact { name, content } => work

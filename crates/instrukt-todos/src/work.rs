@@ -20,6 +20,7 @@ mod _apps;
 mod _assignment;
 mod _attempts;
 mod _board;
+mod _checkout;
 mod _company_repos;
 mod _diff;
 mod _envelope;
@@ -67,6 +68,8 @@ pub use _attempts::{
     AttemptRequest, AttemptResolution, DriverPlacement, NativeAssignment, NativeBinding,
     PriorSession, ReservedAttempt, StoppedChild, WorkspaceEntry, WorkspaceRequest,
 };
+pub use _checkout::Checkout;
+pub(crate) use _checkout::Checkouts;
 pub use _diff::DiffLine;
 pub(crate) use _envelope::ShownStatus;
 pub use _error::WorkError;
@@ -174,6 +177,13 @@ impl Work {
 
     pub(crate) fn remote(&self) -> Option<&RemoteCommand> {
         self.remote.as_ref()
+    }
+
+    /// Where the facts of the caller's checkout come from.
+    pub(crate) fn checkouts(&self) -> Checkouts<'_> {
+        self.remote.as_ref().map_or(Checkouts::Here, |command| {
+            Checkouts::Sent(command.checkout.as_ref())
+        })
     }
 
     pub(crate) fn now(&self) -> Timestamp {

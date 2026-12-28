@@ -22,7 +22,7 @@ use super::_error::WorkError;
 use super::_model::TodoId;
 use super::_session::Session;
 use super::_store::Store;
-use super::Work;
+use super::{Checkout, Work};
 
 /// The computer a todo's sessions run on, other than this one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +45,8 @@ pub struct RemoteCommand {
     /// different commands.
     pub request: String,
     pub session: SessionRef,
+    /// The session's checkout there, for a command that reads it.
+    pub checkout: Option<Checkout>,
 }
 
 /// How a remote command stands against the record.
@@ -146,13 +148,15 @@ pub(super) fn admit_todo(
 }
 
 /// Admits `command` again inside the transaction of its change, which writes
-/// `changed`, and records it as applied there. A command changes its own todo
-/// and no other.
+/// `changed`, and records it as applied there, unless the change is what a
+/// refusal leaves behind (`refusing`). A command changes its own todo and no
+/// other.
 pub(super) fn apply(
     tx: &Transaction<'_>,
     path: &Path,
     command: &RemoteCommand,
     changed: &[(&TodoId, u64)],
+    refusing: bool,
 ) -> Result<(), WorkError> {
     let revision = match changed {
         [] => return Ok(()),
@@ -161,6 +165,9 @@ pub(super) fn apply(
     };
     if let Standing::Applied(revision) = standing(tx, path, command)? {
         return Err(WorkError::AlreadyApplied { revision });
+    }
+    if refusing {
+        return Ok(());
     }
     tx.execute(
         "INSERT INTO todo_remote_commands (todo_id, operation, request, revision)

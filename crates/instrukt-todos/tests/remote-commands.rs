@@ -12,7 +12,7 @@ use instrukt_core::config::{
 };
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
-use instrukt_core::ids::{ProjectSlug, SessionRef, TodoSlug};
+use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
 use instrukt_runner::interfaces::{ProjectRef, TodoKind};
 use instrukt_runner::transport::NatsClient;
@@ -20,10 +20,10 @@ use instrukt_runner::transport::peers::{PeerError, Peers, rights};
 use instrukt_runtime::RuntimeRegistry;
 use instrukt_test_support::nats::{Grant, NatsServer};
 use instrukt_test_support::repo;
-use instrukt_todos::evidence::Actor;
+use instrukt_todos::evidence::{Actor, StampFact};
 use instrukt_todos::work::{
-    CreateRequest, RemoteCommand, RemoteError, RemoteOperation, RemoteReply, RemoteRequest,
-    TodoAddress, TodoRecord, Work, WorkError, send,
+    Checkout, CreateRequest, RemoteCommand, RemoteError, RemoteOperation, RemoteReply,
+    RemoteRequest, StampRequest, TodoAddress, TodoRecord, Work, WorkError, send,
 };
 use jiff::Timestamp;
 use nkeys::KeyPair;
@@ -59,6 +59,11 @@ struct HomeComputer {
 impl HomeComputer {
     /// A home computer recording the todos `placed` and `other`.
     fn new() -> TestResult<Self> {
+        Self::configured("")
+    }
+
+    /// One whose runner settings end with `runner`.
+    fn configured(runner: &str) -> TestResult<Self> {
         static DECLARED: [&RuntimeDeclaration; 1] = [&T3];
         install_runtime_declarations(&DECLARED);
         let dir = fsx::temp_dir(&tempfile::Builder::new())?;
@@ -68,7 +73,7 @@ impl HomeComputer {
         fsx::write(
             dir.path().join("home/.instrukt/instrukt.yaml"),
             format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules:\n  todos: true\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\nrunner:\n  runtime: t3\n"
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules:\n  todos: true\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\nrunner:\n  runtime: t3\n{runner}"
             ),
         )?;
         fsx::write(
@@ -146,6 +151,7 @@ impl HomeComputer {
             operation: operation.into(),
             request: format!("digest of {operation}"),
             session: SessionRef::parse(HERE)?,
+            checkout: None,
         })
     }
 
@@ -287,6 +293,80 @@ fn once_the_todo_continued_here_commands_from_before_change_nothing() -> TestRes
     Ok(())
 }
 
+/// The clean checkout on `placed/work` that the session elsewhere works in,
+/// one commit past main, as that computer reports it. Its commit is here,
+/// its folder is not.
+fn checkout_elsewhere(home: &HomeComputer) -> TestResult<Checkout> {
+    let root = &home.project.root;
+    repo::git(root, ["checkout", "-q", "-b", "placed/work"])?;
+    repo::git(root, ["commit", "-q", "--allow-empty", "-m", "built"])?;
+    let head = CommitSha::parse(repo::git(root, ["rev-parse", "HEAD"])?.trim())?;
+    repo::git(root, ["checkout", "-q", "main"])?;
+    repo::git(root, ["branch", "-q", "-D", "placed/work"])?;
+    Ok(Checkout {
+        root: "/elsewhere/placed".into(),
+        branch: "placed/work".into(),
+        head,
+        unsettled: None,
+    })
+}
+
+impl HomeComputer {
+    fn start_build(&self, command: RemoteCommand) -> TestResult<Result<(), WorkError>> {
+        let cwd = command
+            .checkout
+            .as_ref()
+            .map(|checkout| checkout.root.clone())
+            .ok_or("the command carries no checkout")?;
+        Ok(self
+            .work()
+            .for_remote(command)
+            .stamp(
+                &self.project,
+                &slug("placed")?,
+                &StampRequest::BuildStarted,
+                &cwd,
+                None,
+            )
+            .map(|_| ()))
+    }
+}
+
+#[test]
+fn a_build_started_elsewhere_records_that_checkouts_branch_and_base() -> TestResult {
+    let home = HomeComputer::new()?;
+    let main = repo::git(&home.project.root, ["rev-parse", "main"])?;
+    let generation = home.place_on(LAPTOP)?;
+    let mut command = home.command(LAPTOP, generation, "one")?;
+    command.checkout = Some(checkout_elsewhere(&home)?);
+
+    home.start_build(command)??;
+
+    let record = home.record("placed")?;
+    assert_eq!(record.branch.as_deref(), Some("placed/work"));
+    let started = record.stamps.iter().find_map(|stamp| match &stamp.fact {
+        StampFact::BuildStarted { base, .. } => Some(base.as_str()),
+        _ => None,
+    });
+    assert_eq!(started, Some(main.trim()));
+    Ok(())
+}
+
+#[test]
+fn a_command_refused_after_leaving_a_hold_is_refused_again_when_repeated() -> TestResult {
+    let home = HomeComputer::configured(
+        "  autostart:\n    enabled: true\n    prep: {enabled: true}\n    work: {enabled: false}\n",
+    )?;
+    let generation = home.place_on(LAPTOP)?;
+    let mut command = home.command(LAPTOP, generation, "one")?;
+    command.checkout = Some(checkout_elsewhere(&home)?);
+
+    refusal(home.start_build(command.clone())?)?;
+    assert!(home.record("placed")?.hold.is_some());
+    refusal(home.start_build(command)?)?;
+    Ok(())
+}
+
 const HOME: &str = "cccccccccccccccc";
 /// Long enough for a loaded computer to answer; reached only when nothing
 /// answers, which is what the refused askers wait for.
@@ -320,6 +400,7 @@ impl HomeComputer {
             generation,
             command: command.into(),
             session: SessionRef::parse(HERE)?,
+            checkout: None,
             operation: RemoteOperation::WriteArtifact {
                 name: "log".into(),
                 content: text.into(),
