@@ -36,8 +36,15 @@ wherever it runs.
   todos; todos in its own work record follow its own pickup settings.
 - Withdrawing the designation ends new starts there. Todos already running
   there continue to their end.
-- A company environment is never a build computer and never uses one: it joins
-  no shared fleet (`project/instrukt/spec/domain/runner`).
+- A company environment, virtual or a computer of its own, is never a build
+  computer and never uses one: it joins no shared fleet
+  (`project/instrukt/spec/domain/runner`). The setting is refused there, and it
+  announces nothing. An environment that cannot tell whether it is a company's
+  counts as one.
+- The shared messaging endpoint refuses a company environment's key on
+  everything build computers use, so the separation does not depend on that
+  environment. The home computer uses no build computer while it cannot
+  establish this, and says so.
 
 ### Choosing where a todo runs
 
@@ -188,6 +195,8 @@ Then the waiting todo can start there
 - A conversation held on a build computer opens only while that computer is
   reachable. The record carries the todo's decisions and evidence to a
   continuation, not the conversation.
+- The home computer asks for no confirmation of a build computer. A compromised
+  computer that was admitted to the fleet can present itself as one.
 - The runtime reports no power source. A computer that takes part is assumed to
   have power, and keeping it powered is its developer's responsibility.
 - A home computer that is off hands out no work, and a todo running elsewhere
