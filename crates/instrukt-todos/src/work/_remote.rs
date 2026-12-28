@@ -17,8 +17,10 @@ use instrukt_runner::transport::peers::{PeerError, Peers, Question};
 use serde::{Deserialize, Serialize};
 
 use super::_error::WorkError;
+use super::_handover;
 use super::_model::{TodoId, digest_of};
 use super::_placement::RemoteCommand;
+use super::_session::Session;
 use super::{AttemptRequest, Checkout, NativeAssignment, NativeBinding, StampRequest, Work};
 use crate::evidence::ContentDigest;
 
@@ -84,10 +86,8 @@ pub enum RemoteReply {
     Refused {
         reason: String,
     },
-    /// Home could not carry it out now; nothing was recorded.
-    Failed {
-        reason: String,
-    },
+    /// Home could not carry it out; its log holds the reason.
+    Failed,
 }
 
 /// Why a command did not get home's answer.
@@ -165,6 +165,9 @@ impl Work {
             selection,
         });
         let todo = &request.slug;
+        if let Err(error) = work.take_commits(project, todo) {
+            return refusal(error);
+        }
         let stamp = |form: StampRequest| {
             work.stamp(project, todo, &form, &cwd, None)
                 .map(|_| RemoteReply::Recorded)
@@ -219,12 +222,33 @@ impl Work {
                 )
                 .map(|()| RemoteReply::Recorded),
         };
-        done.unwrap_or_else(|error| match error {
-            WorkError::AlreadyApplied { revision } => RemoteReply::AlreadyApplied { revision },
-            WorkError::Refused(reason) => RemoteReply::Refused { reason },
-            other => RemoteReply::Failed {
-                reason: other.to_string(),
+        done.unwrap_or_else(refusal)
+    }
+
+    /// Takes the commits a remote command's checkout names, once the command
+    /// is admitted to its todo.
+    fn take_commits(&self, project: &ProjectRef, todo: &TodoSlug) -> Result<(), WorkError> {
+        let mut s = Session::open_read(self, project)?;
+        let index = s.enter(todo)?;
+        let record = &s.items[index].record;
+        match self.remote() {
+            Some(command) => match &command.checkout {
+                Some(checkout) => _handover::receive(&s, record, command, checkout),
+                None => Ok(()),
             },
-        })
+            None => Ok(()),
+        }
+    }
+}
+
+fn refusal(error: WorkError) -> RemoteReply {
+    match error {
+        WorkError::AlreadyApplied { revision } => RemoteReply::AlreadyApplied { revision },
+        WorkError::Refused(reason) => RemoteReply::Refused { reason },
+        // What went wrong names this computer's folders and stays here.
+        other => {
+            tracing::warn!(event = "remote_command_failed", error = %other);
+            RemoteReply::Failed
+        }
     }
 }

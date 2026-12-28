@@ -3,6 +3,7 @@
 //! on (`project/instrukt/spec/feature/work/todos`, "Commands from the
 //! computer a todo runs on").
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use instrukt_core::config::{
 };
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
-use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
+use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
 use instrukt_runner::interfaces::{
     AcceptedDispatch, Claimant, Claims as _, DispatchReservation, Lane, ProjectRef, SessionBinding,
@@ -26,7 +27,7 @@ use instrukt_test_support::repo;
 use instrukt_todos::evidence::{Actor, StampFact};
 use instrukt_todos::work::{
     Checkout, CreateRequest, RemoteCommand, RemoteError, RemoteOperation, RemoteReply,
-    RemoteRequest, StampRequest, TodoAddress, TodoRecord, Work, WorkError, send,
+    RemoteRequest, TodoAddress, TodoId, TodoRecord, Work, WorkError, publish, send,
 };
 use jiff::Timestamp;
 use nkeys::KeyPair;
@@ -89,7 +90,7 @@ impl HomeComputer {
         repo::git(&root, ["add", "-A"])?;
         repo::git(&root, ["commit", "-q", "-m", "init"])?;
         let origin = dir.path().join("origin.git").display().to_string();
-        repo::git(&root, ["init", "-q", "--bare", &origin])?;
+        repo::git(&root, ["init", "-q", "--bare", "-b", "main", &origin])?;
         repo::git(&root, ["remote", "add", "origin", &origin])?;
         repo::git(&root, ["push", "-q", "-u", "origin", "main"])?;
         let computer = Self {
@@ -301,62 +302,170 @@ fn once_the_todo_continued_here_commands_from_before_change_nothing() -> TestRes
     Ok(())
 }
 
-/// The clean checkout on `placed/work` that the session elsewhere works in,
-/// one commit past main, as that computer reports it. Its commit is here,
-/// its folder is not.
-fn checkout_elsewhere(home: &HomeComputer) -> TestResult<Checkout> {
-    let root = &home.project.root;
-    repo::git(root, ["checkout", "-q", "-b", "placed/work"])?;
-    repo::git(root, ["commit", "-q", "--allow-empty", "-m", "built"])?;
-    let head = CommitSha::parse(repo::git(root, ["rev-parse", "HEAD"])?.trim())?;
-    repo::git(root, ["checkout", "-q", "main"])?;
-    repo::git(root, ["branch", "-q", "-D", "placed/work"])?;
-    Ok(Checkout {
-        root: "/elsewhere/placed".into(),
-        branch: "placed/work".into(),
-        head,
-        unsettled: None,
-    })
+/// The computer the todo runs on: a clone of its own on `placed/work`.
+struct Elsewhere {
+    clone: PathBuf,
+    todo: TodoId,
+    generation: u32,
+}
+
+impl Elsewhere {
+    fn of(home: &HomeComputer, generation: u32) -> TestResult<Self> {
+        let clone = home.dir.path().join(format!("elsewhere-{generation}"));
+        let origin = home.dir.path().join("origin.git");
+        repo::git(
+            home.dir.path(),
+            [
+                "clone".as_ref(),
+                "-q".as_ref(),
+                origin.as_os_str(),
+                clone.as_os_str(),
+            ],
+        )?;
+        repo::git(&clone, ["checkout", "-q", "-b", "placed/work"])?;
+        Ok(Self {
+            clone,
+            todo: home.record("placed")?.id,
+            generation,
+        })
+    }
+
+    fn commit(&self, message: &str) -> TestResult<Checkout> {
+        repo::git(
+            &self.clone,
+            ["commit", "-q", "--allow-empty", "-m", message],
+        )?;
+        self.checkout()
+    }
+
+    fn checkout(&self) -> TestResult<Checkout> {
+        Ok(Checkout::containing(&self.clone)?.ok_or("no checkout")?)
+    }
+
+    fn publish(&self, checkout: &Checkout) -> TestResult {
+        Ok(publish(checkout, "main", &self.todo, self.generation)?)
+    }
+
+    /// Home's answer to `operation` of `session`, given in `checkout`.
+    fn ask(
+        &self,
+        home: &HomeComputer,
+        command: &str,
+        session: &str,
+        checkout: &Checkout,
+        operation: RemoteOperation,
+    ) -> TestResult<RemoteReply> {
+        let request = RemoteRequest {
+            todo: self.todo.clone(),
+            slug: slug("placed")?,
+            generation: self.generation,
+            command: command.into(),
+            session: SessionRef::parse(session)?,
+            checkout: Some(checkout.clone()),
+            operation,
+        };
+        let question = Question {
+            from: machine(LAPTOP)?,
+            body: serde_json::to_vec(&request)?,
+        };
+        let answer = home.work().answer(&home.project, &question)?;
+        Ok(serde_json::from_slice(&answer)?)
+    }
 }
 
 impl HomeComputer {
-    fn start_build(&self, command: RemoteCommand) -> TestResult<Result<(), WorkError>> {
-        let cwd = command
-            .checkout
-            .as_ref()
-            .map(|checkout| checkout.root.clone())
-            .ok_or("the command carries no checkout")?;
-        Ok(self
-            .work()
-            .for_remote(command)
-            .stamp(
-                &self.project,
-                &slug("placed")?,
-                &StampRequest::BuildStarted,
-                &cwd,
-                None,
-            )
-            .map(|_| ()))
+    /// Where the todo's work branch stands here.
+    fn work_branch(&self) -> TestResult<Option<String>> {
+        let listed = repo::git(
+            &self.project.root,
+            [
+                "for-each-ref",
+                "--format=%(objectname)",
+                "refs/heads/placed/work",
+            ],
+        )?;
+        Ok(Some(listed.trim().to_owned()).filter(|tip| !tip.is_empty()))
     }
+}
+
+fn is_refused(reply: &RemoteReply) -> bool {
+    matches!(reply, RemoteReply::Refused { .. })
 }
 
 #[test]
 fn a_build_started_elsewhere_records_that_checkouts_branch_and_base() -> TestResult {
     let home = HomeComputer::new()?;
     let main = repo::git(&home.project.root, ["rev-parse", "main"])?;
-    let generation = home.place_on(LAPTOP)?;
-    let mut command = home.command(LAPTOP, generation, "one")?;
-    command.checkout = Some(checkout_elsewhere(&home)?);
+    let elsewhere = Elsewhere::of(&home, home.place_on(LAPTOP)?)?;
+    let built = elsewhere.commit("built")?;
+    elsewhere.publish(&built)?;
 
-    home.start_build(command)??;
+    let started = elsewhere.ask(&home, "one", HERE, &built, RemoteOperation::StartBuild)?;
 
+    assert_eq!(started, RemoteReply::Recorded);
     let record = home.record("placed")?;
     assert_eq!(record.branch.as_deref(), Some("placed/work"));
-    let started = record.stamps.iter().find_map(|stamp| match &stamp.fact {
+    let base = record.stamps.iter().find_map(|stamp| match &stamp.fact {
         StampFact::BuildStarted { base, .. } => Some(base.as_str()),
         _ => None,
     });
-    assert_eq!(started, Some(main.trim()));
+    assert_eq!(base, Some(main.trim()));
+    assert_eq!(home.work_branch()?.as_deref(), Some(built.head.as_str()));
+    Ok(())
+}
+
+#[test]
+fn only_published_commits_on_the_todos_own_branch_are_taken() -> TestResult {
+    let home = HomeComputer::new()?;
+    let main = repo::git(&home.project.root, ["rev-parse", "main"])?;
+    let elsewhere = Elsewhere::of(&home, home.place_on(LAPTOP)?)?;
+    let first = elsewhere.commit("first")?;
+    elsewhere.publish(&first)?;
+    let unpublished = elsewhere.commit("second")?;
+    let as_main = Checkout {
+        branch: "main".into(),
+        ..first
+    };
+
+    let early = elsewhere.ask(
+        &home,
+        "one",
+        HERE,
+        &unpublished,
+        RemoteOperation::StartBuild,
+    )?;
+    let other = elsewhere.ask(&home, "two", HERE, &as_main, RemoteOperation::StartBuild)?;
+
+    assert!(is_refused(&early), "{early:?}");
+    assert!(is_refused(&other), "{other:?}");
+    assert_eq!(home.work_branch()?, None);
+    let main_now = repo::git(&home.project.root, ["rev-parse", "main"])?;
+    assert_eq!(main_now, main);
+    Ok(())
+}
+
+#[test]
+fn a_push_from_before_the_todo_continued_here_leaves_its_branch_alone() -> TestResult {
+    let home = HomeComputer::new()?;
+    let elsewhere = Elsewhere::of(&home, home.place_on(LAPTOP)?)?;
+    let first = elsewhere.commit("first")?;
+    elsewhere.publish(&first)?;
+    let started = elsewhere.ask(&home, "one", HERE, &first, RemoteOperation::StartBuild)?;
+    assert_eq!(started, RemoteReply::Recorded);
+
+    home.work().place(&home.project, &slug("placed")?, None)?;
+    // A plain push of this commit to the work branch would fast-forward it.
+    let late = elsewhere.commit("late")?;
+    elsewhere.publish(&late)?;
+    let reply = elsewhere.ask(&home, "two", HERE, &late, RemoteOperation::StartBuild)?;
+
+    assert!(is_refused(&reply), "{reply:?}");
+    assert_eq!(home.work_branch()?.as_deref(), Some(first.head.as_str()));
+    let published = repo::git(
+        &home.project.root,
+        ["ls-remote", "origin", "refs/heads/placed/work"],
+    )?;
+    assert!(!published.contains(late.head.as_str()), "{published}");
     Ok(())
 }
 
@@ -365,13 +474,15 @@ fn a_command_refused_after_leaving_a_hold_is_refused_again_when_repeated() -> Te
     let home = HomeComputer::configured(
         "  autostart:\n    enabled: true\n    prep: {enabled: true}\n    work: {enabled: false}\n",
     )?;
-    let generation = home.place_on(LAPTOP)?;
-    let mut command = home.command(LAPTOP, generation, "one")?;
-    command.checkout = Some(checkout_elsewhere(&home)?);
+    let elsewhere = Elsewhere::of(&home, home.place_on(LAPTOP)?)?;
+    let built = elsewhere.commit("built")?;
+    elsewhere.publish(&built)?;
 
-    refusal(home.start_build(command.clone())?)?;
+    let refused = elsewhere.ask(&home, "one", HERE, &built, RemoteOperation::StartBuild)?;
+    assert!(is_refused(&refused), "{refused:?}");
     assert!(home.record("placed")?.hold.is_some());
-    refusal(home.start_build(command)?)?;
+    let repeated = elsewhere.ask(&home, "one", HERE, &built, RemoteOperation::StartBuild)?;
+    assert!(is_refused(&repeated), "{repeated:?}");
     Ok(())
 }
 
@@ -500,48 +611,24 @@ fn a_key_without_the_grant_of_a_computer_never_reaches_the_home_computer() -> Te
     Ok(())
 }
 
-/// Commits `message` on `placed/work` from the head of `checkout`, as the
-/// session elsewhere does and publishes; the commit is known here.
-fn commit_elsewhere(
-    home: &HomeComputer,
-    checkout: &Checkout,
-    message: &str,
-) -> TestResult<Checkout> {
-    let root = &home.project.root;
-    let tree = format!("{}^{{tree}}", checkout.head);
-    let made = repo::git(
-        root,
-        [
-            "commit-tree",
-            &tree,
-            "-p",
-            checkout.head.as_str(),
-            "-m",
-            message,
-        ],
-    )?;
-    Ok(Checkout {
-        head: CommitSha::parse(made.trim())?,
-        ..checkout.clone()
-    })
-}
-
 #[test]
 fn a_worker_elsewhere_completes_once_with_the_commits_it_made() -> TestResult {
+    const ORCHESTRATOR: &str = "t3:orchestrator-elsewhere";
+    const WORKER: &str = "t3:builder-elsewhere";
     let home = HomeComputer::new()?;
     let placed = slug("placed")?;
-    let start = checkout_elsewhere(&home)?;
+    let elsewhere = Elsewhere::of(&home, home.place_on(LAPTOP)?)?;
+    let start = elsewhere.checkout()?;
+    elsewhere.publish(&start)?;
     let (owner, builder) = (RoleName::parse("todo-owner")?, RoleName::parse("builder")?);
     // The orchestrator elsewhere holds the claim of this computer.
     let work = home.work();
-    let generation = home.place_on(LAPTOP)?;
     work.record_claim(&home.project, &placed, &Claimant::Runner)?;
     let DispatchReservation::Start { key, .. } =
         work.reserve_dispatch(&home.project, &placed, &owner, &Lane::Work)?
     else {
         return Err("the orchestrator was not reserved afresh".into());
     };
-    let orchestrator = SessionRef::parse("t3:orchestrator-elsewhere")?;
     work.record_dispatch(
         &home.project,
         &placed,
@@ -549,78 +636,58 @@ fn a_worker_elsewhere_completes_once_with_the_commits_it_made() -> TestResult {
             role: owner,
             key: key.clone(),
             binding: SessionBinding {
-                session: orchestrator.clone(),
+                session: SessionRef::parse(ORCHESTRATOR)?,
                 key,
                 worktree: Some(start.root.clone()),
                 title: None,
             },
         },
     )?;
-    let ask = |name: &str, session: &SessionRef, checkout: &Checkout, operation| {
-        let request = RemoteRequest {
-            todo: home.record("placed")?.id,
-            slug: placed.clone(),
-            generation,
-            command: name.into(),
-            session: session.clone(),
-            checkout: Some(checkout.clone()),
-            operation,
-        };
-        let question = Question {
-            from: machine(LAPTOP)?,
-            body: serde_json::to_vec(&request)?,
-        };
-        let answer = home.work().answer(&home.project, &question)?;
-        TestResult::Ok(serde_json::from_slice::<RemoteReply>(&answer)?)
-    };
 
-    let reserved = ask(
-        "reserve",
-        &orchestrator,
-        &start,
-        RemoteOperation::ReserveAttempt {
-            role: builder.clone(),
-            procedure: None,
-            args: None,
-            brief: "Build it.".into(),
-            selection: None,
-        },
-    )?;
+    let reserving = RemoteOperation::ReserveAttempt {
+        role: builder.clone(),
+        procedure: None,
+        args: None,
+        brief: "Build it.".into(),
+        selection: None,
+    };
+    let reserved = elsewhere.ask(&home, "reserve", ORCHESTRATOR, &start, reserving)?;
     let RemoteReply::AttemptReserved { assignment } = reserved else {
         return Err(format!("not reserved: {reserved:?}").into());
     };
-    let worker = SessionRef::parse("t3:builder-elsewhere")?;
-    let bound = ask(
-        "bind",
-        &orchestrator,
-        &start,
-        RemoteOperation::BindAttempt {
-            role: builder.clone(),
-            attempt: assignment.attempt,
-            session: worker.clone(),
-            worktree: assignment.worktree.clone(),
-            branch: assignment.branch.clone(),
-            base: assignment.base.clone(),
-        },
-    )?;
+    let binding = RemoteOperation::BindAttempt {
+        role: builder.clone(),
+        attempt: assignment.attempt,
+        session: SessionRef::parse(WORKER)?,
+        worktree: assignment.worktree.clone(),
+        branch: assignment.branch.clone(),
+        base: assignment.base.clone(),
+    };
+    let bound = elsewhere.ask(&home, "bind", ORCHESTRATOR, &start, binding)?;
     assert_eq!(bound, RemoteReply::Recorded);
-    let first = commit_elsewhere(&home, &start, "first")?;
-    let second = commit_elsewhere(&home, &first, "second")?;
+    let first = elsewhere.commit("first")?;
+    let second = elsewhere.commit("second")?;
+    elsewhere.publish(&second)?;
     let dirty = Checkout {
         unsettled: Some("uncommitted changes".into()),
         ..second.clone()
     };
 
-    let unsettled = ask("early", &worker, &dirty, RemoteOperation::CompleteRole)?;
-    assert!(
-        matches!(unsettled, RemoteReply::Refused { .. }),
-        "{unsettled:?}"
-    );
-    let completed = ask("complete", &worker, &second, RemoteOperation::CompleteRole)?;
-    assert_eq!(completed, RemoteReply::Recorded);
+    let complete = |command: &str, checkout: &Checkout| {
+        elsewhere.ask(
+            &home,
+            command,
+            WORKER,
+            checkout,
+            RemoteOperation::CompleteRole,
+        )
+    };
+    let unsettled = complete("early", &dirty)?;
+    assert!(is_refused(&unsettled), "{unsettled:?}");
+    assert_eq!(complete("complete", &second)?, RemoteReply::Recorded);
     // Its answer was lost, and the record changed before the repeat.
     work.write_artifact(&home.project, &placed, "log", "written here")?;
-    let repeated = ask("complete", &worker, &second, RemoteOperation::CompleteRole)?;
+    let repeated = complete("complete", &second)?;
     assert!(
         matches!(repeated, RemoteReply::AlreadyApplied { .. }),
         "{repeated:?}"
@@ -635,8 +702,8 @@ fn a_worker_elsewhere_completes_once_with_the_commits_it_made() -> TestResult {
             _ => None,
         })
         .collect();
-    let made = vec![second.head.clone(), first.head.clone()];
-    assert_eq!(completions, [(&made, &Some(second.head.clone()))]);
+    let made = vec![second.head.clone(), first.head];
+    assert_eq!(completions, [(&made, &Some(second.head))]);
     let released = record
         .bindings
         .iter()

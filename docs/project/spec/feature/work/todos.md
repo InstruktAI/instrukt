@@ -186,6 +186,12 @@ home computer reflects the record to GitHub.
   origin cannot be established are refused.
 - Once the home computer has continued a todo elsewhere, commands of the
   earlier session are refused, naming that.
+- A command that names commits is judged only once those commits have reached
+  the home computer. A build computer publishes them to a Git ref of its own
+  placement, `refs/instrukt/placed/<todo id>/<generation>`, and never to the
+  todo's work branch. The home computer alone moves that branch, forward and
+  only while the todo runs there, so a push from before a continuation changes
+  nothing.
 
 <!-- /planned:run-todos-on-linked-computers -->
 

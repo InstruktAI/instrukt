@@ -33,6 +33,7 @@ mod _github_stamp;
 mod _github_surfaces;
 mod _graph;
 pub(crate) mod _grounding;
+mod _handover;
 mod _mentions;
 mod _mentions_db;
 mod _model;
@@ -79,6 +80,7 @@ pub use _github_surfaces::{
     CollaboratorRole, CommentKey, CommentWriter, ConditionalList, FetchedComment, RepoPermission,
     ThreadRef,
 };
+pub use _handover::publish;
 pub use _mentions_db::MentionCursor;
 pub use _model::{
     AddressError, Artifact, Attempt, Binding, Claim, Delivery, ReleasedHold, Removal, TodoAddress,

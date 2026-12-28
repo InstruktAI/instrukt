@@ -151,6 +151,18 @@ pub(super) fn admit_todo(
     }
 }
 
+/// Runs `act` while `command`'s placement stands and cannot end.
+pub(super) fn while_placed<T>(
+    store: &Store,
+    command: &RemoteCommand,
+    act: impl FnOnce() -> Result<T, WorkError>,
+) -> Result<T, WorkError> {
+    store.write(|tx, path, _| {
+        standing(tx, path, command)?;
+        act()
+    })
+}
+
 /// Admits `command` again inside the transaction of its change, which writes
 /// `changed`, and records it as applied there, unless the change is what a
 /// refusal leaves behind (`refusing`). A command changes its own todo and no
