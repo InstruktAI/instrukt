@@ -189,9 +189,19 @@ struct Workspace {
     /// Optional fixed reference time (Unix seconds) used to evaluate Slack's
     /// 120-day scheduling horizon, `time_in_past`, and 60-second cancel window.
     scheduled_now: Option<i64>,
+    /// The agent's reactions, each on the message it stands on.
+    reactions: Vec<Reaction>,
 }
 
-const DEFAULT_SCOPES: &str = "app_mentions:read,chat:write,channels:history,channels:read,files:read,groups:history,groups:read,im:history,im:read,users:read,users:read.email";
+/// A reaction of the agent's bot on one message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reaction {
+    pub channel: String,
+    pub message: String,
+    pub name: String,
+}
+
+const DEFAULT_SCOPES: &str = "app_mentions:read,chat:write,channels:history,channels:read,files:read,groups:history,groups:read,im:history,im:read,reactions:write,users:read,users:read.email";
 
 #[derive(Debug, Clone)]
 struct HostedFile {
@@ -1087,6 +1097,34 @@ impl FakeSlack {
                     json!({"ok": false, "error": "invalid_scheduled_message_id"})
                 }
             }
+            "reactions.add" => {
+                let granted = w
+                    .scope_header
+                    .as_deref()
+                    .unwrap_or(DEFAULT_SCOPES)
+                    .split(',')
+                    .any(|scope| scope.trim() == "reactions:write");
+                if !granted {
+                    return json!({"ok": false, "error": "missing_scope", "needed": "reactions:write"});
+                }
+                let reaction = Reaction {
+                    channel: arg("channel").unwrap_or_default().to_owned(),
+                    message: arg("timestamp").unwrap_or_default().to_owned(),
+                    name: arg("name").unwrap_or_default().to_owned(),
+                };
+                let exists = w.messages.iter().any(|message| {
+                    message["channel"] == reaction.channel.as_str()
+                        && message["ts"] == reaction.message.as_str()
+                });
+                if !exists {
+                    return json!({"ok": false, "error": "message_not_found"});
+                }
+                if w.reactions.contains(&reaction) {
+                    return json!({"ok": false, "error": "already_reacted"});
+                }
+                w.reactions.push(reaction);
+                json!({"ok": true})
+            }
             other => json!({"ok": false, "error": format!("unknown_method {other}")}),
         }
     }
@@ -1301,6 +1339,11 @@ impl FakeSlack {
 
     pub fn scheduled_posts(&self) -> Vec<ScheduledPost> {
         self.workspace.lock().unwrap().scheduled.clone()
+    }
+
+    /// The agent's reactions standing in the workspace, in the order placed.
+    pub fn reactions(&self) -> Vec<Reaction> {
+        self.workspace.lock().unwrap().reactions.clone()
     }
 
     pub fn set_scheduled_now(&self, unix_seconds: i64) {

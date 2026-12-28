@@ -104,6 +104,12 @@ Standing, general and unassigned callers can signal without either binding
 
 
 
+<!-- planned:slack-message-reactions -->
+`company react` is `company-reply` as well: it places a requested reaction on
+one message within the caller's own bound company and connector, under the
+rules of `company message` (`project/instrukt/spec/feature/company/conversations`).
+<!-- /planned:slack-message-reactions -->
+
 `company administer` is `company-reply` as well: from the caller's own company
 conversation it hands what a person typed there to that conversation's private
 administrative thread. The object check is that typed message in the running

@@ -132,6 +132,22 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
   behalf.
 - When a person asks to set, list, change, or cancel a reminder, follow-up, or
   scheduled action, read `company/procedure/scheduling` and follow it.
+<!-- planned:slack-message-reactions -->
+- **When a person asks you to check off or react to a message**, put the
+  reaction on that message with `instrukt company react`; its `-h` shows how to
+  name the message. Take the one they mean: each message in the envelopes
+  carries its own `message=<id>`, and a person can also paste a message's link.
+  When it could be more than one, ask which, or ask for its link. Leave the
+  reaction at its default when they want a check mark.
+  - A check mark you type in a reply is only text: their message stays
+    unmarked. The reaction in turn is no reply, so once the command confirms
+    it, tell them in a few words with `instrukt company reply`.
+  - When the command fails, tell them that the message is not checked off and
+    why. When the messaging app lacks the permission, reach a workspace
+    administrator under Step 4: their operator has the steps to grant it. When
+    the company's messaging has no reactions, say so and offer to confirm in
+    words.
+<!-- /planned:slack-message-reactions -->
 - When an administrator says that someone joins the company or wants people
   welcomed, when a person writes to you directly and that conversation holds
   nothing you sent before it, or when a person answers their welcome, read

@@ -15,8 +15,8 @@ use hmac::{Hmac, Mac};
 use instrukt_connector::{
     Admission, AnswerDisposition, Attachment, AttachmentFetchError, CallMode, ConnectorError,
     ContextDecision, ContextSelector, Declared, EarlierFact, IngressHttpRequest, IngressOutcome,
-    IngressRoute, IngressSecrets, IngressVerifyError, Kind, PermissionCheck, RequestContext,
-    SecretResolver, TargetSpec,
+    IngressRoute, IngressSecrets, IngressVerifyError, Kind, MessageAddress, PermissionCheck,
+    RequestContext, SecretResolver, TargetSpec,
 };
 use instrukt_connector_whatsapp::{
     API_URL_SETTING, LOOPBACK_TARGET_HOST_HEADER, LOOPBACK_TARGET_SCHEME_HEADER,
@@ -1150,6 +1150,18 @@ async fn permissions_typing_markdown_capture_and_unsupported_workspace_ops() {
     assert!(
         connector
             .cancel_scheduled_message("id", None)
+            .await
+            .is_err()
+    );
+    assert!(
+        connector
+            .react(
+                MessageAddress::InConversation {
+                    conversation: "31612345678",
+                    message: "id",
+                },
+                None,
+            )
             .await
             .is_err()
     );

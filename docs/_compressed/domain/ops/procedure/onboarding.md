@@ -1,6 +1,6 @@
 ---
-source_sha256: c0e127a6d0c2fa797078e9b0b7bb48fb7f70e7efc39551cb7be1fabb01045629
-model: gpt-6.3-astra
+source_sha256: 8d06fb42efd9091f2224fca668dd441989014f9df2bf2a0906f0385a081b718c
+model: claude-opus-5-6
 ---
 - goal = operator's agent onboards every company alike: people address agent where they already talk, answered there from company knowledge and services under each person's own service login; repository holds reviewed knowledge, home = repository checkout on this computer, operator holds proof.
 - platform onboarding = `instrukt` cockpit skill, installs instrukt, adopts repositories, sets up runtime, model profiles, GitHub Apps and computer modules; MUST route host-level changes through it.
@@ -80,6 +80,11 @@ model: gpt-6.3-astra
 
 - MUST if message unanswered correct cause named by `instrukt events status`, have person address agent again.
 - MUST if person turned away compare connector to kind setup in `instrukt config schema --company <key> connectors.<kind>`, correct differences; if matches report person to operator.
+- messaging app lacks permission = after upgrade connector can go on serving while `instrukt events status` names permission its app does not have yet; what needs it fails until granted:
+  - MUST compare app with kind's setup (`instrukt config schema --company <key> connectors.<kind>`), prepare exact change, tell company's administrator what app can do with it that it could not before.
+  - MUST hand over to person who may manage workspace's apps: they add permission in provider's own settings and install app again; continue when they see permission listed there as granted.
+  - provider then shows another token than stored one -> its holder enters it through private entry under name connector already uses, NEVER sent in a message; token unchanged -> nothing entered.
+  - result shown by use: `instrukt events status` no longer names permission and what needed it works; for reactions ask someone from company to write test message, have agent check it off, let them confirm check mark is on that message.
 - MUST if service request fails person hears only service unreachable/refusal or pending sign-in; run `instrukt events status`; company's own servers served outside any session only -> lead operator to run `instrukt mcp list-tools <server> --company <key>` in own terminal (one action, prepared command, done when output supplied); act on named issues using recovery of step 6 service-connection procedure, report what neither names as open; sign-in not kept -> repeat with account whose address messaging workspace shows.
 - instrukt diagnostic reached person = affected proof fails; MUST report to operator with exact words person given.
 - MUST if rendering check fails correct named file/reference, commit and rerun step 8.

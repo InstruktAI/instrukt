@@ -150,6 +150,7 @@ pub(super) fn frame_delivery(
         sender_email: sender.email.as_deref(),
         is_admin: sender.is_admin,
         is_direct: incoming.is_direct,
+        message: &incoming.message,
         written_at: incoming.written_at,
         text: &captured.text,
         attachments,

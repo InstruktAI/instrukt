@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/slack-connector.rs
+expression: degraded_finding
+---
+Slack bot token missing scopes: files:read, reactions:write; a person who may manage the workspace's Slack apps reinstalls the app with the scopes `instrukt config schema --company <name> connectors.slack` shows

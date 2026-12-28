@@ -8,7 +8,10 @@ pub(crate) const MANIFEST: &str = include_str!("app-manifest.yaml");
 
 /// Manifest bot scopes whose absence does not withhold serving: the connector
 /// serves while surfacing a standing finding until the app is reinstalled.
-pub(crate) const NON_WITHHOLDING_SCOPES: [&str; 1] = ["files:read"];
+pub(crate) const NON_WITHHOLDING_SCOPES: [&str; 2] = ["files:read", "reactions:write"];
+
+/// How a missing scope is granted, as a finding or a failed call says it.
+pub(crate) const GRANT_SCOPES: &str = "a person who may manage the workspace's Slack apps reinstalls the app with the scopes `instrukt config schema --company <name> connectors.slack` shows";
 
 /// The bot scopes the app's manifest requests: scopes outside
 /// [`NON_WITHHOLDING_SCOPES`] withhold serving when absent, while missing
