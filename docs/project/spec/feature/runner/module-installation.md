@@ -720,6 +720,14 @@ propagate INSTRUKT_HOME, T3CODE_HOME, selected native runtime variables and all
 three scheduler-location inputs when present. Optional values stay absent when
 unset.
 
+A registered service keeps the `PATH` and the optional values of the shell that
+installed it. Inspection takes them from the registered definition instead of
+its own shell, so a working registration is reported the same from every shell.
+A definition without `PATH`, or with a value in a form installation does not
+write, is drift like any other difference. `instrukt install` writes its own
+shell's values, which is how they change. Where inspection looks for a
+definition follows the scheduler locations of its own shell.
+
 ## Use cases
 
 ### UC-MI1: Adopt core without background infrastructure
@@ -933,6 +941,15 @@ But when its program or its model cannot be placed
 Then installation reports that prerequisite and claims no success
 When the server has stopped or its model is missing
 Then checking the installation reports it unmet without changing anything, and installing repairs it
+```
+
+### UC-MI22: Check a working installation from another shell
+
+```gherkin
+Given a developer installed instrukt's background services from one shell and they are working
+When they ask for the wake-up status and check the installation from a shell with a different environment
+Then the wake-up is reported as registered with the computer's scheduler
+And the check passes
 ```
 
 ## Known caveats

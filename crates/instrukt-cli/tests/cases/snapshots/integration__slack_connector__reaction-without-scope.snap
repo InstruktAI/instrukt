@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/slack-connector.rs
+expression: "String::from_utf8_lossy(&refused.stderr)"
+---
+instrukt: Slack reactions.add: missing_scope (the Slack app lacks `reactions:write`; a person who may manage the workspace's Slack apps reinstalls the app with the scopes `instrukt config schema --company <name> connectors.slack` shows)

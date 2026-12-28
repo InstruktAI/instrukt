@@ -261,15 +261,18 @@ Presence and automatic native succession rules still apply.
 - The input is platform-framed with the company conversation envelopes owned by
   `instrukt-company` (`system/policy/message-identity-headers`): a conversation
   context envelope (`[Instrukt Conversation Context (boundary)]`) carrying the
-  selected messages as data with speaker, available canonical email and time,
-  and the omission note when applicable. A retained post from the connector's
+  selected messages as data with speaker, available canonical email, time and
+  the connector's id of each message it has one for (`message=<id>`), and the
+  omission note when applicable. A retained post from the connector's
   account is marked as an agent post without a member email, and with
   `answer=<session>` when that session waits for the answer. A member envelope
   (`[Member (... · boundary)]`) follows with the addressed message's text
   as the connector supplies it and what the message carried
   (`project/instrukt/spec/feature/company/message-attachments`), with
   connector, conversation, member, canonical email address when the provider
-  supplies one, `admin`, `direct`, and time in its opening.
+  supplies one, `admin`, `direct`, the connector's id of the message
+  (`message=<id>`), and time in its opening. An id only names a message for a
+  command that acts on one; it grants nothing.
   Both carry the delivery's boundary token, so a line inside them that looks
   like an opening or a closing stays content.
 - The speaker of a turn is the person who wrote its addressed message. Their
@@ -527,28 +530,38 @@ follows the bounded retry above.
 
 ### Administrative requests typed into the thread
 
+
 A person who types into a conversation's thread in the runtime administers the
-environment that runs it, and may ask there for work that needs that access.
-The company conversation keeps its assignment and its members' logins
-throughout; the request is carried out in a private thread of its own.
+environment that runs it. The conversation's own agent answers them there. The
+company conversation keeps its assignment and its members' logins throughout.
 
 - **What a typed message changes.** Nothing in the turn it joins. The turn
   stays that of the input that began it, also when the message makes the
   runtime start the turn over and when a later run continues its work, so a
   member's work keeps that member's login. A turn that a typed message began
   has no member speaker, whatever envelope the message quotes.
-- **Handing over.** `instrukt company administer` sends every message a person
-  typed during the running turn to the conversation's private administrative
-  thread, one by one and word for word. It takes no text, name or role from
-  its caller: only the runtime's own record that a person typed the message
-  counts (`project/instrukt/spec/feature/runtime/adapter`). The same message
-  is handed over once, however often the command runs.
+- **Who sees the answer.** What the agent writes in the thread is raw turn
+  output, which no connector posts. Members receive only what the agent sends
+  with the `instrukt company` commands.
+- **The administrator's access.** One operation of `instrukt mcp` can be asked
+  to use it (`project/instrukt/spec/feature/runner/mcp-access`). Company
+  admits that for a session bound to a conversation while the runtime's own
+  record shows a message that a person typed in the running turn, or in an
+  earlier one whose work it continues
+  (`project/instrukt/spec/feature/runtime/adapter`). It takes no text, name or
+  role from its caller. Nothing of the admission is kept: the next operation
+  is served as the turn's own unless it asks again, and is then checked again.
 - **What is refused.** A turn without a typed message and a turn that cannot
-  be observed are refused, and nothing starts. Input of a schedule, another
-  thread, a linked environment, a guest or the runtime itself is no typed
-  message; its work keeps the authority it has.
-- **The private thread.** Each conversation thread has one, in the company's
-  home and under a key of its own
+  be observed are refused before a secret is read or a server is contacted.
+  Input of a schedule, another thread, a linked environment, a guest or the
+  runtime itself is no typed message; its work keeps the authority it has.
+- **A private conversation on request.** `instrukt company administer` sends
+  every message a person typed in that work to the conversation's private
+  administrative thread, one by one and word for word, under the same
+  admission. The same message is handed over once, however often the command
+  runs.
+- **The private thread.** Each conversation thread has at most one, in the
+  company's home and under a key of its own
   (`project/instrukt/spec/feature/runner/session-continuity`). Its title is
   the conversation's title followed by ` · administration`, so a flat list
   shows which conversation it belongs to. It opens with an assignment that
@@ -561,6 +574,7 @@ throughout; the request is carried out in a private thread of its own.
 - **What comes back.** The command answers with the private thread's address.
   Its work and results stay there: they reach neither the company
   conversation's context nor its connector.
+
 
 
 ### Direct outreach and target discovery
@@ -644,6 +658,32 @@ no separate messaging queue or local outbox
   when given, or locating the pending entry's conversation from the connector's
   scheduled list when omitted). All three commands follow the same
   `company-reply` target resolution rules above.
+- **Reaction on a message (`instrukt company react [--company <company> --connector <connector>] (--message <message-id> [--conversation <conversation>] | --link <message-link>) [--reaction <name>]`):**
+  Places one reaction on one existing message, as the connector's own account,
+  because someone asked for it.
+  - **Which message.** The caller names it in exactly one way: by the id a
+    context or member envelope shows for it, within its conversation, or by the
+    provider's link to it. Without `--conversation`, `--message` is a message
+    of the conversation the calling session is bound to. A session that serves
+    a whole connector and a caller without a binding name the conversation.
+    The message itself is what receives the reaction, never the thread it is
+    in or the message that thread started from. An address the connector cannot
+    read as one message is refused before any provider call.
+  - **Where.** The company, connector and reachability rules above hold for the
+    message's conversation. An unreachable conversation is refused.
+  - **Which reaction.** The connector's check mark, or the provider's reaction
+    named with `--reaction`.
+  - **What it answers.** The command succeeds only once the provider confirms
+    the reaction, and also when the connector's account had already placed that
+    same reaction on that message, which it reports as already present. A
+    message that does not exist, a missing permission, a provider that cannot
+    be reached and every other refusal fail the command with the reason, and no
+    reaction is claimed.
+  - **What it leaves alone.** An addressed message still needs its reply: a
+    reaction settles no turn. Nothing is stored, repeated or read back. The
+    command removes no reaction, and instrukt places none of its own accord.
+
+  A connector without reactions refuses the command before any provider call.
 - **Ordinary conversation continuity.** When a member addresses the agent
   in response to outreach from another session, the normal turn carries the
   outreach as context. The same selection rules apply when a single session
@@ -1073,20 +1113,22 @@ And a question that no conversation waits for, or that is scheduled for later, i
 ```
 
 
+
 ### UC-CV34: Ask for administrative work inside a company conversation
 
 ```gherkin
 Given a member's request is being worked on in a company conversation
 And the administrator of the environment types a request into that conversation's thread, even one that makes the running work start over
-When the agent hands the request over
-Then a private thread has the request word for word, once, and works on it with the administrator's own access
-And the member's work, and what continues it, still uses that member's access and sees none of the administrator's services
-And the outcome stays in the private thread, and no member is sent it or the request
-And a list of the company's threads shows which conversation the private thread belongs to
-And a request that the administrator types while nothing else runs is handed over the same way
-And work that a schedule or another conversation starts there is not handed over, and keeps the company's access
+When the agent uses the administrator's access for a step of that request
+Then the step is carried out with the administrator's own access, in that same conversation
+And every step that does not ask for it, in the member's work and in what continues it, still uses that member's access and sees none of the administrator's services
+And no member is sent the request or its outcome
+And a request that the administrator types while nothing else runs, and each one that follows it, is carried out there the same way
+And no other conversation is started for any of them
+And work that a member, a schedule or another conversation starts there is refused the administrator's access when it asks for it, and keeps the access it has
 And the member who writes next is served under their own access
 ```
+
 
 ### UC-CV35: Greet a colleague only when no conversation with them has begun
 
@@ -1112,6 +1154,20 @@ Then nobody is sent it and no reply claims it was sent
 ```
 
 
+### UC-CV39: Take an administrative request out of a company conversation
+
+```gherkin
+Given the administrator of the environment typed a request into a company conversation's thread
+When they choose a private conversation for it and the agent hands it over
+Then a private thread has what they typed word for word, once, and works on it with the administrator's own access
+And a later message they type and hand over reaches that same private thread
+And its outcome stays there: neither the company conversation nor a member is sent it
+And a list of the company's threads shows which conversation the private thread belongs to
+And work that a schedule or another conversation starts there is not handed over
+```
+
+
+
 
 
 ### UC-CV38: Bring in the agent by editing the message just written
@@ -1124,6 +1180,21 @@ Then the agent receives the edited message once and answers in that conversation
 But when someone else wrote there before the edit
 Then the member gets one fixed reply asking them to mention the agent in a new message
 And nothing reaches the agent
+```
+
+### UC-CV40: Have one particular message checked off
+
+```gherkin
+Given a company's agent serves a conversation in which several messages follow one another in one thread
+When a member asks the agent to check off one particular reply and the agent reacts to it
+Then the agent's check mark stands on exactly that reply and on no other message
+And the agent can do the same for a message the member points to with its link
+When the agent checks off the same message again
+Then it learns that the check mark is already there and nothing changes
+But when the message does not exist, the agent cannot reach its conversation, or the workspace has not granted the permission
+Then the agent learns why, and no message is reported as checked off
+And when the company's connector has no reactions
+Then the agent learns that at once and the provider is not contacted
 ```
 
 ### UC-CV37: Learn that a correction needs a new message
@@ -1181,6 +1252,21 @@ And the agent works only from the message as it received it
   used it. Whoever can type into the runtime of an environment counts as its
   administrator, as everywhere else in it
   (`project/instrukt/design/architecture/company-hosting`).
+
+
+- That a person typed into the running work is what instrukt establishes. That
+  a step asked for with the administrator's access carries out what they typed
+  is the agent's judgment under its procedure. While such work runs, its
+  context also holds what members and services wrote, and a text among it that
+  misleads the agent can reach that access. Work that no person typed into
+  cannot, another company's login is never within reach, and each admission is
+  logged. An administrator who wants the access apart from members' text
+  chooses the private thread.
+- What a command prints in a conversation's thread stays in that session's
+  context, which also serves the members who write later. instrukt removes
+  nothing from it; a result that must stay out of it belongs in the private
+  thread from the start.
+
 
 
 ## See Also

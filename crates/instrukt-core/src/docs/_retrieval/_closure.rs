@@ -7,12 +7,26 @@ use super::super::_corpus::View;
 use super::super::_identity::Taxonomy;
 use super::super::_position::SYSTEM;
 use super::super::DocsError;
+use super::_revision::graph_revision;
 use super::{
     Expansion, GetRequest, Loaded, Reached, Reader, Reading, Strictness, finish, slugs, unit_error,
 };
 use crate::ids::{DomainName, SnippetId};
 use crate::index::IndexEntry;
 use crate::publication::{DomainUnit, HomeUnitResolver};
+
+/// What a closure of `root` does with a read it cannot follow. A procedure
+/// an agent is started on cannot run without what it requires; any other
+/// snippet is read with what can be read.
+pub(super) fn strictness(root: &Loaded<'_>) -> Strictness {
+    if root.snippet.taxonomy() == Taxonomy::Procedure
+        && root.snippet.current().frontmatter().entry.is_root()
+    {
+        Strictness::Refuse
+    } else {
+        Strictness::Skip
+    }
+}
 
 pub(super) fn closure<'i>(
     reader: &Reader<'i>,
@@ -52,18 +66,9 @@ pub(super) fn closure<'i>(
             slugs(root.snippet.delivered_by())
         )));
     }
-    // A procedure an agent is started on cannot run without what it
-    // requires; any other snippet is read with what can be read.
-    let strictness = if root.snippet.taxonomy() == Taxonomy::Procedure
-        && root.snippet.current().frontmatter().entry.is_root()
-    {
-        Strictness::Refuse
-    } else {
-        Strictness::Skip
-    };
     // Follow required reads first so root-procedure `Strictness::Refuse`
     // behavior on pending/unreadable reads is preserved verbatim.
-    let graph = reader.follow(std::slice::from_ref(&root), strictness)?;
+    let graph = reader.follow(std::slice::from_ref(&root), strictness(&root))?;
 
     let units = HomeUnitResolver::new(reader.home, reader.index);
     // Non-system closures omit already-ambient `docs/system/` baseline
@@ -133,10 +138,10 @@ pub(super) fn closure<'i>(
         blocks.push(block);
     }
 
-    let mut out = vec![format!(
-        "# instrukt docs get --closure: {}",
-        entry.id.as_str()
-    )];
+    let mut out = vec![
+        format!("# instrukt docs get --closure: {}", entry.id.as_str()),
+        format!("# Knowledge revision: {}", graph_revision(&root, &graph)),
+    ];
     if !included.is_empty() {
         out.push(format!(
             "# Required reads (included): {}",

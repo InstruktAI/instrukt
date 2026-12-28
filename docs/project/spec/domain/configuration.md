@@ -433,6 +433,17 @@ existing settings and leaves an omitted key absent
 generation supplies typed thresholds to the runner, which owns their use
 in admission (`project/instrukt/spec/feature/runner/host-resource-admission`).
 
+### Active todo limit
+
+Configuration admits `runner.max_active_todos` in the global and project
+layers; the project's value replaces the global one. The value is a positive
+whole number, and anything else is a finding at the key. Both schemas, editing,
+validation and the typed read share this rule and the default. The key is
+additive on the current schema versions
+(`project/instrukt/spec/feature/configuration/layered-configuration`). The
+runner owns what counts against it
+(`project/instrukt/spec/feature/runner/work-dispatch`).
+
 ### MCP declarations and admission
 
 Configuration resolves a reusable client reference against the host

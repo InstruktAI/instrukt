@@ -11,10 +11,10 @@ use crate::_values::{
     Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CapturedSource,
     ConnectorError, ContextDecision, DeliveryAdmission, DirectMessageError, DirectMessageReceipt,
     Earlier, EarlierCandidate, EarlierFact, FetchedAttachment, Incoming, IngressHttpRequest,
-    IngressOutcome, IngressRoute, IngressSecrets, IngressVerifyError, Limits, PermissionCheck,
-    Place, PostOrigin, ReachableChannel, ReachableMember, ReadBackError, ReadBackPage,
-    RequestContext, ResolvedTarget, ScheduledMessage, ScheduledReceipt, TargetError, TargetSpec,
-    VoiceTranscript,
+    IngressOutcome, IngressRoute, IngressSecrets, IngressVerifyError, Limits, MessageAddress,
+    PermissionCheck, Place, PostOrigin, ReachableChannel, ReachableMember, ReactionReceipt,
+    ReadBackError, ReadBackPage, RequestContext, ResolvedTarget, ScheduledMessage,
+    ScheduledReceipt, TargetError, TargetSpec, VoiceTranscript,
 };
 
 /// Core-owned context selection sink driven newest-first by
@@ -280,6 +280,19 @@ pub trait Connector: Send + Sync {
     ) -> Result<String, ConnectorError> {
         Err(ConnectorError::new(
             "this connector does not support scheduled messages",
+        ))
+    }
+    /// Place `reaction`, or the connector's check mark when none is named, on
+    /// the one existing message `message` addresses, as this connector's
+    /// account. An answer means the provider confirmed the reaction or had it
+    /// from this account already; anything else is an error.
+    async fn react(
+        &self,
+        _message: MessageAddress<'_>,
+        _reaction: Option<&str>,
+    ) -> Result<ReactionReceipt, ConnectorError> {
+        Err(ConnectorError::new(
+            "this connector does not support reactions",
         ))
     }
 }

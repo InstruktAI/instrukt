@@ -200,9 +200,14 @@ pub enum TargetAddress<'a> {
     Todo(&'a str, TodoOperation<'a>),
     Report(Option<&'a ProjectSlug>),
     Mcp(Option<&'a str>),
+    /// The environment's own servers, asked for in a company conversation. No
+    /// assignment owns them.
+    EnvironmentMcp,
     CompanyOutreach(Option<&'a ProjectSlug>),
     Bind(BindingRequest<'a>),
-    Alert { feedback_digest: bool },
+    Alert {
+        feedback_digest: bool,
+    },
 }
 
 /// Evidence forms carry the parsed facts separately from grant selection.
@@ -755,5 +760,50 @@ mod tests {
             ),
             Decision::Granted
         );
+    }
+
+    /// A company's focused role reaches its own company's servers at `own`,
+    /// and the environment's only at `any`.
+    #[test]
+    fn the_environments_servers_are_no_companys_own() {
+        let mut company = assignment();
+        company["company"] = "acme".into();
+        let company: Assignment = serde_json::from_value(company).unwrap();
+        let decide = |class, scope, target| {
+            let role = Capabilities {
+                role: "worker".into(),
+                class,
+                grants: [Grant {
+                    action: Action::McpAccess,
+                    scope,
+                }]
+                .into(),
+            };
+            Facts::default().decide(&company, &role, Action::McpAccess, &target)
+        };
+        assert_eq!(
+            decide(RoleClass::Focused, Scope::Own, TargetAddress::Mcp(None)),
+            Decision::Granted
+        );
+        assert_eq!(
+            decide(
+                RoleClass::Focused,
+                Scope::Own,
+                TargetAddress::EnvironmentMcp
+            ),
+            Decision::Refused {
+                reason: Refusal::ObjectClaim,
+                reclaim_door: false,
+            }
+        );
+        for (class, scope) in [
+            (RoleClass::Focused, Scope::Any),
+            (RoleClass::Standing, Scope::Own),
+        ] {
+            assert_eq!(
+                decide(class, scope, TargetAddress::EnvironmentMcp),
+                Decision::Granted
+            );
+        }
     }
 }

@@ -10,10 +10,10 @@ expression: "serde_json::to_string_pretty(&catalog).unwrap()"
   "plugins": [
     {
       "name": "shop",
-      "source": "./",
+      "source": "./skills/shop",
       "strict": false,
       "skills": [
-        "./skills/shop"
+        "./"
       ],
       "version": "0.1.0",
       "description": "How the shop takes and fulfils orders.",

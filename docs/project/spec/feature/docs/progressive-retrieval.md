@@ -171,6 +171,20 @@ is left out. Triggered-procedure listing lines direct to this form.
   all `general` domain snippets stay included, and a closure whose requested
   snippet belongs to `system` omits no ambient system snippets.
 
+
+- **Knowledge revision.** The closure header states the revision of what the
+  read delivered (`# Knowledge revision: <12 hexadecimal digits>`). It is a
+  digest over the id and current published prose of the requested snippet and
+  of every read the closure follows in order, the ambient system reads it
+  omits from the text included, and over each read it left out. Two reads
+  state the same revision when, and in practice only when, the caller was
+  directed to the same published prose. Prose is taken before configured
+  values resolve and before compressed units are chosen: a value differs per
+  caller, and a unit is a form of the prose. A changed configured value or
+  regenerated unit therefore leaves the revision as it was. The caller's
+  visibility decides what is covered, as it decides what is read.
+
+
 ### Domain read
 
 `instrukt docs get --domain <x>` renders domain `<x>`'s position index

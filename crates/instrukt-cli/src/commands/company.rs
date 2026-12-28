@@ -1,17 +1,17 @@
-//! `instrukt company list|reply|status|members|channels|message|scheduled`:
+//! `instrukt company list|reply|status|members|channels|message|react|scheduled`:
 //! local company listing for the platform operator, and direct explicit
 //! replies, active-turn progress updates, workspace member and reachable
-//! channel discovery, direct outreach, and native scheduled chat messages for
-//! company conversation sessions.
+//! channel discovery, direct outreach, requested reactions, and native
+//! scheduled chat messages for company conversation sessions.
 use std::io::Read as _;
 use std::process::ExitCode;
 
 use crate::{context::Ctx, wiring};
 use instrukt_company::conversations::{
     CancelScheduledRequest, ExplicitReply, OutreachContext, OutreachRequest, OutreachTarget,
-    ScheduleOutreachRequest, cancel_scheduled_message, hand_to_administration, list_channels,
-    list_members, list_scheduled_messages, schedule_outreach, send_explicit_reply, send_outreach,
-    set_turn_status,
+    ReactionRequest, ScheduleOutreachRequest, cancel_scheduled_message, hand_to_administration,
+    list_channels, list_members, list_scheduled_messages, place_reaction, schedule_outreach,
+    send_explicit_reply, send_outreach, set_turn_status,
 };
 use instrukt_core::config::{Admitted, Configuration, Env, RuntimeDeclaration, list_companies};
 use instrukt_core::ids::{ProjectSlug, SessionRef};
@@ -149,6 +149,42 @@ enum Command {
         #[arg(long, conflicts_with = "at")]
         first: bool,
         /// Emit the posted or scheduled outreach summary as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Place a reaction on one existing message, when someone asked for it.
+    ///
+    /// Name the message in one way: with the id its envelope shows
+    /// (`message=<id>`), or with the link to it from the messaging app. The
+    /// command succeeds only when the provider confirms the reaction, and
+    /// says so when it was already there. It is no reply: answer the person
+    /// with `instrukt company reply`.
+    #[command(group = clap::ArgGroup::new("address").required(true).args(["message", "link"]))]
+    React {
+        /// Target company slug (optional when bound; required with `--connector`
+        /// when unbound).
+        #[arg(long, value_name = "COMPANY")]
+        company: Option<ProjectSlug>,
+        /// Target connector key (optional when bound; required with `--company`
+        /// when unbound).
+        #[arg(long, value_name = "CONNECTOR")]
+        connector: Option<String>,
+        /// The message's own id, as its envelope shows it (`message=<id>`).
+        #[arg(long, value_name = "ID")]
+        message: Option<String>,
+        /// The conversation that holds `--message`. Defaults to the
+        /// conversation this session is bound to; required under
+        /// `session_scope: company` and when unbound.
+        #[arg(long, value_name = "CONVERSATION", conflicts_with = "link")]
+        conversation: Option<String>,
+        /// The messaging app's link to the message.
+        #[arg(long, value_name = "URL")]
+        link: Option<String>,
+        /// The provider's name of another reaction. Defaults to the
+        /// connector's check mark.
+        #[arg(long, value_name = "NAME")]
+        reaction: Option<String>,
+        /// Emit the placed reaction as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -466,6 +502,57 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                         posted.display, posted.connector, posted.pieces, posted.turn
                     ))?;
                 }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::React {
+            company,
+            connector,
+            message,
+            conversation,
+            link,
+            reaction,
+            json,
+        } => {
+            let request = match (&message, &link) {
+                (Some(message), None) => ReactionRequest::Message {
+                    message,
+                    conversation: conversation.as_deref(),
+                },
+                (None, Some(link)) => ReactionRequest::Link(link),
+                _ => anyhow::bail!("name the message with either `--message` or `--link`"),
+            };
+            let (env, session) = optional_session(ctx)?;
+            let builders = crate::connectors::builders();
+            let env_lookup = |key: &str| env.get(key).map(str::to_owned);
+            let outreach = OutreachContext {
+                home: &ctx.home,
+                caller: session.as_ref(),
+                target: OutreachTarget {
+                    company: company.as_ref(),
+                    connector: connector.as_deref(),
+                },
+                builders: &builders,
+                env_lookup: &env_lookup,
+                meter: &ctx.meter,
+                now: ctx.clock.now(),
+            };
+            let placed = place_reaction(&outreach, request, reaction.as_deref())?;
+            if json {
+                ctx.out.json(&placed)?;
+            } else {
+                ctx.out.line(&format!(
+                    "Reaction {} {} message {} ({}, conversation {}).",
+                    placed.reaction,
+                    if placed.already_present {
+                        "was already on"
+                    } else {
+                        "placed on"
+                    },
+                    placed.message,
+                    placed.connector,
+                    placed.conversation
+                ))?;
             }
             Ok(ExitCode::SUCCESS)
         }

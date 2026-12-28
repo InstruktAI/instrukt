@@ -157,6 +157,9 @@ pub struct ActiveTodoSummary {
     pub id: String,
     pub slug: TodoSlug,
     pub claimed_session: Option<SessionRef>,
+    /// This computer holds the todo's claim, whether or not its session is
+    /// recorded yet.
+    pub claimed_here: bool,
 }
 
 /// Which todos work offers for pickup.

@@ -7,6 +7,8 @@
 pub mod conversing;
 #[path = "support/conversing_evidence.rs"]
 pub mod conversing_evidence;
+#[path = "support/corrected.rs"]
+pub mod corrected;
 #[path = "support/documented.rs"]
 pub mod documented;
 #[path = "support/event_transport.rs"]

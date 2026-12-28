@@ -492,8 +492,9 @@ and Claude formats referenced by
 The parsed skill name matches its destination folder; malformed values are
 findings, never silently renamed or truncated. YAML and catalog JSON use their
 existing serializers. Unmanaged plugin manifests/components remain governed by
-the vendor's loading rules; a root catalog entry confers no content isolation
-from other root components.
+the vendor's loading rules. A managed catalog entry's source is its own skill
+folder, which keeps every other file of the repository out of the installed
+plugin (`project/instrukt/spec/feature/publication/company-plugin`).
 
 The hidden command is `instrukt docs skills` with mutually exclusive check
 and validate modes and render as its default mode. It uses the existing

@@ -22,6 +22,15 @@ pub(in crate::publication) fn is_earlier_manifest(path: &str) -> bool {
         .is_some_and(|name| !name.is_empty() && !name.contains('/'))
 }
 
+/// The catalog `document`'s entry `name`, or `None` when it lists none.
+pub(super) fn entry_named<'a>(document: &'a Json, name: &str) -> Option<&'a Json> {
+    document["plugins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry.get("name").and_then(Json::as_str) == Some(name))
+}
+
 /// The version the catalog `document`'s entry `name` holds: `None` when it
 /// lists no entry of that name. An entry an earlier rendering wrote holds no
 /// version: the version of the manifest that rendering left in `tree`
@@ -33,12 +42,7 @@ pub(super) fn held_version(
     document: &Json,
     name: &str,
 ) -> Result<Option<PluginVersion>, Option<String>> {
-    let Some(entry) = document["plugins"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|entry| entry.get("name").and_then(Json::as_str) == Some(name))
-    else {
+    let Some(entry) = entry_named(document, name) else {
         return Ok(None);
     };
     match entry.get("version") {

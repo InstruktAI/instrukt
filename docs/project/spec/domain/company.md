@@ -204,12 +204,16 @@ snapshot, rather than opening conversation tables. This boundary follows
     leaving the prior thread as history
     (`project/instrukt/spec/feature/work/state-database`).
 
+
 - What the environment's administrator types into a conversation's thread is
-    carried to a private thread that holds no company assignment
-    (`project/instrukt/spec/feature/company/conversations`). Company decides
-    from `runtime`'s typed inputs of the active turn alone and keeps no record
-    of its own: runner's keyed start holds the thread's binding, and the
-    idempotent send of each input is keyed by that input's own identity.
+    answered in that thread. It admits single operations under the
+    administrator's access and, on request, a private thread that holds no
+    company assignment (`project/instrukt/spec/feature/company/conversations`).
+    Company decides both from `runtime`'s typed inputs of the active turn alone
+    and keeps no record of its own: an admission ends with its operation,
+    runner's keyed start holds the private thread's binding, and the idempotent
+    send of each input is keyed by that input's own identity.
+
 
 
 - **Identifier:** Company, connector name and conversation identity (or shared
@@ -646,6 +650,14 @@ knowledge and never published.
     persisting local outbox rows, without settling the calling session's active
     addressed turn, and without creating phantom `connected_conversations`
     bindings.
+  - The reaction operation (`instrukt company react`), admitted under
+    `company-reply`, which resolves its company and connector as direct
+    outreach does and places one reaction on one named message through
+    `Connector::react`, without changing conversation state or settling a turn.
+    The message is named by its id within a conversation or by the provider's
+    link; reading that address, choosing the check mark and checking that the
+    conversation is reachable belong to the connector. A connector that does
+    not implement it refuses.
   - The fail-closed speaker lookup: a function of this context returning a
     company-owned `SpeakerError` (mapped by each consumer seam, such as MCP
     access), called by the CLI for `instrukt mcp`, `post-commit` knowledge

@@ -884,6 +884,29 @@ pub struct ScheduledMessage {
     pub text: Option<String>,
 }
 
+/// How a caller names one existing message: exactly one of the two ways.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageAddress<'a> {
+    /// The connector's id of the message, within its conversation.
+    InConversation {
+        conversation: &'a str,
+        message: &'a str,
+    },
+    /// The provider's own link to the message.
+    Link(&'a str),
+}
+
+/// A reaction the provider confirmed via [`crate::Connector::react`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactionReceipt {
+    pub conversation: String,
+    pub message: String,
+    /// The provider's name of the reaction.
+    pub reaction: String,
+    /// Whether this connector's account had placed the same reaction before.
+    pub already_present: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

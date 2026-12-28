@@ -708,6 +708,16 @@ impl Company {
         cmd
     }
 
+    /// Places a requested reaction via `instrukt company react`.
+    pub fn react_cmd(&self, session: &str, message: &[&str]) -> assert_cmd::Command {
+        let native = self.runtime.native_id(session);
+        let mut cmd = self.env.instrukt(&self.env.path(""));
+        cmd.env("T3CODE_THREAD_ID", &native)
+            .args(["company", "react"])
+            .args(message);
+        cmd
+    }
+
     /// Lists reachable joined channels via `instrukt company channels`.
     pub fn channels_cmd(&self, session: Option<&str>, json: bool) -> assert_cmd::Command {
         let here = self.env.path("");

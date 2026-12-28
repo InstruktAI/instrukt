@@ -219,6 +219,12 @@ onboarded company runs step 12, then step 7, then step 11.
      knowledge. Invite the agent's channel handle there too. Where the company's people talk
      in a group outside this messaging app, agree with its owner when they move over: news
      that is said in two places is missed in one.
+   - Recommend, where the messaging app can admit a mail domain, that an owner of the
+     workspace lets people with an address at the company's domain join by themselves.
+     A new colleague on a company address then needs no invitation, and the company's
+     agent asks for one only for someone on their own address. Resume when the owner
+     says the setting is saved, and record in company knowledge that the workspace
+     admits the company's domain.
    - On Linux and in company guests (not on macOS, where `instrukt install`
      places a local speech-to-text server without asking), ask the operator
      whether they want to bring a public OpenAI-compatible speech-to-text
@@ -417,6 +423,23 @@ onboarded company runs step 12, then step 7, then step 11.
 - **A person is turned away.** Hold the connector against its kind's setup
   in `instrukt config schema --company <key> connectors.<kind>` and correct
   what differs; when it matches, report the person to the operator.
+- **A messaging app lacks a permission.** After an upgrade a connector can go
+  on serving while `instrukt events status` names a permission its app does not
+  have yet. What needs that permission fails until it is granted.
+  - Compare the app with the setup `instrukt config schema` shows for that
+    company's connector, and prepare the exact change. Tell the company's
+    administrator what the app can do with it that it could not do before.
+  - Hand over to the person who may manage the workspace's apps: they add the
+    permission in the provider's own settings and install the app again. You
+    continue when they see the permission listed there as granted.
+  - When the provider then shows another token than the stored one, its holder
+    enters it through private entry under the name the connector already uses.
+    It is never sent in a message. When the token is unchanged, nothing is
+    entered.
+  - The result is shown by use: `instrukt events status` no longer names the
+    permission, and what needed it works. For reactions, ask someone from the
+    company to write a test message, have the agent check it off, and let them
+    confirm that the check mark is on that message.
 - **A request to a service fails for the person.** The person hears only
   that their service could not be reached or refused them, or that a sign-in
   waits for them. Run `instrukt events status`. A company's own servers are

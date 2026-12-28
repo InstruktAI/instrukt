@@ -266,8 +266,8 @@ authored asset. Company-specific usage and description wording is supplied by
 
 - **Version and catalog-entry updates.** Each skill-enabled domain position
   has its own entry named `<x>` in `.claude-plugin/marketplace.json` at the
-  repository's root, following the content-change patch version rule and
-  existing-entry preservation contract of
+  repository's root, following the delivered-folder, patch version and
+  existing-entry preservation contracts of
   `project/instrukt/spec/feature/publication/company-plugin` (with the domain
   name and description in place of the company's).
 - **Creating a catalog in a non-company repository.** When a non-company
@@ -372,6 +372,17 @@ When an `internal` or `public` domain document requires a `visibility: local` do
 Then rendering reports the finding and leaves the existing skill and catalog unchanged
 ```
 
+### UC-DP7: A member who installs a domain's skill from the catalog receives that skill alone
+
+```gherkin
+Given a repository holds a rendered domain skill, a domain document marked `visibility: local` and a hand-written skill
+And its plugin catalog, rendered earlier, offers the domain's skill in a form that installs the whole repository
+When the operator has the repository's skills rendered
+Then a member who installs the domain's skill from the catalog receives the rendered skill's files and no other file of the repository
+And the skill's version is one step higher, so a member who installed the earlier form is offered the new one
+And rendering once more changes nothing
+```
+
 ## Known caveats
 
 - A domain position deleted from the repository leaves any former skill folder
@@ -383,8 +394,8 @@ Then rendering reports the finding and leaves the existing skill and catalog unc
 - Only Claude receives a plugin catalog (`.claude-plugin/marketplace.json`);
   other Agent Skills clients install directly from `skills/<name>/`.
 - The caveats in `project/instrukt/spec/feature/publication/company-plugin`
-  regarding rendering-release upgrades and Claude's client update and
-  main-file handling apply equally to domain skills.
+  regarding rendering-release upgrades, what adding a catalog fetches, and
+  Claude's client update and main-file handling apply equally to domain skills.
 
 ## See Also
 

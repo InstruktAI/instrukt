@@ -23,6 +23,7 @@ mod _intake;
 mod _members;
 pub(crate) mod _outbound;
 mod _ports;
+mod _reactions;
 mod _scheduled;
 mod _speaker;
 mod _status;
@@ -40,7 +41,9 @@ pub mod envelopes {
     };
 }
 
-pub use _administration::{AdministrationThread, hand_to_administration};
+pub use _administration::{
+    AdministrationThread, admit_administrators_access, hand_to_administration,
+};
 pub use _availability::{
     INTAKE_INTERVAL, NOTICE_AFTER, Notice, NoticeStep, Unfinished, effective_since, notice_step,
     notices, unfinished,
@@ -60,6 +63,7 @@ pub use _outbound::{
     send_sign_in_direct_message, sign_in_recipient, split,
 };
 pub use _ports::{CompanyConversationIntake, Ports, conversation_intake};
+pub use _reactions::{PlacedReaction, ReactionRequest, place_reaction};
 pub use _scheduled::{
     CancelScheduledRequest, CancelledScheduledMessage, ScheduleOutreachRequest, ScheduledOutreach,
     cancel_scheduled_message, list_scheduled_messages, schedule_outreach,

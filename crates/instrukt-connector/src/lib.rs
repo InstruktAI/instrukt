@@ -29,8 +29,9 @@ pub use _values::{
     DeliveryAdmission, DirectMessageError, DirectMessageReceipt, Earlier, EarlierCandidate,
     EarlierFact, Edit, FetchedAttachment, Incoming, IngressHttpRequest, IngressOutcome,
     IngressRoute, IngressSecrets, IngressVerifyError, Limits, MAX_REPLY_REFERENCE_BYTES,
-    OriginEvidence, OriginMalformed, PermissionCheck, Place, PostOrigin, REPLY_REFERENCE_VERSION,
-    ReachableChannel, ReachableMember, ReadBackError, ReadBackPage, RefusalReason,
-    ReplyReferenceEnvelope, RequestContext, ResolvedTarget, ScheduledMessage, ScheduledReceipt,
-    Sender, Status, TargetError, TargetKind, TargetSpec, VoiceTranscript,
+    MessageAddress, OriginEvidence, OriginMalformed, PermissionCheck, Place, PostOrigin,
+    REPLY_REFERENCE_VERSION, ReachableChannel, ReachableMember, ReactionReceipt, ReadBackError,
+    ReadBackPage, RefusalReason, ReplyReferenceEnvelope, RequestContext, ResolvedTarget,
+    ScheduledMessage, ScheduledReceipt, Sender, Status, TargetError, TargetKind, TargetSpec,
+    VoiceTranscript,
 };

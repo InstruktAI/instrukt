@@ -148,6 +148,8 @@ or installed conversations. Schema inspection and validation are local.
   locally with zero Microsoft Graph or Bot Connector requests, allowing company
   agents to fall back cleanly to runtime scheduling
   (`project/instrukt/spec/feature/company/conversations`).
+- **Reactions.** `instrukt company react` is unsupported on Teams and is
+  refused locally with no Microsoft Graph or Bot Connector request.
 
 Each repeated attempt costs the requests it actually sends. Growth follows
 the registrations started and the batches, pages, files and posts needed

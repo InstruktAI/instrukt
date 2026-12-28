@@ -4,12 +4,14 @@
 //! manager present holds it. Nothing records what was written, and anything
 //! under another name is never read or touched
 //! (`project/instrukt/spec/feature/runner/module-installation`).
+use super::_environment::{self, Captured, as_registered};
 use super::{Disposition, Report, Request, ResourceKind};
 use crate::install::{Scheduler, systemd_assignments};
 use crate::process::Invocation;
 use instrukt_core::fsx::atomic_write_with_permissions;
 use instrukt_core::home::Home;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
@@ -123,14 +125,14 @@ impl Definition {
                 &crate::install::read_crontab(self.locations.crontab_file.as_deref())?,
                 marker(&self.unit),
             )
-            .and_then(|line| named_home(&line))
+            .and_then(|line| _environment::value(&line, "INSTRUKT_HOME"))
             .map_or(Belongs::Unnamed, Belongs::Home));
         }
         let mut files = false;
         for file in self.files.keys() {
             if let Some(content) = read(file)? {
                 files = true;
-                if let Some(home) = named_home(&content) {
+                if let Some(home) = _environment::value(&content, "INSTRUKT_HOME") {
                     return Ok(Belongs::Home(home));
                 }
             }
@@ -149,6 +151,18 @@ impl Definition {
             }
         }
         Ok(Belongs::Unnamed)
+    }
+    /// The environment the registered definition holds, `None` when there is
+    /// no definition to read it from.
+    pub(super) fn captured(&self) -> Option<Captured> {
+        if self.scheduler == Scheduler::Crontab {
+            let table =
+                crate::install::read_crontab(self.locations.crontab_file.as_deref()).ok()?;
+            return Captured::read(&marked_line(&table, marker(&self.unit))?);
+        }
+        self.files
+            .keys()
+            .find_map(|file| Captured::read(&read(file).ok()??))
     }
     /// Whether this definition is `home`'s: it names `home`, or no home; or
     /// another home's; or unknown, its environment unreadable.
@@ -730,14 +744,16 @@ pub(super) fn receiver_definition(
     port: u16,
     probe: super::_launch::ReceiverProbe,
 ) -> anyhow::Result<Definition> {
-    let mut definition = receiver_unit(request, port);
-    let launch = super::_launch::ReceiverLaunch::desired(request, port);
-    definition.files.insert(
-        super::_launch::ReceiverLaunch::file(request.home, port),
-        launch.encode()?,
-    );
-    definition.probe = Some((port, probe));
-    Ok(definition)
+    as_registered(request, |request| {
+        let mut definition = receiver_unit(request, port);
+        let launch = super::_launch::ReceiverLaunch::desired(request, port);
+        definition.files.insert(
+            super::_launch::ReceiverLaunch::file(request.home, port),
+            launch.encode()?,
+        );
+        definition.probe = Some((port, probe.clone()));
+        Ok(definition)
+    })
 }
 fn receiver_unit(request: &Request<'_>, port: u16) -> Definition {
     let mut definition = native(
@@ -1103,49 +1119,6 @@ pub(super) fn withdraw_legacy(
     Ok(())
 }
 
-/// The value of `INSTRUKT_HOME` that a launchd plist, a systemd unit or a
-/// crontab line written by instrukt sets, unescaped.
-fn named_home(text: &str) -> Option<String> {
-    if let Some((_, rest)) = text.split_once("<key>INSTRUKT_HOME</key><string>") {
-        let value = rest.split_once("</string>")?.0;
-        return Some(
-            value
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&quot;", "\"")
-                .replace("&amp;", "&"),
-        );
-    }
-    if let Some((_, rest)) = text.split_once("\"INSTRUKT_HOME=") {
-        let mut value = String::new();
-        let mut chars = rest.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '\\' => value.push(chars.next()?),
-                '"' => return Some(value),
-                c => value.push(c),
-            }
-        }
-        return None;
-    }
-    if let Some((_, rest)) = text.split_once("INSTRUKT_HOME='") {
-        let mut value = String::new();
-        let mut rest = rest;
-        loop {
-            let (part, tail) = rest.split_once('\'')?;
-            value.push_str(part);
-            match tail.strip_prefix("\\''") {
-                Some(more) => {
-                    value.push('\'');
-                    rest = more;
-                }
-                None => return Some(value),
-            }
-        }
-    }
-    None
-}
-
 /// The marker a crontab definition's line ends with: this home's
 /// `# instrukt-tick` or `# instrukt-backup` marker.
 fn marker(unit: &str) -> &str {
@@ -1314,7 +1287,13 @@ fn stop(d: &Definition) -> anyhow::Result<()> {
     }
     Ok(())
 }
+/// The minute wake-up.
 pub(super) fn tick(request: &Request<'_>) -> Definition {
+    let Ok(definition) =
+        as_registered::<Infallible>(request, |request| Ok(tick_definition(request)));
+    definition
+}
+fn tick_definition(request: &Request<'_>) -> Definition {
     let files = crate::install::registration_files(request.scheduler, &request.wake)
         .into_iter()
         .map(|f| (f.path, f.contents))
@@ -1572,10 +1551,23 @@ fn restarted(process: &ServiceProcess, stopped: Option<u32>) -> Option<String> {
     })
 }
 
+/// A service without a socket of its own, as [`as_registered`] renders it.
+fn service(
+    request: &Request<'_>,
+    name: &str,
+    args: &[String],
+    working_dir: Option<&Path>,
+) -> Definition {
+    let Ok(definition) = as_registered::<Infallible>(request, |request| {
+        Ok(native(request, name, args, None, working_dir))
+    });
+    definition
+}
+
 /// The owned service that runs the installed binary's `instrukt run` as the
 /// runner service.
 pub(super) fn runner(request: &Request<'_>) -> Definition {
-    native(
+    service(
         request,
         RUNNER,
         &[
@@ -1584,13 +1576,12 @@ pub(super) fn runner(request: &Request<'_>) -> Definition {
             crate::runner::SERVICE_FLAG.into(),
         ],
         None,
-        None,
     )
 }
 
 /// The local NATS server running `executable` with `config`.
 pub(super) fn nats(request: &Request<'_>, executable: &Path, config: &Path) -> Definition {
-    native(
+    service(
         request,
         NATS,
         &[
@@ -1599,14 +1590,13 @@ pub(super) fn nats(request: &Request<'_>, executable: &Path, config: &Path) -> D
             config.display().to_string(),
         ],
         None,
-        None,
     )
 }
 
 /// The outbound Cloudflare Tunnel service running `cloudflared` with its
 /// loopback metrics endpoint and owner-only `--token-file`.
 pub(super) fn tunnel(request: &Request<'_>, executable: &Path, metrics_port: u16) -> Definition {
-    native(
+    service(
         request,
         TUNNEL,
         &[
@@ -1619,7 +1609,6 @@ pub(super) fn tunnel(request: &Request<'_>, executable: &Path, metrics_port: u16
             "--token-file".into(),
             request.home.tunnel_token_file().display().to_string(),
         ],
-        None,
         None,
     )
 }
@@ -1699,7 +1688,7 @@ pub(super) fn transcription(
     model: &Path,
     work_dir: &Path,
 ) -> Definition {
-    native(
+    service(
         request,
         TRANSCRIPTION,
         &[
@@ -1716,7 +1705,6 @@ pub(super) fn transcription(
             "--inference-path".into(),
             super::_transcription::INFERENCE_PATH.into(),
         ],
-        None,
         Some(work_dir),
     )
 }

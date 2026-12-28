@@ -104,10 +104,21 @@ Standing, general and unassigned callers can signal without either binding
 
 
 
+`company react` is `company-reply` as well: it places a requested reaction on
+one message within the caller's own bound company and connector, under the
+rules of `company message` (`project/instrukt/spec/feature/company/conversations`).
+
 `company administer` is `company-reply` as well: from the caller's own company
 conversation it hands what a person typed there to that conversation's private
 administrative thread. The object check is that typed message in the running
 turn (`project/instrukt/spec/feature/company/conversations`).
+
+An `mcp` command that asks for the administrator's access inside a company
+conversation addresses the environment's servers and not the assignment's own
+company: a focused role reaches it with `mcp-access` at `any`, never at `own`.
+The same typed message is its object check
+(`project/instrukt/spec/feature/runner/mcp-access`).
+
 
 
 Review evidence and pull-request co-review belong to the Evidence family:
@@ -356,13 +367,17 @@ grants do not match a target project on their own; as a `standing` role, the
 session carries its grants as declared focus and relies on object-level checks
 rather than focused-class command refusals.
 
+
 A company's agent reports defects of the system it works through
 (`general/procedure/bug-reporting`) into the project that owns the defect on its
 computer, which its own assignment never binds; `report` therefore reaches any
-project at `any`. It is the company agent's only work-record write: it holds no
-`todo-write`, so it creates, changes and withdraws no other todo. What a
-report files is the work context's
-(`project/instrukt/spec/feature/work/todos`).
+project at `any`. It is the only work-record write among the company agent's
+declared actions, which describe its work for the company's people. As a
+`standing` role it is refused no other: when the environment's administrator
+commissions development in its thread, it files that todo itself
+(`company/procedure/operator-requests`). What a report files is the work
+context's (`project/instrukt/spec/feature/work/todos`).
+
 
 `sdlc-coordinator` is the standing role of a project's fleet coordination. Its
 `own` scope is the project home of its standing assignment. Its

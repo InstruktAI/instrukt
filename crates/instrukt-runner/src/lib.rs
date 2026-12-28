@@ -31,6 +31,7 @@
     )
 )]
 
+mod active_todos;
 pub mod agents;
 pub mod anomaly;
 pub mod backup;
@@ -79,6 +80,7 @@ pub mod webhooks;
 mod _attention;
 mod _command_inputs;
 mod _mention_dispatch;
+mod _standing_knowledge;
 mod _task_dispatch;
 mod _task_interfaces;
 pub mod inputs;

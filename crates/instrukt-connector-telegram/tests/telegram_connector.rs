@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use instrukt_connector::{
     Admission, AnswerDisposition, Attachment, AttachmentFetchError, CallMode, Connector,
     ConnectorError, ContextDecision, ContextSelector, Declared, EarlierFact, Inbox, Incoming, Kind,
-    PermissionCheck, RequestContext, SecretResolver, TargetSpec,
+    MessageAddress, PermissionCheck, RequestContext, SecretResolver, TargetSpec,
 };
 use instrukt_connector_telegram::{
     API_URL_SETTING, TELEGRAM, TELEGRAM_DECLARATION, TELEGRAM_MESSAGE_LIMIT, TelegramConnector,
@@ -911,6 +911,18 @@ async fn multi_bot_rate_limits_and_unsupported_workspace_ops_are_isolated() {
     );
     assert!(support.list_scheduled_messages(None).await.is_err());
     assert!(support.cancel_scheduled_message("1", None).await.is_err());
+    assert!(
+        support
+            .react(
+                MessageAddress::InConversation {
+                    conversation: "50",
+                    message: "1",
+                },
+                None,
+            )
+            .await
+            .is_err()
+    );
     assert!(
         support
             .read_back_page(Timestamp::now(), None)

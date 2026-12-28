@@ -1146,6 +1146,60 @@ fn proven_native_no_start_retries_with_the_next_available_model() {
 }
 
 #[test]
+fn an_attempt_recorded_in_two_envelopes_answers_a_repeated_reservation() {
+    let crew = workflow::Crew::new();
+    let slug = "recorded-brief";
+    crew.project
+        .create(slug, "change", "Keep the recorded brief.");
+    crew.next("prepare", slug);
+    let tree = crew.phase_workspace(slug, true);
+    let attempt = |brief: &'static str| {
+        crew.project
+            .env
+            .instrukt(&tree)
+            .args([
+                "todo",
+                "attempt",
+                slug,
+                "--role",
+                "planner",
+                "--procedure",
+                "crew/procedure/plan",
+                "--args",
+                slug,
+                "--brief",
+                "-",
+            ])
+            .write_stdin(brief)
+            .assert()
+    };
+    let first: serde_json::Value =
+        serde_json::from_slice(&attempt("Plan the change.").success().get_output().stdout).unwrap();
+    let sent = first["brief"].as_str().unwrap();
+    let recorded = common::in_two_envelopes(sent, "Resolved role capabilities:");
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        crew.project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let updated = db
+        .execute(
+            "UPDATE session_bindings
+             SET evidence=json_set(evidence,'$.native_assignment.brief',?1)
+             WHERE role='planner'",
+            [&recorded],
+        )
+        .unwrap();
+    assert_eq!(updated, 1);
+    drop(db);
+
+    let repeat: serde_json::Value =
+        serde_json::from_slice(&attempt("Plan the change.").success().get_output().stdout).unwrap();
+    assert_eq!(repeat["semantic_key"], first["semantic_key"]);
+    assert_eq!(repeat["brief"].as_str(), Some(recorded.as_str()));
+    attempt("Plan another change.").failure();
+}
+
+#[test]
 fn a_kickback_round_trip_resumes_the_retained_work_driver_without_resetting_its_tree() {
     let p = Tracked::new(true);
     let slug = "round-trip";

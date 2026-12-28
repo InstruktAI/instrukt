@@ -600,6 +600,7 @@ mod tests {
             email: None,
             is_admin: false,
             is_direct: true,
+            message: None,
             at: Some("2026-01-01T00:00:00Z".parse().unwrap()),
             token: "11111111111111111111111111111111",
             text: body,

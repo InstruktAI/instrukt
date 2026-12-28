@@ -162,8 +162,11 @@ absence) leave the existing skill and catalog untouched.
   holds no entry for the plugin, the rendering carries instrukt's first
   version.
 - Where the catalog holds one, its version is kept when the skill's rendering
-  equals what `skills/<key>/` holds, file for file, and its last number is
-  raised by one otherwise. instrukt changes only the last number: the first
+  equals what `skills/<key>/` holds, file for file, and the entry already
+  delivers that folder as The catalog entry below states. Its last number is
+  raised by one otherwise: a client keeps the copy it installed until the
+  version changes, so an entry that delivered other files reaches a member
+  only under a new version. instrukt changes only the last number: the first
   two are whatever the entry in the repository holds.
 - Rendering twice in a row changes nothing the second time.
 - An entry an earlier rendering wrote holds no version; the version of the
@@ -190,11 +193,12 @@ it, and creates the catalog where the repository holds none, and changes
 nothing else in it:
 
 - The entry is the plugin's whole definition, so the repository holds no
-  other manifest for it. It names the plugin by the company's key, gives the
-  repository's root as its source, in the form Claude's catalog format gives
-  the catalog's own repository (See Also), lists `skills/<key>/` as the
-  plugin's one skill, and carries the plugin's version, its description and
-  the company as its author.
+  other manifest for it. It names the plugin by the company's key, gives
+  `skills/<key>/` as its source and that same folder as the plugin's one
+  skill, and carries the plugin's version, its description and the company as
+  its author. Claude's client installs the folder the source names (See
+  Also), so an installed plugin holds the rendered skill and no other file of
+  the repository.
 - An entry already listed under that name receives those values and keeps
   every other field it holds; without one, the entry is added after the
   others.
@@ -308,6 +312,13 @@ without an authored knowledge change, so the existing content comparison still
 determines the patch version. Client installation/update behavior remains the
 vendor's. External company-source and workflow adoption follow the upgrade
 sequence; this renderer performs no semantic corpus conversion.
+
+The entry's source bounds what an installed plugin holds, not what adding the
+catalog fetches. Claude Code clones the whole repository when a person adds a
+catalog hosted in git, so whoever can add it that way can read every committed
+file, `visibility: local` documents included. Access to the repository governs
+that reach.
+
 ## See Also
 
 - [project/instrukt/spec/feature/publication/agent-entrypoints](agent-entrypoints.md) — committed root entrypoint rendering and its source selection.

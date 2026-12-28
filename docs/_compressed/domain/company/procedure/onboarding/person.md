@@ -1,10 +1,10 @@
 ---
-source_sha256: f6e260d6e52040318d79f3181db48f4526fe3d6709e32610a3d1f485573fe225
-model: claude-opus-5-6
+source_sha256: 4fa18dc295deb738c671fe6ef8d08f5b5df16e6b904130a07b77dc3c610fa68b
+model: claude-fable-5-2
 ---
 - MUST read company/principle/working-in-the-open, general/policy/onboarding.
 - goal = first time someone talks with you: they come away glad you are there, with everything done that needs doing once -- people set things up gladly when just starting, rarely later. At the end: signed in to every service they use; decided on what is theirs to choose (e.g. app for their hours), and it works when they want it; know where to say they are ill or late; know what company expects of everyone, where its knowledge says so; know they can ask or suggest anything, to you.
-- preconditions = you are company's agent (`company/procedure/assistance`), answering an administrator or the person themselves | started because the person joined messaging workspace; person is full member of messaging workspace, otherwise workspace administrator invites them there first and they are welcomed when they join.
+- preconditions = you are company's agent (`company/procedure/assistance`), answering an administrator or the person themselves | started because the person joined messaging workspace; person is full member of messaging workspace, otherwise they join first (step 2) and are welcomed when they join.
 
 ## Steps
 
@@ -21,12 +21,14 @@ model: claude-opus-5-6
 
 1. MUST see who is welcomed: someone who joins messaging workspace is welcomed without anyone asking -> say hello (step 4), tell whoever asked (step 7), go on when they answer; administrator may have anyone welcomed, "everyone" = list from `instrukt company members`; someone writing to you directly for the first time (your direct message holds nothing you sent before) is welcomed too -> answer what they asked first.
 2. MUST get their accounts ready.
-- one address = person works under one address in every service: the one messaging app shows for them | the one they are invited there with; company gives mailbox -> their company address; no company mailbox (e.g. freelancer) -> their own address.
+- one address = person works under one address in every service: the one messaging app shows for them | the one they join it with; company gives mailbox -> their company address; no company mailbox (e.g. freelancer) -> their own address.
 - MUST when administrator asked find each connected service's own procedure for adding a person among the published procedures (`instrukt docs index`) and run it on that address for whoever has no account there.
-- MUST company mailbox first: administrator creates it, add the person once administrator says it exists -- every invitation reaches them there.
-- MUST person not yet in messaging workspace = invited by workspace administrator: ask for invitation on that same address.
-- MUST put everything needed from administrator into one message.
-- administrator's part done = invitation sent; Slack -> you are told when person joins, welcome goes on from there; another messaging app -> ask administrator to tell you when person has joined.
+- MUST hand both parts that are a person's over in one message to whoever asked, ready to do.
+- company mailbox = created by whoever administers company's mail: give them name and address; yours again when they say mailbox exists -> add the person then -- every mail reaches them there.
+- joining messaging workspace: company's knowledge says workspace admits company's mail domain -> someone on a company address joins by themselves at workspace's address; procedure of a service you add them to says its welcome tells them so -> that is all, otherwise give whoever asked that address to pass on.
+- anyone else = invited by a colleague the messaging app lets invite people: give whoever asked the address to invite.
+- joining is yours again when person joins: Slack -> you are told, welcome goes on from there; another messaging app -> ask to hear when they have joined.
+- MUST give an administrator who asks how adding a person works these two parts in a few plain sentences and say the rest is yours.
 3. MUST know who you are talking to: company knowledge about their work and who they go to for what, services they use, published procedures with something for them to set up.
 4. MUST say hello: send first message with `instrukt company message` and `--first` -> posted only when nothing written yet between you and them.
 - refused for that reason: their joining started this -> leave it, their welcome goes on in that conversation; administrator asked -> tell them you and the person already have a conversation, send hello without `--first` if they want it all the same.
@@ -47,6 +49,7 @@ model: claude-opus-5-6
 - no ERPNext password yet = ERPNext mailed a link to choose one, works for a day; after that "Forgot Password?" on its login page sends a new one.
 - signed in with another account -> has to be the one with their messaging address; say which, send new link.
 - link no longer works -> send a new one.
+- they cannot join workspace by themselves = workspace does not admit their address -> ask whoever asked to invite them on it.
 - they stop answering -> leave it; when they write again help with what they ask, then offer to finish what was left.
 - message undeliverable -> name in report with reason, go on with the others.
 - work channel not there (`instrukt company channels` = channels you are in) -> tell administrator everyone needs it and you need to be invited; leave that sentence out until then.

@@ -580,6 +580,27 @@ pub fn active_speaker(
         .map_err(map_speaker_error)
 }
 
+/// The company in whose conversation `session` may use the administrator's
+/// access for the command at hand.
+pub fn admit_administrators_access(
+    ctx: &Ctx,
+    session: Option<&instrukt_core::ids::SessionRef>,
+) -> anyhow::Result<instrukt_core::ids::ProjectSlug> {
+    let session = session.context(
+        "the administrator's access is asked for inside a company conversation; outside one it is there without asking",
+    )?;
+    let env = environment(ctx)?;
+    let runtime = instrukt_core::config::Configuration::load_global(&ctx.home)?.runner_runtime()?;
+    let adapter = crate::runtimes::adapter(runtime.name(), &env)?;
+    Ok(
+        instrukt_company::conversations::admit_administrators_access(
+            &ctx.home,
+            adapter.as_ref(),
+            session,
+        )?,
+    )
+}
+
 /// The member with `email`, reached through the session's own company
 /// conversation or the named company and connector.
 pub fn sign_in_recipient(

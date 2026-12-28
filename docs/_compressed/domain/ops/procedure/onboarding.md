@@ -1,6 +1,6 @@
 ---
-source_sha256: c0e127a6d0c2fa797078e9b0b7bb48fb7f70e7efc39551cb7be1fabb01045629
-model: gpt-6.3-astra
+source_sha256: 606a9a9ebca5b8a163665cc60aca43e77fa45b3afc640a778ae17e19e35b9624
+model: claude-opus-5-6
 ---
 - goal = operator's agent onboards every company alike: people address agent where they already talk, answered there from company knowledge and services under each person's own service login; repository holds reviewed knowledge, home = repository checkout on this computer, operator holds proof.
 - platform onboarding = `instrukt` cockpit skill, installs instrukt, adopts repositories, sets up runtime, model profiles, GitHub Apps and computer modules; MUST route host-level changes through it.
@@ -40,6 +40,7 @@ model: gpt-6.3-astra
 - MUST validate company with `instrukt config validate`, resolve missing prerequisites with owners, validate again. Once valid commit change in onboarding worktree (`pre-commit` renders/stages `AGENTS.md`, use `--exempt` for validated config-only commits per `general/policy/commits`). Step 8 pushes and integrates worktree onto `main` so runner admits from committed `main` and CI updates `SKILL.md` on merge.
 - MUST recommend creating `#feedback` channel (or designating existing channel in company knowledge) and inviting agent's channel handle so ideas, complaints and proposals for company's knowledge land in one place from day one and cloud agents without repo access discover same route.
 - MUST recommend the work channel the same way (working in the open): `#work` with everyone in it | the channel company already uses for the day's work, designated in company knowledge; invite agent's channel handle there too; people talking in a group outside this messaging app -> agree with its owner when they move over -- news said in two places is missed in one.
+- MUST recommend, where messaging app can admit a mail domain, that an owner of the workspace lets people with an address at company's domain join by themselves -> new colleague on a company address needs no invitation, company's agent asks for one only for someone on their own address; resume when owner says setting is saved, record in company knowledge that workspace admits company's domain.
 - MUST on Linux and in company guests (not macOS, where `instrukt install` places local speech-to-text server without asking) ask operator whether to bring public OpenAI-compatible speech-to-text endpoint (e.g. OpenAI's) for company messaging voice messages and state voice message then leaves computer; if brought -> store any API key via private secret entry (`instrukt secrets set <NAME> --from-file <file>`), record `llm.transcription` globally via `instrukt config patch --global --revision <rev>`, run `instrukt config validate --global` and ask again what is still missing; if declined -> leave `llm.transcription` unset and continue.
 - no matching kind = company unreachable in messaging yet; report unfinished and continue services.
 - outbound transactional email (when platform flows need it, e.g. help-desk verification links, late widget replies, owner alerts without messaging) = configured via company `email` SMTP settings, never an agent email service (agents send business email via company Google Workspace | M365 MCP under a dedicated company agent seat); run `instrukt config schema --company <key> email` for fields.
@@ -80,6 +81,11 @@ model: gpt-6.3-astra
 
 - MUST if message unanswered correct cause named by `instrukt events status`, have person address agent again.
 - MUST if person turned away compare connector to kind setup in `instrukt config schema --company <key> connectors.<kind>`, correct differences; if matches report person to operator.
+- messaging app lacks permission = after upgrade connector can go on serving while `instrukt events status` names permission its app does not have yet; what needs it fails until granted:
+  - MUST compare app with setup `instrukt config schema` shows for that company's connector, prepare exact change, tell company's administrator what app can do with it that it could not before.
+  - MUST hand over to person who may manage workspace's apps: they add permission in provider's own settings and install app again; continue when they see permission listed there as granted.
+  - provider then shows another token than stored one -> its holder enters it through private entry under name connector already uses, NEVER sent in a message; token unchanged -> nothing entered.
+  - result shown by use: `instrukt events status` no longer names permission and what needed it works; for reactions ask someone from company to write test message, have agent check it off, let them confirm check mark is on that message.
 - MUST if service request fails person hears only service unreachable/refusal or pending sign-in; run `instrukt events status`; company's own servers served outside any session only -> lead operator to run `instrukt mcp list-tools <server> --company <key>` in own terminal (one action, prepared command, done when output supplied); act on named issues using recovery of step 6 service-connection procedure, report what neither names as open; sign-in not kept -> repeat with account whose address messaging workspace shows.
 - instrukt diagnostic reached person = affected proof fails; MUST report to operator with exact words person given.
 - MUST if rendering check fails correct named file/reference, commit and rerun step 8.

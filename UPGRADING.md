@@ -2,6 +2,44 @@
 
 ## 0.1.0
 
+### Catalog entries install the skill's folder alone
+
+A skill's entry in `.claude-plugin/marketplace.json` now names
+`./skills/<name>` as its source. Earlier renderings named the repository's
+root, and Claude's client then installed every file of the repository,
+documents marked `visibility: local` included. For each repository that
+already publishes a skill:
+
+1. **Render its skills with this version.** The entry changes and its version
+   rises by one, also when no document changed. Until that rendering is on the
+   default branch, new installations still receive the whole repository.
+2. **Have members update the plugin**, with `claude plugin update
+   <name>@<catalog>` where it does not update by itself. The update installs
+   the narrowed plugin beside the earlier copy, which the client marks as
+   unused in its plugin cache. Remove that copy where it holds a document that
+   should not be there.
+
+### The company's agent can check off a Slack message
+
+On request, the agent now places a reaction, by default a check mark, on one
+Slack message (`instrukt company react`). The app needs the bot scope
+`reactions:write` for it. A newly created app has it. An existing connector
+keeps serving; until its app is granted the scope, `instrukt events status`
+names what is missing and a requested reaction fails. For each Slack app that
+already exists:
+
+1. **Prepare the change.** `instrukt config schema --company <name>
+   connectors.slack` shows the current manifest and setup.
+2. **Have a person who may manage the workspace's Slack apps grant the scope.**
+   They open the app on `api.slack.com/apps`, add `reactions:write` to the bot
+   token scopes under **OAuth & Permissions** and reinstall the app to the
+   workspace.
+3. **Replace the bot token only when Slack shows a different one.** Its holder
+   enters it with `instrukt secrets set <NAME> --company <name>`, using the
+   name that `bot_token` refers to. Do not send it in a message.
+4. **Verify.** The finding clears by itself once Slack reports the scope. Then
+   have the agent check off a test message and look at that message in Slack.
+   A check mark in the agent's reply does not show that it worked.
 ### Company guest applications run an installed manager
 
 The service of a company guest application now runs a root-owned copy of

@@ -19,7 +19,9 @@ use crate::install::{
 /// Rejects control characters (`\n`, `\r`, `\0`) in executable path or
 /// environment variables before rendering scheduler files/lines.
 pub(super) fn definition(request: &Request<'_>, time: BackupTime) -> anyhow::Result<Definition> {
-    definition_for(request.home, request.scheduler, &request.wake, time)
+    super::_environment::as_registered(request, |request| {
+        definition_for(request.home, request.scheduler, &request.wake, time)
+    })
 }
 
 fn definition_for(
@@ -115,8 +117,6 @@ fn launchd_plist(
 ) -> String {
     let mut env_entries = String::new();
     for (k, v) in env_map {
-        // Keep `<key>INSTRUKT_HOME</key><string>...</string>` contiguous on one
-        // line so `_services::named_home` parses ownership reliably.
         env_entries.push_str(&format!(
             "        <key>{}</key><string>{}</string>\n",
             xml_escape(k),
@@ -357,5 +357,35 @@ mod tests {
             path_env: "/usr/bin:/bin",
         };
         assert!(definition_for(&home, Scheduler::Crontab, &bad_wake, time).is_err());
+    }
+
+    #[test]
+    fn a_backup_timer_gives_back_the_environment_it_was_written_with() {
+        use super::super::_environment::Captured;
+        let home = Home::at_user_home("/home/dev".into());
+        let path = r#"/opt/a tool/bin:/o'brien/"x"&<y>/100%\z"#;
+        let env = Env::from_pairs([
+            ("T3CODE_HOME", r#"/o'brien/"x"&<y>/100%\z"#),
+            ("SYSTEMD_UNIT_PATH", "/units:"),
+        ]);
+        let exe = PathBuf::from("/opt/bin/instrukt");
+        let wake = WakeUp {
+            home: &home,
+            locations: SchedulerLocations::resolve(&home, &env).unwrap(),
+            executable: &exe,
+            path_env: path,
+        };
+        let time = BackupTime::parse("04:30").unwrap();
+        for scheduler in [
+            Scheduler::Launchd,
+            Scheduler::SystemdUser,
+            Scheduler::Crontab,
+        ] {
+            let definition = definition_for(&home, scheduler, &wake, time).unwrap();
+            let text = definition.files.values().next().unwrap_or(&definition.unit);
+            let captured = Captured::read(text).unwrap();
+            assert_eq!(captured.path, path, "{text}");
+            assert_eq!(captured.locations, wake.locations.environment, "{text}");
+        }
     }
 }

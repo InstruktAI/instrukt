@@ -788,7 +788,8 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
     );
 
     // `instrukt company members`, `instrukt company channels`, `instrukt company message`,
-    // `instrukt company scheduled list`, and `instrukt company scheduled cancel` follow the
+    // `instrukt company react`, `instrukt company scheduled list`, and
+    // `instrukt company scheduled cancel` follow the
     // same `company-reply:own` capability boundary: admitted for `company-agent`
     // (reaching the conversation-binding check) and refused by capability admission for
     // `builder`.
@@ -811,6 +812,10 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
         (
             "scheduled-cancel",
             vec!["company", "scheduled", "cancel", "--id", "Q1001"],
+        ),
+        (
+            "react",
+            vec!["company", "react", "--message", "1700000000.000100"],
         ),
     ] {
         let admitted = env

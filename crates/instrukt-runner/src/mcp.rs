@@ -129,6 +129,28 @@ pub struct Caller {
     pub company: Option<ProjectSlug>,
 }
 
+impl Caller {
+    /// This session as any other caller is served, for one command that the
+    /// administrator of the environment asked for in `own`'s conversation.
+    /// Whether they did is established before; `asked` stays within `own`.
+    pub fn for_administrator(
+        self,
+        own: &ProjectSlug,
+        asked: Option<&ProjectSlug>,
+    ) -> Result<Self, McpError> {
+        match asked {
+            Some(asked) if asked != own => Err(McpError::OtherCompany {
+                asked: asked.to_string(),
+                own: own.to_string(),
+            }),
+            _ => Ok(Self {
+                session: self.session,
+                company: None,
+            }),
+        }
+    }
+}
+
 /// Target and message body for a private MCP sign-in direct message sent
 /// directly through a company connector (replacing the retired DB outbox).
 #[derive(Debug, Clone, Copy)]
@@ -793,5 +815,27 @@ mod tests {
             matches!(err, McpError::NoSpeakerLogin { .. }),
             "expected NoSpeakerLogin refusal, got {err}"
         );
+    }
+
+    /// The administrator's access goes no further than the company whose
+    /// conversation asks for it, and leaves the session known.
+    #[test]
+    fn an_administrators_command_names_no_other_company() -> Result<(), McpError> {
+        let own = ProjectSlug::parse("acme").unwrap();
+        let other = ProjectSlug::parse("other").unwrap();
+        let session = Caller {
+            session: Some("t3:conversation".parse().unwrap()),
+            company: Some(own.clone()),
+        };
+        assert!(matches!(
+            session.clone().for_administrator(&own, Some(&other)),
+            Err(McpError::OtherCompany { .. })
+        ));
+        for asked in [None, Some(&own)] {
+            let served = session.clone().for_administrator(&own, asked)?;
+            assert_eq!(served.session, session.session);
+            assert_eq!(served.company, None);
+        }
+        Ok(())
     }
 }

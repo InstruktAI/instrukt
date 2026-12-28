@@ -84,6 +84,21 @@ after its recorded-company/speaker/proposal checks. Runner consumes the company
 answer, and workflow composes the candidate under its existing exact-head rules.
 No renderer or source classifier makes a permission decision on their behalf.
 
+
+### From a correction to its next use
+
+A correction crosses these owners in order, and each crossing has its own
+evidence. Independent review approves one exact head. The approval hands the
+proposal to integration, which alone puts it on the canonical branch. Home
+publication and the CI skill operation then each consume that branch. A
+running responsibility learns of the publication from its next delivery and
+acquires it by reading (`project/instrukt/spec/feature/runner/procedure-event-delivery`);
+a person's client acquires the skill by installing the version its catalog
+offers. An approval is no merge, a rendered skill is no installed one, and a
+stated revision is no read. `project/instrukt/procedure/knowledge-correction-evidence`
+establishes how far a real correction came.
+
+
 ## Failure modes
 
 A source, admission or confinement finding crosses back to the invoking caller

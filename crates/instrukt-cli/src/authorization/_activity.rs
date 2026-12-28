@@ -134,8 +134,10 @@ fn extract_subject(
             }
         }
         McpListTools | McpSignIn | McpSignOut => raw_first(leaf, "name"),
-        CompanyReply | CompanyStatus | CompanyMessage | CompanyScheduledList | CompanyMembers
-        | CompanyChannels => raw_first(leaf, "company").or_else(|| parent_arg(matches, "company")),
+        CompanyReply | CompanyStatus | CompanyMessage | CompanyReact | CompanyScheduledList
+        | CompanyMembers | CompanyChannels => {
+            raw_first(leaf, "company").or_else(|| parent_arg(matches, "company"))
+        }
         CompanyScheduledCancel => raw_first(leaf, "id"),
         ConfigGet => raw_first(leaf, "key"),
         SecretsSet | SecretsGenerate => raw_first(leaf, "key").or_else(|| raw_first(leaf, "name")),

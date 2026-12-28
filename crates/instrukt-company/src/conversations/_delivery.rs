@@ -111,10 +111,10 @@ pub(super) fn assignment(
     };
     let reply_line = match c.session_scope {
         SessionScope::Conversation => {
-            "\nReply mode: explicit (raw turn output is not posted; send replies with `instrukt company reply --text <text>`, and optionally publish short active-turn progress with `instrukt company status --text <text>`)"
+            "\nReply mode: explicit (raw turn output is not posted; send replies to members with `instrukt company reply --text <text>`, and optionally publish short active-turn progress with `instrukt company status --text <text>`)"
         }
         SessionScope::Company => {
-            "\nReply mode: explicit (raw turn output is not posted; send replies with `instrukt company reply --conversation <id> --text <text>`, and optionally publish short active-turn progress with `instrukt company status --conversation <id> --text <text>`)"
+            "\nReply mode: explicit (raw turn output is not posted; send replies to members with `instrukt company reply --conversation <id> --text <text>`, and optionally publish short active-turn progress with `instrukt company status --conversation <id> --text <text>`)"
         }
     };
     Ok(instrukt_runner::control::Control::Assignment.frame(&format!(
@@ -150,6 +150,7 @@ pub(super) fn frame_delivery(
         sender_email: sender.email.as_deref(),
         is_admin: sender.is_admin,
         is_direct: incoming.is_direct,
+        message: &incoming.message,
         written_at: incoming.written_at,
         text: &captured.text,
         attachments,
