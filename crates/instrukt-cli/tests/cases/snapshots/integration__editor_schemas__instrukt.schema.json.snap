@@ -383,6 +383,12 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
             }
           },
           "description": "Automatic todo pickup controls with a master kill-switch and separate preparation (`prep`) and build/work (`work`) phase gates."
+        },
+        "max_active_todos": {
+          "type": "integer",
+          "description": "How many of a project's todos are worked on at once on this computer (default 5).",
+          "minimum": 1,
+          "default": 5
         }
       },
       "additionalProperties": false
