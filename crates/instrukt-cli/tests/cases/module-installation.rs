@@ -385,6 +385,73 @@ fn repeated_install_preserves_infrastructure_and_repairs_missing_definition() {
         .unwrap();
     assert_eq!(waiting.payload.as_ref(), b"waiting");
 }
+// spec: project/instrukt/spec/feature/runner/module-installation UC-MI22
+#[test]
+fn a_working_installation_checks_the_same_from_another_shell() {
+    use instrukt_runner::installation::TickMode;
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    let _repo = project(&env, "work", "{todos: false}");
+    event_config(&env, None);
+    env.run(env.home(), ["install"]).success();
+    from_another_shell(&mut env);
+
+    let status = json(&env, &["ticks", "status", "--json"]);
+    assert_eq!(
+        serde_json::from_value::<TickMode>(status["mode"].clone()).unwrap(),
+        if cfg!(target_os = "macos") {
+            TickMode::Launchd
+        } else {
+            TickMode::Systemd
+        },
+        "{status}"
+    );
+    env.run(env.home(), ["install", "--check"]).success();
+}
+
+/// Later commands run in a shell whose `PATH` has one more directory, which
+/// sets one location variable to another value and leaves another unset.
+fn from_another_shell(env: &mut TestEnv) {
+    let tools = env.path("system-tools").display().to_string();
+    let session = env.path("session-tools").display().to_string();
+    let agent = env.path("another-agent").display().to_string();
+    env.set_env("PATH", &format!("{tools}:{session}"));
+    env.set_env("PI_CODING_AGENT_DIR", &agent);
+    env.remove_env("KIRO_HOME");
+}
+
+#[test]
+fn a_drifted_definition_is_reported_from_another_shell() {
+    use instrukt_runner::installation::TickMode;
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    let _repo = project(&env, "work", "{todos: false}");
+    event_config(&env, None);
+    env.run(env.home(), ["install"]).success();
+    from_another_shell(&mut env);
+
+    let definition = if cfg!(target_os = "macos") {
+        env.home()
+            .join("Library/LaunchAgents")
+            .join(env.service_name("ai.instrukt.tick.plist"))
+    } else {
+        env.home()
+            .join(".config/systemd/user")
+            .join(env.service_name("instrukt-tick.service"))
+    };
+    let installed = std::fs::read_to_string(&definition).unwrap();
+    let drifted = installed.replacen("INSTRUKT_DEVELOPMENT", "INSTRUKT_RETIRED", 1);
+    assert_ne!(installed, drifted);
+    std::fs::write(&definition, drifted).unwrap();
+
+    let status = json(&env, &["ticks", "status", "--json"]);
+    assert_eq!(
+        serde_json::from_value::<TickMode>(status["mode"].clone()).unwrap(),
+        TickMode::MissingOrBroken,
+        "{status}"
+    );
+}
+
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI7
 #[test]
 fn shared_demand_and_unreadable_projects_prevent_withdrawal() {

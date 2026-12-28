@@ -5,6 +5,7 @@
 mod _backup;
 mod _demand;
 mod _documents;
+mod _environment;
 mod _event_status;
 pub(crate) mod _launch;
 mod _nats;
@@ -1021,12 +1022,12 @@ fn ticks_status_with_demand(
     let mut registration = Report::default();
     let enabled = !demand.projects().is_empty();
     let policy = Configuration::load_global(request.home)?.ticks_enabled()?;
-    let tick = _services::tick(request);
     let inspection = Request {
         check: true,
         scope: InstallScope::All,
         ..request.clone()
     };
+    let tick = _services::tick(&inspection);
     if enabled && policy {
         _services::reconcile(
             &inspection,
