@@ -29,7 +29,7 @@ use super::super::_units::{
     Decision, Fallback, RepositoryUnits, Source, Unit, UnitFinding, decide, frame, unit_path,
 };
 use super::super::{CompanyUsage, PublicationError, company_base_source};
-use super::_catalog::{held_version, json_document, read_catalog};
+use super::_catalog::{entry_named, held_version, json_document, read_catalog};
 use super::{
     CATALOG, PluginVersion, REFERENCES, SKILL_FILE, SKILLS, on_the_way, relative, same, within,
 };
@@ -303,7 +303,11 @@ pub(in crate::publication) fn plan(tree: &Committed) -> Result<SkillPlan, Public
             Some(None) => None,
             None => continue,
         };
-        let drift = drift(tree, &skill.name, &skill.files, held);
+        let delivered = match &catalog {
+            Some(Some((document, _))) => delivers_folder(document, &skill.name),
+            _ => false,
+        };
+        let drift = drift(tree, &skill.name, &skill.files, held, delivered);
         entries.push((skill, drift.version.clone()));
         skills.push(drift);
     }
@@ -733,13 +737,15 @@ fn units(
 
 /// What the rendering `files` of the skill `name` changes against what
 /// `tree` holds: the version kept from `held` when the rendering equals the
-/// skill's folder file for file and raised otherwise, the files to write
-/// and the files to remove.
+/// skill's folder file for file and the catalog entry already delivers that
+/// folder (`delivered`), and raised otherwise, the files to write and the
+/// files to remove.
 fn drift(
     tree: &Committed,
     name: &str,
     files: &BTreeMap<String, String>,
     held: Option<PluginVersion>,
+    delivered: bool,
 ) -> SkillDrift {
     let prefix = format!("{}/", skill_folder(name));
     let holds: BTreeMap<String, &[u8]> = tree
@@ -747,7 +753,7 @@ fn drift(
         .map(|(rel, bytes)| (format!("{prefix}{rel}"), bytes))
         .collect();
     let version = match held {
-        Some(held) if !same(files, &holds) => held.raised(),
+        Some(held) if !delivered || !same(files, &holds) => held.raised(),
         Some(held) => held,
         None => PluginVersion::first(),
     };
@@ -844,25 +850,44 @@ fn catalog_file(
     }))
 }
 
+/// The members of the managed entry of the skill `name` that decide which
+/// files an installed plugin holds and loads. The client copies the folder
+/// `source` names, whole, and reads `skills` from inside it; the skill's own
+/// folder keeps every other file of the repository out of the copy.
+fn delivery(name: &str) -> [(&'static str, Json); 3] {
+    [
+        ("source", Json::from(format!("./{}", skill_folder(name)))),
+        ("strict", Json::from(false)),
+        ("skills", serde_json::json!(["./"])),
+    ]
+}
+
+/// Whether the catalog `document`'s entry `name` already delivers the
+/// skill's own folder. A client keeps the copy it installed until the
+/// version changes, so an entry that delivers anything else is corrected
+/// under a raised version.
+fn delivers_folder(document: &Json, name: &str) -> bool {
+    entry_named(document, name).is_some_and(|entry| {
+        delivery(name)
+            .iter()
+            .all(|(member, value)| entry.get(member) == Some(value))
+    })
+}
+
 /// A managed skill's catalog entry, which is its plugin's manifest: its
-/// name, the repository's root as its source, its one skill folder, its
-/// version, description and author.
+/// name, what it delivers ([`delivery`]), its version, description and
+/// author.
 fn wanted_entry(
     skill: &Rendered,
     version: &PluginVersion,
     author: Option<&str>,
 ) -> Vec<(&'static str, Json)> {
-    let mut entry = vec![
-        ("name", Json::from(skill.name.as_str())),
-        ("source", Json::from("./")),
-        ("strict", Json::from(false)),
-        (
-            "skills",
-            serde_json::json!([format!("./{}", skill_folder(&skill.name))]),
-        ),
+    let mut entry = vec![("name", Json::from(skill.name.as_str()))];
+    entry.extend(delivery(&skill.name));
+    entry.extend([
         ("version", Json::from(version.to_string())),
         ("description", Json::from(skill.entry_description.as_str())),
-    ];
+    ]);
     if let Some(author) = author {
         entry.push(("author", serde_json::json!({ "name": author })));
     }

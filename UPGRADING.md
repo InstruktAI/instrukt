@@ -2,6 +2,23 @@
 
 ## 0.1.0
 
+### Catalog entries install the skill's folder alone
+
+A skill's entry in `.claude-plugin/marketplace.json` now names
+`./skills/<name>` as its source. Earlier renderings named the repository's
+root, and Claude's client then installed every file of the repository,
+documents marked `visibility: local` included. For each repository that
+already publishes a skill:
+
+1. **Render its skills with this version.** The entry changes and its version
+   rises by one, also when no document changed. Until that rendering is on the
+   default branch, new installations still receive the whole repository.
+2. **Have members update the plugin**, with `claude plugin update
+   <name>@<catalog>` where it does not update by itself. The update installs
+   the narrowed plugin beside the earlier copy, which the client marks as
+   unused in its plugin cache. Remove that copy where it holds a document that
+   should not be there.
+
 ### Company guest applications run an installed manager
 
 The service of a company guest application now runs a root-owned copy of

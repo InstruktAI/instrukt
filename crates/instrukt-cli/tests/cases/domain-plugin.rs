@@ -483,3 +483,81 @@ fn domain_skill_excludes_local_snippets_and_refuses_dependencies_on_local_snippe
         format!("REQUIRED_READ\n{req_out}\nSEE_ALSO\n{see_also_out}")
     );
 }
+
+/// Every file, from the repository's root, that a member who installs the
+/// plugin of the catalog's `entry` receives: Claude's client copies the
+/// folder the entry's `source` names, whole.
+fn installed(repo: &Repo, entry: &Value) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    let source = entry["source"]
+        .as_str()
+        .ok_or("the entry names no source")?;
+    let root = repo.path().canonicalize()?;
+    let mut files = Vec::new();
+    for found in walkdir::WalkDir::new(root.join(source).canonicalize()?)
+        .into_iter()
+        .filter_entry(|found| found.file_name() != ".git")
+    {
+        let found = found?;
+        if found.file_type().is_file() {
+            files.push(found.path().strip_prefix(&root)?.to_owned());
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+// spec: project/instrukt/spec/feature/publication/domain-plugin UC-DP7
+#[test]
+fn a_member_who_installs_a_domains_skill_receives_that_skill_alone() {
+    const LOCAL: &str = "docs/domain/shop/concept/safe.md";
+    let env = TestEnv::new();
+    let repo = repository(&env);
+    shop(&repo);
+    repo.write(
+        LOCAL,
+        &snippet(Taxonomy::Concept, "Safe", "visibility: local\n", "", ""),
+    );
+    skills(&env, &repo, &[]).success();
+    // The catalog an earlier rendering left: its entry names the
+    // repository's root, so an installation holds the local document.
+    let mut catalog: Value = serde_json::from_str(&repo.read(CATALOG)).unwrap();
+    catalog["plugins"][0]["source"] = "./".into();
+    catalog["plugins"][0]["skills"] = serde_json::json!(["./skills/shop"]);
+    catalog["plugins"][0]["version"] = "1.4.2".into();
+    repo.write(CATALOG, &serde_json::to_string_pretty(&catalog).unwrap());
+    assert!(
+        installed(&repo, &catalog["plugins"][0])
+            .unwrap()
+            .contains(&PathBuf::from(LOCAL))
+    );
+
+    skills(&env, &repo, &[]).success();
+
+    // An installation holds the rendered skill's files and nothing else of
+    // the repository, and the entry finds the skill inside it.
+    let catalog: Value = serde_json::from_str(&repo.read(CATALOG)).unwrap();
+    let entry = &catalog["plugins"][0];
+    assert_eq!(
+        installed(&repo, entry).unwrap(),
+        [
+            "skills/shop/SKILL.md",
+            "skills/shop/references/concept/stock.md",
+            "skills/shop/references/concept/warehouse.md",
+            "skills/shop/references/procedure/fulfil.md",
+            "skills/shop/references/procedure/refund.md",
+        ]
+        .map(PathBuf::from)
+    );
+    let skill = repo
+        .path()
+        .join(entry["source"].as_str().unwrap())
+        .join(entry["skills"][0].as_str().unwrap());
+    assert!(skill.join("SKILL.md").is_file());
+    // A client that installed the earlier form is offered the new one.
+    assert_eq!(entry["version"], "1.4.3");
+
+    // Rendering once more changes nothing.
+    let before = untouched(&repo);
+    skills(&env, &repo, &[]).success();
+    assert_eq!(before.changed(), Vec::<PathBuf>::new());
+}
