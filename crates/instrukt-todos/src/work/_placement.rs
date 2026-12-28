@@ -12,6 +12,7 @@
 
 use std::path::Path;
 
+use instrukt_core::config::AgentSelection;
 use instrukt_core::ids::{SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -47,6 +48,9 @@ pub struct RemoteCommand {
     pub session: SessionRef,
     /// The session's checkout there, for a command that reads it.
     pub checkout: Option<Checkout>,
+    /// What a worker it reserves runs on there. Its accounts are that
+    /// computer's, so it chose this itself.
+    pub selection: Option<AgentSelection>,
 }
 
 /// How a remote command stands against the record.

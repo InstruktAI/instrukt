@@ -230,6 +230,9 @@ fn native_selection(
     role: &RoleName,
     procedure: Option<&str>,
 ) -> Result<Option<instrukt_core::config::AgentSelection>, WorkError> {
+    if let Some(remote) = s.work.remote() {
+        return Ok(remote.selection.clone());
+    }
     let dispatch = procedure
         .map(|id| id.parse::<instrukt_core::ids::SnippetId>())
         .transpose()

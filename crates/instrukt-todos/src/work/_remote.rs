@@ -6,9 +6,11 @@
 //! A request is one typed operation on one todo, never a command line. Home
 //! runs the same operation it runs for its own sessions.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
-use instrukt_core::ids::{SessionRef, TodoSlug};
+use instrukt_core::config::AgentSelection;
+use instrukt_core::ids::{CommitSha, RoleName, SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
 use instrukt_runner::interfaces::ProjectRef;
 use instrukt_runner::transport::peers::{PeerError, Peers, Question};
@@ -17,14 +19,37 @@ use serde::{Deserialize, Serialize};
 use super::_error::WorkError;
 use super::_model::{TodoId, digest_of};
 use super::_placement::RemoteCommand;
-use super::{Checkout, Work};
+use super::{AttemptRequest, Checkout, NativeAssignment, NativeBinding, StampRequest, Work};
 use crate::evidence::ContentDigest;
 
 /// An operation a session elsewhere may ask for on its own todo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum RemoteOperation {
-    WriteArtifact { name: String, content: String },
+    WriteArtifact {
+        name: String,
+        content: String,
+    },
+    StartBuild,
+    /// Reserves a worker, to run on `selection` there.
+    ReserveAttempt {
+        role: RoleName,
+        procedure: Option<String>,
+        args: Option<String>,
+        brief: String,
+        selection: Option<AgentSelection>,
+    },
+    /// Records the session that took up a reservation.
+    BindAttempt {
+        role: RoleName,
+        attempt: u64,
+        session: SessionRef,
+        worktree: Option<PathBuf>,
+        branch: Option<String>,
+        base: Option<CommitSha>,
+    },
+    /// The calling worker is done; its commits end at its checkout's head.
+    CompleteRole,
 }
 
 /// One operation as it travels.
@@ -48,6 +73,10 @@ pub enum RemoteReply {
     ArtifactWritten {
         digest: ContentDigest,
     },
+    AttemptReserved {
+        assignment: Box<NativeAssignment>,
+    },
+    Recorded,
     /// The command was applied when it first arrived.
     AlreadyApplied {
         revision: u64,
@@ -116,6 +145,15 @@ impl Work {
         question: &Question,
         request: RemoteRequest,
     ) -> RemoteReply {
+        let cwd = request
+            .checkout
+            .as_ref()
+            .map(|checkout| checkout.root.clone())
+            .unwrap_or_default();
+        let selection = match &request.operation {
+            RemoteOperation::ReserveAttempt { selection, .. } => selection.clone(),
+            _ => None,
+        };
         let work = self.for_remote(RemoteCommand {
             todo: request.todo,
             computer: question.from.clone(),
@@ -124,13 +162,62 @@ impl Work {
             request: digest_of(&String::from_utf8_lossy(&question.body)).to_string(),
             session: request.session,
             checkout: request.checkout,
+            selection,
         });
+        let todo = &request.slug;
+        let stamp = |form: StampRequest| {
+            work.stamp(project, todo, &form, &cwd, None)
+                .map(|_| RemoteReply::Recorded)
+        };
         let done = match request.operation {
             RemoteOperation::WriteArtifact { name, content } => work
-                .write_artifact(project, &request.slug, &name, &content)
+                .write_artifact(project, todo, &name, &content)
                 .map(|written| RemoteReply::ArtifactWritten {
                     digest: written.value.digest,
                 }),
+            RemoteOperation::StartBuild => stamp(StampRequest::BuildStarted),
+            RemoteOperation::CompleteRole => stamp(StampRequest::RoleComplete),
+            RemoteOperation::ReserveAttempt {
+                role,
+                procedure,
+                args,
+                brief,
+                selection: _,
+            } => work
+                .prepare_attempt(
+                    project,
+                    &AttemptRequest {
+                        todo,
+                        role: &role,
+                        procedure: procedure.as_deref(),
+                        args: args.as_deref(),
+                        brief: &brief,
+                    },
+                )
+                .map(|reserved| RemoteReply::AttemptReserved {
+                    assignment: Box::new(reserved.assignment),
+                }),
+            RemoteOperation::BindAttempt {
+                role,
+                attempt,
+                session,
+                worktree,
+                branch,
+                base,
+            } => work
+                .bind_attempt(
+                    project,
+                    &NativeBinding {
+                        todo,
+                        role: &role,
+                        attempt,
+                        session: &session,
+                        worktree: worktree.as_deref(),
+                        branch: branch.as_deref(),
+                        base: base.as_ref(),
+                    },
+                )
+                .map(|()| RemoteReply::Recorded),
         };
         done.unwrap_or_else(|error| match error {
             WorkError::AlreadyApplied { revision } => RemoteReply::AlreadyApplied { revision },

@@ -12,11 +12,14 @@ use instrukt_core::config::{
 };
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
-use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef, TodoSlug};
+use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
-use instrukt_runner::interfaces::{ProjectRef, TodoKind};
+use instrukt_runner::interfaces::{
+    AcceptedDispatch, Claimant, Claims as _, DispatchReservation, Lane, ProjectRef, SessionBinding,
+    SessionBindings as _, TodoKind,
+};
 use instrukt_runner::transport::NatsClient;
-use instrukt_runner::transport::peers::{PeerError, Peers, rights};
+use instrukt_runner::transport::peers::{PeerError, Peers, Question, rights};
 use instrukt_runtime::RuntimeRegistry;
 use instrukt_test_support::nats::{Grant, NatsServer};
 use instrukt_test_support::repo;
@@ -85,6 +88,10 @@ impl HomeComputer {
         repo::git(&root, ["init", "-q", "-b", "main"])?;
         repo::git(&root, ["add", "-A"])?;
         repo::git(&root, ["commit", "-q", "-m", "init"])?;
+        let origin = dir.path().join("origin.git").display().to_string();
+        repo::git(&root, ["init", "-q", "--bare", &origin])?;
+        repo::git(&root, ["remote", "add", "origin", &origin])?;
+        repo::git(&root, ["push", "-q", "-u", "origin", "main"])?;
         let computer = Self {
             project: ProjectRef {
                 slug: ProjectSlug::parse("demo")?,
@@ -152,6 +159,7 @@ impl HomeComputer {
             request: format!("digest of {operation}"),
             session: SessionRef::parse(HERE)?,
             checkout: None,
+            selection: None,
         })
     }
 
@@ -489,5 +497,150 @@ fn a_key_without_the_grant_of_a_computer_never_reaches_the_home_computer() -> Te
         Ok(())
     })?;
     assert_eq!(home.log_versions("placed")?, 0);
+    Ok(())
+}
+
+/// Commits `message` on `placed/work` from the head of `checkout`, as the
+/// session elsewhere does and publishes; the commit is known here.
+fn commit_elsewhere(
+    home: &HomeComputer,
+    checkout: &Checkout,
+    message: &str,
+) -> TestResult<Checkout> {
+    let root = &home.project.root;
+    let tree = format!("{}^{{tree}}", checkout.head);
+    let made = repo::git(
+        root,
+        [
+            "commit-tree",
+            &tree,
+            "-p",
+            checkout.head.as_str(),
+            "-m",
+            message,
+        ],
+    )?;
+    Ok(Checkout {
+        head: CommitSha::parse(made.trim())?,
+        ..checkout.clone()
+    })
+}
+
+#[test]
+fn a_worker_elsewhere_completes_once_with_the_commits_it_made() -> TestResult {
+    let home = HomeComputer::new()?;
+    let placed = slug("placed")?;
+    let start = checkout_elsewhere(&home)?;
+    let (owner, builder) = (RoleName::parse("todo-owner")?, RoleName::parse("builder")?);
+    // The orchestrator elsewhere holds the claim of this computer.
+    let work = home.work();
+    let generation = home.place_on(LAPTOP)?;
+    work.record_claim(&home.project, &placed, &Claimant::Runner)?;
+    let DispatchReservation::Start { key, .. } =
+        work.reserve_dispatch(&home.project, &placed, &owner, &Lane::Work)?
+    else {
+        return Err("the orchestrator was not reserved afresh".into());
+    };
+    let orchestrator = SessionRef::parse("t3:orchestrator-elsewhere")?;
+    work.record_dispatch(
+        &home.project,
+        &placed,
+        &AcceptedDispatch {
+            role: owner,
+            key: key.clone(),
+            binding: SessionBinding {
+                session: orchestrator.clone(),
+                key,
+                worktree: Some(start.root.clone()),
+                title: None,
+            },
+        },
+    )?;
+    let ask = |name: &str, session: &SessionRef, checkout: &Checkout, operation| {
+        let request = RemoteRequest {
+            todo: home.record("placed")?.id,
+            slug: placed.clone(),
+            generation,
+            command: name.into(),
+            session: session.clone(),
+            checkout: Some(checkout.clone()),
+            operation,
+        };
+        let question = Question {
+            from: machine(LAPTOP)?,
+            body: serde_json::to_vec(&request)?,
+        };
+        let answer = home.work().answer(&home.project, &question)?;
+        TestResult::Ok(serde_json::from_slice::<RemoteReply>(&answer)?)
+    };
+
+    let reserved = ask(
+        "reserve",
+        &orchestrator,
+        &start,
+        RemoteOperation::ReserveAttempt {
+            role: builder.clone(),
+            procedure: None,
+            args: None,
+            brief: "Build it.".into(),
+            selection: None,
+        },
+    )?;
+    let RemoteReply::AttemptReserved { assignment } = reserved else {
+        return Err(format!("not reserved: {reserved:?}").into());
+    };
+    let worker = SessionRef::parse("t3:builder-elsewhere")?;
+    let bound = ask(
+        "bind",
+        &orchestrator,
+        &start,
+        RemoteOperation::BindAttempt {
+            role: builder.clone(),
+            attempt: assignment.attempt,
+            session: worker.clone(),
+            worktree: assignment.worktree.clone(),
+            branch: assignment.branch.clone(),
+            base: assignment.base.clone(),
+        },
+    )?;
+    assert_eq!(bound, RemoteReply::Recorded);
+    let first = commit_elsewhere(&home, &start, "first")?;
+    let second = commit_elsewhere(&home, &first, "second")?;
+    let dirty = Checkout {
+        unsettled: Some("uncommitted changes".into()),
+        ..second.clone()
+    };
+
+    let unsettled = ask("early", &worker, &dirty, RemoteOperation::CompleteRole)?;
+    assert!(
+        matches!(unsettled, RemoteReply::Refused { .. }),
+        "{unsettled:?}"
+    );
+    let completed = ask("complete", &worker, &second, RemoteOperation::CompleteRole)?;
+    assert_eq!(completed, RemoteReply::Recorded);
+    // Its answer was lost, and the record changed before the repeat.
+    work.write_artifact(&home.project, &placed, "log", "written here")?;
+    let repeated = ask("complete", &worker, &second, RemoteOperation::CompleteRole)?;
+    assert!(
+        matches!(repeated, RemoteReply::AlreadyApplied { .. }),
+        "{repeated:?}"
+    );
+
+    let record = home.record("placed")?;
+    let completions: Vec<_> = record
+        .stamps
+        .iter()
+        .filter_map(|stamp| match &stamp.fact {
+            StampFact::RoleComplete { commits, head, .. } => Some((commits, head)),
+            _ => None,
+        })
+        .collect();
+    let made = vec![second.head.clone(), first.head.clone()];
+    assert_eq!(completions, [(&made, &Some(second.head.clone()))]);
+    let released = record
+        .bindings
+        .iter()
+        .any(|binding| binding.role == builder && binding.attempt.released_at.is_some());
+    assert!(released);
     Ok(())
 }
