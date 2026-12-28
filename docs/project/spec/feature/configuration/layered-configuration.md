@@ -452,6 +452,7 @@ unrelated settings, and the generated editor schema declares the key.
 | `runner.purge_finished_after` (shared destructive-retention window) | global only | configuration admission; runner retention policy |
 | `runtimes.<name>` (agent-action instruction values) | global only; complete value set below | configuration and the agent consuming the rendered instruction |
 | `runner.autostart` (mapping `{enabled, prep: {enabled, feature, change, bug, task}, work: {enabled, feature, change, bug, task}}`, every leaf boolean, no extra keys) | both; the project overrides | runner and work build-entry gate |
+| `runner.max_active_todos` (positive whole number) | both; the project overrides | the runner |
 | `project` | project only | docs and publication |
 | `requires` (modules the flavor needs) | project only | publication |
 | `board` (GitHub project `<owner>/<number>`; automatically set up and repaired with views) | project only | the `todos` module |
@@ -1055,6 +1056,7 @@ And the configuration is unchanged
 | `runner.notify` | command string or `off` | the selected runtime’s notification capability when unset |
 | `runner.sweep` | a duration in the published global schema grammar, at least one minute: how long after its last sweep the runner sweeps its GitHub sources again. An installation no GitHub event can reach declares a shorter one. | `30m` |
 | `runner.autostart` | strict mapping (`additionalProperties: false`) with optional boolean `enabled` and optional phase mappings `prep` and `work`, each holding optional booleans `enabled`, `feature`, `change`, `bug` and `task` (`additionalProperties: false`). | global: `enabled: false`, `prep` and `work` `enabled` and all four kinds `true`; project: absent (inherits global; explicit project fields override global). |
+| `runner.max_active_todos` | positive whole number: how many of a project's todos are worked on at once on this computer (`project/instrukt/spec/feature/runner/work-dispatch`). A project whose work loads the computer heavily declares a lower one. | global: `5`; project: absent (inherits global). |
 | `runner.purge_finished_after` | `off` or a positive duration in the published global schema grammar satisfying configuration's retention policy | off until explicit destructive-retention configuration, as the global schema declares (`project/instrukt/spec/domain/configuration`). |
 | `agents.<name>.git_author` | git author identity string (name and email) | absent; an agent commit without it is refused |
 | `board` | GitHub project reference `<owner>/<number>` | automatically set up and repaired with its views when todos is enabled; absence triggers setup rather than opt-out. |

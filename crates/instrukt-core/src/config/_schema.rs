@@ -217,6 +217,8 @@ enum Shape {
     SweepCadence,
     /// Minimum available disk headroom floor in GiB (`runner.disk_headroom_floor`).
     DiskHeadroomFloor,
+    /// Limit on a project's todos worked on at once (`runner.max_active_todos`).
+    MaxActiveTodos,
     /// Machine-wide encrypted home backup (`backup`).
     Backup,
     /// Purpose-scoped capability-free LLM endpoints (`llm`).
@@ -400,6 +402,7 @@ fn schema() -> Node {
                     "disk_headroom_floor",
                     Leaf(GlobalOnly, Shape::DiskHeadroomFloor),
                 ),
+                ("max_active_todos", Leaf(Both, Shape::MaxActiveTodos)),
             ]),
         ),
         (
@@ -744,6 +747,7 @@ fn check_shape(
         }
         Shape::SweepCadence => super::_sweep::check(value, path, out),
         Shape::DiskHeadroomFloor => super::_disk_headroom::check(value, path, out),
+        Shape::MaxActiveTodos => super::_active_todos::check(value, path, out),
         Shape::Backup => super::_backup::check(value, path, out),
         Shape::Llm => super::_llm::check(value, path, out),
         Shape::Feedback => super::_feedback::check(value, path, out),
@@ -923,6 +927,11 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
                 &mut root,
                 &["runner", "disk_headroom_floor"],
                 Value::Number(super::_disk_headroom::DEFAULT_DISK_HEADROOM_FLOOR_GIB.into()),
+            );
+            insert_at(
+                &mut root,
+                &["runner", "max_active_todos"],
+                Value::Number(super::_active_todos::DEFAULT_MAX_ACTIVE_TODOS.get().into()),
             );
             insert_at(
                 &mut root,
@@ -1775,5 +1784,21 @@ llm:
             judged(&check(&yaml(&invalid), LayerKind::Global)),
             [("runner.disk_headroom_floor", FindingKind::InvalidValue)]
         );
+    }
+
+    #[test]
+    fn runner_max_active_todos_admits_only_a_positive_whole_number() {
+        let document = |value: &str| {
+            yaml(&format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  max_active_todos: {value}\n"
+            ))
+        };
+        for layer in [LayerKind::Global, LayerKind::Project] {
+            assert!(check(&document("4"), layer).is_empty());
+            assert_eq!(
+                judged(&check(&document("0"), layer)),
+                [("runner.max_active_todos", FindingKind::InvalidValue)]
+            );
+        }
     }
 }

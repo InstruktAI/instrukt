@@ -215,6 +215,24 @@ including after a retry. Preserve foreign claims, holds and live attempts.
 A pending runner claim can resume only its own reservation. Neither approval
 attention nor a GitHub mention authorizes a firing.
 
+### Active todo limit
+
+`runner.max_active_todos`
+(`project/instrukt/spec/feature/configuration/layered-configuration`) is how
+many of a project's todos are worked on at once on this computer. The runner
+starts another only while fewer are, and the rest wait in pickup order,
+unclaimed and unheld, until one finishes, is held or comes to wait on a person.
+
+A todo counts while its orchestrator holds the claim on this computer, however
+that session was started, and while a claim of this computer has no recorded
+session yet. A held todo, one waiting on a person, one whose orchestrator was
+reported as stopped, and a task's run do not count. When the count cannot be
+established, the project's pickup starts nothing in that round.
+
+The limit only decides whether the runner starts another todo. It stops no
+running session, and a deliberate start, a todo that goes on after its wait and
+one the runner already claimed proceed above it.
+
 ### Agent selection
 
 Dispatch takes the effective candidates for the procedure's role from
@@ -402,6 +420,17 @@ But when the default branch commits a symbolic link in place of the configuratio
 Then the runner refuses admission for that file without reading through the link
 ```
 
+
+### UC-RD9: Work on no more of a project's todos at once than the developer allows
+
+```gherkin
+Given a developer limits how many of their project's todos are worked on at once
+And more todos than that are ready for automatic pickup
+When the runner picks up work
+Then it starts todos up to the limit and leaves the rest waiting without a claim or a hold
+When a started todo is put on hold
+Then the runner starts the next waiting todo
+```
 
 ## Known caveats
 

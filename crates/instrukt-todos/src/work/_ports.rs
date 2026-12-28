@@ -97,6 +97,7 @@ impl Pickup for Work {
         project: &ProjectRef,
     ) -> Result<Vec<ActiveTodoSummary>, WorkInterfaceError> {
         let s = Session::open_read(self, project)?;
+        let machine = s.machine()?;
         let mut out = Vec::new();
         for item in &s.items {
             let record = &item.record;
@@ -107,6 +108,7 @@ impl Pickup for Work {
                 id: record.id.as_str().to_owned(),
                 slug: record.slug.clone(),
                 claimed_session: record.claim.as_ref().and_then(|c| c.session.clone()),
+                claimed_here: record.claim.as_ref().is_some_and(|c| c.machine == machine),
             });
         }
         Ok(out)

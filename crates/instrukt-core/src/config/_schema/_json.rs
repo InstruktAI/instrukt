@@ -677,6 +677,7 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
         ),
         Shape::SweepCadence => super::super::_sweep::json_schema(),
         Shape::DiskHeadroomFloor => super::super::_disk_headroom::json_schema(),
+        Shape::MaxActiveTodos => super::super::_active_todos::json_schema(),
         Shape::Backup => super::super::_backup::json_schema(),
         Shape::Llm => super::super::_llm::json_schema(),
         Shape::Feedback => super::super::_feedback::json_schema(),
