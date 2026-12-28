@@ -1182,14 +1182,12 @@ fn a_started_review_and_its_replacement_run_on_another_provider_than_the_commits
 fn an_outside_correction_reaches_the_company_skill_and_the_next_scheduled_work()
 -> anyhow::Result<()> {
     use crate::fixtures::corrected::{
-        Corrected, PRICING, PRICING_FILE, PROCEDURE, pricing, returned, stated,
+        Corrected, PRICING, PRICING_FILE, PROCEDURE, pricing, returned, section, stated,
     };
     use instrukt_core::{home::Home, ids::ProjectSlug, publication::PublishedRecord};
     const COMPANY_REPO: &str = "acme/company";
     const SKILL: &str = "skills/acme/SKILL.md";
     const CATALOG: &str = ".claude-plugin/marketplace.json";
-    const OLD: &str = "Frames cost 400.";
-    const NEW: &str = "Frames cost 440.";
 
     let env = TestEnv::new();
     let github = crate::common::github::start();
@@ -1243,7 +1241,7 @@ fn an_outside_correction_reaches_the_company_skill_and_the_next_scheduled_work()
         head
     };
     let superseded = propose("Frames cost 430.");
-    let reviewed = propose(NEW);
+    let reviewed = propose("Frames cost 440.");
     github
         .seed_pull(
             COMPANY_REPO,
@@ -1301,7 +1299,7 @@ fn an_outside_correction_reaches_the_company_skill_and_the_next_scheduled_work()
     // The approval hands the head to integration; nothing is merged, and
     // the running responsibility still works under the old price.
     assert_eq!(stated(&c.work_of(6)?)?, first);
-    assert!(c.read(&[PRICING])?.contains(OLD));
+    insta::assert_snapshot!(section(&c.read(&[PRICING])?, "What"), @"Frames cost 400.");
     let handed_over: Vec<_> = heads_of(
         &c,
         "sdlc/procedure/lifecycle/integrate",
@@ -1337,7 +1335,17 @@ fn an_outside_correction_reaches_the_company_skill_and_the_next_scheduled_work()
     integration.git(["push", "--quiet", "origin", "main"]);
     github.set_branch(COMPANY_REPO, "main", &reviewed).unwrap();
     c.env.run(integration.path(), ["docs", "skills"]).success();
-    assert!(integration.read(SKILL).contains(NEW));
+    let changed_skill: Vec<_> = integration
+        .git(["diff", "--unified=0", "HEAD", "--", SKILL])
+        .lines()
+        .skip_while(|line| !line.starts_with("@@"))
+        .filter(|line| !line.starts_with("@@"))
+        .map(str::to_owned)
+        .collect();
+    insta::assert_snapshot!(changed_skill.join("\n"), @"
+    -Frames cost 400.
+    +Frames cost 440.
+    ");
     assert_eq!(version(), [before[0], before[1], before[2] + 1]);
     let generated = integration.commit("docs: generate the company skill");
     c.env.run(integration.path(), ["docs", "skills"]).success();
@@ -1367,8 +1375,7 @@ fn an_outside_correction_reaches_the_company_skill_and_the_next_scheduled_work()
     assert_eq!(c.session(), session);
     assert_eq!(corrected.procedure, first.procedure);
     assert_ne!(corrected.company, first.company);
-    let read = c.read(&[PRICING])?;
-    assert!(read.contains(NEW) && !read.contains(OLD), "{read}");
+    insta::assert_snapshot!(section(&c.read(&[PRICING])?, "What"), @"Frames cost 440.");
     assert_eq!(
         returned(&c.read(&[PROCEDURE, "--closure"])?)?,
         corrected.procedure

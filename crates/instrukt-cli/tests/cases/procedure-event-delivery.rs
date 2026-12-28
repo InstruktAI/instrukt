@@ -2603,7 +2603,9 @@ fn migrated_manual_reservation_reselects_only_on_an_admitted_retry() {
 // spec: project/instrukt/spec/feature/runner/procedure-event-delivery UC-PED18
 #[test]
 fn a_running_responsibility_learns_of_a_correction_before_its_next_work() -> anyhow::Result<()> {
-    use crate::fixtures::corrected::{Corrected, PROCEDURE, company, pricing, returned, stated};
+    use crate::fixtures::corrected::{
+        Corrected, PROCEDURE, company, pricing, returned, section, stated,
+    };
 
     let mut c = Corrected::new(common::TestEnv::new(), "");
     let bolt = company(&c.env, "bolt", "");
@@ -2618,7 +2620,7 @@ fn a_running_responsibility_learns_of_a_correction_before_its_next_work() -> any
     assert_ne!(stated(&corrected)?.procedure, stated(&first)?.procedure);
     assert_eq!(stated(&corrected)?.company, stated(&first)?.company);
     let read = c.read(&closure)?;
-    assert!(read.contains("Quote within one day."), "{read}");
+    insta::assert_snapshot!(section(&read, "Rules"), @"Quote within one day.");
     assert_eq!(returned(&read)?, stated(&corrected)?.procedure);
     // The same session receives its own work under its own settings.
     assert_eq!(c.session(), session);

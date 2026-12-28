@@ -1011,8 +1011,12 @@ fn a_closure_states_another_revision_only_when_what_it_covers_was_changed() {
     platform.commit("docs: correct a rule every session already holds");
     sync(&env, &platform);
     let corrected = closure(&env);
-    assert!(!corrected.contains("corrected core"), "{corrected}");
+    // The rendering omits that rule, so only the stated revision differs.
     assert_ne!(revision(&corrected), revision(&first));
+    assert_eq!(
+        corrected.replace(&revision(&corrected), &revision(&first)),
+        other_caller
+    );
 }
 
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR14

@@ -142,6 +142,18 @@ pub fn returned(text: &str) -> anyhow::Result<&str> {
         .context("the read states no revision")
 }
 
+/// The text under the first `heading` section of a read.
+pub fn section(text: &str, heading: &str) -> String {
+    text.lines()
+        .skip_while(|line| line.strip_prefix("## ") != Some(heading))
+        .skip(1)
+        .take_while(|line| !line.starts_with("## "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
+}
+
 fn daily_check(goal: &str) -> String {
     snippet(
         "procedure",
