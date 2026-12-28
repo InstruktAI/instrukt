@@ -166,6 +166,29 @@ counterpart of the claim recorded before dispatch. Session bindings remain
 evidence of the assignment's conversations. The runtime owns ending those
 sessions; release changes the claim, not their lifecycle.
 
+<!-- planned:run-todos-on-linked-computers -->
+
+### Commands from the computer a todo runs on
+
+A todo has one record, on its home computer. While it runs on a build computer
+(`project/instrukt/spec/feature/runner/build-computers`), its sessions there use
+the same `instrukt todo` commands. Each command reads or changes the home
+record and answers as it does on the home computer, under the calling session's
+own identity, role and claim. The build computer holds no copy, and only the
+home computer reflects the record to GitHub.
+
+- A command is confirmed only once the home record holds it. When the home
+  computer cannot be reached the command fails, says that nothing was
+  confirmed, and leaves nothing behind on the build computer to apply later.
+- A command repeated because its answer was lost takes effect once.
+- A build computer reaches only the todos that run on it. A command for any
+  other todo, one from a computer that is not a build computer, and one whose
+  origin cannot be established are refused.
+- Once the home computer has continued a todo elsewhere, commands of the
+  earlier session are refused, naming that.
+
+<!-- /planned:run-todos-on-linked-computers -->
+
 ### Native role-attempt recording
 
 `instrukt todo attempt <slug> --role <role> [--procedure <id>] [--args <text>]
