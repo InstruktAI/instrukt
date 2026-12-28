@@ -126,9 +126,31 @@ for a newly addressed message. A person writes a new message with no subtype
 or with `file_share`, `me_message` or `thread_broadcast`. A direct message
 needs no tag. A channel message needs a tag for this app, whether signalled
 by a mention event or recorded in the message. Files do not change the test.
-An edit, including a message marked as edited, a deletion, an app's own post
-or a bot message does not qualify. An edited message can still contribute its
-text to the discussion.
+A deletion, an app's own post or a bot message does not qualify.
+
+A message Slack marks as edited (`edited`) is reported as an edit, with the
+time Slack gives for it, and handled as an edited message
+(`project/instrukt/spec/feature/company/conversations`). It does not count as
+newly addressed among earlier messages, where it can still contribute its text.
+
+| Where | The connector receives | It does not receive |
+| --- | --- | --- |
+| A channel | an edited message that tags the agent, as another mention event with the message's own time and the time of the edit | an edit without a tag, one that removes the tag included |
+| A direct message | every edit, as a `message_changed` record; one that names no edit, such as an added link preview, is ignored | |
+
+The event does not say whether the tag is new. The recorded turns decide that.
+
+To tell whether an edited message was the latest in its conversation, the
+connector reads what was written after it, up to the edit: the thread for a
+reply, the direct-message channel for a direct message, and for a message at
+the top of a channel the top-level messages and the replies under it. A thread
+reply also sent to the channel belongs to its thread. Messages Slack no longer
+has count for nothing. If ten pages do not settle it, it is not established.
+The history scopes in the manifest cover these reads; no scope and no event
+subscription is added. An edited mention of a message the agent never received
+costs one such read for a reply or direct message, two for a top-level message
+that has replies, and one more for each further page. Every other edit costs
+no read.
 
 ### A person joins the workspace
 
@@ -584,8 +606,9 @@ Then the agent receives that message with the most recent messages before it
 Given a company member opens a direct message with the agent
 When they write to it, one message with `/me` and one with a file among them
 Then each of their messages reaches the agent with its text without a tag
-When they edit or delete one of those messages
+When they edit one of those messages and delete another
 Then nothing more reaches the agent
+And one fixed reply says that corrections need a new message
 ```
 
 ### UC-SL5: Read the agent's answer as the agent formatted it
@@ -637,6 +660,15 @@ But when a guest joins
 Then the agent is not set to work
 ```
 
+### UC-SL10: Tag the agent afterwards while the channel moves on
+
+```gherkin
+Given a member's reply is the last message in a Slack thread and does not tag the agent
+And people keep writing in the channel and in other threads
+When the member edits that reply to tag the agent
+Then the agent receives the edited reply and answers in that thread
+```
+
 
 ### Conversation display facts
 
@@ -654,6 +686,18 @@ fallback label. Missing optional scope permits normal delivery.
   or when they first sign in. An invited person who has not signed in yet counts
   as a full member here.
 
+
+- Slack documents neither that editing a tag into a message sends another
+  mention event nor that this event carries the time of the edit. The connector
+  relies on both. If Slack sends no event, the edit goes unnoticed.
+- An edit that removes the tag, or that never had one, does not reach instrukt
+  from a channel.
+- An edit made while the connection is down is found by the reconnect scan on
+  the top-level and direct messages it reads, however old they are, and on
+  thread replies written since the start of its window. An edit of an older
+  thread reply goes unnoticed.
+- Replies in a thread under a direct message do not count when the connector
+  looks for later messages in that direct-message channel.
 
 - A message written while the connection is down is read back after it returns,
   as far as Slack still serves it; one older than the answering bound is named to the operator,

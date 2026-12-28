@@ -1109,7 +1109,9 @@ fn v63_upgrade_retires_unbound_drivers_migrates_bound_driver_and_preserves_resum
 
     fn downgrade_to_v62(db: &Connection) {
         db.execute_batch(
-            "ALTER TABLE conversation_turns DROP COLUMN voice_echo_attempted_at;
+            "ALTER TABLE conversation_turns DROP COLUMN edited_at;
+             ALTER TABLE conversation_turns DROP COLUMN edit_feedback_at;
+             ALTER TABLE conversation_turns DROP COLUMN voice_echo_attempted_at;
              ALTER TABLE mcp_registrations DROP COLUMN scopes;
              DROP TABLE IF EXISTS jailed_failure_episodes;
              DROP TABLE IF EXISTS jailed_steps;

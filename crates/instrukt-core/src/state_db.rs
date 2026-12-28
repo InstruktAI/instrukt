@@ -2061,4 +2061,26 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn version_74_records_no_edit_for_the_turns_already_kept() {
+        let mut conn = at_version(73);
+        conn.execute(
+            "INSERT INTO conversation_turns(company,connector,conversation,message,sender,is_direct,attempt_status,retry_count,updated_at)
+             VALUES ('acme','slack','D1','1.0','U1',1,'dispatched',0,'2030-01-01T10:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+
+        let kept: (String, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT message,edited_at,edit_feedback_at FROM conversation_turns",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, ("1.0".into(), None, None));
+    }
 }

@@ -82,8 +82,8 @@ pub use _turn_status::{
     TurnStatusSummary, read_turn_status, set_turn_status,
 };
 pub use _turns::{
-    NOTICE, STANDARD_ERROR_REPLY, TURN_AWAY, TURN_AWAY_NOT_ADMIN, UNAVAILABLE,
-    UNOBSERVED_SENT_GRACE, WORKING,
+    EDIT_AFTER_ACCEPTANCE, EDIT_NOT_LATEST, NOTICE, STANDARD_ERROR_REPLY, TURN_AWAY,
+    TURN_AWAY_NOT_ADMIN, UNAVAILABLE, UNOBSERVED_SENT_GRACE, WORKING,
 };
 pub use _visitor::{
     DAILY_CAP_REACHED_NOTICE, HelpdeskReplyReceipt, HelpdeskReplyRequest, HelpdeskReplyTransport,

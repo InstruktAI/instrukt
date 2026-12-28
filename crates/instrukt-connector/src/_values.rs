@@ -469,6 +469,26 @@ pub struct Incoming {
     /// push connectors; absent and omitted for connection kinds such as Slack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_reference: Option<String>,
+    /// The edit this delivery reports; absent for a message as first written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<Edit>,
+}
+
+impl Incoming {
+    /// When what this delivery reports happened: the edit, or the writing of
+    /// the message.
+    pub fn occurred_at(&self) -> Timestamp {
+        self.edit.map_or(self.written_at, |edit| edit.at)
+    }
+}
+
+/// An edit of a message a person wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edit {
+    pub at: Timestamp,
+    /// Whether the edited message addresses the agent. An edit that does not
+    /// carries no text and no attachments.
+    pub addressed: bool,
 }
 
 /// A provider page and the in-memory continuation for the next request within

@@ -588,6 +588,7 @@ fn deliver_group_turn_with_options(
             attachments: incoming_attachments,
             registration: Some(reg),
             reply_reference: Some(reply_ref),
+            edit: None,
         },
         visitor_trigger: None,
     };

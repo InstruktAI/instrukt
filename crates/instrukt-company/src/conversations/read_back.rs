@@ -68,9 +68,9 @@ pub(crate) fn blocking<R>(work: impl FnOnce() -> R) -> R {
 /// Run one reconnect read-back scan for `(company, key)`:
 /// - Absent/`NULL` watermark starts at `scan_started - ANSWERING_BOUND`.
 /// - Saved watermark starts at `watermark_us - SCAN_OVERLAP`.
-/// - Addressed messages with `written_at >= scan_started - ANSWERING_BOUND`
+/// - Addressed messages with `occurred_at() >= scan_started - ANSWERING_BOUND`
 ///   publish to `INSTRUKT_CONVERSATIONS` with deterministic `Nats-Msg-Id`.
-/// - Older addressed messages (`written_at < scan_started - ANSWERING_BOUND`)
+/// - Older addressed messages (`occurred_at() < scan_started - ANSWERING_BOUND`)
 ///   discovered when a prior watermark exists are surfaced via operator
 ///   anomaly notification without a persistent 30-day ledger.
 /// - Only a completed scan advances `connector_watermarks.watermark_us`.
@@ -134,13 +134,13 @@ pub(crate) async fn scan(args: ScanArgs<'_>) -> Result<Scanned, ConnectorError> 
                 });
                 return Err(err);
             }
-            if item.written_at > scan_started {
+            if item.occurred_at() > scan_started {
                 continue;
             }
             if !seen_in_pass.insert((item.conversation.clone(), item.message.clone())) {
                 continue;
             }
-            if item.written_at >= answer_from {
+            if item.occurred_at() >= answer_from {
                 to_publish.push(item);
             } else if saved_watermark.is_some() {
                 let turn_key = TurnKey {
@@ -174,12 +174,12 @@ pub(crate) async fn scan(args: ScanArgs<'_>) -> Result<Scanned, ConnectorError> 
             Some(next) => position = Some(next),
             None => {
                 // Provider history pages arrive newest-first; publish the
-                // collected answerable backlog oldest-first (`written_at`,
+                // collected answerable backlog oldest-first (`occurred_at`,
                 // message id tie-break) so same-conversation deliveries preserve
                 // written order.
                 to_publish.sort_by(|a, b| {
-                    a.written_at
-                        .cmp(&b.written_at)
+                    a.occurred_at()
+                        .cmp(&b.occurred_at())
                         .then_with(|| a.message.cmp(&b.message))
                 });
                 for item in to_publish {
@@ -343,6 +343,7 @@ mod tests {
             attachments: Vec::new(),
             registration: None,
             reply_reference: None,
+            edit: None,
         }
     }
 

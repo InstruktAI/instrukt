@@ -524,6 +524,7 @@ async fn handle_post_message(req: Request<HyperIncoming>, state: Arc<HttpState>)
             attachments: Vec::new(),
             registration: None,
             reply_reference: None,
+            edit: None,
         };
         let inbox = Arc::clone(&state.inbox);
         let retain_result = tokio::task::spawn_blocking(move || inbox.retain(incoming)).await;

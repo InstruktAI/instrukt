@@ -1,4 +1,4 @@
-//! End-to-end Microsoft Teams conversation journeys (`UC-TM1..UC-TM4`),
+//! End-to-end Microsoft Teams conversation journeys (`UC-TM1..UC-TM5`),
 //! runtime-input snapshots, receiver refusal boundaries, and Microsoft call
 //! cost verification through the real `instrukt` binary (`webhooks serve`,
 //! `run`, `company reply`, and `status`) against the loopback `FakeTeams`
@@ -7,11 +7,12 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use instrukt_company::conversations::EDIT_AFTER_ACCEPTANCE;
 use serde_json::json;
 
 use crate::fixtures::teams::{
     APP_ID, BOT_ID, ChannelThread, DRIVE_ADA_ID, HostedFile, SHAREPOINT_ORIGIN, TeamsCompany,
-    USER_ADA_ID, USER_BOB_ID, channel_activity, group_chat_activity, next_activity_id,
+    USER_ADA_ID, USER_BOB_ID, channel_activity, edited, group_chat_activity, next_activity_id,
     personal_activity, wait_condition,
 };
 
@@ -699,5 +700,161 @@ fn route_withdrawal_refuses_outbound_replies() -> anyhow::Result<()> {
         0,
         "no reply may be posted after route withdrawal"
     );
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/company/teams-conversations UC-TM5
+#[test]
+fn a_mention_added_to_the_last_reply_of_a_thread_reaches_the_agent_once() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let team_aad_id = "88888888-8888-4888-8888-888888888888";
+    let channel_id = "19:chan-release@thread.tacv2";
+    let root_id = "1796904060000";
+    let reply_id = "1796904240000";
+    let other_root_id = "1796904270000";
+    let written = |id: &str, root: Option<&str>, at: &str, user: &str, text: &str| {
+        json!({
+            "id": id,
+            "replyToId": root,
+            "messageType": "message",
+            "createdDateTime": at,
+            "channelIdentity": { "teamId": team_aad_id, "channelId": channel_id },
+            "from": { "user": { "id": user, "displayName": "Member" } },
+            "body": { "contentType": "text", "content": text },
+            "mentions": [],
+            "attachments": [],
+        })
+    };
+    let mut reply = written(
+        reply_id,
+        Some(root_id),
+        "2026-12-10T12:04:00Z",
+        USER_ADA_ID,
+        "office what is the rollout status?",
+    );
+    reply["lastEditedDateTime"] = json!("2026-12-10T12:05:00Z");
+    reply["mentions"] = json!([{
+        "id": 0,
+        "mentionText": "office",
+        "mentioned": { "application": { "id": APP_ID, "displayName": "office" } },
+    }]);
+    c.teams.set_channel_thread(
+        team_aad_id,
+        channel_id,
+        root_id,
+        written(
+            root_id,
+            None,
+            "2026-12-10T12:01:00Z",
+            USER_BOB_ID,
+            "The release checklist is ready.",
+        ),
+        vec![reply],
+    );
+    // Another thread, begun and answered between the reply and its edit.
+    c.teams.set_channel_thread(
+        team_aad_id,
+        channel_id,
+        other_root_id,
+        written(
+            other_root_id,
+            None,
+            "2026-12-10T12:04:30Z",
+            USER_BOB_ID,
+            "Who has lunch duty?",
+        ),
+        vec![written(
+            "1796904285000",
+            Some(other_root_id),
+            "2026-12-10T12:04:45Z",
+            USER_BOB_ID,
+            "I do.",
+        )],
+    );
+    let activity = |text: &str, mention_bot: bool| {
+        channel_activity(
+            reply_id,
+            ChannelThread {
+                team_aad_id,
+                channel_id,
+                root_id,
+            },
+            USER_ADA_ID,
+            "Ada Example",
+            text,
+            mention_bot,
+        )
+    };
+
+    let before = c.runtime.threads();
+    let mentioned = edited(
+        activity("<at>office</at> what is the rollout status?", true),
+        "2026-12-10T12:05:00Z",
+    );
+    assert_eq!(c.deliver_activity(&mentioned, Some(&jwt))?, 200);
+    let session = c.wait_for_session(&before)?;
+    insta::assert_snapshot!("edited-reply-input", c.input(&session, 0)?);
+    c.reply_via_cli(&session, "Rollout is on track for Thursday.")?;
+    c.wait_for_posts(1)?;
+
+    for at in ["2026-12-10T12:06:00Z", "2026-12-10T12:07:00Z"] {
+        let unmentioned = edited(activity("never mind", false), at);
+        assert_eq!(c.deliver_activity(&unmentioned, Some(&jwt))?, 200);
+    }
+    // A new mention in the thread is handled after both edits.
+    c.teams.set_channel_thread(
+        team_aad_id,
+        channel_id,
+        root_id,
+        written(
+            root_id,
+            None,
+            "2026-12-10T12:01:00Z",
+            USER_BOB_ID,
+            "The release checklist is ready.",
+        ),
+        vec![{
+            let mut asked = written(
+                "1796904480000",
+                Some(root_id),
+                "2026-12-10T12:08:00Z",
+                USER_ADA_ID,
+                "office who signs off?",
+            );
+            asked["mentions"] = json!([{
+                "id": 0,
+                "mentionText": "office",
+                "mentioned": { "application": { "id": APP_ID, "displayName": "office" } },
+            }]);
+            asked
+        }],
+    );
+    let mut asked = activity("<at>office</at> who signs off?", true);
+    asked["id"] = json!("1796904480000");
+    asked["timestamp"] = json!("2026-12-10T12:08:00Z");
+    assert_eq!(c.deliver_activity(&asked, Some(&jwt))?, 200);
+    wait_condition("the new mention", Duration::from_secs(45), || {
+        c.runtime.message_count(&session) == 2
+    })?;
+
+    let conversation = format!("{channel_id};messageid={root_id}");
+    let posts: Vec<(String, Option<String>)> = c
+        .teams
+        .posts()
+        .into_iter()
+        .map(|post| (post.conversation_id, post.card_body_text.or(post.text)))
+        .collect();
+    assert_eq!(
+        posts,
+        [
+            (
+                conversation.clone(),
+                Some("Rollout is on track for Thursday.".to_owned())
+            ),
+            (conversation, Some(EDIT_AFTER_ACCEPTANCE.to_owned())),
+        ]
+    );
+    assert_eq!(c.runtime.threads().len(), 1);
     Ok(())
 }

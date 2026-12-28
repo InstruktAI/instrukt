@@ -681,6 +681,7 @@ mod tests {
             }],
             registration: None,
             reply_reference: None,
+            edit: None,
         };
         assert!(validate_incoming_context(&file_only, Some(reg)).is_err());
 

@@ -346,7 +346,8 @@ fn recover(
     let ts = field(message, "ts")?;
     let written_at =
         ts_time(ts).ok_or_else(|| failed("Slack read-back found an invalid message time"))?;
-    if written_at < from {
+    let edit = super::addressing_edit(message).map_err(failed)?;
+    if edit.map_or(written_at, |edit| edit.at) < from {
         return Ok(None);
     }
     let timestamp =
@@ -370,6 +371,7 @@ fn recover(
             attachments: crate::_files::extract_attachments(message),
             registration: None,
             reply_reference: None,
+            edit,
         },
         format!("https://app.slack.com/archives/{channel}/p{timestamp}"),
     )))
@@ -435,34 +437,20 @@ mod tests {
     }
 
     #[test]
-    fn recover_rejects_edited_direct_message() {
-        let from = ts_time("1700000000.000000").unwrap();
+    fn recover_takes_a_message_written_before_the_window_and_edited_in_it() {
+        let from = ts_time("1700000005.000000").unwrap();
         let record = json!({
-            "ts": "1700000007.000100",
-            "user": "U1",
-            "text": "edited",
-            "edited": {"ts": "1700000008.000100"}
-        });
-        assert!(
-            recover("slack", &me(), "D1", None, true, &record, from)
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn recover_rejects_edited_channel_mention() {
-        let from = ts_time("1700000000.000000").unwrap();
-        let record = json!({
-            "ts": "1700000007.000200",
+            "ts": "1700000001.000200",
             "user": "U1",
             "text": "<@UAGENT> edited",
-            "edited": {"ts": "1700000008.000200"}
+            "edited": {"ts": "1700000008.000000"}
         });
-        assert!(
-            recover("slack", &me(), "C1", None, false, &record, from)
-                .unwrap()
-                .is_none()
+        let (incoming, _) = recover("slack", &me(), "C1", None, false, &record, from)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            incoming.edit.map(|edit| edit.at),
+            ts_time("1700000008.000000")
         );
     }
 

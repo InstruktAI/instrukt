@@ -32,7 +32,7 @@ pub(crate) const ORIGIN_ID_PREFIX: &str = "instrukt:origin:";
 pub(crate) const VOICE_TRANSCRIPT_ELEMENT_ID: &str = "instrukt:voice-transcript:v1";
 
 /// Graph page size for creation-descending chat message queries.
-const CHAT_PAGE_SIZE: usize = 50;
+pub(crate) const CHAT_PAGE_SIZE: usize = 50;
 
 /// Encode a [`PostOrigin`] into an opaque, non-visible Adaptive Card
 /// `TextBlock.id` value shared between discussion capture and outbound replies.
@@ -163,7 +163,7 @@ fn has_bot_mention(msg: &GraphChatMessage, bot_app_id: &str) -> bool {
     !bot_mention_at_ids(msg, bot_app_id).is_empty()
 }
 
-/// Inputs for capturing a Teams discussion.
+/// Inputs for reading a Teams discussion.
 pub(crate) struct CaptureInputs<'a> {
     pub registration: &'a str,
     pub tenant_id: &'a str,
@@ -182,7 +182,7 @@ pub(crate) async fn capture_discussion(
     inputs: &CaptureInputs<'_>,
     conversation: &str,
     message_id: &str,
-    personal_text: &str,
+    notified_text: &str,
     context: RequestContext<'_>,
     selector: &mut dyn ContextSelector,
 ) -> Result<CapturedSource, ConnectorError> {
@@ -201,7 +201,7 @@ pub(crate) async fn capture_discussion(
             TeamsTarget::Personal { .. } => Ok(CapturedSource {
                 display: None,
                 fallback_label: Some("Teams personal chat".to_owned()),
-                text: personal_text.to_owned(),
+                text: notified_text.to_owned(),
                 selected_newest_first: Vec::new(),
                 attachments: None,
             }),
@@ -211,6 +211,7 @@ pub(crate) async fn capture_discussion(
                     &dest,
                     chat_id,
                     message_id,
+                    notified_text,
                     context.incoming_attachments,
                     selector,
                 )
@@ -232,6 +233,7 @@ pub(crate) async fn capture_discussion(
                         root_id: thread_root_id,
                         service_url: &service_url,
                         message_id,
+                        notified_text,
                         incoming_attachments: context.incoming_attachments,
                     },
                     selector,
@@ -248,6 +250,7 @@ async fn capture_group_chat(
     dest: &TeamsDestination,
     chat_id: &str,
     message_id: &str,
+    notified_text: &str,
     incoming_attachments: &[Attachment],
     selector: &mut dyn ContextSelector,
 ) -> Result<CapturedSource, ConnectorError> {
@@ -343,7 +346,7 @@ async fn capture_group_chat(
         ))
     })?;
 
-    let text = render_addressed_text(&addressed, inputs.bot_app_id);
+    let text = render_addressed_text(&addressed, inputs.bot_app_id, notified_text);
     let attachments = extract_graph_attachments(&addressed, None, incoming_attachments);
 
     Ok(CapturedSource {
@@ -362,6 +365,7 @@ struct ChannelThreadRef<'a> {
     root_id: &'a str,
     service_url: &'a Url,
     message_id: &'a str,
+    notified_text: &'a str,
     incoming_attachments: &'a [Attachment],
 }
 
@@ -378,6 +382,7 @@ async fn capture_channel_thread(
         root_id,
         service_url,
         message_id,
+        notified_text,
         incoming_attachments,
     } = channel;
     let team_guid = resolve_team_aad_group_id(
@@ -494,7 +499,7 @@ async fn capture_channel_thread(
         }
     }
 
-    let text = render_addressed_text(&addressed, inputs.bot_app_id);
+    let text = render_addressed_text(&addressed, inputs.bot_app_id, notified_text);
     let attachments = extract_graph_attachments(
         &addressed,
         Some((&team_guid, channel_id, root_id)),
@@ -567,7 +572,8 @@ fn validate_addressed_record(
             ));
         }
     }
-    if !has_bot_mention(msg, bot_app_id) {
+    // An edit made since the notification can have removed the mention.
+    if msg.last_edited_at.is_none() && !has_bot_mention(msg, bot_app_id) {
         return Err(ConnectorError::new(
             "addressed Graph record does not carry a matching bot mention entity",
         ));
@@ -603,7 +609,7 @@ async fn offer_earlier(
     }
     let own = is_own_bot_message(msg, inputs.bot_app_id);
     let origin = decode_origin_from_message(msg, inputs.bot_app_id);
-    let addressed = !own && has_bot_mention(msg, inputs.bot_app_id);
+    let addressed = !own && msg.last_edited_at.is_none() && has_bot_mention(msg, inputs.bot_app_id);
     let decision = selector.consider(&EarlierFact {
         id: Some(&msg.id),
         own,
@@ -680,7 +686,12 @@ async fn enrich_speaker_email(
     Ok(email)
 }
 
-fn render_addressed_text(msg: &GraphChatMessage, bot_app_id: &str) -> String {
+/// The text of the addressed message: what the notification carried once the
+/// record was edited, since that record can already show a later edit.
+fn render_addressed_text(msg: &GraphChatMessage, bot_app_id: &str, notified_text: &str) -> String {
+    if msg.last_edited_at.is_some() {
+        return notified_text.to_owned();
+    }
     let strip_ids = bot_mention_at_ids(msg, bot_app_id);
     if msg.body_content_type.eq_ignore_ascii_case("html") {
         render_graph_html_body(&msg.body_content, &strip_ids)

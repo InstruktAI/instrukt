@@ -251,6 +251,7 @@ fn translate_private_message(
         attachments,
         registration: None,
         reply_reference: None,
+        edit: None,
     })
 }
 

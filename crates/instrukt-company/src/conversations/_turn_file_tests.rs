@@ -265,6 +265,7 @@ impl Fixture {
             }],
             registration: None,
             reply_reference: None,
+            edit: None,
         };
         let prepared: Arc<[PreparedAttachment]> = Arc::from(
             prepare_attachments(

@@ -22,8 +22,8 @@ use tracing::instrument::WithSubscriber as _;
 
 use crate::_outside::{socket_judgment, token_key};
 use crate::{
-    AddressEvidence, LOG_TARGET, Me, SlackApi, WEB_API_TIMEOUT, addressed_sender, admission,
-    failed, slack_failed, ts_time,
+    AddressEvidence, EDITED, LOG_TARGET, Me, SlackApi, WEB_API_TIMEOUT, addressed_sender,
+    addressing_edit, admission, failed, slack_failed, ts_time,
 };
 
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -361,8 +361,11 @@ fn joined_member(me: &Me, event: &Value) -> Option<String> {
 }
 
 /// The addressed Events API message: a mention in a
-/// channel or a direct message; none for anything else. Nothing here waits
-/// on the network.
+/// channel or a direct message, as first written or as edited; none for
+/// anything else. Slack reports an edited mention as another `app_mention`
+/// that carries `edited`, and an edited direct message as a `message_changed`
+/// record around the message as it now stands. Nothing here waits on the
+/// network.
 ///
 /// `raw_event` is passed alongside `SlackEventCallbackBody` because
 /// `slack_morphism::SlackFile` omits `size` and `subtype` (including
@@ -378,9 +381,18 @@ pub(crate) fn receive(
         SlackEventCallbackBody::Unknown(raw) => raw,
         event => serde_json::to_value(event).map_err(|error| error.to_string())?,
     };
+    let changed = (raw_event.get("subtype").and_then(Value::as_str) == Some("message_changed"))
+        .then(|| raw_event.get("message"))
+        .flatten();
+    // Slack sends the same record when it adds a link preview.
+    if changed.is_some_and(|message| message.get(EDITED).is_none()) {
+        return Ok(None);
+    }
+    let record = changed.unwrap_or(raw_event);
     let field = |name: &str| {
-        raw_event
+        record
             .get(name)
+            .or_else(|| raw_event.get(name))
             .and_then(Value::as_str)
             .or_else(|| parsed.get(name).and_then(Value::as_str))
     };
@@ -394,7 +406,7 @@ pub(crate) fn receive(
         }
         _ => return Ok(None),
     };
-    let Some(sender) = addressed_sender(raw_event, me, evidence) else {
+    let Some(sender) = addressed_sender(record, me, evidence) else {
         return Ok(None);
     };
     let thread = match evidence {
@@ -418,9 +430,10 @@ pub(crate) fn receive(
         text: field("text").unwrap_or_default().to_owned(),
         is_direct,
         thread: thread.map(str::to_owned),
-        attachments: crate::_files::extract_attachments(raw_event),
+        attachments: crate::_files::extract_attachments(record),
         registration: None,
         reply_reference: None,
+        edit: addressing_edit(record)?,
     };
     Ok(Some(incoming))
 }
@@ -431,7 +444,8 @@ mod tests {
     use slack_morphism::prelude::SlackEventCallbackBody;
 
     use super::receive;
-    use crate::Me;
+    use crate::{Me, ts_time};
+    use instrukt_connector::{Edit, Incoming};
 
     fn me() -> Me {
         Me {
@@ -442,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn receive_admits_newly_written_dm_subtypes_and_ignores_edits() {
+    fn receive_admits_newly_written_dm_subtypes() {
         for subtype in ["file_share", "me_message", "thread_broadcast"] {
             let raw = json!({
                 "type": "message",
@@ -457,38 +471,54 @@ mod tests {
             let incoming = receive("slack", &me(), &raw, body).unwrap();
             assert!(incoming.is_some(), "expected {subtype} DM to be admitted");
         }
-        let changed_raw = json!({
-            "type": "message",
-            "subtype": "message_changed",
-            "channel": "D1",
-            "channel_type": "im",
-            "user": "U1",
-            "text": "edited",
-            "ts": "1700000001.000200"
-        });
-        let changed: SlackEventCallbackBody = serde_json::from_value(changed_raw.clone()).unwrap();
-        assert!(
-            receive("slack", &me(), &changed_raw, changed)
-                .unwrap()
-                .is_none()
-        );
+    }
+
+    fn received(raw: serde_json::Value) -> Incoming {
+        let body: SlackEventCallbackBody = serde_json::from_value(raw.clone()).unwrap();
+        receive("slack", &me(), &raw, body).unwrap().unwrap()
     }
 
     #[test]
-    fn receive_ignores_edited_app_mention() {
-        let edited_raw = json!({
+    fn receive_carries_an_edited_app_mention_as_an_edit_of_its_message() {
+        let incoming = received(json!({
             "type": "app_mention",
             "channel": "C1",
             "user": "U1",
             "text": "<@UAGENT> edited",
             "ts": "1700000001.000300",
             "edited": {"user": "U1", "ts": "1700000002.000000"}
-        });
-        let edited: SlackEventCallbackBody = serde_json::from_value(edited_raw.clone()).unwrap();
-        assert!(
-            receive("slack", &me(), &edited_raw, edited)
-                .unwrap()
-                .is_none()
+        }));
+        assert_eq!(incoming.message, "1700000001.000300");
+        assert_eq!(
+            incoming.edit,
+            Some(Edit {
+                at: ts_time("1700000002.000000").unwrap(),
+                addressed: true
+            })
+        );
+    }
+
+    #[test]
+    fn receive_reads_an_edited_direct_message_out_of_its_change_record() {
+        let incoming = received(json!({
+            "type": "message",
+            "subtype": "message_changed",
+            "channel": "D1",
+            "channel_type": "im",
+            "ts": "1700000002.000100",
+            "message": {
+                "type": "message",
+                "user": "U1",
+                "text": "edited dm",
+                "ts": "1700000001.000504",
+                "edited": {"user": "U1", "ts": "1700000002.000000"}
+            }
+        }));
+        assert_eq!(incoming.message, "1700000001.000504");
+        assert_eq!(incoming.text, "edited dm");
+        assert_eq!(
+            incoming.edit.map(|edit| edit.at),
+            ts_time("1700000002.000000")
         );
     }
 
@@ -576,15 +606,20 @@ mod tests {
     }
 
     #[test]
-    fn receive_excludes_edited_direct_message() {
+    fn receive_excludes_a_link_preview_added_to_a_direct_message() {
         assert_receive_excluded(json!({
             "type": "message",
+            "subtype": "message_changed",
             "channel": "D1",
             "channel_type": "im",
-            "user": "U1",
-            "text": "edited dm",
-            "ts": "1700000001.000504",
-            "edited": {"user": "U1", "ts": "1700000002.000000"}
+            "ts": "1700000002.000100",
+            "message": {
+                "type": "message",
+                "user": "U1",
+                "text": "https://example.com",
+                "ts": "1700000001.000504",
+                "attachments": [{"title": "Example"}]
+            }
         }));
     }
 }
