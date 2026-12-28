@@ -149,6 +149,29 @@ assignment: `list`, and the request and the removal of a company's own login
 and carry no login to a server.
 
 
+#### The administrator's access in a company conversation
+
+A session bound to a company conversation can ask with `--operator` that one
+command be served as any other caller, and not as a session of its company.
+Company admits it only for work in which the environment's administrator typed
+a message (`project/instrukt/spec/feature/company/conversations`), checked at
+every command before a secret is read or a server is contacted. An admitted
+command:
+
+- sees every machine-wide declaration and none of the company's, and has no
+  speaker, whoever the turn serves;
+- takes `--company` for the three commands above only, and only for the
+  company of its own conversation;
+- is recorded in the log with the session, the company and the identity of the
+  typed messages it was admitted on, without their text.
+
+Without `--operator` the same session is served as the first table row says,
+before and after such a command alike. A caller that is no company
+conversation's session is refused the option: it is served as any other caller
+already.
+
+
+
 ### The login a call carries
 
 The speaker is obtained at point of use from the company context's published
@@ -180,6 +203,7 @@ kept for the company, the speaker's address and the server; no member entry is
 needed for it.
 
 
+
 | Declaration | Speaker | Login |
 | --- | --- | --- |
 | Open, machine-wide or a company's | Any, or none | None. |
@@ -193,8 +217,9 @@ needed for it.
 | A company's, with `sign_in.company_account` and a usable company login | None | That login, renewed first when it runs out. |
 | A company's, with `sign_in.company_account` and no usable company login | None | The call is refused naming the company, the server and the command that requests a sign-in. No sign-in starts. |
 | A company's, with neither `login` nor `sign_in.company_account` | None | The call is refused naming the server and the missing company login. |
-| Machine-wide, with `login` | None: it is offered to no session that has a speaker | The machine's `login`. |
-| Machine-wide, with `sign_in` | None: it is offered to no session that has a speaker | The machine operator's signed-in login, renewed first when it runs out; when none is usable, a sign-in starts and its link is presented directly on the command surface. |
+| Machine-wide, with `login` | None: it is offered to no command that serves a speaker | The machine's `login`. |
+| Machine-wide, with `sign_in` | None: it is offered to no command that serves a speaker | The machine operator's signed-in login, renewed first when it runs out; when none is usable, a sign-in starts and its link is presented directly on the command surface. |
+
 
 
 A call that has a speaker never carries a company's or the machine's login. A
@@ -455,13 +480,16 @@ decides whether the login is kept. The link works for one day, and a new
 request replaces one still open. When the company is signed in, or a return is
 being completed, the command says so and makes no link.
 
+
 **Who requests, ends and inspects it.** The administrator of the environment
 that holds the company home: outside any session, in a session without a
-company assignment, or in a session of that company while it serves no speaker.
-While a member is being served, the request and the removal are refused,
-workspace administrators included, naming this door; a failed speaker lookup
-refuses them too. `list` then shows the member's servers without the state of
-the company's own login. A session of another company is refused.
+company assignment, in a session of that company while it serves no speaker,
+or in a company conversation with the administrator's access (above).
+While a member is being served without it, the request and the removal are
+refused, workspace administrators included, naming this door; a failed speaker
+lookup refuses them too. `list` then shows the member's servers without the
+state of the company's own login. A session of another company is refused.
+
 
 **The account.** At an OpenID Provider the link names the declared account
 (`login_hint`) and asks for consent (`prompt=consent`), so that the right
@@ -1116,15 +1144,17 @@ But when the authorization server refuses the renewal or no refresh token was is
 Then the unusable login is removed and a new interactive sign-in starts with a fresh link on the command surface
 ```
 
-### UC-MA21: Keep authenticated machine-wide MCP servers invisible to company sessions
+
+### UC-MA21: Keep authenticated machine-wide MCP servers out of a company's work
 
 ```gherkin
 Given the machine operator has declared an authenticated machine-wide MCP server (with interactive sign-in or a static machine login) and an open machine-wide MCP server
-When a company-scoped session lists visible MCP servers
+When a company-scoped session lists the MCP servers for the company's work
 Then it sees the open machine-wide server (unless replaced by that company) and never sees the authenticated machine-wide server
-When that company-scoped session attempts to list tools or call the authenticated machine-wide server by name
+When that company-scoped session attempts to list tools or call the authenticated machine-wide server by name for that work
 Then the call is refused without exposing the server or the machine operator's login
 ```
+
 
 ### UC-MA22: Pass configured scopes on dynamic client registration and re-register when they change
 

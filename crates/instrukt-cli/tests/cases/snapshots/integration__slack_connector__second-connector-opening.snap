@@ -10,7 +10,7 @@ Resolved role capabilities: role: company-agent; class: standing; grants: docs-r
 Company: acme
 Connector: second
 Conversation: C2/1700000002.000100
-Reply mode: explicit (raw turn output is not posted; send replies with `instrukt company reply --text <text>`, and optionally publish short active-turn progress with `instrukt company status --text <text>`)
+Reply mode: explicit (raw turn output is not posted; send replies to members with `instrukt company reply --text <text>`, and optionally publish short active-turn progress with `instrukt company status --text <text>`)
 Load `instrukt docs get assistance/procedure/company-assistance --closure` before handling the member's message.
 [/Instrukt Assignment]
 [Instrukt Conversation Context ([BOUNDARY])]

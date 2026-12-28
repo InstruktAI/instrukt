@@ -1,9 +1,8 @@
-//! Carry what the environment's administrator typed into a company
-//! conversation's thread to a private thread of its own (`conversations`
-//! spec, "Administrative requests typed into the thread"). The conversation
-//! keeps its assignment, its members' logins and its context; the private
-//! thread holds no company assignment, so it works with the access of
-//! whoever administers this environment.
+//! What the environment's administrator types into a company conversation's
+//! thread (`conversations` spec, "Administrative requests typed into the
+//! thread"): it admits a single operation under their access there, and is
+//! carried to a private thread of its own when they choose one. The
+//! conversation keeps its assignment and its members' logins either way.
 use std::time::Duration;
 
 use instrukt_core::config::Admitted;
@@ -38,19 +37,15 @@ pub struct AdministrationThread {
     pub messages: usize,
 }
 
-/// Hand every message a person typed during `caller`'s running turn to the
-/// conversation's private administrative thread, each word for word and once.
-///
-/// The caller supplies no text and no identity: the runtime's own record of
-/// who typed what decides. A turn without a typed message, and one that cannot
-/// be read, is refused before anything starts.
-pub fn hand_to_administration(
+/// What a person typed into `caller`'s company conversation in the running
+/// work, never empty. The caller supplies no text and no identity: the
+/// runtime's own record of who typed what decides, read afresh each time. Work
+/// without a typed message, and work that cannot be read, is refused.
+fn typed_by_administrator(
     home: &Home,
-    admitted: &Admitted,
     adapter: &dyn RuntimeAdapter,
     caller: &SessionRef,
-    now: Timestamp,
-) -> Result<AdministrationThread, ConversationError> {
+) -> Result<(ConversationBinding, Vec<TypedInput>), ConversationError> {
     let binding = conversation_binding(home, caller)
         .map_err(StateError::from)?
         .ok_or_else(|| {
@@ -58,19 +53,54 @@ pub fn hand_to_administration(
                 "this session is not bound to an active company conversation".into(),
             )
         })?;
-    let source = adapter.read_state_within(caller, OBSERVATION_TIMEOUT)?;
-    let typed = source
+    let typed = adapter
+        .read_state_within(caller, OBSERVATION_TIMEOUT)?
         .active_turn()
-        .map_or(&[][..], |turn| turn.typed.as_slice());
+        .map_or_else(Vec::new, |turn| turn.typed.clone());
     if typed.is_empty() {
         return Err(ConversationError::Refused(
             "nobody typed a message into this thread during the running turn; its work keeps the access it has".into(),
         ));
     }
+    Ok((binding, typed))
+}
 
+/// Admit one operation of `caller` under the administrator's access, and name
+/// the company whose conversation asks for it. Nothing of it is kept.
+pub fn admit_administrators_access(
+    home: &Home,
+    adapter: &dyn RuntimeAdapter,
+    caller: &SessionRef,
+) -> Result<ProjectSlug, ConversationError> {
+    let (binding, typed) = typed_by_administrator(home, adapter, caller)?;
+    let inputs = typed
+        .iter()
+        .map(|input| input.input_id.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    tracing::info!(
+        target: LOG_TARGET,
+        event = "conversation_administrators_access_admitted",
+        company = %binding.company,
+        session = %caller,
+        inputs
+    );
+    Ok(binding.company)
+}
+
+/// Hand every message a person typed during `caller`'s running turn to the
+/// conversation's private administrative thread, each word for word and once.
+pub fn hand_to_administration(
+    home: &Home,
+    admitted: &Admitted,
+    adapter: &dyn RuntimeAdapter,
+    caller: &SessionRef,
+    now: Timestamp,
+) -> Result<AdministrationThread, ConversationError> {
+    let (binding, typed) = typed_by_administrator(home, adapter, caller)?;
     let invocation = RuntimeInvocation::acquire(home, LOCK_WAIT)?;
     let thread = private_thread(&invocation, admitted, adapter, &binding, caller, now)?;
-    for input in typed {
+    for input in &typed {
         send_once(adapter, &thread.session, input)?;
     }
     tracing::info!(

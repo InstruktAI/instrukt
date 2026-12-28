@@ -204,12 +204,16 @@ snapshot, rather than opening conversation tables. This boundary follows
     leaving the prior thread as history
     (`project/instrukt/spec/feature/work/state-database`).
 
+
 - What the environment's administrator types into a conversation's thread is
-    carried to a private thread that holds no company assignment
-    (`project/instrukt/spec/feature/company/conversations`). Company decides
-    from `runtime`'s typed inputs of the active turn alone and keeps no record
-    of its own: runner's keyed start holds the thread's binding, and the
-    idempotent send of each input is keyed by that input's own identity.
+    answered in that thread. It admits single operations under the
+    administrator's access and, on request, a private thread that holds no
+    company assignment (`project/instrukt/spec/feature/company/conversations`).
+    Company decides both from `runtime`'s typed inputs of the active turn alone
+    and keeps no record of its own: an admission ends with its operation,
+    runner's keyed start holds the private thread's binding, and the idempotent
+    send of each input is keyed by that input's own identity.
+
 
 
 - **Identifier:** Company, connector name and conversation identity (or shared
