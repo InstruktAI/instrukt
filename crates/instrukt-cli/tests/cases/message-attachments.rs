@@ -8,7 +8,7 @@ use crate::common::clock::OperatorClock;
 use crate::fixtures::conversing::{Company, TranscriptionStub, patch_global, wait};
 use crate::fixtures::slack::Person;
 use instrukt_company::conversations::ConnectionState;
-use instrukt_company::conversations::{TURN_AWAY, UNAVAILABLE};
+use instrukt_company::conversations::{NOTICE, TURN_AWAY, UNAVAILABLE};
 use instrukt_core::state_db::rusqlite::Connection;
 use serde_json::json;
 
@@ -233,8 +233,9 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     assert_eq!(c.slack.file_downloads(), downloads_before_stranger);
     assert_eq!(stub.count(), transcriptions_before_stranger);
 
-    // 5. Transient 503 outage shows unavailable status, defers turn start, and
-    //    succeeds on JetStream redelivery after advancing the controlled clock.
+    // 5. Transient 503 outage shows unavailable status and notice, defers turn
+    //    start, and succeeds on JetStream redelivery after advancing the
+    //    controlled clock.
     let before = c.sessions();
     stub.push_json(503, r#"{"error":"RAW-STT-503-BODY-SECRET"}"#);
     stub.push_ok_transcript("Retry succeeded after outage.");
@@ -258,7 +259,18 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     });
     assert_eq!(c.sessions().len(), before.len());
 
-    clock.advance(3);
+    // The notice is owed after one minute and the retry runs after two. The
+    // notice's post is waited for in between, so the outage still stands when
+    // it is due and every later message is numbered after it.
+    clock.advance(1);
+    let notice = format!("<@USTEVEN> {NOTICE}");
+    wait("the member sees the unavailable notice", || {
+        c.slack
+            .posts()
+            .iter()
+            .any(|post| post.text.as_deref() == Some(notice.as_str()))
+    });
+    clock.advance(2);
     let retry_session = c.wait_for_new_session(&before);
     let retry_full = c.input(&retry_session, 0);
     let retry_member_start = retry_full
