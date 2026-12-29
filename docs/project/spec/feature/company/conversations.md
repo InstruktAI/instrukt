@@ -282,8 +282,8 @@ causes no omission note.
 
 <!-- planned:one-agent-per-channel -->
 
-The limit is ten messages on every connector, unless the company sets another
-(`context_messages`).
+The limit is ten messages of one conversation on every connector, unless the
+company sets another (`context_messages`).
 
 <!-- /planned:one-agent-per-channel -->
 

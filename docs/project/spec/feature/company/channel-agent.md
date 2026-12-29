@@ -35,8 +35,8 @@ The declaration decides for each message as it is delivered:
 
 - **When a channel is added,** its one agent takes over every thread in it,
   including threads that had an agent. A turn that is running there is finished
-  by the agent that has it. The new agent can read what was written in those
-  threads. What an earlier agent did without posting it stays with that agent.
+  by the agent that has it. What an earlier agent did without posting it stays
+  with that agent.
 - **When a channel is removed,** each thread has an agent of its own again: the
   one it had before, or a new one.
 
@@ -81,19 +81,16 @@ calls it, in place of the earlier messages of one thread. A change is one of:
   (`sdlc/policy/outside-call-cost`).
 - When a required read fails, the call waits, as for any earlier messages.
 
-**When much has changed.** The most recent changes are given in full, up to the
-connector's `context_messages`. For the older ones the agent is given each place
-where something changed, with how many changes and the time of the last. Nothing
-is left out without being named. An agent that is called in a channel for the
-first time is given the most recent messages up to the same limit and is told
-that there are earlier ones.
+**How much it is given.** Each thread in which something changed, and the top
+level, gives its most recent changes up to the connector's `context_messages`. The
+number holds for each of them apart. Where there were more, that thread says that
+earlier ones were left out, and those do not come back in a later call. A thread
+in which nothing changed is not mentioned.
 
-**Reading the rest.** `instrukt company read --thread <message-id>` gives the
-present messages of one thread, and without `--thread` the channel's top level,
-newest page first, with the way to the page before it. It changes nothing about
-what counts as given. Called by a channel's agent it reads that channel. An
-unbound session or a person names the company, the connector and the channel, as
-for direct outreach (`project/instrukt/spec/feature/company/conversations`).
+A thread the agent was given nothing of before gives its most recent messages up
+to the same number once something changes in it or the agent is called there. An
+agent called in a channel for the first time is given the top level and the
+thread it is called in.
 
 ### Where the agent answers
 
@@ -140,11 +137,12 @@ And when it is called again, none of these is presented to it as new
 ### UC-CA3: Call the agent after busy weeks
 
 ```gherkin
-Given far more was written in a channel than the agent is shown at once
-When a member calls it for the first time in weeks
-Then it is given the recent messages in full
-And it is told of every other place where something changed
-And it can read any of those before it answers
+Given two threads of a channel each grew by more messages than the agent is given of one thread
+And nothing was written in a third thread
+When a member calls the agent for the first time in weeks
+Then it is given the most recent messages of each of the two, the same number of each
+And it is told for each that earlier ones were left out
+And the third is not mentioned
 ```
 
 ### UC-CA4: Try it in one channel
