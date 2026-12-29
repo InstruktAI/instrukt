@@ -18,8 +18,11 @@ use instrukt_core::machine::MachineId;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
 use instrukt_core::state_db::{StateDbError, StateRead};
 use instrukt_runner::interfaces::{
-    HostedTodo, Placements, ProjectRef, TodoKind, TodoPlacement, WorkInterfaceError,
+    AssignmentKind, Continuation, HostedTodo, Placements, ProjectRef, TodoKind, TodoPlacement,
+    WorkInterfaceError,
 };
+
+use instrukt_runner::runtime::WorktreeRequest;
 
 use super::_error::WorkError;
 use super::_model::TodoId;
@@ -280,6 +283,25 @@ impl Work {
     }
 }
 
+impl Work {
+    /// How often `todo` changed computers so far.
+    fn generation(&self, todo: &TodoId) -> Result<u32, WorkError> {
+        let Some(db) = StateRead::open(self.home())? else {
+            return Ok(0);
+        };
+        let generation = db
+            .conn()
+            .query_row(
+                "SELECT generation FROM todo_placements WHERE todo_id = ?1",
+                params![todo.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StateDbError::sqlite(db.path()))?;
+        Ok(generation.unwrap_or(0))
+    }
+}
+
 impl From<Placement> for TodoPlacement {
     fn from(placement: Placement) -> Self {
         Self {
@@ -331,6 +353,72 @@ impl Placements for Work {
     fn take_back(&self, project: &ProjectRef, todo: &TodoSlug) -> Result<(), WorkInterfaceError> {
         Self::place(self, project, todo, None)?;
         Ok(())
+    }
+
+    fn continue_here(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+        stopped: &SessionRef,
+    ) -> Result<Continuation, WorkInterfaceError> {
+        // The fence comes first: nothing from there may change what the
+        // successor starts from.
+        if Self::placement(self, project, todo)?.is_some() {
+            Self::place(self, project, todo, None)?;
+        }
+        let mut s = Session::open(self, project)?;
+        let index = s.enter(todo)?;
+        let record = &s.items[index].record;
+        let driver = record
+            .bindings
+            .iter()
+            .position(|b| b.session.as_ref() == Some(stopped) && b.attempt.released_at.is_none())
+            .ok_or_else(|| WorkError::refused("the stopped session holds no open assignment"))?;
+        let key = record.bindings[driver].attempt.semantic_key.clone();
+        let branch = record
+            .branch
+            .clone()
+            .unwrap_or_else(|| format!("{}/work", record.slug));
+        let id = record.id.clone();
+        let open = |b: &super::Binding| {
+            b.attempt.released_at.is_none() && b.attempt.assignment != AssignmentKind::Driver
+        };
+        let settled =
+            record.bindings[driver].worktree.is_none() && !record.bindings.iter().any(open);
+        if !settled {
+            let now = s.now;
+            s.commit("todo continued on its home computer", |s| {
+                let bindings = &mut s.items[index].record.bindings;
+                // That checkout is out of reach.
+                bindings[driver].worktree = None;
+                for worker in bindings.iter_mut().filter(|b| open(b)) {
+                    worker.attempt.failure_reason =
+                        Some("its computer went away; the todo went on without it".into());
+                    worker.attempt.failed_at = Some(now);
+                    worker.attempt.released_at = Some(now);
+                }
+                Ok(())
+            })?;
+        }
+        let generation = self.generation(&id)?;
+        let root = &project.root;
+        let worktree = match super::_handover::release_branch(root, &id, generation, &branch)? {
+            Some(head) => WorktreeRequest {
+                from: head.to_string(),
+                base: head.to_string(),
+                branch,
+            },
+            None => {
+                let (from, base) =
+                    super::_attempts::phase_base_for_todo(self, &project.slug, &id, root, &branch)?;
+                WorktreeRequest {
+                    from,
+                    base: base.to_string(),
+                    branch,
+                }
+            }
+        };
+        Ok(Continuation { key, worktree })
     }
 
     fn host(&self, home: &MachineId, hosted: &HostedTodo) -> Result<(), WorkInterfaceError> {

@@ -552,6 +552,33 @@ the successor and work-claim transaction. Observation failure retries
 observation instead. Unrecovered executions remain listed in
 `instrukt events status` until workflow state advances.
 
+<!-- planned:run-todos-on-linked-computers -->
+
+### When a watched orchestrator's computer is away
+
+An orchestrator can run on another computer
+(`project/instrukt/spec/feature/runner/build-computers`). It is watched as one
+here. While its session cannot be read, the runner counts how long the computer
+is away, and keeps the count with the watched execution.
+
+- Only the time between two looks close to each other counts, both of which
+  found the computer away while this computer reached the shared messaging
+  endpoint. A computer that was itself off, or could reach nobody, learned
+  nothing of the other.
+- Nothing counts while the todo is held or waits on a person.
+- A computer is back, and the count starts anew, once it stays reachable for a
+  few minutes. A sleeping laptop surfaces for moments, which end no absence.
+
+When the absence is over, the todo's placement ends first, so that nothing the
+other computer still sends changes the record or the work branch. Its open
+worker attempts are recorded as failed for that reason. The keyed succession
+then starts a new orchestrator on this computer without asking the session that
+is away, on the todo's work branch from the last commit that arrived. A
+succession that broke off is taken up on a later wake and leads to one
+successor.
+
+<!-- /planned:run-todos-on-linked-computers -->
+
 ### Owned child-command cleanup
 
 Every child command instrukt launches runs in its own process group and is

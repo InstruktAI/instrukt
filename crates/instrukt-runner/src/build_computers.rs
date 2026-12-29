@@ -108,6 +108,11 @@ impl<'a> BuildComputers<'a> {
             .as_ref()
     }
 
+    /// Whether this computer reaches what the developer's computers share.
+    pub(crate) fn connected(&self) -> bool {
+        self.fleet().is_some()
+    }
+
     fn join(&self) -> Result<Option<(Peers, Vec<MachineId>)>, String> {
         let config = Configuration::load_global(self.home).map_err(|error| error.to_string())?;
         let fleet = match computer_fleet::open(&config) {

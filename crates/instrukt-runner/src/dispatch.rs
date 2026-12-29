@@ -29,7 +29,7 @@ use crate::anomaly;
 use crate::build_computers::{BuildComputers, Candidate};
 use crate::computer_fleet::fleet_allowed;
 use crate::events::{Event, StalledCause};
-use crate::executions::{Execution, Executions};
+use crate::executions::{Execution, Executions, Round};
 use crate::fleet_attention;
 use crate::interfaces::{
     ClaimOutcome, Claimant, FleetRecord, HoldCause, HostReply, Lane, Offer, PickupCandidate,
@@ -230,9 +230,15 @@ fn pickup(
             return Vec::new();
         }
     };
-    if let Err(err) =
-        Executions::new(cx.state).observe(cx, config, workflow, work, project, &offered)
-    {
+    let round = Round {
+        config,
+        workflow,
+        work,
+        project,
+        offered: &offered,
+        computers,
+    };
+    if let Err(err) = Executions::new(cx.state).observe(cx, &round) {
         tracing::warn!(event = "executions_unobservable", project = %project.slug, error = %err);
     }
     for candidate in &offered {
@@ -570,6 +576,7 @@ fn dispatch_one(
         state: observed_state,
         recovery_sent: false,
         anomaly_raised: false,
+        absence: Default::default(),
     }) {
         tracing::warn!(event = "execution_unrecorded", project = %project.slug, todo = %todo, error = %err);
     }

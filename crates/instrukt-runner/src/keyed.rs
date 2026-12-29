@@ -519,6 +519,7 @@ pub(super) fn start_with_work(
                 work,
                 guard,
                 assignment.request,
+                None,
             );
         }
     }
@@ -549,6 +550,7 @@ pub(super) fn start_with_work(
                 work,
                 guard,
                 assignment.request,
+                None,
             );
         }
     }
@@ -862,12 +864,48 @@ pub fn succeed(
         assignment.bindings,
         &guard,
         assignment.request,
+        None,
     );
     note(
         &guard.state,
         adapter.runtime_name(),
         key,
         now,
+        result.as_ref().map(|_| ()),
+    );
+    result
+}
+
+/// Continues on this computer what `assignment.session` did on another one,
+/// which is away: that session is not asked. `worktree` says what the
+/// successor starts from.
+pub(crate) fn continue_here(
+    adapter: &dyn RuntimeAdapter,
+    assignment: &crate::runtime::FollowupAssignment<'_>,
+    worktree: &crate::runtime::WorktreeRequest,
+) -> Result<Launch, SessionsError> {
+    let key = &assignment.request.key;
+    let guard = KeyGuard::claim(
+        assignment.invocation,
+        adapter,
+        key,
+        assignment.project,
+        assignment.now,
+    )?;
+    let result = succeed_claimed(
+        assignment.invocation,
+        adapter,
+        assignment.now,
+        assignment.bindings,
+        &guard,
+        assignment.request,
+        Some((assignment.session, worktree)),
+    );
+    note(
+        &guard.state,
+        adapter.runtime_name(),
+        key,
+        assignment.now,
         result.as_ref().map(|_| ()),
     );
     result
@@ -880,6 +918,7 @@ fn succeed_claimed(
     work: Option<&dyn crate::interfaces::SessionBindings>,
     guard: &KeyGuard,
     replacement: &RuntimeStart,
+    away: Option<(&SessionRef, &crate::runtime::WorktreeRequest)>,
 ) -> Result<Launch, SessionsError> {
     let key = guard.key.as_str();
     let recorded = record(&guard.state, &guard.runtime, key)?;
@@ -898,10 +937,22 @@ fn succeed_claimed(
     if replacement.key != key || checkout.as_deref() != replacement.checkout.to_str() {
         return Err(SessionsError::ChangedRequest(key.into()));
     }
-    let thread = adapter.read_state(session)?;
-    let created = if session.id.as_str().starts_with("instrukt:unstarted:") {
+    // Once its successor is on record, that one is judged like any other.
+    let away = away
+        .filter(|(stopped, _)| *stopped == session)
+        .map(|(_, worktree)| worktree);
+    let thread = match away {
+        Some(_) => None,
+        None => Some(adapter.read_state(session)?),
+    };
+    let presence = thread
+        .as_ref()
+        .map_or(Presence::Absent, |thread| thread.presence());
+    let created = if away.is_some() {
+        true
+    } else if session.id.as_str().starts_with("instrukt:unstarted:") {
         false
-    } else if recorded.accepted || thread.presence() == Presence::Archived {
+    } else if recorded.accepted || presence == Presence::Archived {
         true
     } else if let Some(request) = recorded
         .request
@@ -914,10 +965,13 @@ fn succeed_claimed(
     };
     // Besides terminal presence, an idle thread confirmed in another runtime
     // project than its checkout's own is succeeded.
-    let misplaced = thread.presence() == Presence::Present
-        && created
-        && idle_misplaced(adapter, &replacement.checkout, &thread, Some(key))?;
-    if (thread.presence() == Presence::Present && !misplaced) || !created {
+    let misplaced = match &thread {
+        Some(thread) if presence == Presence::Present && created => {
+            idle_misplaced(adapter, &replacement.checkout, thread, Some(key))?
+        }
+        _ => false,
+    };
+    if (presence == Presence::Present && !misplaced) || !created {
         return start_with_work(
             adapter,
             &RuntimeAssignment {
@@ -940,6 +994,10 @@ fn succeed_claimed(
         return crate::standing::replace_deleted(guard, invocation, adapter, key, session, now);
     }
     let mut request = recorded.request.as_ref().unwrap_or(replacement).clone();
+    if let Some(worktree) = away {
+        request.place = None;
+        request.worktree = Some(worktree.clone());
+    }
     // On a linked computer the successor keeps what that computer chose: the
     // choices here name this one's accounts.
     if request.place.is_none() {
@@ -980,7 +1038,9 @@ fn succeed_claimed(
     // A successor never inherits the retired generation's project: it
     // resolves its checkout's own project afresh.
     let mut native = native_identity(invocation.home(), adapter, &request, generation, None)?;
-    native.existing_worktree = {
+    native.existing_worktree = if away.is_some() {
+        None
+    } else {
         let retained_path = guard
             .state
             .read(|conn, path| {
@@ -996,7 +1056,10 @@ fn succeed_claimed(
         // A worktree is kept only when it is a registered worktree of the
         // checkout on its branch; a misplaced thread's worktree belongs to another
         // repository and is left untouched.
-        let candidate: Option<std::path::PathBuf> = thread.worktree.clone().or(retained_path);
+        let candidate: Option<std::path::PathBuf> = thread
+            .as_ref()
+            .and_then(|thread| thread.worktree.clone())
+            .or(retained_path);
         let mut dropped = None;
         let existing = match candidate {
             // The repository is on that computer, whose runtime names the path.

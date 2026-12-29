@@ -267,6 +267,7 @@ impl TaskDeliveryGate for RunnerTaskGate<'_> {
             state: observed_state,
             recovery_sent: false,
             anomaly_raised: false,
+            absence: Default::default(),
         }) {
             tracing::warn!(
                 event = "execution_unrecorded",

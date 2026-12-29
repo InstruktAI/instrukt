@@ -115,6 +115,31 @@ pub(super) fn receive(
     })
 }
 
+/// Frees the work branch `branch` of `todo`, whose commits came from another
+/// computer, for a new worktree here, and returns the last commit that
+/// arrived; `None` when none did. The commit keeps a ref of its own, so a
+/// repeat finds it.
+pub(super) fn release_branch(
+    root: &Path,
+    todo: &TodoId,
+    generation: u32,
+    branch: &str,
+) -> Result<Option<CommitSha>, WorkError> {
+    let full = format!("refs/heads/{branch}");
+    let kept = format!("refs/instrukt/continued/{}/{generation}", todo.as_str());
+    let Some(head) = tip(root, &full)? else {
+        return tip(root, &kept);
+    };
+    let checked_out = git::run(root, ["worktree", "list", "--porcelain"])?
+        .lines()
+        .any(|line| line == format!("branch {full}"));
+    if !checked_out {
+        git::run(root, ["update-ref", &kept, head.as_str()])?;
+        git::run(root, ["update-ref", "-d", &full, head.as_str()])?;
+    }
+    Ok(Some(head))
+}
+
 fn tip(root: &Path, reference: &str) -> Result<Option<CommitSha>, WorkError> {
     if !git::succeeds(root, ["show-ref", "--verify", "--quiet", reference])? {
         return Ok(None);

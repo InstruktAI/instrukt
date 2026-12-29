@@ -512,6 +512,7 @@ fn record_mention_execution(env: &HandoverEnv<'_>, todo: &TodoSlug, session: &Se
         state,
         recovery_sent: false,
         anomaly_raised: false,
+        absence: Default::default(),
     }) {
         tracing::warn!(
             event = "execution_unrecorded",

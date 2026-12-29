@@ -627,6 +627,11 @@ together. Columns: `project`, `slug`, `home`, the machine id of the home
 computer, and `generation`, the placement its commands are given under. It
 holds nothing else of the todo.
 
+`executions` gains `absence` with schema migration 76: how long the other
+computer a watched orchestrator runs on has been away
+(`project/instrukt/spec/feature/runner/session-continuity`), `NULL` while it is
+not.
+
 <!-- /planned:run-todos-on-linked-computers -->
 
 ### Runner tables

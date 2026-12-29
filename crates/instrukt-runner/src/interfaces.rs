@@ -1118,6 +1118,14 @@ pub struct TodoPlacement {
     pub generation: u32,
 }
 
+/// What an orchestrator that continues a todo needs of work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Continuation {
+    /// The key of the assignment it takes over.
+    pub key: String,
+    pub worktree: crate::runtime::WorktreeRequest,
+}
+
 /// Work's record of which todos run on another computer than the one that
 /// holds their record, on both sides
 /// (`project/instrukt/spec/feature/runner/build-computers`).
@@ -1144,6 +1152,17 @@ pub trait Placements: Send + Sync {
 
     /// Takes `todo` back to this computer.
     fn take_back(&self, project: &ProjectRef, todo: &TodoSlug) -> Result<(), WorkInterfaceError>;
+
+    /// Takes `todo` back from the computer `stopped` ran on, which is away,
+    /// for a new orchestrator on this one. From then on what comes from
+    /// there changes nothing, and the workers open there count as failed.
+    /// The successor starts from the last commits that arrived.
+    fn continue_here(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+        stopped: &SessionRef,
+    ) -> Result<Continuation, WorkInterfaceError>;
 
     /// Keeps that `hosted` runs here for its home computer `home`, in place
     /// of an earlier stay.

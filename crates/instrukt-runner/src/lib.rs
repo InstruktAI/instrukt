@@ -31,6 +31,7 @@
     )
 )]
 
+mod absence;
 mod active_todos;
 pub mod agents;
 pub mod anomaly;
