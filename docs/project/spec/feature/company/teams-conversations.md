@@ -167,7 +167,14 @@ not confirmed is refused, and no other takes its place.
   connector posts one best-effort Adaptive Card notice in the exact
   conversation or channel thread mentioning only the verified waiting member's
   Entra object ID (`msteams.entities`), without fabricating a mention for
-  another member. Status updates (`instrukt company status`) emit best-effort
+  another member. When the waiting member's mention cannot be verified (for
+  example when the activity carries no usable display name and the fallback
+  directory lookup fails, the account is missing, or the person is no longer an
+  enabled full member), the notice still posts without a mention and the
+  operator log records the omission once with company, connector, conversation,
+  message, item, and a distinguishing cause, without message text, raw response
+  bodies, URLs, or credentials; a notice that keeps its mention produces no
+  such record. Status updates (`instrukt company status`) emit best-effort
   ephemeral typing indicators only; curated status text is ignored and clearing
   is a no-op because Teams exposes no editable thread status bar.
 <!-- /planned-change:slack-teams-connector-parity -->
