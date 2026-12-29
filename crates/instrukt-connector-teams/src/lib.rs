@@ -14,7 +14,9 @@ mod _intake;
 mod _latest;
 mod _outbound;
 mod _outside;
+mod _personal;
 mod _standing;
+mod _targets;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,7 +27,8 @@ use instrukt_connector::{
     CapturedSource, Connector, ConnectorError, ContextSelector, Declaration, Declared,
     DeliveryAdmission, DirectMessageError, DirectMessageReceipt, FetchedAttachment, Inbox,
     IngressHttpRequest, IngressOutcome, IngressRoute, IngressSecrets, IngressVerifyError, Kind,
-    Limits, PermissionCheck, Place, PostOrigin, RequestContext, SecretResolver, VoiceTranscript,
+    Limits, PermissionCheck, Place, PostOrigin, ReachableChannel, ReachableMember, RequestContext,
+    ResolvedTarget, SecretResolver, TargetError, TargetSpec, VoiceTranscript,
 };
 use instrukt_outside::{CallMeter, Gate};
 use jiff::Timestamp;
@@ -453,6 +456,17 @@ impl TeamsConnector {
             bot_app_id: &self.app_id,
             creds: &self.standing.bot_credentials,
             connector: &self.cache.connector,
+            graph: &self.cache.graph,
+            clock: &self.cache.clock,
+        }
+    }
+
+    fn target_inputs(&self) -> _targets::TargetInputs<'_> {
+        _targets::TargetInputs {
+            registration: &self.registration,
+            standing: &self.standing,
+            graph: &self.cache.graph,
+            connector: &self.cache.connector,
             clock: &self.cache.clock,
         }
     }
@@ -618,7 +632,14 @@ impl Connector for TeamsConnector {
         text: &str,
         context: RequestContext<'_>,
     ) -> Result<DirectMessageReceipt, DirectMessageError> {
-        _outbound::post_direct_message(&self.outbound_inputs(), recipient, text, context).await
+        _outbound::post_direct_message(
+            &self.outbound_inputs(),
+            &self.target_inputs(),
+            recipient,
+            text,
+            context,
+        )
+        .await
     }
 
     fn place(&self, conversation: &str, message: &str) -> Place {
@@ -632,5 +653,31 @@ impl Connector for TeamsConnector {
         context: RequestContext<'_>,
     ) -> Result<(), ConnectorError> {
         _outbound::post_status(&self.outbound_inputs(), place, text, context).await
+    }
+
+    async fn list_members(&self) -> Result<Vec<ReachableMember>, ConnectorError> {
+        _targets::list_members(&self.target_inputs()).await
+    }
+
+    async fn list_channels(&self) -> Result<Vec<ReachableChannel>, ConnectorError> {
+        _targets::list_channels(&self.target_inputs()).await
+    }
+
+    async fn resolve_target(
+        &self,
+        spec: &TargetSpec,
+        context: RequestContext<'_>,
+    ) -> Result<ResolvedTarget, TargetError> {
+        _targets::resolve(&self.target_inputs(), spec, context).await
+    }
+
+    async fn direct_conversation_begun(&self, recipient: &str) -> Result<bool, ConnectorError> {
+        _outside::with_wait_scope(async move {
+            Ok(
+                _personal::begun(&self.cache.graph, &self.standing.bot_credentials, recipient)
+                    .await?,
+            )
+        })
+        .await
     }
 }

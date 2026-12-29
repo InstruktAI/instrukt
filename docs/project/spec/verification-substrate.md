@@ -95,11 +95,29 @@ delivery at the runtime boundary. A separate reply process uses that same
 destination home. Keep private keys and message bodies inside the slot
 (`sdlc/policy/security-awareness`).
 
+<!-- planned-change:teams-outreach-parity -->
+
 Signed exchanges with a controlled Microsoft service double exercise the
 client boundary. Keep production trust and endpoint checks intact. Record
 where the candidate binary cannot reach the double. There is no declared
 Teams sandbox. Local evidence cannot establish public routing, real consent,
 file sharing or preservation of bot identity and card content in history.
+
+<!-- change:teams-outreach-parity -->
+
+Signed exchanges with a controlled Microsoft service double exercise the
+client boundary. Keep production trust and endpoint checks intact. Record
+where the candidate binary cannot reach the double. There is no declared
+Teams sandbox. Local evidence cannot establish public routing, real consent,
+file sharing or preservation of bot identity and card content in history.
+
+Outreach is exercised by separate command processes against the same double,
+which keeps what they posted. The double has to keep apart what Microsoft keeps
+apart: the two names of a personal chat, a bot's metadata that history omits,
+and a missing consent as distinct from an empty chat. It cannot establish that
+the real services behave so, or where the app is installed.
+
+<!-- /planned-change:teams-outreach-parity -->
 
 ### Product feedback
 

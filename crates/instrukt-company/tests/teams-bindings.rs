@@ -248,6 +248,8 @@ struct StubConnectorRecorder {
     dms: Mutex<Vec<(String, Option<String>)>>,
     /// Whether the directory reports every sender as an administrator.
     administrator: std::sync::atomic::AtomicBool,
+    /// Refuse a private message that names no held conversation.
+    no_personal_chat: std::sync::atomic::AtomicBool,
 }
 
 static RECORDERS: std::sync::OnceLock<
@@ -347,6 +349,11 @@ impl Connector for RecordingTeamsConnector {
         _: &str,
         ctx: RequestContext<'_>,
     ) -> Result<DirectMessageReceipt, DirectMessageError> {
+        if self.recorder.no_personal_chat.load(Ordering::SeqCst) && ctx.reply_reference.is_none() {
+            return Err(DirectMessageError::Final(
+                "the app is not installed for them".to_owned(),
+            ));
+        }
         if let Ok(mut list) = self.recorder.dms.lock() {
             list.push((recipient.to_owned(), ctx.reply_reference.map(str::to_owned)));
         }
@@ -1443,17 +1450,13 @@ fn sign_in_dm_ignores_shared_conversations_and_other_registrations() -> TestResu
         KeyedOutcome::Ack
     );
 
-    let res = send_sign_in_dm(&home, &rec_id, "oid-ada", now);
-    assert!(
-        res.is_err(),
-        "direct sign-in DM must fail closed when no personal conversation exists under current registration"
-    );
-    assert!(
-        rec.dms
-            .lock()
-            .map_err(|_| std::io::Error::other("lock"))?
-            .is_empty()
-    );
+    // Neither the former registration's chat nor the shared one is named: the
+    // connector finds the recipient's own personal chat, or refuses.
+    send_sign_in_dm(&home, &rec_id, "oid-ada", now)?;
+    let sent = std::mem::take(&mut *rec.dms.lock().map_err(|_| std::io::Error::other("lock"))?);
+    assert_eq!(sent, [("oid-ada".to_owned(), None)]);
+    rec.no_personal_chat.store(true, Ordering::SeqCst);
+    assert!(send_sign_in_dm(&home, &rec_id, "oid-ada", now).is_err());
     Ok(())
 }
 
@@ -1831,10 +1834,11 @@ fn thread_link_goes_only_to_the_administrators_verified_personal_conversation() 
         Ok::<_, Box<dyn Error>>(sent)
     };
 
+    rec.no_personal_chat.store(true, Ordering::SeqCst);
     let refused = answer_with_link()?
         .err()
         .ok_or("expected a refusal without a personal conversation")?;
-    insta::assert_snapshot!(refused.to_string(), @"conversation: nothing was posted: the private message with the thread link was not sent: no verified personal conversation exists for this recipient under the current registration");
+    insta::assert_snapshot!(refused.to_string(), @"conversation: nothing was posted: the private message with the thread link was not sent: the app is not installed for them");
     assert!(rec.dms.lock().unwrap().is_empty());
     assert!(rec.answers.lock().unwrap().is_empty());
 

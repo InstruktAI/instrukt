@@ -21,6 +21,7 @@ use crate::_intake::{
 use crate::_outside::{
     BoundedPager, PageLoopError, collect_bounded_pages, connector_error, with_wait_scope,
 };
+use crate::_personal;
 
 /// Prefix of the opaque, non-visible `TextBlock.id` carrying [`PostOrigin`]
 /// inside shared-space Adaptive Cards.
@@ -187,7 +188,7 @@ pub(crate) async fn capture_discussion(
     selector: &mut dyn ContextSelector,
 ) -> Result<CapturedSource, ConnectorError> {
     with_wait_scope(async move {
-        let (_envelope, dest, service_url) = parse_verified_destination(
+        let (envelope, dest, service_url) = parse_verified_destination(
             inputs.registration,
             inputs.tenant_id,
             inputs.bot_app_id,
@@ -198,13 +199,17 @@ pub(crate) async fn capture_discussion(
         selector.set_limit(inputs.context_messages);
 
         match &dest.target {
-            TeamsTarget::Personal { .. } => Ok(CapturedSource {
-                display: None,
-                fallback_label: Some("Teams personal chat".to_owned()),
-                text: notified_text.to_owned(),
-                selected_newest_first: Vec::new(),
-                attachments: None,
-            }),
+            TeamsTarget::Personal { .. } => {
+                _personal::capture(
+                    inputs,
+                    &dest.sender_aad_id,
+                    message_id,
+                    notified_text,
+                    envelope.activity_at,
+                    selector,
+                )
+                .await
+            }
             TeamsTarget::GroupChat { chat_id } => {
                 capture_group_chat(
                     inputs,
@@ -700,7 +705,7 @@ fn render_addressed_text(msg: &GraphChatMessage, bot_app_id: &str, notified_text
     }
 }
 
-fn render_message_text(msg: &GraphChatMessage, own: bool) -> String {
+pub(crate) fn render_message_text(msg: &GraphChatMessage, own: bool) -> String {
     let body = if msg.body_content_type.eq_ignore_ascii_case("html") {
         render_graph_html_body(&msg.body_content, &[])
     } else {

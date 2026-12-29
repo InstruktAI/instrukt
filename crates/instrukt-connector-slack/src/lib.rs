@@ -1100,7 +1100,11 @@ impl Connector for Slack {
         _targets::list_channels(self).await
     }
 
-    async fn resolve_target(&self, spec: &TargetSpec) -> Result<ResolvedTarget, TargetError> {
+    async fn resolve_target(
+        &self,
+        spec: &TargetSpec,
+        _context: RequestContext<'_>,
+    ) -> Result<ResolvedTarget, TargetError> {
         _targets::resolve_target(self, spec).await
     }
 

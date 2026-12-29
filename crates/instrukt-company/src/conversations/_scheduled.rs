@@ -93,9 +93,7 @@ pub fn schedule_outreach(
             "scheduled message text is {chars} characters, exceeding this connector's single-message limit of {limit} characters"
         )));
     }
-    let resolved = instrukt_outside::runtime::block_on(resolved_conn.client.resolve_target(&spec))
-        .map_err(|err| ConversationError::Refused(err.to_string()))?
-        .map_err(|err| ConversationError::Refused(err.to_string()))?;
+    let resolved = resolved_conn.resolve(ctx.home, &spec)?;
     let receipt = instrukt_outside::runtime::block_on(resolved_conn.client.schedule_message(
         &resolved.conversation,
         request.text,
@@ -130,14 +128,9 @@ pub fn list_scheduled_messages(
             "this connector does not support scheduled messages".into(),
         ));
     }
-    let resolved = match spec {
-        Some(spec) => Some(
-            instrukt_outside::runtime::block_on(resolved_conn.client.resolve_target(&spec))
-                .map_err(|err| ConversationError::Refused(err.to_string()))?
-                .map_err(|err| ConversationError::Refused(err.to_string()))?,
-        ),
-        None => None,
-    };
+    let resolved = spec
+        .map(|spec| resolved_conn.resolve(ctx.home, &spec))
+        .transpose()?;
     let result = instrukt_outside::runtime::block_on(
         resolved_conn
             .client

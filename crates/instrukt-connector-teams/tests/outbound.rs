@@ -1,8 +1,7 @@
 //! Integration tests for outbound Teams replies, personal Markdown with
 //! channelData metadata, shared-space Adaptive Card TextBlock provenance
 //! round-tripping, strict channel thread replies, lost-ack single-attempt
-//! handling, private direct messages, typing-only status, and unsupported
-//! outreach refusal.
+//! handling, private direct messages, and typing-only status.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -16,7 +15,7 @@ mod secrets;
 use instrukt_connector::{
     CallMode, Connector, ContextDecision, ContextSelector, Declared, DirectMessageError,
     EarlierFact, Kind, OriginEvidence, PostOrigin, REPLY_REFERENCE_VERSION, ReplyReferenceEnvelope,
-    RequestContext, TargetSpec, VoiceTranscript, canonical_registration,
+    RequestContext, VoiceTranscript, canonical_registration,
 };
 use instrukt_connector_teams::{
     API_URL_SETTING, TEAMS, TeamsDestination, TeamsEndpoint, TeamsKind, TeamsTarget,
@@ -617,34 +616,6 @@ async fn unavailable_notice_posts_notice_to_target_channel_thread() -> TestResul
         last.body["attachments"][0]["content"]["body"][0]["text"],
         "Temporarily unavailable"
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn list_members_is_unsupported_on_teams() -> TestResult {
-    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
-    let harness = OutboundHarness::start()?;
-    let conn = harness.connector(now)?;
-    assert!(conn.list_members().await.is_err());
-    Ok(())
-}
-
-#[tokio::test]
-async fn list_channels_is_unsupported_on_teams() -> TestResult {
-    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
-    let harness = OutboundHarness::start()?;
-    let conn = harness.connector(now)?;
-    assert!(conn.list_channels().await.is_err());
-    Ok(())
-}
-
-#[tokio::test]
-async fn resolve_target_is_unsupported_on_teams() -> TestResult {
-    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
-    let harness = OutboundHarness::start()?;
-    let conn = harness.connector(now)?;
-    let spec = TargetSpec::parse("ada@acme.example")?;
-    assert!(conn.resolve_target(&spec).await.is_err());
     Ok(())
 }
 

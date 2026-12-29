@@ -178,7 +178,11 @@ impl Connector for RecordingTeamsConnector {
         Ok(())
     }
 
-    async fn resolve_target(&self, spec: &TargetSpec) -> Result<ResolvedTarget, TargetError> {
+    async fn resolve_target(
+        &self,
+        spec: &TargetSpec,
+        _context: instrukt_connector::RequestContext<'_>,
+    ) -> Result<ResolvedTarget, TargetError> {
         match spec {
             TargetSpec::Email(email) if email == "alice@acme.test" => Ok(ResolvedTarget {
                 conversation: "19:dm-thread@thread.v2".into(),
@@ -186,11 +190,13 @@ impl Connector for RecordingTeamsConnector {
                 kind: TargetKind::Direct {
                     recipient: "aad-user-42".into(),
                 },
+                reply_reference: None,
             }),
             TargetSpec::Channel(name) => Ok(ResolvedTarget {
                 conversation: format!("19:{name}@thread.tacv2"),
                 display: format!("#{name}"),
                 kind: TargetKind::Channel,
+                reply_reference: None,
             }),
             _ => Err(TargetError::NotFound("unknown target".into())),
         }

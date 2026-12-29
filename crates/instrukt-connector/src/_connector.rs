@@ -193,7 +193,9 @@ pub trait Connector: Send + Sync {
     ) -> Result<(), ConnectorError>;
     /// Send a private direct message to `recipient` (a provider user identity) with `text`,
     /// such as an MCP sign-in link or outcome notice. The connector tags it private so it
-    /// never accompanies any later message to the agent.
+    /// never accompanies any later message to the agent. A `context` with a reply
+    /// reference names the personal conversation to use, which must be the
+    /// recipient's; without one the connector finds or opens it.
     async fn direct_message(
         &self,
         _recipient: &str,
@@ -228,10 +230,16 @@ pub trait Connector: Send + Sync {
     }
     /// Resolve a target address (`email`, `#channel`, or raw conversation id)
     /// to an opaque provider conversation destination within this connector.
+    /// `context` carries the connector's current registration and, for a raw
+    /// conversation id, the verified reply reference the host holds for it.
     /// A connector that resolves a member can start a conversation with them:
     /// what it posts there with [`Connector::answer`], marker included, it also
     /// offers as an earlier message when the member writes back.
-    async fn resolve_target(&self, _spec: &TargetSpec) -> Result<ResolvedTarget, TargetError> {
+    async fn resolve_target(
+        &self,
+        _spec: &TargetSpec,
+        _context: RequestContext<'_>,
+    ) -> Result<ResolvedTarget, TargetError> {
         Err(TargetError::Provider(ConnectorError::new(
             "this connector does not support direct outreach",
         )))

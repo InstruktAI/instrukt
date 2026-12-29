@@ -418,6 +418,19 @@ pub(crate) enum PageLoopError<E> {
     Inner(E),
 }
 
+/// A page loop over `what` that did not reach its end, as a `ConnectorError`.
+pub(crate) fn page_loop_error(what: &str, error: PageLoopError<ProtocolError>) -> ConnectorError {
+    match error {
+        PageLoopError::BudgetExceeded => ConnectorError::new(format!(
+            "reading {what} exceeded {MAX_CONTINUATION_PAGES} pages"
+        )),
+        PageLoopError::Cycle => {
+            ConnectorError::new(format!("reading {what} met a continuation cycle"))
+        }
+        PageLoopError::Inner(error) => connector_error(error),
+    }
+}
+
 /// Stateful bounded continuation-page driver enforcing `MAX_CONTINUATION_PAGES`
 /// and cycle detection for both whole-collection and incremental callers.
 pub(crate) struct BoundedPager {

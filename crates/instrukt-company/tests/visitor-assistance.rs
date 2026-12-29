@@ -327,7 +327,11 @@ impl Connector for FakeChannelConnector {
         Ok(())
     }
 
-    async fn resolve_target(&self, spec: &TargetSpec) -> Result<ResolvedTarget, TargetError> {
+    async fn resolve_target(
+        &self,
+        spec: &TargetSpec,
+        _context: RequestContext<'_>,
+    ) -> Result<ResolvedTarget, TargetError> {
         match spec {
             TargetSpec::Email(addr) => Ok(ResolvedTarget {
                 conversation: format!("dm:{addr}"),
@@ -335,16 +339,19 @@ impl Connector for FakeChannelConnector {
                 kind: TargetKind::Direct {
                     recipient: addr.clone(),
                 },
+                reply_reference: None,
             }),
             TargetSpec::Channel(name) => Ok(ResolvedTarget {
                 conversation: format!("chan:{name}"),
                 display: format!("#{name}"),
                 kind: TargetKind::Channel,
+                reply_reference: None,
             }),
             TargetSpec::Conversation(id) => Ok(ResolvedTarget {
                 conversation: id.clone(),
                 display: id.clone(),
                 kind: TargetKind::Channel,
+                reply_reference: None,
             }),
         }
     }

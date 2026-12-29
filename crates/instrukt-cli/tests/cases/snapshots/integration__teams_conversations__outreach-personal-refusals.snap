@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-cli/tests/cases/teams-conversations.rs
+expression: "refused.join(\"\\n\")"
+---
+instrukt: conversation: nothing was posted: the answer could not be brought back: Microsoft does not let this app read its personal chats; a tenant administrator grants `Chat.Read.WhereInstalled`
+instrukt: conversation: nothing was posted: whether a conversation with bob@example.com has begun is not known: Microsoft does not let this app read its personal chats; a tenant administrator grants `Chat.Read.WhereInstalled`
+instrukt: conversation: nothing was posted: a conversation with bob@example.com has already begun
