@@ -618,8 +618,17 @@ fn admission_findings(request: &Request<'_>, report: &mut Report) {
                 .join(instrukt_core::config::CONFIG_FILE_NAME)
         })
         .collect();
+    // The todos a build computer runs are recorded and screened at home.
+    let screened_at_home = candidate
+        .generation
+        .global()
+        .runner_build_computer()
+        .unwrap_or(false);
     for finding in &candidate.findings {
         let label = format!("{} `{}`", finding.document.display(), finding.key);
+        if screened_at_home && finding.kind == FindingKind::TodosNeedScreening {
+            continue;
+        }
         if matches!(
             finding.kind,
             FindingKind::ConnectorsNeedTransport

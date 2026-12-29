@@ -689,6 +689,16 @@ fn a_build_computer_is_made_ready_for_a_project_without_anyone_waiting() -> anyh
     assert_eq!(running(), (1, 0), "nobody waits for the laptop");
     assert_eq!(owed()?, 1, "one check, however often it is asked");
 
+    // Installing asks for nothing that only a computer with todos of its own needs.
+    let check = laptop
+        .env
+        .instrukt(laptop.repo.path())
+        .args(["install", "--check"])
+        .output()?;
+    let report = [check.stdout, check.stderr].concat();
+    let report = String::from_utf8(report)?;
+    assert!(!report.contains("`modules.todos`"), "{report}");
+
     // The project's documentation is ahead of a todo only its home knows of.
     let planned = "---\ndescription: Lists.\n---\n\n# Lists — Spec\n\n\
         ## What it is\n\nThe current lists.\n\n## Canonical fields\n\nNone.\n\n\
