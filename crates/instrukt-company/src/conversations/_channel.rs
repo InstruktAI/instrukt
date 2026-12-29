@@ -222,15 +222,15 @@ impl<'a> Comparison<'a> {
     }
 
     /// What changed in one place since it was last given, taking all of it as
-    /// given: `thread` names the message its thread started with, `listing` is
-    /// everything the provider shows there.
+    /// given: the top level, or the replies in the thread under `thread`.
+    /// `listing` is everything the provider shows there. At the top level it can
+    /// also hold older messages, which count when they were edited.
     fn compare(
         &mut self,
         thread: Option<&str>,
         listing: &[ChannelPost],
         removals: &[(&Removal, i64)],
     ) -> Vec<Changed> {
-        let top_through_us = self.next.top.through_us;
         let mut place = match thread {
             Some(root) => self.next.threads.remove(root).unwrap_or_default(),
             None => std::mem::take(&mut self.next.top),
@@ -240,12 +240,10 @@ impl<'a> Comparison<'a> {
         let read_before_us = self.read_before_us.unwrap_or(i64::MAX);
         let mut changes = Vec::new();
         for post in listing {
-            let is_root = thread == Some(post.id.as_str());
-            let written_us = micros(post.written_at);
-            // A recent message that has a thread is one of the top level.
-            if (is_root && written_us >= self.since_us) || self.by_receiver(post) {
+            if self.by_receiver(post) {
                 continue;
             }
+            let written_us = micros(post.written_at);
             let edited_us = post.edited_at.map(micros);
             let mut version_us = edited_us.unwrap_or(written_us);
             let known = place.posts.remove(&post.id);
@@ -258,9 +256,7 @@ impl<'a> Comparison<'a> {
                 Some(_) if post.removed => Some(Change::Removed),
                 Some(known) => (version_us > known.version_us).then_some(edited),
                 None if post.removed || written_us >= before_us => continue,
-                None if !is_root && (through_us == 0 || written_us > through_us) => {
-                    Some(Change::New)
-                }
+                None if through_us == 0 || written_us > through_us => Some(Change::New),
                 None => edited_us
                     .is_some_and(|at| at > read_before_us)
                     .then_some(edited),
@@ -306,12 +302,8 @@ impl<'a> Comparison<'a> {
         });
         // Older messages are remembered only by how far their place was given.
         for (removal, noted_us) in removals {
-            let given_through_us = match thread == Some(removal.message.as_str()) {
-                true => top_through_us,
-                false => through_us,
-            };
             if removal.written_us < self.since_us
-                && removal.written_us <= given_through_us
+                && removal.written_us <= through_us
                 && !changes.iter().any(|c| c.post.id == removal.message)
             {
                 changes.push(Changed {
@@ -449,44 +441,7 @@ pub(super) async fn capture_channel(
     )
     .await?;
 
-    let mut threads: BTreeSet<&str> = top
-        .iter()
-        .filter(|post| comparison.thread_moved(post))
-        .map(|post| post.id.as_str())
-        .collect();
-    threads.extend([call.root]);
-    if !comparison.first() {
-        threads.extend(noted.iter().map(|note| note.thread.as_str()));
-    }
-    // A message at the top level has no replies yet that precede it.
-    threads.remove(scope.message);
-
-    let limit = history.limit();
-    let mut places = vec![(
-        None,
-        None,
-        most_recent(comparison.compare(None, &top, &[]), limit),
-    )];
-    for root in threads {
-        let listing = history.thread(call.channel, root).await?;
-        let removals: Vec<(&Removal, i64)> = noted
-            .iter()
-            .filter(|note| note.thread == root)
-            .filter_map(|note| Some((note.removed.as_ref()?, note.noted_us)))
-            .collect();
-        if root != call.root && !comparison.started_since(root, &listing, &removals) {
-            continue;
-        }
-        let changes = comparison.compare(Some(root), &listing, &removals);
-        if let Some(place) = comparison.next.threads.get_mut(root)
-            && let Some(listed) = top.iter().find(|post| post.id == root)
-        {
-            place.replies = listed.replies;
-        }
-        let started_with = listing.into_iter().find(|post| post.id == root);
-        places.push((Some(root), started_with, most_recent(changes, limit)));
-    }
-
+    let places = changed_places(history, &mut comparison, top, &noted).await?;
     let mut captured = history
         .addressed(
             super::_binding::provider_conversation(scope.conversation),
@@ -509,14 +464,91 @@ pub(super) async fn capture_channel(
     })
 }
 
-type ReadPlace<'a> = (Option<&'a str>, Option<ChannelPost>, (Vec<Changed>, bool));
+/// One place, by the thread's message or the top level, that message as it is
+/// now, and what of the place's changes is given.
+type ReadPlace = (Option<String>, Option<ChannelPost>, (Vec<Changed>, bool));
+
+/// Compare the top level and every thread in which something can have changed.
+/// The message a thread started with stands at the top level, also when only
+/// reading its thread shows it.
+async fn changed_places(
+    history: &dyn ChannelHistory,
+    comparison: &mut Comparison<'_>,
+    mut top: Vec<ChannelPost>,
+    noted: &[ThreadNote],
+) -> Result<Vec<ReadPlace>, ConnectorError> {
+    let call = comparison.call;
+    let removals = |of_root: bool, root: Option<&str>| -> Vec<(&Removal, i64)> {
+        noted
+            .iter()
+            .filter(|note| root.is_none_or(|root| note.thread == root))
+            .filter_map(|note| Some((note, note.removed.as_ref()?)))
+            .filter(|(note, removal)| (note.thread == removal.message) == of_root)
+            .map(|(note, removal)| (removal, note.noted_us))
+            .collect()
+    };
+    let mut threads: BTreeSet<String> = top
+        .iter()
+        .filter(|post| comparison.thread_moved(post))
+        .map(|post| post.id.clone())
+        .collect();
+    threads.insert(call.root.to_owned());
+    if !comparison.first() {
+        // What happened to the message at the top level itself is known from
+        // there, or from the note when it was removed.
+        threads.extend(
+            noted
+                .iter()
+                .filter(|note| {
+                    note.removed
+                        .as_ref()
+                        .is_none_or(|removal| removal.message != note.thread)
+                })
+                .filter(|note| {
+                    top.iter()
+                        .find(|post| post.id == note.thread)
+                        .is_none_or(|post| post.replies > 0)
+                })
+                .map(|note| note.thread.clone()),
+        );
+    }
+    // A message at the top level has no replies yet that precede it.
+    threads.remove(comparison.scope.message);
+
+    let limit = history.limit();
+    let mut places = Vec::new();
+    for root in threads {
+        let mut replies = history.thread(call.channel, &root).await?;
+        let started_with = replies
+            .iter()
+            .position(|post| post.id == root)
+            .map(|at| replies.remove(at));
+        let listed = top.iter().find(|post| post.id == root);
+        let counted = listed.map(|post| post.replies);
+        if listed.is_none() && !comparison.first() {
+            top.extend(started_with.clone());
+        }
+        let removals = removals(false, Some(&root));
+        if root != call.root && !comparison.started_since(&root, &replies, &removals) {
+            continue;
+        }
+        let changes = comparison.compare(Some(&root), &replies, &removals);
+        if let Some((place, counted)) = comparison.next.threads.get_mut(&root).zip(counted) {
+            place.replies = counted;
+        }
+        places.push((Some(root), started_with, most_recent(changes, limit)));
+    }
+    let changes = comparison.compare(None, &top, &removals(true, None));
+    places.insert(0, (None, None, most_recent(changes, limit)));
+    Ok(places)
+}
 
 /// The places in which something changed, as the agent reads them.
 async fn sections(
     history: &dyn ChannelHistory,
     scope: CaptureScope<'_>,
     channel: &str,
-    places: Vec<ReadPlace<'_>>,
+    places: Vec<ReadPlace>,
 ) -> Vec<Section> {
     let mut sections = Vec::new();
     let mut shown: HashSet<String> = HashSet::new();
@@ -533,8 +565,8 @@ async fn sections(
                     .filter(|post| !post.removed && !shown.contains(&post.id))
                     .map(|post| [post]);
                 Some(ThreadHead {
-                    conversation: history.thread_conversation(channel, root),
-                    message: root.to_owned(),
+                    conversation: history.thread_conversation(channel, &root),
+                    message: root,
                     started_with: match &started_with {
                         Some(post) => history.described(post).await.pop(),
                         None => None,
@@ -748,5 +780,131 @@ mod tests {
         assert_eq!(changes, []);
         let (changes, _) = called(Some(given), 30, &listing, &[]);
         assert_eq!(changes, [("c".to_owned(), Change::New)]);
+    }
+
+    /// A channel whose threads, listed with the message they started with, are
+    /// `threads`.
+    struct Threads(BTreeMap<String, Vec<ChannelPost>>);
+
+    #[async_trait::async_trait]
+    impl ChannelHistory for Threads {
+        fn limit(&self) -> usize {
+            10
+        }
+        fn channel_of<'a>(&self, conversation: &'a str) -> &'a str {
+            conversation
+        }
+        fn thread_conversation(&self, channel: &str, root: &str) -> String {
+            format!("{channel}/{root}")
+        }
+        async fn top_level(
+            &self,
+            _: &str,
+            _: TopLevel<'_>,
+        ) -> Result<Vec<ChannelPost>, ConnectorError> {
+            Ok(Vec::new())
+        }
+        async fn thread(&self, _: &str, root: &str) -> Result<Vec<ChannelPost>, ConnectorError> {
+            Ok(self.0.get(root).cloned().unwrap_or_default())
+        }
+        async fn addressed(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<instrukt_connector::CapturedSource, ConnectorError> {
+            Err(ConnectorError::new("no message is addressed here"))
+        }
+        async fn described(&self, _: &[ChannelPost]) -> Vec<Earlier> {
+            Vec::new()
+        }
+    }
+
+    /// The places of a call on day fifty that show a change, for an agent that
+    /// was called on day one, and the threads it knows afterwards.
+    async fn places_on_day_fifty(
+        threads: &Threads,
+        noted: &[ThreadNote],
+    ) -> (Vec<(Option<String>, Vec<(String, Change)>)>, Vec<String>) {
+        let (_, mut given) = called(None, DAY, &[], &[]);
+        given.threads.clear();
+        given.top.through_us = given.called_us;
+        let company = ProjectSlug::parse("acme").unwrap();
+        let mut comparison = Comparison::new(
+            CaptureScope {
+                company: &company,
+                connector: "slack",
+                conversation: "C1/call",
+                message: "call",
+                receiving_session: None,
+            },
+            ChannelCall {
+                channel: "C1",
+                root: "call",
+                written_at: at(50 * DAY),
+                version_at: at(50 * DAY),
+                now: at(50 * DAY),
+            },
+            Some(given),
+        );
+        let places = changed_places(threads, &mut comparison, Vec::new(), noted)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|(_, _, (changes, _))| !changes.is_empty())
+            .map(|(root, _, (changes, _))| {
+                let changes = changes.into_iter().map(|c| (c.post.id, c.change));
+                (root, changes.collect())
+            })
+            .collect();
+        (places, comparison.given().threads.into_keys().collect())
+    }
+
+    fn noted(thread: &str, removed: Option<(&str, i64)>) -> ThreadNote {
+        ThreadNote {
+            thread: thread.to_owned(),
+            noted_us: micros(at(45 * DAY)),
+            removed: removed.map(|(message, written)| Removal {
+                message: message.to_owned(),
+                author: "UANNA".to_owned(),
+                written_us: micros(at(written)),
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_old_message_of_the_top_level_is_removed_there_and_leaves_no_thread() {
+        let gone = noted("old", Some(("old", 1)));
+        let (places, threads) = places_on_day_fifty(&Threads(BTreeMap::new()), &[gone]).await;
+        assert_eq!(places, [(None, vec![("old".to_owned(), Change::Removed)])]);
+        assert!(threads.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_top_level_message_written_and_removed_long_before_the_call_is_not_mentioned() {
+        let gone = noted("short-lived", Some(("short-lived", 5 * DAY)));
+        let (places, _) = places_on_day_fifty(&Threads(BTreeMap::new()), &[gone]).await;
+        assert_eq!(places, []);
+    }
+
+    #[tokio::test]
+    async fn an_old_message_of_the_top_level_is_edited_there_and_its_late_reply_in_its_thread() {
+        let edited_at = at(45 * DAY);
+        let root = ChannelPost {
+            edited_at: Some(edited_at),
+            ..post("old", 1)
+        };
+        let listing = vec![root, post("late", 44 * DAY)];
+        let threads = Threads(BTreeMap::from([("old".to_owned(), listing)]));
+        let (places, _) = places_on_day_fifty(&threads, &[noted("old", None)]).await;
+        assert_eq!(
+            places,
+            [
+                (None, vec![("old".to_owned(), Change::Edited(edited_at))]),
+                (
+                    Some("old".to_owned()),
+                    vec![("late".to_owned(), Change::New)]
+                ),
+            ]
+        );
     }
 }
