@@ -337,6 +337,11 @@ pub enum IngressVerifyError {
     Unavailable(#[from] ConnectorError),
 }
 
+/// How many earlier messages of one conversation accompany an addressed message
+/// when the company's `context_messages` names no other number (`conversations`
+/// spec).
+pub const DEFAULT_CONTEXT_MESSAGES: u64 = 10;
+
 /// Maximum serialized byte size for a persisted credential-free reply reference.
 pub const MAX_REPLY_REFERENCE_BYTES: usize = 4096;
 

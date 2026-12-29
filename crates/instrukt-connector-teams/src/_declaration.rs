@@ -2,16 +2,13 @@
 //! registration identity, message split budget, and initial setup guidance.
 
 use instrukt_connector::{
-    Declaration, Field, IdentifierFormat, Rule, Transport, conversation_ingress_limits_text,
+    DEFAULT_CONTEXT_MESSAGES, Declaration, Field, IdentifierFormat, Rule, Transport,
+    conversation_ingress_limits_text,
 };
 
 /// The connector kind key under `connectors.<name>.kind` and
 /// `ingress.conversations.<route>.kind`.
 pub const TEAMS: &str = "teams";
-
-/// Default maximum number of earlier discussion messages accompanying an
-/// addressed Teams message when `context_messages` is omitted.
-pub const DEFAULT_CONTEXT_MESSAGES: u64 = 25;
 
 /// Conservative per-piece character limit for Teams replies.
 ///
@@ -34,7 +31,7 @@ pub(crate) const SHAREPOINT_ORIGIN_FORMAT: IdentifierFormat = IdentifierFormat::
     allowed_host_suffixes: teams_protocol::APPROVED_SHAREPOINT_HOST_SUFFIXES,
 };
 
-const CONTEXT_MESSAGES_MEANING: &str = "the largest number of earlier discussion messages that accompany an addressed message: a positive whole number; 25 when omitted";
+const CONTEXT_MESSAGES_MEANING: &str = "the largest number of earlier discussion messages that accompany an addressed message: a positive whole number; 10 when omitted";
 
 const TEAMS_APP_MANIFEST: &str = include_str!("app-manifest.json");
 

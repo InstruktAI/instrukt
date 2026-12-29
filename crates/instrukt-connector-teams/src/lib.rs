@@ -43,8 +43,8 @@ use tokio::sync::watch;
 
 pub use _context::{decode_post_origin_id, encode_post_origin_id};
 pub use _declaration::{
-    DEFAULT_ADMIN_ROLE_SCOPE, DEFAULT_CONTEXT_MESSAGES, TEAMS, TEAMS_DECLARATION,
-    TEAMS_MESSAGE_LIMIT, TEAMS_REGISTRATION_FIELDS,
+    DEFAULT_ADMIN_ROLE_SCOPE, TEAMS, TEAMS_DECLARATION, TEAMS_MESSAGE_LIMIT,
+    TEAMS_REGISTRATION_FIELDS,
 };
 pub use _intake::{
     IntakeError, IntakeOutcome, TeamsDestination, TeamsIngressVerifier, TeamsRouteIdentity,
@@ -208,7 +208,8 @@ impl Kind for TeamsKind {
         let site_reader = parse_site_reader(declared, secrets, &tenant_id)?;
         let context_messages = declared
             .count("context_messages")
-            .unwrap_or(DEFAULT_CONTEXT_MESSAGES) as usize;
+            .unwrap_or(instrukt_connector::DEFAULT_CONTEXT_MESSAGES)
+            as usize;
 
         let registration = TEAMS_DECLARATION
             .canonical_registration(declared)

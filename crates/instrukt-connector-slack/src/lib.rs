@@ -12,12 +12,12 @@ use std::time::Duration;
 
 use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, CUSTOMER_CHANNELS, CapturedSource, ChannelProvisioning,
-    Connector, ConnectorError, ContextDecision, ContextScope, ContextSelector, Declaration,
-    Declared, DeliveryAdmission, DirectMessageError, DirectMessageReceipt, Earlier, EarlierFact,
-    Edit, Field, IdentifierFormat, Inbox, Incoming, Kind, MessageAddress, OriginEvidence,
-    OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember, ReactionReceipt,
-    RequestContext, ResolvedTarget, Rule, ScheduledMessage, ScheduledReceipt, SecretResolver,
-    Sender, TargetError, TargetSpec, Transport, VoiceTranscript,
+    Connector, ConnectorError, ContextDecision, ContextScope, ContextSelector,
+    DEFAULT_CONTEXT_MESSAGES, Declaration, Declared, DeliveryAdmission, DirectMessageError,
+    DirectMessageReceipt, Earlier, EarlierFact, Edit, Field, IdentifierFormat, Inbox, Incoming,
+    Kind, MessageAddress, OriginEvidence, OriginMalformed, Place, PostOrigin, ReachableChannel,
+    ReachableMember, ReactionReceipt, RequestContext, ResolvedTarget, Rule, ScheduledMessage,
+    ScheduledReceipt, SecretResolver, Sender, TargetError, TargetSpec, Transport, VoiceTranscript,
 };
 use instrukt_outside::{CallMeter, Gate, Wait};
 use jiff::Timestamp;
@@ -72,12 +72,8 @@ const NOTICES: [&str; 20] = [
 /// posted in parts, in order.
 pub const SLACK_MESSAGE_LIMIT: usize = 12_000;
 
-/// How many earlier messages accompany an addressed message when the
-/// declaration names none.
-const DEFAULT_CONTEXT_MESSAGES: u64 = 30;
-
 /// What `context_messages` is, as its finding and editor schema say it.
-const CONTEXT_MESSAGES: &str = "the largest number of earlier messages that accompany an addressed message: a positive whole number; 30 when omitted";
+const CONTEXT_MESSAGES: &str = "the largest number of earlier messages that accompany an addressed message: a positive whole number; 10 when omitted";
 
 /// What `customer_channels` is, as its finding and editor schema say it.
 const CUSTOMER_CHANNELS_MEANING: &str = "turns on one public internal channel per customer, set up on request, and names who is invited: `[members]` for every full member, or a list of email addresses; off when omitted. It limits invitations, not visibility: every full member can find and read a public channel";
