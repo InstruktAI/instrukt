@@ -256,6 +256,13 @@ pub fn fleet_record(
     Ok(Arc::new(_work::work(ctx)?))
 }
 
+/// Workflow's reading of what a todo needs next.
+pub fn assignments(
+    ctx: &Ctx,
+) -> anyhow::Result<Arc<dyn instrukt_runner::interfaces::WorkflowAssignments>> {
+    Ok(_workflow::runner_workflow(ctx, _work::evidence(ctx)?)?)
+}
+
 /// Work's evidence read contract, for workflow's fact provider.
 pub fn work_evidence(ctx: &Ctx) -> anyhow::Result<Arc<dyn WorkEvidence>> {
     _work::evidence(ctx)

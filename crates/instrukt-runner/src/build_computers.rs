@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use instrukt_core::config::Configuration;
 use instrukt_core::home::Home;
-use instrukt_core::ids::{ProjectSlug, RoleName};
+use instrukt_core::ids::{ProjectSlug, RoleName, TodoSlug};
 use instrukt_core::machine::{self, MachineId};
 use instrukt_core::publication::PublishedRecord;
 use jiff::Timestamp;
@@ -18,9 +18,10 @@ use serde::de::DeserializeOwned;
 
 use crate::computer_fleet::{self, LastSeen, Unopened};
 use crate::interfaces::{
-    HostReply, HostedTodo, Introduction, Offer, OpenOffer, PeerMessage, TodoPlacement,
+    ChosenComputer, HostReply, HostedTodo, Introduction, Offer, OpenOffer, PeerMessage, Placements,
+    ProjectRef, TodoPlacement, WorkInterfaceError,
 };
-use crate::runtime::RuntimeAdapter;
+use crate::runtime::{RuntimeAdapter, RuntimeError};
 use crate::sessions::SessionsError;
 use crate::transport::peers::Peers;
 
@@ -48,6 +49,90 @@ pub fn introductions(home: &Home, now: Timestamp) -> Vec<(MachineId, Option<Intr
             (computer.clone(), said)
         })
         .collect()
+}
+
+/// Why a todo cannot run on the computer a person named.
+#[derive(Debug, thiserror::Error)]
+pub enum NotAssigned {
+    #[error("the todo already started; its computer is chosen before that")]
+    Started,
+    #[error("no computer named `{0}` was seen lately; `instrukt fleet computers` lists them")]
+    Unknown(String),
+    #[error("`{0}` is away: it does not answer")]
+    Away(String),
+    #[error("`{0}` cannot take the todo: {1}")]
+    Declined(String, String),
+    #[error("the runtime here cannot start a session on `{0}`: {1}")]
+    Unlinked(String, Box<RuntimeError>),
+    #[error(transparent)]
+    Work(#[from] WorkInterfaceError),
+}
+
+/// A person's choice of a computer for a todo, and what they choose from.
+pub struct Assigning<'a> {
+    pub home: &'a Home,
+    pub adapter: &'a dyn RuntimeAdapter,
+    pub placements: &'a dyn Placements,
+    pub project: &'a ProjectRef,
+    pub todo: &'a TodoSlug,
+    /// The role its orchestrator has.
+    pub role: &'a RoleName,
+    pub now: Timestamp,
+}
+
+impl Assigning<'_> {
+    /// Has the todo run on this computer, above its limit and room.
+    pub fn here(&self) -> Result<(), NotAssigned> {
+        self.unstarted()?;
+        Ok(self.placements.choose_here(self.project, self.todo)?)
+    }
+
+    /// Has the todo run on the computer `named`, by its name in the runtime
+    /// or its identity. Returns its name and what speaks against it.
+    pub fn on(&self, named: &str) -> Result<(String, Option<String>), NotAssigned> {
+        self.unstarted()?;
+        let computers = BuildComputers::new(self.home, true, self.now);
+        let others = computers.fleet().map_or(&[][..], |(_, others)| others);
+        let computer = others
+            .iter()
+            .find(|computer| {
+                computer.as_str() == named
+                    || computers
+                        .ask::<Introduction>(computer, &PeerMessage::Introduce, INTRODUCTION_WAIT)
+                        .and_then(|said| said.name)
+                        .is_some_and(|name| name.eq_ignore_ascii_case(named))
+            })
+            .ok_or_else(|| NotAssigned::Unknown(named.to_owned()))?;
+        let offer = match computers.offer(computer, &self.project.slug, self.role, true) {
+            None => return Err(NotAssigned::Away(named.to_owned())),
+            Some(Offer::Closed { reason }) => {
+                return Err(NotAssigned::Declined(named.to_owned(), reason));
+            }
+            Some(Offer::Open(offer)) => *offer,
+        };
+        self.adapter
+            .reach(self.home, &offer.place)
+            .map_err(|error| NotAssigned::Unlinked(named.to_owned(), Box::new(error)))?;
+        let name = offer.name.clone().unwrap_or_else(|| named.to_owned());
+        self.placements.place(
+            self.project,
+            self.todo,
+            &ChosenComputer {
+                computer: computer.clone(),
+                name: offer.name,
+                by_person: true,
+            },
+        )?;
+        Ok((name, offer.caution))
+    }
+
+    fn unstarted(&self) -> Result<(), NotAssigned> {
+        if self.placements.standing(self.project, self.todo)?.unstarted {
+            Ok(())
+        } else {
+            Err(NotAssigned::Started)
+        }
+    }
 }
 
 /// A computer and what it offers.
@@ -179,13 +264,14 @@ impl<'a> BuildComputers<'a> {
             .ok()
     }
 
-    /// Whether `computer` takes a todo of `project`; `None` when it does not
-    /// answer.
+    /// Whether `computer` takes a todo of `project`, which a person `chosen`
+    /// it for or not; `None` when it does not answer.
     pub(crate) fn offer(
         &self,
         computer: &MachineId,
         project: &ProjectSlug,
         role: &RoleName,
+        chosen: bool,
     ) -> Option<Offer> {
         let repository = PublishedRecord::load(self.home, project)
             .ok()
@@ -196,6 +282,7 @@ impl<'a> BuildComputers<'a> {
             project: project.clone(),
             role: role.clone(),
             repository,
+            chosen,
         };
         self.ask(computer, &message, OFFER_WAIT)
     }
@@ -210,7 +297,7 @@ impl<'a> BuildComputers<'a> {
         let others = self.fleet().map_or(&[][..], |(_, others)| others);
         let mut open: Vec<Candidate> = others
             .iter()
-            .filter_map(|computer| match self.offer(computer, project, role)? {
+            .filter_map(|computer| match self.offer(computer, project, role, false)? {
                 Offer::Open(offer) => Some(Candidate {
                     computer: computer.clone(),
                     offer: *offer,

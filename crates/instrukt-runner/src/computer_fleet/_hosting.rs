@@ -20,7 +20,7 @@ use crate::interfaces::{
     HostReply, HostedTodo, Introduction, Offer, OpenOffer, ProjectReadiness, ProjectRef,
     RunnerWiring,
 };
-use crate::runtime::{ExecutionRootMode, SessionPlace};
+use crate::runtime::{ExecutionRootMode, HostRoom, SessionPlace};
 use crate::sessions::Sessions;
 use crate::state::RunnerState;
 
@@ -67,20 +67,33 @@ impl Hosting {
         project: &ProjectSlug,
         role: &RoleName,
         repository: Option<&str>,
+        chosen: bool,
     ) -> Offer {
-        let offered = self
-            .ready(project, repository)
-            .and_then(|()| self.open(project, role));
-        match offered {
-            Ok(offer) => Offer::Open(Box::new(offer)),
-            Err(Declined::For(reason)) => Offer::Closed { reason },
-            Err(Declined::Now(error)) => {
-                tracing::warn!(event = "build_offer_failed", %project, %error);
-                Offer::Closed {
-                    reason: "this computer cannot take work now; its log holds the reason".into(),
-                }
+        // A person's choice stands above what this computer would decline
+        // by itself; it is told, though.
+        let caution = match self.ready(project, repository) {
+            Err(Declined::For(reason)) if chosen => Some(reason),
+            Ok(()) => None,
+            Err(declined) => return self.closed(project, declined),
+        };
+        match self.open(project, role, chosen) {
+            Ok(mut offer) => {
+                offer.caution = caution;
+                Offer::Open(Box::new(offer))
             }
+            Err(declined) => self.closed(project, declined),
         }
+    }
+
+    fn closed(&self, project: &ProjectSlug, declined: Declined) -> Offer {
+        let reason = match declined {
+            Declined::For(reason) => reason,
+            Declined::Now(error) => {
+                tracing::warn!(event = "build_offer_failed", %project, %error);
+                "it cannot take work now; its log holds the reason".into()
+            }
+        };
+        Offer::Closed { reason }
     }
 
     /// What this computer says of itself.
@@ -169,14 +182,25 @@ impl Hosting {
         }
     }
 
-    fn open(&self, project: &ProjectSlug, role: &RoleName) -> Result<OpenOffer, Declined> {
+    fn open(
+        &self,
+        project: &ProjectSlug,
+        role: &RoleName,
+        chosen: bool,
+    ) -> Result<OpenOffer, Declined> {
         let config = self.checkout(project)?;
         let sessions = Sessions::new(&self.home, &config, &self.env, &self.wiring.runtimes);
         let adapter = sessions.adapter()?;
         let root = config.project_root().ok_or(because(NO_CODE))?;
         let state = RunnerState::new(&self.home);
-        let room = adapter.room(&self.home)?;
-        if !room.strains.is_empty() || !disk_admits(&self.home, &state, &config) {
+        let room = match adapter.room(&self.home) {
+            Err(_) if chosen => HostRoom {
+                strains: Vec::new(),
+                idle_cores: 0.0,
+            },
+            read => read?,
+        };
+        if !chosen && (!room.strains.is_empty() || !disk_admits(&self.home, &state, &config)) {
             return Err(because("it has no room for more work now"));
         }
         let (Some(work), Some(workflow)) = (&self.wiring.work, &self.wiring.workflow) else {
@@ -198,9 +222,12 @@ impl Hosting {
             adapter.last_snapshot().as_ref().map(|seen| &seen.snapshot),
             Timestamp::now(),
         )?;
+        let environment = adapter.environment(&self.home)?;
         Ok(OpenOffer {
+            name: environment.label,
+            caution: None,
             place: SessionPlace {
-                environment: adapter.environment(&self.home)?.id,
+                environment: environment.id,
                 project: there,
             },
             selection: adapter.native_selection(&selection),

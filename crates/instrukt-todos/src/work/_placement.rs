@@ -15,14 +15,16 @@ use std::path::Path;
 use instrukt_core::config::AgentSelection;
 use instrukt_core::ids::{SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
-use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
+use instrukt_core::state_db::rusqlite::{self, Connection, OptionalExtension, Transaction, params};
 use instrukt_core::state_db::{StateDbError, StateRead};
 use instrukt_runner::interfaces::{
-    AssignmentKind, Continuation, HostedTodo, Placements, ProjectRef, TodoKind, TodoPlacement,
-    WorkInterfaceError,
+    AssignmentKind, ChosenComputer, Continuation, HostedTodo, PlacementStanding, Placements,
+    ProjectRef, TodoKind, TodoPlacement, WorkInterfaceError,
 };
 
 use instrukt_runner::runtime::WorktreeRequest;
+
+use jiff::Timestamp;
 
 use super::_error::WorkError;
 use super::_model::TodoId;
@@ -35,6 +37,11 @@ use super::{Checkout, Work};
 pub struct Placement {
     pub todo: TodoId,
     pub computer: MachineId,
+    /// Its name in the runtime.
+    pub name: Option<String>,
+    /// A person chose it.
+    pub chosen: bool,
+    pub at: Timestamp,
     pub generation: u32,
 }
 
@@ -221,25 +228,45 @@ impl Work {
         let mut s = Session::open_read(self, project)?;
         let index = s.enter(slug)?;
         let todo = s.items[index].record.id.clone();
+        Ok(self
+            .placement_row(&todo)?
+            .and_then(|row| row.placement(&todo)))
+    }
+
+    /// Every todo that runs on another computer, with that computer.
+    pub fn placements(&self) -> Result<Vec<Placement>, WorkError> {
+        let Some(db) = StateRead::open(self.home())? else {
+            return Ok(Vec::new());
+        };
+        let sql = StateDbError::sqlite(db.path());
+        let mut statement = db
+            .conn()
+            .prepare(&format!("SELECT {ROW}, todo_id FROM todo_placements"))
+            .map_err(&sql)?;
+        let rows = statement
+            .query_map([], |row| Ok((Row::read(row)?, row.get::<_, String>(5)?)))
+            .map_err(&sql)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(&sql)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(row, todo)| row.placement(&TodoId::parse(&todo)?))
+            .collect())
+    }
+
+    fn placement_row(&self, todo: &TodoId) -> Result<Option<Row>, WorkError> {
         let Some(db) = StateRead::open(self.home())? else {
             return Ok(None);
         };
-        let placed: Option<(Option<String>, u32)> = db
+        Ok(db
             .conn()
             .query_row(
-                "SELECT computer, generation FROM todo_placements WHERE todo_id = ?1",
+                &format!("SELECT {ROW} FROM todo_placements WHERE todo_id = ?1"),
                 params![todo.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                Row::read,
             )
             .optional()
-            .map_err(StateDbError::sqlite(db.path()))?;
-        Ok(placed.and_then(|(computer, generation)| {
-            Some(Placement {
-                todo,
-                computer: MachineId::parse(&computer?)?,
-                generation,
-            })
-        }))
+            .map_err(StateDbError::sqlite(db.path()))?)
     }
 
     /// Places `slug` on `computer`, or with `None` takes it back to this one.
@@ -251,6 +278,17 @@ impl Work {
         slug: &TodoSlug,
         computer: Option<&MachineId>,
     ) -> Result<u32, WorkError> {
+        self.place_as(project, slug, computer, None, false)
+    }
+
+    fn place_as(
+        &self,
+        project: &ProjectRef,
+        slug: &TodoSlug,
+        computer: Option<&MachineId>,
+        name: Option<&str>,
+        chosen: bool,
+    ) -> Result<u32, WorkError> {
         if self.remote.is_some() {
             return Err(outside());
         }
@@ -258,15 +296,18 @@ impl Work {
         let index = s.enter(slug)?;
         let todo = s.items[index].record.id.clone();
         let computer = computer.map(MachineId::as_str);
+        let now = s.now;
         s.store.write(|tx, path, _| {
             let generation: u32 = tx
                 .query_row(
-                    "INSERT INTO todo_placements (todo_id, computer, generation)
-                     VALUES (?1, ?2, 1)
+                    "INSERT INTO todo_placements (todo_id, computer, name, chosen, at, generation)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 1)
                      ON CONFLICT (todo_id) DO UPDATE
-                     SET computer = excluded.computer, generation = generation + 1
+                     SET computer = excluded.computer, name = excluded.name,
+                         chosen = excluded.chosen, at = excluded.at,
+                         generation = generation + 1
                      RETURNING generation",
-                    params![todo.as_str(), computer],
+                    params![todo.as_str(), computer, name, chosen, now.to_string()],
                     |row| row.get(0),
                 )
                 .map_err(StateDbError::sqlite(path))?;
@@ -283,22 +324,45 @@ impl Work {
     }
 }
 
+/// The columns [`Row::read`] takes, in its order.
+const ROW: &str = "computer, name, chosen, at, generation";
+
+/// A todo's row as stored: without a computer it is back on this one.
+struct Row {
+    computer: Option<String>,
+    name: Option<String>,
+    chosen: bool,
+    at: String,
+    generation: u32,
+}
+
+impl Row {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            computer: row.get(0)?,
+            name: row.get(1)?,
+            chosen: row.get(2)?,
+            at: row.get(3)?,
+            generation: row.get(4)?,
+        })
+    }
+
+    fn placement(self, todo: &TodoId) -> Option<Placement> {
+        Some(Placement {
+            todo: todo.clone(),
+            computer: MachineId::parse(&self.computer?)?,
+            name: self.name,
+            chosen: self.chosen,
+            at: self.at.parse().ok()?,
+            generation: self.generation,
+        })
+    }
+}
+
 impl Work {
     /// How often `todo` changed computers so far.
     fn generation(&self, todo: &TodoId) -> Result<u32, WorkError> {
-        let Some(db) = StateRead::open(self.home())? else {
-            return Ok(0);
-        };
-        let generation = db
-            .conn()
-            .query_row(
-                "SELECT generation FROM todo_placements WHERE todo_id = ?1",
-                params![todo.as_str()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(StateDbError::sqlite(db.path()))?;
-        Ok(generation.unwrap_or(0))
+        Ok(self.placement_row(todo)?.map_or(0, |row| row.generation))
     }
 }
 
@@ -307,6 +371,8 @@ impl From<Placement> for TodoPlacement {
         Self {
             todo: placement.todo.to_string(),
             computer: placement.computer,
+            chosen: placement.chosen,
+            at: placement.at,
             generation: placement.generation,
         }
     }
@@ -321,33 +387,50 @@ impl Placements for Work {
         Ok(Self::placement(self, project, todo)?.map(Into::into))
     }
 
-    fn unstarted(&self, project: &ProjectRef, todo: &TodoSlug) -> Result<bool, WorkInterfaceError> {
+    fn standing(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+    ) -> Result<PlacementStanding, WorkInterfaceError> {
         let mut s = Session::open_read(self, project)?;
         let index = s.enter(todo)?;
         let record = &s.items[index].record;
-        if record.kind == TodoKind::Task || record.bindings.iter().any(|b| b.session.is_some()) {
-            return Ok(false);
-        }
+        let row = self.placement_row(&record.id)?;
+        let by_person = row.as_ref().is_some_and(|row| row.chosen);
+        let placed = row.and_then(|row| row.placement(&record.id));
+        let known =
+            record.kind == TodoKind::Task || record.bindings.iter().any(|b| b.session.is_some());
         // Preparation can leave its branch here without a session on record.
         let branch = format!("refs/heads/{}/work", record.slug);
-        let begun = instrukt_core::git::succeeds(
-            &project.root,
-            ["show-ref", "--verify", "--quiet", &branch],
-        )
-        .map_err(WorkError::from)?;
-        Ok(!begun)
+        let unstarted = !known
+            && !instrukt_core::git::succeeds(
+                &project.root,
+                ["show-ref", "--verify", "--quiet", &branch],
+            )
+            .map_err(WorkError::from)?;
+        Ok(PlacementStanding {
+            placed: placed.map(Into::into),
+            unstarted,
+            by_person,
+        })
     }
 
     fn place(
         &self,
         project: &ProjectRef,
         todo: &TodoSlug,
-        computer: &MachineId,
+        on: &ChosenComputer,
     ) -> Result<TodoPlacement, WorkInterfaceError> {
-        Self::place(self, project, todo, Some(computer))?;
+        let name = on.name.as_deref();
+        self.place_as(project, todo, Some(&on.computer), name, on.by_person)?;
         let placed = Self::placement(self, project, todo)?
             .ok_or_else(|| WorkError::refused("the placement was not kept"))?;
         Ok(placed.into())
+    }
+
+    fn choose_here(&self, project: &ProjectRef, todo: &TodoSlug) -> Result<(), WorkInterfaceError> {
+        self.place_as(project, todo, None, None, true)?;
+        Ok(())
     }
 
     fn take_back(&self, project: &ProjectRef, todo: &TodoSlug) -> Result<(), WorkInterfaceError> {
@@ -372,7 +455,12 @@ impl Placements for Work {
         let driver = record
             .bindings
             .iter()
-            .position(|b| b.session.as_ref() == Some(stopped) && b.attempt.released_at.is_none())
+            .position(|b| {
+                // A start whose answer never came left no session on record.
+                b.session.as_ref().is_none_or(|session| session == stopped)
+                    && b.attempt.assignment == AssignmentKind::Driver
+                    && b.attempt.released_at.is_none()
+            })
             .ok_or_else(|| WorkError::refused("the stopped session holds no open assignment"))?;
         let key = record.bindings[driver].attempt.semantic_key.clone();
         let branch = record

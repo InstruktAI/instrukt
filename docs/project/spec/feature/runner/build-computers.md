@@ -118,6 +118,9 @@ current result the computer is not ready.
 
 - A build computer is away while its home computer cannot reach it. A todo
   resumes where it was when the computer returns in time.
+- A computer that leaves before the todo started there is not waited for: the
+  todo is considered anew. When it cannot be learned whether it started, the
+  90 minutes below count from its placement.
 - After 90 minutes away while the todo has work to do, the home computer
   continues the todo with a new orchestrator, from the record and the last
   pushed code. Time during which the todo waits on a person does not count.

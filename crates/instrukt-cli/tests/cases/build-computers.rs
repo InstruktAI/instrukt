@@ -191,6 +191,7 @@ fn answering(project: &Tracked, id: &str) -> anyhow::Result<fleet::Runner> {
         project: ProjectSlug::parse("demo")?,
         role: RoleName::parse("todo-owner")?,
         repository: None,
+        chosen: false,
     })?;
     wait_until(
         "answers to other computers",
@@ -204,6 +205,7 @@ fn answering(project: &Tracked, id: &str) -> anyhow::Result<fleet::Runner> {
     Ok(runner)
 }
 
+// spec: project/instrukt/spec/feature/runner/build-computers UC-BC1
 #[test]
 fn a_todo_the_home_computer_has_no_place_for_runs_on_a_build_computer() -> anyhow::Result<()> {
     let cluster = NatsServer::new();
@@ -220,7 +222,7 @@ fn a_todo_the_home_computer_has_no_place_for_runs_on_a_build_computer() -> anyho
     drop(undesignated);
     set_runner(&laptop.env, "build_computer", true.into())?;
     computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
-    let _runner = answering(&laptop, LAPTOP)?;
+    let runner = answering(&laptop, LAPTOP)?;
     home.tick();
     assert_eq!(laptop.rt.started_count(), 0, "T3 does not link them yet");
     let listed = home.todo(["list"]);
@@ -235,6 +237,8 @@ fn a_todo_the_home_computer_has_no_place_for_runs_on_a_build_computer() -> anyho
     let session = laptop.rt.fake().threads().remove(0);
     let service = answering(&home, HOME)?;
     assert_eq!(laptop.rt.branch(&session).as_deref(), Some("second/work"));
+    let shown = home.todo(["show", "second"]);
+    assert!(shown.starts_with("runs on: Test computer"), "{shown}");
     let written = laptop
         .env
         .instrukt(laptop.repo.path())
@@ -255,6 +259,13 @@ fn a_todo_the_home_computer_has_no_place_for_runs_on_a_build_computer() -> anyho
     assert_eq!(laptop.rt.message_count(&session), 2);
     laptop.rt.set_status(&session, "running");
 
+    // Each wake here signed in there anew; the ones no longer used go.
+    assert!(_links::sign_ins(&laptop.env) > 2);
+    _links::age_sign_ins(&laptop.env, 2);
+    home.tick();
+    let left = _links::sign_ins(&laptop.env);
+    assert!(left <= 2, "{left} sign-ins are left");
+
     // Away is not gone: nothing replaces it, here or there.
     laptop.env.stop_readiness_server();
     home.tick();
@@ -262,6 +273,100 @@ fn a_todo_the_home_computer_has_no_place_for_runs_on_a_build_computer() -> anyho
     laptop.env.readiness_server();
     home.tick();
     assert_eq!(running(), (1, 1), "{:?}", home.rt.calls());
+
+    // Without it no todo waits for it.
+    drop(runner);
+    set_runner(&home.env, "max_active_todos", 2.into())?;
+    change(&home, "third");
+    home.tick();
+    assert_eq!(running(), (2, 1), "{:?}", home.rt.calls());
+    Ok(())
+}
+
+/// What `instrukt todo update` answers in the checkout of `project`.
+fn assign(project: &Tracked, todo: &str, computer: &str) -> assert_cmd::assert::Assert {
+    project
+        .env
+        .instrukt(project.repo.path())
+        .args(["todo", "update", todo, "--computer", computer])
+        .assert()
+}
+
+// spec: project/instrukt/spec/feature/runner/build-computers UC-BC5
+#[test]
+fn a_person_can_choose_the_computer_a_todo_runs_on() -> anyhow::Result<()> {
+    let cluster = NatsServer::new();
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    _links::link(&home.env, &laptop.env);
+    let runner = answering(&laptop, LAPTOP)?;
+    let running = || (home.rt.started_count(), laptop.rt.started_count());
+    // The laptop would decline: it is not ready and under pressure.
+    _room::grade(&laptop.env, "cpu", "severe");
+    change(&home, "chosen");
+    change(&home, "stays");
+
+    let told = assign(&home, "chosen", "test computer").success();
+    let told = String::from_utf8(told.get_output().stdout.clone())?;
+    assert!(
+        told.contains("chosen starts on Test computer next"),
+        "{told}"
+    );
+    assert!(told.contains("warning: it is being made ready"), "{told}");
+    home.tick();
+    assert_eq!(running(), (1, 1), "{:?}", laptop.rt.calls());
+    let listed = home.todo(["list"]);
+    let of = |todo: &str| listed.lines().find(|line| line.starts_with(todo));
+    assert!(
+        of("chosen").is_some_and(|line| line.ends_with("on Test computer")),
+        "{listed}"
+    );
+    assert!(
+        of("stays").is_some_and(|line| line.ends_with("claimed here")),
+        "{listed}"
+    );
+    let late = assign(&home, "chosen", "home").failure();
+    let late = String::from_utf8(late.get_output().stderr.clone())?;
+    assert!(late.contains("already started"), "{late}");
+
+    // Home works on its one todo; a person's choice stands above that.
+    change(&home, "here");
+    assign(&home, "here", "home").success();
+    home.tick();
+    assert_eq!(running(), (2, 1));
+
+    drop(runner);
+    change(&home, "refused");
+    let away = assign(&home, "refused", LAPTOP).failure();
+    let away = String::from_utf8(away.get_output().stderr.clone())?;
+    assert!(away.contains("is away"), "{away}");
+    assert!(!home.todo(["show", "refused"]).contains("runs on"));
+    Ok(())
+}
+
+#[test]
+fn a_start_whose_answer_never_came_does_not_strand_the_todo() -> anyhow::Result<()> {
+    let cluster = NatsServer::new();
+    let (mut home, laptop) = home_and_laptop(&cluster)?;
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
+    _links::link(&home.env, &laptop.env);
+    _room::load(&laptop.env, 32, 0.0);
+    let _runner = answering(&laptop, LAPTOP)?;
+    change(&home, "taken");
+    // It starts there, but the laptop is gone before it can say so.
+    laptop.rt.start_without_printing_ids();
+    home.tick();
+    laptop.env.stop_readiness_server();
+    assert_eq!(laptop.rt.started_count(), 1, "{:?}", laptop.rt.calls());
+
+    let left = jiff::Timestamp::now();
+    home.tick_at(&(left + jiff::SignedDuration::from_mins(80)).to_string());
+    assert_eq!(home.rt.started_count(), 0, "it may come back");
+    home.tick_at(&(left + jiff::SignedDuration::from_mins(91)).to_string());
+    home.tick_at(&(left + jiff::SignedDuration::from_mins(92)).to_string());
+    assert_eq!(home.rt.started_count(), 1, "{:?}", home.rt.calls());
+    assert!(!home.todo(["show", "taken"]).contains("runs on"));
     Ok(())
 }
 

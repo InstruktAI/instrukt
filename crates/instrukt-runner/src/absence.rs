@@ -9,7 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// The absence after which a todo goes on at its home computer.
-const LIMIT: SignedDuration = SignedDuration::from_mins(90);
+pub(crate) const LIMIT: SignedDuration = SignedDuration::from_mins(90);
 /// The longest time between two looks that both count as one absence. Looks
 /// further apart say that nobody looked.
 const LONGEST_GAP: SignedDuration = SignedDuration::from_mins(5);

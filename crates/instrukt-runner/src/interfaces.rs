@@ -1115,7 +1115,33 @@ pub struct TodoPlacement {
     /// The todo's identity.
     pub todo: String,
     pub computer: instrukt_core::machine::MachineId,
+    /// A person chose it, above its limit, room and readiness.
+    pub chosen: bool,
+    /// Since when it is placed there.
+    pub at: Timestamp,
     pub generation: u32,
+}
+
+/// What is settled about where a todo runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacementStanding {
+    /// The other computer it runs on, if it runs on one.
+    pub placed: Option<TodoPlacement>,
+    /// Nothing of it was started on any computer yet, so that its computer
+    /// can still be chosen.
+    pub unstarted: bool,
+    /// A person chose its computer, this one or the other.
+    pub by_person: bool,
+}
+
+/// The other computer a todo is to run on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChosenComputer {
+    pub computer: instrukt_core::machine::MachineId,
+    /// Its name in the runtime.
+    pub name: Option<String>,
+    /// A person chose it, not the runner.
+    pub by_person: bool,
 }
 
 /// What an orchestrator that continues a todo needs of work.
@@ -1137,18 +1163,24 @@ pub trait Placements: Send + Sync {
         todo: &TodoSlug,
     ) -> Result<Option<TodoPlacement>, WorkInterfaceError>;
 
-    /// Whether nothing of `todo` was started on any computer yet, so that
-    /// its computer can still be chosen.
-    fn unstarted(&self, project: &ProjectRef, todo: &TodoSlug) -> Result<bool, WorkInterfaceError>;
+    /// What is settled about the computer of `todo`.
+    fn standing(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+    ) -> Result<PlacementStanding, WorkInterfaceError>;
 
-    /// Places `todo` on `computer`, whose commands on it are accepted from
+    /// Places `todo` on that computer, whose commands on it are accepted from
     /// here on, and no other's.
     fn place(
         &self,
         project: &ProjectRef,
         todo: &TodoSlug,
-        computer: &instrukt_core::machine::MachineId,
+        on: &ChosenComputer,
     ) -> Result<TodoPlacement, WorkInterfaceError>;
+
+    /// Keeps that a person chose this computer for `todo`.
+    fn choose_here(&self, project: &ProjectRef, todo: &TodoSlug) -> Result<(), WorkInterfaceError>;
 
     /// Takes `todo` back to this computer.
     fn take_back(&self, project: &ProjectRef, todo: &TodoSlug) -> Result<(), WorkInterfaceError>;
@@ -1186,6 +1218,9 @@ pub enum PeerMessage {
         /// The project's repository on its code host, for a computer that
         /// does not have the code yet.
         repository: Option<String>,
+        /// A person chose that computer: only what makes the work impossible
+        /// there is a reason to decline.
+        chosen: bool,
     },
     /// That a todo runs there from now on.
     Host(HostedTodo),
@@ -1234,6 +1269,10 @@ pub enum Offer {
 /// it runs on: accounts are that computer's, so it chooses there.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OpenOffer {
+    /// Its name in the runtime.
+    pub name: Option<String>,
+    /// What a person who chose it should know.
+    pub caution: Option<String>,
     pub place: crate::runtime::SessionPlace,
     pub selection: instrukt_core::config::AgentSelection,
     /// Its idle processor capacity, in cores.

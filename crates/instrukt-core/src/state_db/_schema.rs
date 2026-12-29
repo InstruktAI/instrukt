@@ -211,6 +211,7 @@ pub(super) const SCHEMA: Schema = Schema {
              ALTER TABLE conversation_turns ADD COLUMN edit_feedback_at TEXT;",
         ),
         // Version 75: the other computer a todo's sessions run on, with the
+        // name it has in the runtime, whether a person chose it, since when, and the
         // generation that fences off commands of an earlier placement, the
         // computers of earlier generations, and the commands from there that
         // were applied. No earlier todo ran elsewhere, so none has a row.
@@ -218,6 +219,9 @@ pub(super) const SCHEMA: Schema = Schema {
             "CREATE TABLE todo_placements (
                  todo_id    TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE,
                  computer   TEXT,
+                 name       TEXT,
+                 chosen     INTEGER NOT NULL DEFAULT 0,
+                 at         TEXT NOT NULL,
                  generation INTEGER NOT NULL
              );
              CREATE TABLE todo_placement_history (

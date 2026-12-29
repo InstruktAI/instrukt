@@ -2102,8 +2102,12 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(placements(&conn), 0);
-        conn.execute("INSERT INTO todo_placements VALUES ('t1','aa',1)", [])
-            .unwrap();
+        conn.execute(
+            "INSERT INTO todo_placements(todo_id,computer,at,generation)
+             VALUES ('t1','aa','2026-12-29T00:00:00Z',1)",
+            [],
+        )
+        .unwrap();
         conn.execute("DELETE FROM todos WHERE id='t1'", []).unwrap();
         assert_eq!(placements(&conn), 0);
     }

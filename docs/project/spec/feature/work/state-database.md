@@ -603,9 +603,11 @@ I/O inside transactions):
 **`todo_placements`** (added in schema migration 75) — the other computer a
 todo's sessions run on
 (`project/instrukt/spec/feature/runner/build-computers`). Key: `todo_id`.
-Columns: `computer`, `NULL` once the todo is back on this computer, and
-`generation`, which rises each time the todo is placed or taken back. A todo
-that never ran elsewhere has no row.
+Columns: `computer`, `NULL` once the todo is back on this computer, `name`, the
+one it has in the runtime, `chosen`, whether a person chose the computer, `at`,
+since when, and `generation`, which rises each time the todo is placed or taken
+back. A todo that never ran elsewhere and whose computer nobody chose has no
+row.
 
 **`todo_placement_history`** (added in schema migration 75) — which computer
 held each earlier generation, so that one that was replaced is told so and any

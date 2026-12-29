@@ -168,6 +168,15 @@ sessions; release changes the claim, not their lifecycle.
 
 <!-- planned:run-todos-on-linked-computers -->
 
+### The computer a todo runs on
+
+`instrukt todo update <slug> --computer <name>` has the todo run on that
+computer, `home` being this one, with the consequences
+`project/instrukt/spec/feature/runner/build-computers` states. It is accepted
+until something of the todo was started. The runner starts the todo next, also
+where pickup is off. `instrukt todo list` and `instrukt todo show` name the
+computer of a todo that runs elsewhere.
+
 ### Commands from the computer a todo runs on
 
 A todo has one record, on its home computer. While it runs on a build computer

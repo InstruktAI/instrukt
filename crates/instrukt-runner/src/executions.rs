@@ -219,6 +219,44 @@ fn stalled_cause(observed: &Observation, gone_on_send: bool) -> StalledCause {
     }
 }
 
+/// Starts the orchestrator that goes on with `todo` on this computer, in
+/// place of `stopped` on one that is away.
+pub(crate) fn continue_todo_here(
+    cx: &crate::dispatch::DispatchContext<'_>,
+    config: &Configuration,
+    work: &crate::interfaces::WorkPorts,
+    project: &ProjectRef,
+    todo: &TodoSlug,
+    role: &RoleName,
+    stopped: &SessionRef,
+) -> Result<crate::keyed::Launch, SessionsError> {
+    let refused = |error: &dyn std::fmt::Display| SessionsError::Refused(error.to_string());
+    let sessions = Sessions::new(cx.home, config, cx.env, cx.runtimes);
+    let adapter = sessions.adapter()?;
+    // Without a runtime here nothing could take over.
+    adapter.environment(cx.home)?;
+    let continuation = work
+        .placements
+        .continue_here(project, todo, stopped)
+        .map_err(|error| refused(&error))?;
+    let mut request = crate::keyed::request(cx.home, adapter.as_ref(), &continuation.key)?;
+    request.candidates = Some(config.agents()?.select(Some(role.as_str()), None)?);
+    crate::keyed::continue_here(
+        adapter.as_ref(),
+        &crate::runtime::FollowupAssignment {
+            bindings: Some(work.bindings.as_ref()),
+            original_request: None,
+            invocation: cx.invocation,
+            request: &request,
+            session: stopped,
+            worktree_path: None,
+            project: Some(project.slug.as_str()),
+            now: cx.now,
+        },
+        &continuation.worktree,
+    )
+}
+
 /// What one look at a project's executions goes by.
 pub(crate) struct Round<'a> {
     pub(crate) config: &'a Configuration,
@@ -440,44 +478,15 @@ impl<'a> Executions<'a> {
         execution: &mut Execution,
         elsewhere: &crate::runtime::SessionPlace,
     ) {
-        let sessions = Sessions::new(self.state.home(), config, cx.env, cx.runtimes);
-        let continued = || -> Result<crate::keyed::Launch, String> {
-            let text = |error: &dyn std::fmt::Display| error.to_string();
-            let adapter = sessions.adapter().map_err(|e| text(&e))?;
-            // Without a runtime here nothing could take over.
-            adapter
-                .environment(self.state.home())
-                .map_err(|e| text(&e))?;
-            let continuation = work
-                .placements
-                .continue_here(project, &execution.todo, &execution.session)
-                .map_err(|e| text(&e))?;
-            let mut request =
-                crate::keyed::request(self.state.home(), adapter.as_ref(), &continuation.key)
-                    .map_err(|e| text(&e))?;
-            let agents = config.agents().map_err(|e| text(&e))?;
-            request.candidates = Some(
-                agents
-                    .select(Some(execution.role.as_str()), None)
-                    .map_err(|e| text(&e))?,
-            );
-            crate::keyed::continue_here(
-                adapter.as_ref(),
-                &crate::runtime::FollowupAssignment {
-                    bindings: Some(work.bindings.as_ref()),
-                    original_request: None,
-                    invocation: cx.invocation,
-                    request: &request,
-                    session: &execution.session,
-                    worktree_path: None,
-                    project: Some(project.slug.as_str()),
-                    now: cx.now,
-                },
-                &continuation.worktree,
-            )
-            .map_err(|e| text(&e))
-        };
-        match continued() {
+        match continue_todo_here(
+            cx,
+            config,
+            work,
+            project,
+            &execution.todo,
+            &execution.role,
+            &execution.session,
+        ) {
             Ok(launch) => {
                 tracing::warn!(event = "todo_continued_here", project = %project.slug, todo = %execution.todo, away = %elsewhere.environment, session = %launch.thread.session);
                 crate::interfaces::record_session_attribution(
