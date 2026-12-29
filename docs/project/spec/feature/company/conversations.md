@@ -198,6 +198,8 @@ receives and what it can establish.
   grants that role's class, capabilities, and model selection from `agents.yaml`
   (`project/instrukt/spec/feature/configuration/agent-selection`,
   `project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+<!-- planned-change:one-agent-per-channel -->
+
 - Inbound delivery runs through the runner's keyed-concurrency NATS JetStream
   consumer (`project/instrukt/spec/feature/runner/event-consumers`), delivering
   distinct conversation bindings concurrently while serializing active turns
@@ -215,6 +217,30 @@ receives and what it can establish.
   supersession ledger, durable send-reconciliation queue, refusal/outage-notice
   ledger, or per-message context-read receipt store
   (`project/instrukt/spec/feature/work/state-database`).
+
+<!-- change:one-agent-per-channel -->
+
+- Inbound delivery runs through the runner's keyed-concurrency NATS JetStream
+  consumer (`project/instrukt/spec/feature/runner/event-consumers`), delivering
+  distinct conversation bindings concurrently while serializing active turns
+  one at a time per binding key among ready messages (per conversation under
+  `session_scope: conversation`, or per `(company, connector)` under
+  `session_scope: company`); failed messages awaiting retry backoff release the
+  key's active slot so newer ready messages proceed ahead of the deferred retry.
+  NATS JetStream owns inbound message buffering, bounded redelivery, retry
+  backoff, and message-ID deduplication. Under `sdlc/policy/state-storage`, the
+  primary state database keeps only durable conversation state that must
+  survive a runner restart (such as conversation-to-session bindings, minimal
+  per-connector reconnect watermarks, and any minimal restart-surviving
+  active-turn/speaker binding required for fail-closed speaker resolution) and
+  holds no feature-local inbound message queue, retry schedule, cross-message
+  supersession ledger, durable send-reconciliation queue, refusal/outage-notice
+  ledger, or per-message context-read receipt store
+  (`project/instrukt/spec/feature/work/state-database`). The one exception is
+  what a channel with one agent keeps to give each change once
+  (`project/instrukt/spec/feature/company/channel-agent`).
+
+<!-- /planned-change:one-agent-per-channel -->
 
 ### One addressed message, one turn
 

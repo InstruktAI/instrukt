@@ -195,10 +195,21 @@ time Slack gives for it, and handled as an edited message
 (`project/instrukt/spec/feature/company/conversations`). It does not count as
 newly addressed among earlier messages, where it can still contribute its text.
 
+<!-- planned-change:one-agent-per-channel -->
+
 | Where | The connector receives | It does not receive |
 | --- | --- | --- |
 | A channel | an edited message that tags the agent, as another mention event with the message's own time and the time of the edit | an edit without a tag, one that removes the tag included |
 | A direct message | every edit, as a `message_changed` record; one that names no edit, such as an added link preview, is ignored | |
+
+<!-- change:one-agent-per-channel -->
+
+| Where | The connector receives | It does not receive |
+| --- | --- | --- |
+| A channel | an edited message that tags the agent, as another mention event with the message's own time and the time of the edit | as an edit that concerns the agent: an edit without a tag, one that removes the tag included. In a channel with one agent it is a change that agent is given (`project/instrukt/spec/feature/company/channel-agent`) |
+| A direct message | every edit, as a `message_changed` record; one that names no edit, such as an added link preview, is ignored | |
+
+<!-- /planned-change:one-agent-per-channel -->
 
 The event does not say whether the tag is new. The recorded turns decide that.
 
@@ -813,20 +824,56 @@ fallback label. Missing optional scope permits normal delivery.
 - Slack documents neither that editing a tag into a message sends another
   mention event nor that this event carries the time of the edit. The connector
   relies on both. If Slack sends no event, the edit goes unnoticed.
+<!-- planned-change:one-agent-per-channel -->
+
 - An edit that removes the tag, or that never had one, does not reach instrukt
   from a channel.
+
+<!-- change:one-agent-per-channel -->
+
+- An edit that removes the tag, or that never had one, gets no reply in a
+  channel. In a channel with one agent, that agent is given it when it is next
+  called.
+
+<!-- /planned-change:one-agent-per-channel -->
+
+<!-- planned-change:one-agent-per-channel -->
+
 - An edit made while the connection is down is found by the reconnect scan on
   the top-level and direct messages it reads, however old they are, and on
   thread replies written since the start of its window. An edit of an older
   thread reply goes unnoticed.
+
+<!-- change:one-agent-per-channel -->
+
+- An edit made while the connection is down is found by the reconnect scan on
+  the top-level and direct messages it reads, however old they are, and on
+  thread replies written since the start of its window. An edit of an older
+  thread reply goes unnoticed, except in a channel with
+  one agent (`project/instrukt/spec/feature/company/channel-agent`).
+
+<!-- /planned-change:one-agent-per-channel -->
+
 - Replies in a thread under a direct message do not count when the connector
   looks for later messages in that direct-message channel.
 
 - A message written while the connection is down is read back after it returns,
   as far as Slack still serves it; one older than the answering bound is named to the operator,
   not answered.
+
+<!-- planned-change:one-agent-per-channel -->
+
 - The agent reads no more of a conversation than what accompanies an addressed
   message.
+
+<!-- change:one-agent-per-channel -->
+
+- The agent reads no more of a conversation than what accompanies an addressed
+  message, except in a channel with one agent
+  (`project/instrukt/spec/feature/company/channel-agent`).
+
+<!-- /planned-change:one-agent-per-channel -->
+
 - Reactions people place do not reach the agent. A message's audio files are transcribed and its
   other files reach the agent readable
   (`project/instrukt/spec/feature/company/message-attachments`).

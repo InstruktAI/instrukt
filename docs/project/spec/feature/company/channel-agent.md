@@ -76,21 +76,24 @@ calls it, in place of the earlier messages of one thread. A change is one of:
 - A change is given once. When a call failed and is tried again, the new attempt
   is given the same changes, together with any that came since.
 - Changes made while instrukt was not connected are included. An edit or a
-  removal is looked for among messages of the last thirty days.
+  removal made in that time is looked for among messages of the last thirty days,
+  because finding it takes reading each of them again
+  (`sdlc/policy/outside-call-cost`).
 - When a required read fails, the call waits, as for any earlier messages.
 
 **When much has changed.** The most recent changes are given in full, up to the
 connector's `context_messages`. For the older ones the agent is given each place
 where something changed, with how many changes and the time of the last. Nothing
 is left out without being named. An agent that is called in a channel for the
-first time, with nothing given before, is served in the same way from the
-messages of the last thirty days.
+first time is given the most recent messages up to the same limit and is told
+that there are earlier ones.
 
 **Reading the rest.** `instrukt company read --thread <message-id>` gives the
-agent the present messages of one thread of its channel, and without `--thread`
-the channel's top level, newest page first, with the way to the page before it.
-It reads the channel of the calling session and no other, and changes nothing
-about what counts as given. A session that serves no channel is refused.
+present messages of one thread, and without `--thread` the channel's top level,
+newest page first, with the way to the page before it. It changes nothing about
+what counts as given. Called by a channel's agent it reads that channel. An
+unbound session or a person names the company, the connector and the channel, as
+for direct outreach (`project/instrukt/spec/feature/company/conversations`).
 
 ### Where the agent answers
 
@@ -107,8 +110,9 @@ What the agent may tell the others in a channel is direction in its procedure
 ### What instrukt keeps
 
 instrukt keeps which messages the agent was given, by id and time of last edit,
-with who wrote each. It keeps no message text. This is kept for messages of the
-last thirty days and ends when the channel or its connector is removed
+with who wrote each, for messages of the last thirty days, and which changes it
+has not been given yet, until it has. It keeps no message text. All of it ends
+when the channel is no longer listed or its connector is removed
 (`project/instrukt/spec/feature/work/state-database`).
 
 ## Use cases
