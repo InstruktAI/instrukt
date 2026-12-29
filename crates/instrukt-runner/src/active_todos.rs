@@ -53,6 +53,13 @@ pub(crate) fn count(
                     && Some(&execution.session) == todo.claimed_session.as_ref()
             })
         })
+        .filter(|todo| match work.placements.placement(project, &todo.slug) {
+            Ok(placement) => placement.is_none(),
+            Err(error) => {
+                tracing::warn!(event = "active_todo_unassessable", project = %project.slug, todo = %todo.slug, %error);
+                true
+            }
+        })
         .filter(|todo| match workflow.assignment(project, &todo.slug) {
             Ok(assignment) => assignment.is_some_and(|assignment| {
                 assignment.lane != Lane::TaskRun && !assignment.waits_on_person

@@ -237,6 +237,14 @@ pub struct ResolvedLaunchModes {
     pub source: String,
 }
 
+/// Where a session is that is not on this computer, in the runtime's own
+/// names: one of the environments it is linked to, and the project there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionPlace {
+    pub environment: String,
+    pub project: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeLaunch {
     pub command_id: String,
@@ -272,6 +280,9 @@ pub struct RuntimeStart {
     pub title: String,
     pub brief: String,
     pub worktree: Option<WorktreeRequest>,
+    /// The linked computer the session starts on; `None` is this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<SessionPlace>,
     /// Current role choices for a possible fresh launch. Only the chosen
     /// model is part of the durable capture.
     #[serde(skip)]
@@ -333,6 +344,7 @@ pub enum Capability {
     BehavioralActivity,
     ChangeSelection,
     ContinueRun,
+    LinkedComputers,
 }
 
 impl fmt::Display for Capability {
@@ -349,6 +361,7 @@ impl fmt::Display for Capability {
             Self::BehavioralActivity => "behavioral activity",
             Self::ChangeSelection => "selection change of a live session",
             Self::ContinueRun => "continuation of a run that ended on its quota",
+            Self::LinkedComputers => "sessions on linked computers",
         })
     }
 }

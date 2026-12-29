@@ -213,6 +213,45 @@ fn record(state: &RunnerState, runtime: &str, key: &str) -> Result<Recorded, Sta
         })}).transpose()
     })?.flatten().unwrap_or_default())
 }
+/// Where each session instrukt started is, from the start its key records.
+pub struct RecordedPlaces;
+
+impl crate::runtime::SessionPlaces for RecordedPlaces {
+    fn place(
+        &self,
+        home: &Home,
+        session: &SessionRef,
+    ) -> Result<Option<crate::runtime::SessionPlace>, crate::runtime::RuntimeError> {
+        // An earlier generation's session is still where it was started.
+        let recorded = RunnerState::new(home).read(|conn, path| {
+            conn.query_row(
+                "SELECT place FROM (
+                     SELECT json_extract(request,'$.place') AS place FROM runtime_bindings
+                     WHERE runtime=?1 AND session=?2
+                     UNION ALL
+                     SELECT json_extract(request,'$.place') FROM runtime_generations
+                     WHERE runtime=?1 AND session=?2)
+                 WHERE place IS NOT NULL LIMIT 1",
+                params![session.runtime.as_str(), session.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(state::sql(path))
+        });
+        // What it cannot tell must not pass for a session on this computer,
+        // which would look gone.
+        let unreadable = |error: &dyn std::fmt::Display| {
+            crate::runtime::RuntimeError::Observation(format!(
+                "cannot tell which computer {session} is on: {error}"
+            ))
+        };
+        recorded
+            .map_err(|error| unreadable(&error))?
+            .flatten()
+            .map(|text| serde_json::from_str(&text).map_err(|error| unreadable(&error)))
+            .transpose()
+    }
+}
 const OWNER_GENERATION: &str = "SELECT max(n) FROM (SELECT coalesce(max(generation),0)+1 AS n FROM runtime_generations WHERE runtime=?1 AND semantic_key=?2 UNION ALL SELECT generation AS n FROM procedure_responsibilities WHERE semantic_key=?2)";
 
 fn kind(key: &str) -> &str {
@@ -245,7 +284,11 @@ pub(super) fn native_identity(
     Ok(crate::runtime::NativeLaunch {
         thread_id: command_id.clone(),
         command_id,
-        project_id: String::new(),
+        project_id: request
+            .place
+            .as_ref()
+            .map(|place| place.project.clone())
+            .unwrap_or_default(),
         existing_worktree: existing_worktree.map(Path::to_path_buf),
     })
 }
@@ -897,13 +940,17 @@ fn succeed_claimed(
         return crate::standing::replace_deleted(guard, invocation, adapter, key, session, now);
     }
     let mut request = recorded.request.as_ref().unwrap_or(replacement).clone();
-    request.candidates = replacement.candidates.clone();
-    if request.candidates.is_none() {
-        return Err(SessionsError::Refused(
-            "successor needs the current choices from its owning role and home".into(),
-        ));
+    // On a linked computer the successor keeps what that computer chose: the
+    // choices here name this one's accounts.
+    if request.place.is_none() {
+        request.candidates = replacement.candidates.clone();
+        if request.candidates.is_none() {
+            return Err(SessionsError::Refused(
+                "successor needs the current choices from its owning role and home".into(),
+            ));
+        }
+        request.selection = None;
     }
-    request.selection = None;
     let todo = matches!(kind(key), "todo" | "task");
     let original = if recorded.accepted {
         session
@@ -952,6 +999,8 @@ fn succeed_claimed(
         let candidate: Option<std::path::PathBuf> = thread.worktree.clone().or(retained_path);
         let mut dropped = None;
         let existing = match candidate {
+            // The repository is on that computer, whose runtime names the path.
+            Some(path) if request.place.is_some() => Some(path),
             Some(path) => {
                 let branch = match &request.worktree {
                     Some(worktree) => Some(worktree.branch.clone()),
@@ -1887,6 +1936,7 @@ mod tests {
             bytes: std::sync::Arc::clone(&sentinel_bytes),
         }];
         let start_request = RuntimeStart {
+            place: None,
             key: file_key.into(),
             checkout: checkout.clone(),
             worktree: None,

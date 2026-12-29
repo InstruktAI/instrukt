@@ -405,6 +405,7 @@ pub(super) fn start_conversation_session(
                 framed.content
             );
             let request = RuntimeStart {
+                place: None,
                 selection,
                 selection_evidence: Some(
                     adapter.selection_realization(SelectionOperation::ThreadStart),

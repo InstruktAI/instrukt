@@ -8,16 +8,18 @@ use std::time::Duration;
 use anyhow::Context as _;
 use instrukt_core::config::Env;
 use instrukt_core::home::Home;
-use instrukt_core::ids::{ProjectSlug, SessionRef, TodoSlug};
+use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
-use instrukt_runner::interfaces::ProjectRef;
+use instrukt_runner::interfaces::{HostedTodo, PeerMessage, Placements as _, ProjectRef};
 use instrukt_runner::runtime::RuntimeRegistry;
 use instrukt_runner::transport::peers::Peers;
-use instrukt_todos::work::{
-    HostedTodo, RemoteOperation, RemoteReply, RemoteRequest, TodoAddress, Work, send,
-};
+use instrukt_todos::work::{RemoteOperation, RemoteReply, RemoteRequest, TodoAddress, Work, send};
 
+use crate::common::TestEnv;
 use crate::common::nats::NatsServer;
+use crate::common::t3_readiness::_links;
+use crate::common::wait_until;
+use crate::fixtures::flavor::{Tracked, change};
 use crate::fixtures::history as fleet;
 use crate::fixtures::work::{Computer, Project};
 
@@ -92,13 +94,15 @@ fn todo_commands_on_the_computer_a_todo_runs_on_act_on_its_home_record() -> anyh
         Arc::new(jiff::Timestamp::now),
         RuntimeRegistry::default(),
     )
-    .host(&HostedTodo {
-        todo,
-        project: demo.slug.clone(),
-        slug,
-        home: MachineId::parse(HOME).context("a machine id")?,
-        generation,
-    })?;
+    .host(
+        &MachineId::parse(HOME).context("a machine id")?,
+        &HostedTodo {
+            todo: todo.to_string(),
+            project: demo.slug.clone(),
+            slug,
+            generation,
+        },
+    )?;
     let _runner = fleet::evaluation_runner(&project.env);
     let there = |args: &[&str]| {
         laptop
@@ -130,6 +134,120 @@ fn todo_commands_on_the_computer_a_todo_runs_on_act_on_its_home_record() -> anyh
     let built = laptop.repo.git(["rev-parse", "HEAD"]);
     let branch = project.repo.git(["rev-parse", "placed/work"]);
     assert_eq!(branch, built);
+    Ok(())
+}
+
+/// Adds `runner` settings to the global layer of `env`.
+fn set_runner(env: &TestEnv, setting: &str, value: serde_yaml_ng::Value) -> anyhow::Result<()> {
+    let path = env.instrukt_home().join("instrukt.yaml");
+    let mut global: serde_yaml_ng::Mapping =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&path)?)?;
+    let runner = global
+        .get_mut("runner")
+        .and_then(serde_yaml_ng::Value::as_mapping_mut)
+        .context("the layer declares a runner")?;
+    runner.insert(setting.into(), value);
+    instrukt_core::fsx::write(&path, serde_yaml_ng::to_string(&global)?.as_bytes())?;
+    Ok(())
+}
+
+/// A home computer that works on one todo at once, and a laptop, both with
+/// the project from one remote.
+fn home_and_laptop(cluster: &NatsServer) -> anyhow::Result<(Tracked, Tracked)> {
+    let home = Tracked::without_nats(true);
+    let laptop = Tracked::without_nats(false);
+    fleet::join_cluster(&home.env, cluster, HOME);
+    fleet::join_cluster(&laptop.env, cluster, LAPTOP);
+    set_runner(&home.env, "max_active_todos", 1.into())?;
+    let origin = home.repo.git(["remote", "get-url", "origin"]);
+    laptop
+        .repo
+        .git(["remote", "set-url", "origin", origin.trim()]);
+    laptop.repo.git(["fetch", "-q", "origin"]);
+    laptop.repo.git(["reset", "-q", "--hard", "origin/main"]);
+    Ok((home, laptop))
+}
+
+/// `instrukt run` on the computer `id` of `project`, once it answers the
+/// others.
+fn answering(project: &Tracked, id: &str) -> anyhow::Result<fleet::Runner> {
+    let runner = fleet::evaluation_runner(&project.env);
+    let asker = MachineId::parse("cccccccccccccccc").context("a machine id")?;
+    let peers = Peers::new(fleet::cluster_client(&project.env), asker);
+    let computer = MachineId::parse(id).context("a machine id")?;
+    let question = serde_json::to_vec(&PeerMessage::Offer {
+        project: ProjectSlug::parse("demo")?,
+        role: RoleName::parse("todo-owner")?,
+    })?;
+    wait_until(
+        "answers to other computers",
+        Duration::from_secs(30),
+        || {
+            peers
+                .ask(&computer, question.clone(), Duration::from_secs(1))
+                .is_ok()
+        },
+    );
+    Ok(runner)
+}
+
+#[test]
+fn a_todo_the_home_computer_has_no_place_for_runs_on_a_build_computer() -> anyhow::Result<()> {
+    let cluster = NatsServer::new();
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    let undesignated = answering(&laptop, LAPTOP)?;
+    change(&home, "first");
+    change(&home, "second");
+
+    home.tick();
+    home.tick();
+    assert_eq!(home.rt.started_count(), 1, "{:?}", home.rt.calls());
+    assert_eq!(laptop.rt.started_count(), 0, "it is no build computer yet");
+
+    drop(undesignated);
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    let _runner = answering(&laptop, LAPTOP)?;
+    home.tick();
+    assert_eq!(laptop.rt.started_count(), 0, "T3 does not link them yet");
+    let listed = home.todo(["list"]);
+    assert!(!listed.contains("claimed second"), "{listed}");
+
+    _links::link(&home.env, &laptop.env);
+    home.tick();
+    home.tick();
+
+    let running = || (home.rt.started_count(), laptop.rt.started_count());
+    assert_eq!(running(), (1, 1), "{:?}", laptop.rt.calls());
+    let session = laptop.rt.fake().threads().remove(0);
+    let service = answering(&home, HOME)?;
+    assert_eq!(laptop.rt.branch(&session).as_deref(), Some("second/work"));
+    let written = laptop
+        .env
+        .instrukt(laptop.repo.path())
+        .env("T3CODE_THREAD_ID", laptop.rt.native_id(&session))
+        .args(["todo", "artifacts", "write", "second", "log", "From there."])
+        .assert();
+    written.success();
+    assert_eq!(
+        home.todo(["artifacts", "read", "second", "log"]).trim(),
+        "From there."
+    );
+
+    drop(service);
+    // The runner here notices that its turn ended and reminds it there.
+    laptop.rt.set_status(&session, "ended ok");
+    home.tick();
+    home.tick();
+    assert_eq!(laptop.rt.message_count(&session), 2);
+    laptop.rt.set_status(&session, "running");
+
+    // Away is not gone: nothing replaces it, here or there.
+    laptop.env.stop_readiness_server();
+    home.tick();
+    home.tick();
+    laptop.env.readiness_server();
+    home.tick();
+    assert_eq!(running(), (1, 1), "{:?}", home.rt.calls());
     Ok(())
 }
 

@@ -27,7 +27,7 @@ use crate::transport::{NatsClient, NatsError};
 /// Whether this home may participate in the operator evaluation fleet.
 /// Company environments never join, advertise, or answer evaluation queries;
 /// unreadable scope fails closed with a warning.
-pub(super) fn fleet_allowed(home: &Home, wiring: &RunnerWiring) -> bool {
+pub(crate) fn fleet_allowed(home: &Home, wiring: &RunnerWiring) -> bool {
     match wiring.company.as_ref().map(|c| c.history_scope(home)) {
         None | Some(Ok(HistoryScope::Operator)) => true,
         Some(Ok(HistoryScope::Company(_))) => false,

@@ -210,6 +210,16 @@ pub struct StartRequest<'a> {
     pub key: Option<&'a str>,
     pub base: Option<&'a str>,
     pub from: Option<&'a str>,
+    /// The linked computer to start on, when it is not this one.
+    pub elsewhere: Option<&'a Destination>,
+}
+
+/// Where a session starts on a linked computer, and what it runs on there:
+/// accounts are that computer's, so it made that choice itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Destination {
+    pub place: crate::runtime::SessionPlace,
+    pub selection: instrukt_core::config::AgentSelection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -278,7 +288,9 @@ impl<'c> Sessions<'c> {
             }
             input = retained;
         }
-        input.candidates = Some(self.config.agents()?.select(Some(role), None)?);
+        if input.place.is_none() {
+            input.candidates = Some(self.config.agents()?.select(Some(role), None)?);
+        }
         let keyed::Launch { thread, selection } = keyed::start(
             adapter.as_ref(),
             &crate::runtime::RuntimeAssignment {
@@ -379,7 +391,8 @@ impl<'c> Sessions<'c> {
             })
             .transpose()?;
         let input = RuntimeStart {
-            selection: None,
+            place: request.elsewhere.map(|there| there.place.clone()),
+            selection: request.elsewhere.map(|there| there.selection.clone()),
             selection_evidence: None,
             checkout,
             title: request.label.to_owned(),
@@ -414,6 +427,9 @@ impl<'c> Sessions<'c> {
         let (mut input, project) = self.input(request)?;
 
         let adapter = self.adapter()?;
+        if let Some(retained) = keyed::retained_request(self.home, adapter.as_ref(), &input.key)? {
+            input.place = retained.place;
+        }
         let observed = adapter.read_state(session)?;
         if observed.presence() != Presence::Present
             || keyed::idle_misplaced(

@@ -129,6 +129,7 @@ fn private_thread(
     now: Timestamp,
 ) -> Result<Thread, ConversationError> {
     let request = RuntimeStart {
+        place: None,
         selection: None,
         selection_evidence: None,
         checkout: invocation.home().company_dir(&binding.company),

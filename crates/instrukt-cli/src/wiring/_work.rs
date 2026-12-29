@@ -117,6 +117,7 @@ pub(super) fn ports(ctx: &Ctx) -> anyhow::Result<WorkPorts> {
         retention: work.clone(),
         reclamation: work.clone(),
         fleet: work.clone(),
+        placements: work.clone(),
         open_sessions: work,
     })
 }

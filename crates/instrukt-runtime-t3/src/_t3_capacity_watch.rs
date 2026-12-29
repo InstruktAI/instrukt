@@ -11,7 +11,7 @@ use instrukt_runtime::{CapacityReport, CapacityResult, CapacityWatch, NativeCaus
 use serde::Deserialize;
 
 use crate::_t3_readiness::{
-    Issuing, ReadTokenLease, RpcFailure, TIMEOUT, get_thread_family, get_thread_projection,
+    Access, Issuing, ReadTokenLease, RpcFailure, TIMEOUT, get_thread_family, get_thread_projection,
     server_endpoint, stream_while,
 };
 
@@ -139,10 +139,12 @@ fn exhausted(
     thread: &str,
     report: &mut dyn FnMut(CapacityReport<'_>),
 ) {
+    let issuing = Issuing::default();
+    let here = Access::here(home, env, &issuing);
     let read = SessionRef::parse(&format!("t3:{thread}"))
         .map_err(|error| RuntimeError::Refused(error.to_string()))
         .and_then(|session| {
-            let value = get_thread_projection(home, env, Some(lease), thread, TIMEOUT)?;
+            let value = get_thread_projection(here, Some(lease), thread, TIMEOUT)?;
             Ok((crate::_t3_capacity::outcome(value, &session)?, session))
         });
     match read {

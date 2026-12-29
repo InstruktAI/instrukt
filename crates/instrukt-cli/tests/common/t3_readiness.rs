@@ -1,4 +1,5 @@
 //! T3's local WebSocket endpoint, owned by the temporary test machine.
+pub mod _links;
 pub mod _quota;
 mod _retention;
 mod _selection;
@@ -54,6 +55,9 @@ pub enum SessionScope {
     Read,
     #[serde(rename = "orchestration:operate")]
     Operate,
+    /// A linked computer's sign-in, which may read and operate.
+    #[serde(rename = "orchestration:read orchestration:operate")]
+    Linked,
     #[serde(other)]
     Other,
 }
@@ -103,7 +107,7 @@ impl Server {
         if !dir.join("snapshot.json").exists() {
             std::fs::write(
                 dir.join("snapshot.json"),
-                json!({"providers":providers,"settings":{"providerInstances":{},"defaultRuntimeMode":"full-access","projectSettingsOverrides":{}}}).to_string(),
+                json!({"environment":{"environmentId":_links::environment(&dir)},"providers":providers,"settings":{"providerInstances":{},"defaultRuntimeMode":"full-access","projectSettingsOverrides":{}}}).to_string(),
             )
             .unwrap();
         }
@@ -232,6 +236,10 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
         handle_attachment_upload(dir, stream);
         return;
     }
+    if stream.peek(&mut prefix).unwrap_or(0) > 0 && prefix.starts_with(b"POST /oauth/token ") {
+        _links::exchange(dir, stream);
+        return;
+    }
     let header_dir = dir.to_path_buf();
     let mut authenticated = None;
     let accepted = tungstenite::accept_hdr(
@@ -306,6 +314,17 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
         let _ = socket.close(None);
         return;
     }
+    if request["tag"] == "peerLinks.pairClient" {
+        let sid = authenticated.unwrap();
+        let token: Value =
+            serde_json::from_slice(&std::fs::read(dir.join(format!("tokens/{sid}.json"))).unwrap())
+                .unwrap();
+        let exit = _links::pair(dir, &request["payload"], token["scope"].as_str().unwrap());
+        let reply = json!({"_tag":"Exit","requestId":request["id"],"exit":exit});
+        let _ = socket.send(tungstenite::Message::Text(reply.to_string().into()));
+        let _ = socket.close(None);
+        return;
+    }
     if request["tag"] == "orchestration.subscribeShell" {
         let sid = authenticated.unwrap();
         let token = dir.join(format!("tokens/{sid}.json"));
@@ -318,7 +337,10 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
     if request["tag"] == "attachments.createUploadUrl" || request["tag"] == "attachments.delete" {
         let sid = authenticated.unwrap();
         let token = IssuedSession::read(&dir.join(format!("tokens/{sid}.json")));
-        assert_eq!(token.scope, SessionScope::Operate);
+        assert!(matches!(
+            token.scope,
+            SessionScope::Operate | SessionScope::Linked
+        ));
         let exit = if request["tag"] == "attachments.createUploadUrl" {
             create_upload_url(dir, &request["payload"])
         } else {
@@ -332,7 +354,10 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
     if request["tag"] == "orchestration.dispatchCommand" {
         let sid = authenticated.unwrap();
         let token = IssuedSession::read(&dir.join(format!("tokens/{sid}.json")));
-        assert_eq!(token.scope, SessionScope::Operate);
+        assert!(matches!(
+            token.scope,
+            SessionScope::Operate | SessionScope::Linked
+        ));
         let exit = dispatch(dir, home, &request["payload"]);
         let reply = json!({"_tag":"Exit","requestId":request["id"],"exit":exit});
         let _ = socket.send(tungstenite::Message::Text(reply.to_string().into()));

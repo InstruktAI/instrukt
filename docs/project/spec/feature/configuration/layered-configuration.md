@@ -465,6 +465,15 @@ unrelated settings, and the generated editor schema declares the key.
 | `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
 | `channel` (`edge` \| `stable`, default `stable`; no third `nightly` channel) | global only | runner self-update and fleet membership advertisement (`project/instrukt/spec/feature/runner/self-update`, `project/instrukt/spec/feature/runner/computer-fleet-compatibility`) |
 
+<!-- planned:run-todos-on-linked-computers -->
+
+`runner.build_computer` (boolean) is global only and read by the runner. It
+decides whether this computer runs todos of the developer's other computers
+(`project/instrukt/spec/feature/runner/build-computers`). A project cannot
+switch it on. Its default is `false`.
+
+<!-- /planned:run-todos-on-linked-computers -->
+
 `runner.disk_headroom_floor` is global only. Set it in positive whole GiB.
 Omission selects the global schema's default. The recovery margin is fixed.
 Configuration rejects a value if either threshold exceeds the byte range

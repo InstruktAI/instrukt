@@ -515,6 +515,7 @@ fn the_limit_counts_characters_not_bytes() {
 
 fn dummy_runtime_start(key: &str, thread_id: &str, command_id: &str) -> RuntimeStart {
     RuntimeStart {
+        place: None,
         selection: None,
         selection_evidence: None,
         checkout: std::path::PathBuf::from("/tmp/acme"),

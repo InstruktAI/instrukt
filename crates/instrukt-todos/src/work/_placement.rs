@@ -17,7 +17,9 @@ use instrukt_core::ids::{SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
 use instrukt_core::state_db::{StateDbError, StateRead};
-use instrukt_runner::interfaces::ProjectRef;
+use instrukt_runner::interfaces::{
+    HostedTodo, Placements, ProjectRef, TodoKind, TodoPlacement, WorkInterfaceError,
+};
 
 use super::_error::WorkError;
 use super::_model::TodoId;
@@ -275,5 +277,63 @@ impl Work {
             }
             Ok(generation)
         })
+    }
+}
+
+impl From<Placement> for TodoPlacement {
+    fn from(placement: Placement) -> Self {
+        Self {
+            todo: placement.todo.to_string(),
+            computer: placement.computer,
+            generation: placement.generation,
+        }
+    }
+}
+
+impl Placements for Work {
+    fn placement(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+    ) -> Result<Option<TodoPlacement>, WorkInterfaceError> {
+        Ok(Self::placement(self, project, todo)?.map(Into::into))
+    }
+
+    fn unstarted(&self, project: &ProjectRef, todo: &TodoSlug) -> Result<bool, WorkInterfaceError> {
+        let mut s = Session::open_read(self, project)?;
+        let index = s.enter(todo)?;
+        let record = &s.items[index].record;
+        if record.kind == TodoKind::Task || record.bindings.iter().any(|b| b.session.is_some()) {
+            return Ok(false);
+        }
+        // Preparation can leave its branch here without a session on record.
+        let branch = format!("refs/heads/{}/work", record.slug);
+        let begun = instrukt_core::git::succeeds(
+            &project.root,
+            ["show-ref", "--verify", "--quiet", &branch],
+        )
+        .map_err(WorkError::from)?;
+        Ok(!begun)
+    }
+
+    fn place(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+        computer: &MachineId,
+    ) -> Result<TodoPlacement, WorkInterfaceError> {
+        Self::place(self, project, todo, Some(computer))?;
+        let placed = Self::placement(self, project, todo)?
+            .ok_or_else(|| WorkError::refused("the placement was not kept"))?;
+        Ok(placed.into())
+    }
+
+    fn take_back(&self, project: &ProjectRef, todo: &TodoSlug) -> Result<(), WorkInterfaceError> {
+        Self::place(self, project, todo, None)?;
+        Ok(())
+    }
+
+    fn host(&self, home: &MachineId, hosted: &HostedTodo) -> Result<(), WorkInterfaceError> {
+        Ok(self.keep_hosted(home, hosted)?)
     }
 }

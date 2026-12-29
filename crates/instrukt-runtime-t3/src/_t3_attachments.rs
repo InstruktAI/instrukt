@@ -111,7 +111,12 @@ fn upload_target_url(endpoint: &url::Url, relative_url: &str) -> Result<String, 
         });
     }
     let mut url = endpoint.clone();
-    url.set_scheme("http").map_err(|_| RuntimeError::Failed {
+    let scheme = if url.scheme() == "wss" {
+        "https"
+    } else {
+        "http"
+    };
+    url.set_scheme(scheme).map_err(|()| RuntimeError::Failed {
         runtime: "t3".into(),
         operation: "upload".into(),
         detail: "cannot derive HTTP upload origin from T3 endpoint".into(),

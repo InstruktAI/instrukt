@@ -460,6 +460,9 @@ impl SessionBindings for Work {
         let mut s = Session::open(self, project)?;
         let index = s.enter(todo)?;
         let machine = s.machine()?;
+        // A placed todo's checkout is on its computer: no path or branch
+        // here says anything about it.
+        let placed = self.placement(project, todo)?.is_some();
         let record = &s.items[index].record;
         if record.status != TodoStatus::Active
             || record.hold.is_some()
@@ -482,7 +485,9 @@ impl SessionBindings for Work {
                     && b.attempt.assignment == AssignmentKind::Driver
                     && b.attempt.lane == Some(*lane)
                     && b.session.is_some()
-                    && b.worktree.as_ref().is_some_and(|tree| tree.is_dir())
+                    && b.worktree
+                        .as_ref()
+                        .is_some_and(|tree| placed || tree.is_dir())
                     && b.attempt.failed_at.is_none()
             })
             .cloned()
@@ -561,15 +566,17 @@ impl SessionBindings for Work {
                         .to_string(),
                 }));
             }
-            if instrukt_core::git::succeeds(
-                &project.root,
-                [
-                    "show-ref",
-                    "--verify",
-                    "--quiet",
-                    &format!("refs/heads/{branch}"),
-                ],
-            )? {
+            if !placed
+                && instrukt_core::git::succeeds(
+                    &project.root,
+                    [
+                        "show-ref",
+                        "--verify",
+                        "--quiet",
+                        &format!("refs/heads/{branch}"),
+                    ],
+                )?
+            {
                 return Err(WorkError::refused(format!(
                     "todo branch `{branch}` already exists; no replacement worktree is created"
                 )));

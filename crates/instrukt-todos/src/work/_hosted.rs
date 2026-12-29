@@ -35,12 +35,12 @@ const ATTEMPTS: usize = 3;
 
 /// A todo that runs here, and where its record is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostedTodo {
-    pub todo: TodoId,
-    pub project: ProjectSlug,
-    pub slug: TodoSlug,
-    pub home: MachineId,
-    pub generation: u32,
+pub(super) struct Hosted {
+    todo: TodoId,
+    project: ProjectSlug,
+    slug: TodoSlug,
+    home: MachineId,
+    generation: u32,
 }
 
 /// What home made of an operation.
@@ -54,26 +54,28 @@ pub(super) enum Answer<T> {
 pub(super) struct Elsewhere<'w> {
     work: &'w Work,
     root: &'w Path,
-    hosted: HostedTodo,
+    hosted: Hosted,
 }
 
 impl Work {
-    /// Keeps that `hosted` runs here, in place of an earlier stay of it.
-    pub fn host(&self, hosted: &HostedTodo) -> Result<(), WorkError> {
+    /// Keeps that `hosted` runs here for `home`, in place of an earlier stay
+    /// of it or of another todo of its name.
+    pub(super) fn keep_hosted(
+        &self,
+        home: &MachineId,
+        hosted: &instrukt_runner::interfaces::HostedTodo,
+    ) -> Result<(), WorkError> {
         let mut db = StateDb::open(self.home())?;
         let path = db.path().to_path_buf();
         db.write(|tx| {
             tx.execute(
-                "INSERT INTO hosted_todos (todo_id, project, slug, home, generation)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (todo_id) DO UPDATE
-                 SET project = excluded.project, slug = excluded.slug,
-                     home = excluded.home, generation = excluded.generation",
+                "INSERT OR REPLACE INTO hosted_todos (todo_id, project, slug, home, generation)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
-                    hosted.todo.as_str(),
+                    hosted.todo,
                     hosted.project.as_str(),
                     hosted.slug.as_str(),
-                    hosted.home.as_str(),
+                    home.as_str(),
                     hosted.generation
                 ],
             )
@@ -112,7 +114,7 @@ impl Work {
         Ok(Some(Elsewhere {
             work: self,
             root: &project.root,
-            hosted: HostedTodo {
+            hosted: Hosted {
                 todo: TodoId::parse(&todo).ok_or_else(damaged)?,
                 project: project.slug.clone(),
                 slug: slug.clone(),

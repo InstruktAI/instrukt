@@ -403,6 +403,7 @@ fn schema() -> Node {
                     Leaf(GlobalOnly, Shape::DiskHeadroomFloor),
                 ),
                 ("max_active_todos", Leaf(Both, Shape::MaxActiveTodos)),
+                ("build_computer", Leaf(GlobalOnly, Shape::Bool)),
             ]),
         ),
         (

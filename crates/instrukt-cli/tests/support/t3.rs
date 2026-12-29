@@ -76,8 +76,8 @@ if args[:3]==['auth','session','issue']:
     sid='00000000-0000-4000-%s-%012d'%(series,n)
     ttl=args[args.index('--ttl')+1]
     seconds=int(ttl[:-1])*{'s':1,'m':60,'h':3600}[ttl[-1]]
-    scope=args[args.index('--scope')+1]
-    claims={'v':1,'kind':'session','sid':sid,'method':'bearer-access-token','scopes':[scope]}
+    scopes=[args[i+1] for i,arg in enumerate(args) if arg=='--scope']; scope=' '.join(scopes)
+    claims={'v':1,'kind':'session','sid':sid,'method':'bearer-access-token','scopes':scopes}
     token=base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip('=')+'.test-signature'
     expires=(clock_now()+datetime.timedelta(seconds=seconds)).strftime('%Y-%m-%dT%H:%M:%SZ')
     (readiness/'tokens').mkdir(parents=True,exist_ok=True)

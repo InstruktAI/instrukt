@@ -82,7 +82,6 @@ pub use _github_surfaces::{
     ThreadRef,
 };
 pub use _handover::publish;
-pub use _hosted::HostedTodo;
 pub use _mentions_db::MentionCursor;
 pub use _model::{
     AddressError, Artifact, Attempt, Binding, Claim, Delivery, ReleasedHold, Removal, TodoAddress,

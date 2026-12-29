@@ -35,6 +35,7 @@ mod active_todos;
 pub mod agents;
 pub mod anomaly;
 pub mod backup;
+mod build_computers;
 pub mod capacity;
 pub mod ci;
 pub mod computer_fleet;

@@ -1,6 +1,7 @@
 //! Protocol- and shape-validated T3 WebSocket RPC, HTTP project snapshot,
 //! readiness, and shared `orchestration:read` token lease lifecycle.
 mod _issuing;
+mod _links;
 mod _projects;
 mod _rpc;
 mod _snapshot;
@@ -15,7 +16,10 @@ use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 
 pub(crate) use _issuing::Issuing;
-pub(crate) use _projects::{admit_selection, exact_project_id, launch, resolve_launch};
+pub(crate) use _links::{Linked, Links};
+pub(crate) use _projects::{
+    admit_selection, environment, exact_project_id, launch, resolve_launch,
+};
 pub(crate) use _rpc::{
     Access, ReadSession, RpcFailure, dispatch, get_thread_family, get_thread_projection,
     rpc_within, stream_while,

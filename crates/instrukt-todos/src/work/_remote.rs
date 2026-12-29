@@ -17,7 +17,7 @@ use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug}
 use instrukt_core::machine::MachineId;
 use instrukt_core::publication::PublishedRecord;
 use instrukt_core::state_db::StateRead;
-use instrukt_runner::interfaces::{PeerCommands, ProjectRef};
+use instrukt_runner::interfaces::{PeerCommands, PeerMessage, ProjectRef};
 use instrukt_runner::transport::peers::{PeerError, Peers, Question};
 use instrukt_runtime::RuntimeRegistry;
 use serde::{Deserialize, Serialize};
@@ -141,7 +141,7 @@ pub fn send(
     patience: Duration,
     attempts: usize,
 ) -> Result<RemoteReply, RemoteError> {
-    let body = serde_json::to_vec(request)?;
+    let body = serde_json::to_vec(&PeerMessage::Work(serde_json::to_value(request)?))?;
     for _ in 0..attempts {
         match peers.ask(home, body.clone(), patience) {
             Ok(answer) => return Ok(serde_json::from_slice(&answer)?),

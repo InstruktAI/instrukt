@@ -11,7 +11,7 @@ use instrukt_runtime::{
 use serde_json::json;
 
 use super::_rpc::{
-    AttachmentsPlacement, OperateOutcome, OperateRpc, Token, operate_rpc_with_files, rpc_within,
+    AttachmentsPlacement, OperateOutcome, OperateRpc, Token, operate_rpc_with_files,
 };
 use super::{Access, Issuing, ReadTokenLease, TIMEOUT, server_endpoint};
 
@@ -209,14 +209,11 @@ pub(crate) fn exact_project_id(
 }
 
 pub(crate) fn resolve_launch(
-    home: &Home,
-    env: &Env,
-    issuing: &Issuing,
+    access: Access<'_>,
     input: &RuntimeStart,
     existing: Option<&SessionRef>,
 ) -> Result<RuntimeStart, RuntimeError> {
-    let endpoint = server_endpoint(home, env)?;
-    let token = Token::issue_scoped(issuing, "orchestration:read", "instrukt-launch-metadata")?;
+    let server = access.admit("orchestration:read", "instrukt-launch-metadata")?;
     let result = (|| {
         let mut request = input.clone();
         if request
@@ -224,7 +221,7 @@ pub(crate) fn resolve_launch(
             .as_ref()
             .is_none_or(|launch| launch.project_id.is_empty())
         {
-            let projects = fetch_live_projects(&endpoint, &token.secret)
+            let projects = fetch_live_projects(&server.endpoint, server.secret())
                 .map_err(|err| root_unavailable(&request.checkout, err.into_cause()))?;
             let project_id = exact_project_id_in(&projects, &request.checkout)?
                 .ok_or_else(|| root_unavailable(&request.checkout, ExecutionRootCause::Missing))?;
@@ -235,16 +232,15 @@ pub(crate) fn resolve_launch(
         }
         if request.launch_modes.is_none() {
             let modes = if let Some(session) = existing {
-                let projection = rpc_within(
-                    &endpoint,
-                    &token.secret,
-                    "orchestration.getThreadProjection",
-                    "thread projection",
-                    json!({"threadId": session.id}),
-                    TIMEOUT,
-                    &mut || Ok(()),
-                )
-                .map_err(|err| err.into_dispatch().into_inner())?;
+                let projection = server
+                    .call(
+                        "orchestration.getThreadProjection",
+                        "thread projection",
+                        json!({"threadId": session.id}),
+                        TIMEOUT,
+                        &mut || Ok(()),
+                    )
+                    .map_err(|err| err.into_dispatch().into_inner())?;
                 let thread = projection
                     .get("thread")
                     .ok_or_else(|| launch_error("missing legacy thread projection"))?;
@@ -271,16 +267,15 @@ pub(crate) fn resolve_launch(
                     source: "native legacy thread projection".into(),
                 }
             } else {
-                let config = rpc_within(
-                    &endpoint,
-                    &token.secret,
-                    "server.getConfig",
-                    "readiness",
-                    json!({}),
-                    TIMEOUT,
-                    &mut || Ok(()),
-                )
-                .map_err(|err| err.into_dispatch().into_inner())?;
+                let config = server
+                    .call(
+                        "server.getConfig",
+                        "readiness",
+                        json!({}),
+                        TIMEOUT,
+                        &mut || Ok(()),
+                    )
+                    .map_err(|err| err.into_dispatch().into_inner())?;
                 let settings = &config["settings"];
                 let project_id = &request
                     .native_launch
@@ -337,9 +332,7 @@ pub(crate) fn resolve_launch(
         }
         Ok(request)
     })();
-    if let Err(cleanup) = token.revoke_quick() {
-        tracing::warn!(event = "t3_launch_metadata_token_cleanup_failed", %cleanup);
-    }
+    server.finish("t3_launch_metadata_token_cleanup_failed");
     result
 }
 
@@ -359,28 +352,43 @@ fn admitted_provider<'a>(
     Ok(provider)
 }
 
+/// The environment id of this computer's server, by which linked servers
+/// address it.
+pub(crate) fn environment(access: Access<'_>) -> Result<String, RuntimeError> {
+    let server = access.admit("orchestration:read", "instrukt-launch-metadata")?;
+    let config = server
+        .call(
+            "server.getConfig",
+            "readiness",
+            json!({}),
+            TIMEOUT,
+            &mut || Ok(()),
+        )
+        .map_err(|err| err.into_dispatch().into_inner());
+    server.finish("t3_launch_metadata_token_cleanup_failed");
+    config?["environment"]["environmentId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| super::refused("the server names no environment of its own"))
+}
+
 /// Checks a selection for a live thread as a launch with it is checked.
 pub(crate) fn admit_selection(
-    home: &Home,
-    env: &Env,
-    issuing: &Issuing,
+    access: Access<'_>,
     selection: &AgentSelection,
 ) -> Result<(), RuntimeError> {
-    let endpoint = server_endpoint(home, env)?;
-    let token = Token::issue_scoped(issuing, "orchestration:read", "instrukt-launch-metadata")?;
-    let config = rpc_within(
-        &endpoint,
-        &token.secret,
-        "server.getConfig",
-        "readiness",
-        json!({}),
-        TIMEOUT,
-        &mut || Ok(()),
-    )
-    .map_err(|err| err.into_dispatch().into_inner());
-    if let Err(cleanup) = token.revoke_quick() {
-        tracing::warn!(event = "t3_launch_metadata_token_cleanup_failed", %cleanup);
-    }
+    let server = access.admit("orchestration:read", "instrukt-launch-metadata")?;
+    let config = server
+        .call(
+            "server.getConfig",
+            "readiness",
+            json!({}),
+            TIMEOUT,
+            &mut || Ok(()),
+        )
+        .map_err(|err| err.into_dispatch().into_inner());
+    server.finish("t3_launch_metadata_token_cleanup_failed");
     admitted_provider(&config?, selection).map(|_| ())
 }
 

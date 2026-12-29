@@ -1088,6 +1088,7 @@ pub struct WorkPorts {
     pub reclamation: Arc<dyn WorktreeReclamation>,
     pub open_sessions: Arc<dyn OpenWorkSessions>,
     pub fleet: Arc<dyn FleetRecord>,
+    pub placements: Arc<dyn Placements>,
 }
 
 impl std::fmt::Debug for WorkPorts {
@@ -1104,6 +1105,107 @@ impl std::fmt::Debug for WorkPorts {
 /// fails, and its request is left unanswered.
 pub trait EvaluationAnswers: Send + Sync {
     fn answer(&self, request: serde_json::Value) -> Result<serde_json::Value, serde_json::Error>;
+}
+
+/// The one other computer a todo's sessions run on. The generation rises
+/// with every change of it, so that what an earlier one still sends is told
+/// apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoPlacement {
+    /// The todo's identity.
+    pub todo: String,
+    pub computer: instrukt_core::machine::MachineId,
+    pub generation: u32,
+}
+
+/// Work's record of which todos run on another computer than the one that
+/// holds their record, on both sides
+/// (`project/instrukt/spec/feature/runner/build-computers`).
+pub trait Placements: Send + Sync {
+    /// The other computer `todo` runs on, if it runs on one.
+    fn placement(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+    ) -> Result<Option<TodoPlacement>, WorkInterfaceError>;
+
+    /// Whether nothing of `todo` was started on any computer yet, so that
+    /// its computer can still be chosen.
+    fn unstarted(&self, project: &ProjectRef, todo: &TodoSlug) -> Result<bool, WorkInterfaceError>;
+
+    /// Places `todo` on `computer`, whose commands on it are accepted from
+    /// here on, and no other's.
+    fn place(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+        computer: &instrukt_core::machine::MachineId,
+    ) -> Result<TodoPlacement, WorkInterfaceError>;
+
+    /// Takes `todo` back to this computer.
+    fn take_back(&self, project: &ProjectRef, todo: &TodoSlug) -> Result<(), WorkInterfaceError>;
+
+    /// Keeps that `hosted` runs here for its home computer `home`, in place
+    /// of an earlier stay.
+    fn host(
+        &self,
+        home: &instrukt_core::machine::MachineId,
+        hosted: &HostedTodo,
+    ) -> Result<(), WorkInterfaceError>;
+}
+
+/// What one of the developer's computers asks another.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerMessage {
+    /// A command on a todo recorded there, in work's own form.
+    Work(serde_json::Value),
+    /// Whether it takes a todo of `project` whose orchestrator is `role`.
+    Offer {
+        project: ProjectSlug,
+        role: RoleName,
+    },
+    /// That a todo runs there from now on.
+    Host(HostedTodo),
+}
+
+/// A todo that runs on a computer which does not hold its record.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HostedTodo {
+    pub project: ProjectSlug,
+    /// The todo's identity.
+    pub todo: String,
+    pub slug: TodoSlug,
+    /// The placement its commands are given under.
+    pub generation: u32,
+}
+
+/// The answer to [`PeerMessage::Offer`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Offer {
+    Open(Box<OpenOffer>),
+    Closed { reason: String },
+}
+
+/// Where a todo's orchestrator starts on the computer that answers, and what
+/// it runs on: accounts are that computer's, so it chooses there.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OpenOffer {
+    pub place: crate::runtime::SessionPlace,
+    pub selection: instrukt_core::config::AgentSelection,
+}
+
+/// The answer to [`PeerMessage::Host`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostReply {
+    Hosted,
+    Refused {
+        reason: String,
+    },
+    /// Not known to be kept; asking again settles it.
+    Pending,
 }
 
 /// Work's answer to a command on a todo from the computer it runs on

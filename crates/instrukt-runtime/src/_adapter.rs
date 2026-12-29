@@ -14,7 +14,7 @@ use crate::cold_text::ColdTextSource;
 use crate::{
     Capability, CapacityOutcome, DeliveryRealization, DispatchError, ExecutionRootMode,
     ExecutionRootStatus, InputObservation, NativeDiagnostic, ObservedSnapshot, ProviderSnapshot,
-    RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, Thread, TurnFile,
+    RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, SessionPlace, Thread, TurnFile,
     WorktreeActivity, diagnose,
 };
 
@@ -54,6 +54,17 @@ pub trait CapacityWatch: Send {
 
     /// Stops the watch for good, from any thread.
     fn stopper(&self) -> Box<dyn Fn() + Send + Sync>;
+}
+
+/// The record of where sessions were started, which a runtime asks before it
+/// reaches one: a session elsewhere is reached there and looks gone here.
+pub trait SessionPlaces: Send + Sync {
+    /// The linked computer `session` is on; `None` is this one.
+    fn place(
+        &self,
+        home: &Home,
+        session: &SessionRef,
+    ) -> Result<Option<SessionPlace>, RuntimeError>;
 }
 
 /// Runtime-neutral live spine and optional capability accessors.
@@ -107,6 +118,24 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
     /// One provider snapshot read now, with a token of its own: for a command
     /// that reads readiness once, never for a start.
     fn provider_snapshot(&self, home: &Home) -> Result<ProviderSnapshot, RuntimeError>;
+
+    /// The name the runtimes of other computers know this one's by, for a
+    /// [`SessionPlace`].
+    fn environment(&self, _home: &Home) -> Result<String, RuntimeError> {
+        Err(RuntimeError::MissingCapability {
+            runtime: self.runtime_name().into(),
+            capability: Capability::LinkedComputers,
+        })
+    }
+
+    /// Whether a session can be started at `place` now: the runtime there
+    /// answers and admits this one.
+    fn reach(&self, _home: &Home, _place: &SessionPlace) -> Result<(), RuntimeError> {
+        Err(RuntimeError::MissingCapability {
+            runtime: self.runtime_name().into(),
+            capability: Capability::LinkedComputers,
+        })
+    }
 
     /// The readiness a runner keeps for this runtime, if it has any.
     fn readiness(&self) -> Option<Box<dyn Readiness>> {

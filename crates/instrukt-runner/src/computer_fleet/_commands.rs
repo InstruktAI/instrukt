@@ -14,9 +14,10 @@ use instrukt_core::home::Home;
 use instrukt_core::machine::{self, MachineId};
 
 use super::_evaluation::fleet_allowed;
+use super::_hosting::Hosting;
 use super::_query::{Fleet, Unopened, open};
-use crate::interfaces::{PeerCommands, RunnerWiring};
-use crate::transport::peers::{PeerError, Peers};
+use crate::interfaces::{PeerCommands, PeerMessage, RunnerWiring};
+use crate::transport::peers::{PeerError, Peers, Question};
 
 const WORKER: &str = "peer-commands";
 
@@ -70,7 +71,8 @@ impl CommandHost {
         let started = machine::machine_id(home)
             .map_err(|error| error.to_string())
             .and_then(|computer| {
-                Worker::start(fleet, computer, Arc::clone(commands))
+                let hosting = Hosting::new(home, env, current, wiring);
+                Worker::start(fleet, computer, Arc::clone(commands), hosting)
                     .map_err(|error| error.to_string())
             });
         match started {
@@ -93,15 +95,17 @@ impl Worker {
         fleet: Fleet,
         computer: MachineId,
         commands: Arc<dyn PeerCommands>,
+        hosting: Hosting,
     ) -> std::io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
         let handle = std::thread::Builder::new()
             .name(WORKER.into())
             .spawn(move || {
+                let answer = |question: Question| answer(&*commands, &hosting, question);
                 let mut delay = POLL_WAIT;
                 while !stopping.load(Ordering::Relaxed) {
-                    let Err(error) = serve(&fleet, &computer, &*commands, &stopping, &mut delay)
+                    let Err(error) = serve(&fleet, &computer, &answer, &stopping, &mut delay)
                     else {
                         return;
                     };
@@ -123,11 +127,30 @@ impl Worker {
     }
 }
 
+/// The answer to `question`: work's to a command on its record, this
+/// computer's own to what concerns it as a build computer.
+fn answer(commands: &dyn PeerCommands, hosting: &Hosting, question: Question) -> Option<Vec<u8>> {
+    let read = serde_json::from_slice::<PeerMessage>(&question.body)
+        .inspect_err(|error| tracing::warn!(event = "peer_message_unreadable", %error));
+    match read.ok()? {
+        PeerMessage::Work(command) => commands.answer(&Question {
+            from: question.from,
+            body: serde_json::to_vec(&command).ok()?,
+        }),
+        PeerMessage::Offer { project, role } => {
+            serde_json::to_vec(&hosting.offer(&project, &role)).ok()
+        }
+        PeerMessage::Host(hosted) => {
+            serde_json::to_vec(&hosting.host(&question.from, &hosted)).ok()
+        }
+    }
+}
+
 /// Answers commands until told to stop, or until the endpoint fails.
 fn serve(
     fleet: &Fleet,
     computer: &MachineId,
-    commands: &dyn PeerCommands,
+    answer: &dyn Fn(Question) -> Option<Vec<u8>>,
     stopping: &AtomicBool,
     delay: &mut Duration,
 ) -> Result<(), PeerError> {
@@ -135,7 +158,7 @@ fn serve(
     let mut listener = peers.listen()?;
     tracing::info!(event = "peer_commands_listening");
     while !stopping.load(Ordering::Relaxed) {
-        listener.answer_next(POLL_WAIT, |question| commands.answer(&question))?;
+        listener.answer_next(POLL_WAIT, answer)?;
         *delay = POLL_WAIT;
     }
     Ok(())

@@ -16,8 +16,8 @@ use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
 use instrukt_runner::interfaces::{
-    AcceptedDispatch, Claimant, Claims as _, DispatchReservation, Lane, ProjectRef, SessionBinding,
-    SessionBindings as _, TodoKind,
+    AcceptedDispatch, Claimant, Claims as _, DispatchReservation, Lane, PeerMessage, ProjectRef,
+    SessionBinding, SessionBindings as _, TodoKind,
 };
 use instrukt_runner::transport::NatsClient;
 use instrukt_runner::transport::peers::{PeerError, Peers, Question, rights};
@@ -567,6 +567,18 @@ fn grant<'a>(key: &'a KeyPair, computer: &str) -> TestResult<Grant<'a>> {
 }
 
 impl HomeComputer {
+    /// This record's answer to a command as it travels between computers.
+    fn answer(&self, question: &Question) -> TestResult<Vec<u8>> {
+        let PeerMessage::Work(command) = serde_json::from_slice(&question.body)? else {
+            return Err("not a command on a todo".into());
+        };
+        let command = Question {
+            from: question.from.clone(),
+            body: serde_json::to_vec(&command)?,
+        };
+        Ok(self.work().answer(&self.project, &command)?)
+    }
+
     /// A request to write `text` to the log of `placed`, named `command`.
     fn request(&self, generation: u32, command: &str, text: &str) -> TestResult<RemoteRequest> {
         Ok(RemoteRequest {
@@ -603,13 +615,11 @@ fn a_command_whose_answer_is_lost_on_the_way_is_recorded_once() -> TestResult {
         });
         // The first answer never leaves home; the record holds the change.
         questions.answer_next(PATIENCE, |question| {
-            home.work().answer(&home.project, &question).ok();
+            home.answer(&question).ok();
             None
         })?;
         assert_eq!(home.log_versions("placed")?, 1);
-        questions.answer_next(PATIENCE, |question| {
-            home.work().answer(&home.project, &question).ok()
-        })?;
+        questions.answer_next(PATIENCE, |question| home.answer(&question).ok())?;
         Ok(asking.join().map_err(|_| "the asker panicked")??)
     })?;
 

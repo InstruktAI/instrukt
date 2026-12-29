@@ -9,9 +9,9 @@ pub use instrukt_runtime::{
     NativeCause, NativeDiagnostic, NativeLaunch, ObservedSnapshot, ObservedTurn, OpeningInput,
     OpeningText, Presence, ProviderFacts, ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, Readiness,
     ReportedModel, ResolvedLaunchModes, RuntimeAdapter, RuntimeError, RuntimeFactory,
-    RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread,
-    ThreadLifecycle, TurnFile, TurnState, TypedInput, UsageWindow, WorktreeRequest, diagnose,
-    reference,
+    RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence, SessionPlace, SessionPlaces,
+    SessionState, Thread, ThreadLifecycle, TurnFile, TurnState, TypedInput, UsageWindow,
+    WorktreeRequest, diagnose, reference,
 };
 pub use instrukt_runtime::{cold_text, purge};
 
