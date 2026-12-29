@@ -429,12 +429,12 @@ artifact.
 Repository implementation has a linked pull request during its build and
 review path, opened as soon as the todo's branch is on GitHub; while the
 branch is not available on GitHub, creation remains pending. It also remains
-pending while the branch on GitHub is at the commit of the `integrate` branch,
-as when a todo's build starts on work that is still being integrated: that
-commit is the integrator's candidate
-(`project/instrukt/spec/feature/workflow/integration-gate`), and the checks of
-a second pull request on it would take the place of the candidate's own. The
-todo states what its pull request waits for. The pull request
+pending while the branch on GitHub is at the commit of the `integrate` branch
+and the todo holds no build review of that commit, as when a todo's build
+starts on work that is still being integrated: that commit is the integrator's
+candidate (`project/instrukt/spec/feature/workflow/integration-gate`), and the
+checks of a second pull request on it would take the place of the candidate's
+own. The todo states what its pull request waits for. The pull request
 carries the commits under review and each recorded build-review verdict as a
 native review of the exact reviewed commit, written by the reviewing role's
 App (`project/instrukt/spec/feature/work/github-apps`). A verdict is

@@ -836,8 +836,13 @@ fn reflect_pull_request(
             };
             // GitHub's required checks read only the newest run of each
             // workflow on a commit, so a second pull request on the
-            // integration candidate takes the place of its checks.
-            if branch_commit(gh, INTEGRATE_BRANCH)?.as_ref() == Some(&head) {
+            // integration candidate takes the place of its checks. A
+            // candidate that is the todo's own work was build-reviewed at
+            // that commit, and its pull request is where people review it.
+            let reviewed = build_verdicts(&item.record)
+                .iter()
+                .any(|verdict| verdict.commit == head);
+            if !reviewed && branch_commit(gh, INTEGRATE_BRANCH)?.as_ref() == Some(&head) {
                 item.reflection.pull_outstanding = Some(format!(
                     "the pull request waits for a commit beyond the integration candidate: branch `{branch}` is at the commit of `{INTEGRATE_BRANCH}`"
                 ));
