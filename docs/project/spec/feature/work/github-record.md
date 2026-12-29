@@ -434,7 +434,9 @@ and the todo holds no build review of that commit, as when a todo's build
 starts on work that is still being integrated: that commit is the integrator's
 candidate (`project/instrukt/spec/feature/workflow/integration-gate`), and the
 checks of a second pull request on it would take the place of the candidate's
-own. The todo states what its pull request waits for. The pull request
+own. The todo states what its pull request waits for. This wait is decided
+from the project's checkout and costs no GitHub call: none per tick, none per
+change, however many todos wait. The pull request
 carries the commits under review and each recorded build-review verdict as a
 native review of the exact reviewed commit, written by the reviewing role's
 App (`project/instrukt/spec/feature/work/github-apps`). A verdict is
