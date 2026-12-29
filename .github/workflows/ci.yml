@@ -58,9 +58,10 @@ env:
 # deselection rule:
 # - The names of `pinned Graphify contract`, `pinned T3 contract` and the
 #   aggregate change on a todo's own pull request. Their condition reads only
-#   the `github` context, which is the same whether a job runs or is skipped.
-#   It covers every run scripts/ci-changes.sh puts in the development lane, so
-#   none of them can satisfy a required check with work it deferred.
+#   the `github` context and covers every run scripts/ci-changes.sh puts in the
+#   development lane, so none of them can satisfy a required check with work it
+#   deferred. The two contract jobs start there and gate their steps: GitHub
+#   reports a skipped job under its unevaluated name expression.
 # - `shellcheck`, `dependency audit`, `pinned Graphify contract` and
 #   `pinned T3 contract` carry required names. Each depends on `changes`,
 #   runs unless cancelled and gates its steps, never its job: a check whose steps are skipped still reports success
@@ -448,7 +449,7 @@ jobs:
   graphify-contract:
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && endsWith(github.head_ref, '/work') && 'Graphify contract (at integration)' || 'pinned Graphify contract' }}
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.lane != 'development') }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: Report deselected check status
@@ -493,7 +494,7 @@ jobs:
   t3-contract:
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && endsWith(github.head_ref, '/work') && 'T3 contract (at integration)' || 'pinned T3 contract' }}
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.lane != 'development') }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: Report deselected check status

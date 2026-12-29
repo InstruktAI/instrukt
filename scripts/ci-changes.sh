@@ -9,7 +9,8 @@
 # tests that read the platform documents compiled into the program, when those
 # documents are the only Rust input a change reaches. A todo's own pull request
 # (`<slug>/work` in this repository) is in the `development` lane, which defers
-# both to the integration candidate; every other event is in `integration`.
+# both and the pinned contracts to the integration candidate; every other event
+# is in `integration`.
 #   scripts/ci-changes.sh                    classify GITHUB_EVENT_NAME
 #   scripts/ci-changes.sh --classify         classify newline-separated stdin
 #   scripts/ci-changes.sh --range BASE HEAD  classify ancestor range BASE..HEAD
@@ -240,7 +241,7 @@ emit() {
     fi
     suite=$rust
     if [ "$lane" = development ]; then
-        suite=false embedded_docs=false
+        suite=false embedded_docs=false graphify=false t3=false
     fi
     skip=''
     [ "$rust" = true ] || skip="$skip,cargo-fmt,cargo-clippy-and-unit-tests"
@@ -249,6 +250,8 @@ emit() {
     [ "$ratchet" = true ] || skip="$skip,ratchet"
     if [ "$reused" = true ]; then
         status_note="reused: verified by pull request ($reason)"
+    elif [ "$lane" = development ]; then
+        status_note="skipped: no changed inputs reached, or left to the integration candidate ($reason)"
     else
         status_note="skipped: no changed inputs reached ($reason)"
     fi

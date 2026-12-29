@@ -3031,14 +3031,13 @@ fn ci_changes_selects_no_check_for_static_root_files() {
     );
 }
 
-/// The lane and suite of a pull request that changes a Rust source.
-fn pull_request_lane(head_ref: &str, head_repo: &str) -> (String, String, String) {
+/// The lane, suite, Rust and T3 selection of a pull request that changes the
+/// lock file.
+fn pull_request_lane(head_ref: &str, head_repo: &str) -> [String; 4] {
     let f = CiFixture::new();
     let base = f.edge.commit_main("README.md");
-    f.edge
-        .repo
-        .write("crates/instrukt-screening/src/new.rs", "fn a() {}\n");
-    let head = f.edge.repo.commit("add screening file");
+    f.edge.repo.write("Cargo.lock", "# changed\n");
+    let head = f.edge.repo.commit("change the lock file");
     let kv = parse_kv(&f.stdout_of(
         "ci-changes.sh",
         &[],
@@ -3051,14 +3050,14 @@ fn pull_request_lane(head_ref: &str, head_repo: &str) -> (String, String, String
         ],
         None,
     ));
-    (kv["lane"].clone(), kv["suite"].clone(), kv["rust"].clone())
+    ["lane", "suite", "rust", "t3"].map(|key| kv[key].clone())
 }
 
 #[test]
 fn ci_changes_defers_the_suite_on_a_todos_own_pull_request() {
     assert_eq!(
         pull_request_lane("my-todo/work", "fixture/project"),
-        ("development".into(), "false".into(), "true".into())
+        ["development", "false", "true", "false"]
     );
 }
 
@@ -3066,7 +3065,7 @@ fn ci_changes_defers_the_suite_on_a_todos_own_pull_request() {
 fn ci_changes_runs_the_suite_on_an_integration_pull_request() {
     assert_eq!(
         pull_request_lane("chore/integrate-my-todo", "fixture/project"),
-        ("integration".into(), "true".into(), "true".into())
+        ["integration", "true", "true", "true"]
     );
 }
 
@@ -3074,7 +3073,7 @@ fn ci_changes_runs_the_suite_on_an_integration_pull_request() {
 fn ci_changes_runs_the_suite_on_a_forks_work_branch() {
     assert_eq!(
         pull_request_lane("my-todo/work", "other/fork"),
-        ("integration".into(), "true".into(), "true".into())
+        ["integration", "true", "true", "true"]
     );
 }
 
