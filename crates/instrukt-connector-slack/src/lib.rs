@@ -11,12 +11,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use instrukt_connector::{
-    Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
-    ContextDecision, ContextScope, ContextSelector, Declaration, Declared, DeliveryAdmission,
-    DirectMessageError, DirectMessageReceipt, Earlier, EarlierFact, Edit, Field, Inbox, Incoming,
-    Kind, MessageAddress, OriginEvidence, OriginMalformed, Place, PostOrigin, ReachableChannel,
-    ReachableMember, ReactionReceipt, RequestContext, ResolvedTarget, Rule, ScheduledMessage,
-    ScheduledReceipt, SecretResolver, Sender, TargetError, TargetSpec, Transport, VoiceTranscript,
+    Admission, AnswerError, AnswerReceipt, CUSTOMER_CHANNELS, CapturedSource, ChannelProvisioning,
+    Connector, ConnectorError, ContextDecision, ContextScope, ContextSelector, Declaration,
+    Declared, DeliveryAdmission, DirectMessageError, DirectMessageReceipt, Earlier, EarlierFact,
+    Edit, Field, IdentifierFormat, Inbox, Incoming, Kind, MessageAddress, OriginEvidence,
+    OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember, ReactionReceipt,
+    RequestContext, ResolvedTarget, Rule, ScheduledMessage, ScheduledReceipt, SecretResolver,
+    Sender, TargetError, TargetSpec, Transport, VoiceTranscript,
 };
 use instrukt_outside::{CallMeter, Gate, Wait};
 use jiff::Timestamp;
@@ -25,7 +26,7 @@ use slack_morphism::SlackApiToken;
 
 use crate::_api::Client;
 
-use crate::_manifest::{MANIFEST, manifest_bot_scopes};
+use crate::_manifest::{MANIFEST, required_bot_scopes};
 
 /// The target every log statement of the connector carries: the module the
 /// host and Slack shared before the cut, so the same settings select it.
@@ -78,6 +79,9 @@ const DEFAULT_CONTEXT_MESSAGES: u64 = 30;
 /// What `context_messages` is, as its finding and editor schema say it.
 const CONTEXT_MESSAGES: &str = "the largest number of earlier messages that accompany an addressed message: a positive whole number; 30 when omitted";
 
+/// What `customer_channels` is, as its finding and editor schema say it.
+const CUSTOMER_CHANNELS_MEANING: &str = "turns on one public internal channel per customer, set up on request, and names who is invited: `[members]` for every full member, or a list of email addresses; off when omitted. It limits invitations, not visibility: every full member can find and read a public channel";
+
 /// The fields a `connectors.slack` entry takes.
 pub static SLACK_DECLARATION: Declaration = Declaration {
     key: SLACK,
@@ -86,12 +90,13 @@ pub static SLACK_DECLARATION: Declaration = Declaration {
     // How a company sets up its Slack app (`slack-connector` spec, The Slack app).
     setup: "Each company's workspace has its own Slack app, named `office`: Slack shows that name as the sender of every answer and in front of the status line. Create the app from the manifest below and install it to the workspace.
 A further connector of this kind has an app of its own, created from the same manifest with both names in it replaced by that connector's handle without the `@`.
-The manifest includes `channels:read`, `groups:read`, and `im:read` to read public channels, private channels, and direct messages alongside `files:read` and the history scopes, and `reactions:write` to place a reaction, such as a check mark, on a message when someone asks for it.
+The manifest includes `channels:read`, `groups:read`, and `im:read` to read public channels, private channels, and direct messages alongside `files:read` and the history scopes, and `reactions:write` to place a reaction, such as a check mark, on a message when someone asks for it. `channels:manage` and `channels:join` serve customer channels alone: a company that does not turn on `customer_channels` can leave both out.
 The app token is generated in the app's settings as an app-level token with the scope `connections:write`; its reference goes into `app_token`.
 The bot token is issued when the app is installed to the workspace; its reference goes into `bot_token`.
-After any scope change (including upgrading an existing app for `channels:read`, `groups:read`, `im:read`, `files:read`, or `reactions:write`), a person who may manage the workspace's Slack apps opens the app on `api.slack.com/apps`, adds the manifest's scopes under OAuth & Permissions and reinstalls the app to the workspace. If Slack then shows another bot token than the stored one, its holder enters it through private entry (`instrukt secrets set <NAME> --company <name>`); it never goes into a message.
+After any scope change (including upgrading an existing app for `channels:read`, `groups:read`, `im:read`, `files:read`, `reactions:write`, `channels:manage`, or `channels:join`), a person who may manage the workspace's Slack apps opens the app on `api.slack.com/apps`, adds the manifest's scopes under OAuth & Permissions and reinstalls the app to the workspace. If Slack then shows another bot token than the stored one, its holder enters it through private entry (`instrukt secrets set <NAME> --company <name>`); it never goes into a message.
 An app without `files:read` or `reactions:write` keeps serving: `instrukt events status` names what is missing and stops naming it once Slack grants it. To verify reactions, have the agent check off a test message and look at that message in Slack.
-The agent hears a channel only once it has been invited to it.",
+Where `customer_channels` is on, the same holds for `channels:manage` and `channels:join`.
+The agent hears a channel only once it is in it: a person invites it, or it enters a customer's channel it sets up.",
     manifest: Some(MANIFEST),
     fields: &[
         Field {
@@ -113,6 +118,14 @@ The agent hears a channel only once it has been invited to it.",
             rule: Rule::PositiveCount {
                 default: DEFAULT_CONTEXT_MESSAGES,
                 meaning: CONTEXT_MESSAGES,
+            },
+        },
+        Field {
+            name: CUSTOMER_CHANNELS,
+            rule: Rule::IdentifierSet {
+                required: false,
+                format: IdentifierFormat::Invitee,
+                meaning: CUSTOMER_CHANNELS_MEANING,
             },
         },
     ],
@@ -151,6 +164,10 @@ pub enum SlackError {
     /// A Slack response confirms the post was rejected.
     #[error("Slack {method}: {cause}")]
     RejectedPost { method: String, cause: String },
+    /// Slack refused some of the invited people, each with its own reason; the
+    /// call itself was accepted.
+    #[error("Slack conversations.invite refused {} people", .0.len())]
+    RefusedPeople(Vec<instrukt_connector::RefusedInvitation>),
     #[error(
         "`{API_URL_SETTING}` may only name a loopback address (http://127.0.0.1, http://localhost or http://[::1]); unset it to reach Slack"
     )]
@@ -725,6 +742,7 @@ impl Kind for SlackKind {
             context_messages: declared
                 .count("context_messages")
                 .unwrap_or(DEFAULT_CONTEXT_MESSAGES),
+            customer_channels: declared.set(CUSTOMER_CHANNELS).is_some(),
             identities: Arc::clone(&self.identities),
             names: Arc::default(),
         }))
@@ -735,6 +753,8 @@ impl Kind for SlackKind {
 struct Slack {
     api: SlackApi,
     context_messages: u64,
+    /// Whether the company turned customer channels on for this connector.
+    customer_channels: bool,
     identities: IdentityCache,
     /// The people's names and emails asked of Slack while this connector is open.
     names: Arc<Mutex<HashMap<String, UserProfile>>>,
@@ -834,6 +854,7 @@ fn own_message(message: &Value, me: &Me) -> bool {
 }
 
 mod _api;
+mod _channels;
 mod _files;
 mod _latest;
 mod _manifest;
@@ -849,7 +870,7 @@ impl Connector for Slack {
     async fn check_permissions(
         &self,
     ) -> Result<instrukt_connector::PermissionCheck, ConnectorError> {
-        let required = manifest_bot_scopes().map_err(|error| {
+        let required = required_bot_scopes(self.customer_channels).map_err(|error| {
             failed(format!(
                 "the Slack app manifest names no bot scopes: {error}"
             ))
@@ -1094,6 +1115,10 @@ impl Connector for Slack {
 
     async fn list_members(&self) -> Result<Vec<ReachableMember>, ConnectorError> {
         _targets::list_members(self).await
+    }
+
+    fn channel_provisioning(&self) -> Option<&dyn ChannelProvisioning> {
+        Some(self)
     }
 
     async fn list_channels(&self) -> Result<Vec<ReachableChannel>, ConnectorError> {

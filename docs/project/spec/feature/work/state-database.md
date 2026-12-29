@@ -1177,7 +1177,7 @@ failed-turn retry timing live on the local NATS JetStream conversation stream
 (`INSTRUKT_CONVERSATIONS`,
 `project/instrukt/spec/feature/runner/event-transport`), and refusal dedupe and
 outage-notice intervals live ephemerally in runner process memory. Only the
-four minimal restart-surviving tables below remain in `state/instrukt.db`
+minimal restart-surviving tables below remain in `state/instrukt.db`
 (`sdlc/policy/state-storage`). A conversation's address is
 `(company, connector, conversation)`.
 
@@ -1248,6 +1248,22 @@ seven-day `duplicate_window`; scope: per-home, strictly one row per declared
 | `watermark_us` | Nullable microsecond timestamp (`INTEGER`) up to which a completed reconnect scan has published addressed messages to `INSTRUKT_CONVERSATIONS`. Left absent (no row) or `NULL` for a brand-new connector until its first reconnect scan completes so its initial scan starts one answering bound back (`UC-CV11`, `UC-CV13`); seeded atomically during upgrade migration 51 for existing upgraded homes. |
 | `failure` | Optional cause of the connector's most recent failed reconnect scan, surfaced on `instrukt events status` and cleared once a scan succeeds. |
 | `updated_at` | Last update timestamp on the operator clock. |
+
+**`customer_channels`** — which channel of the messaging workspace is a
+customer's (added by schema migration 77; nature: authoritative; loss cost: a
+person confirms each channel again; scope: per-home, one row per customer that
+has a channel, removed only by `instrukt company customer-channel forget`, and
+kept when its connector is removed). Key: `(company, customer)`; also unique:
+`(company, workspace, channel)`. Its contract is
+`project/instrukt/spec/feature/company/customer-channels`.
+
+| Column | Meaning |
+| --- | --- |
+| `customer` | The customer's reference, `<source>:<id>`. |
+| `connector` | The declared connector the channel is reached through. |
+| `workspace` | The provider's id of the workspace the channel was in when it was confirmed. |
+| `channel` | The provider's id of the channel. |
+| `confirmed_at` | When the association was recorded. |
 
 **Live connector diagnostics (`state/runner-hosts.json`):** Cross-process
 connector connection status (`connecting`, `connected`, `failed`, or `stopped`)

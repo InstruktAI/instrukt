@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use url::{Host, Url};
 
+use crate::_channels::ALL_MEMBERS;
+
 /// How a connector kind receives external messages from its provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
@@ -161,6 +163,9 @@ pub enum IdentifierFormat {
     /// Strict `v<major>.<minor>` API version segment (`1..=3` ASCII digits per
     /// part, for example `v22.0`) preventing path traversal or malformed paths.
     MajorMinorVersion,
+    /// An invited colleague: `members` for every full member, or one email
+    /// address.
+    Invitee,
 }
 
 impl IdentifierFormat {
@@ -187,6 +192,7 @@ impl IdentifierFormat {
                 (min..=max).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
             }
             Self::MajorMinorVersion => is_major_minor_version(value),
+            Self::Invitee => value == ALL_MEMBERS || is_email_address(value),
         }
     }
 
@@ -215,6 +221,7 @@ impl IdentifierFormat {
             ),
             Self::AsciiDigits { min, max } => Cow::Owned(format!("^[0-9]{{{min},{max}}}$")),
             Self::MajorMinorVersion => Cow::Borrowed("^v[0-9]{1,3}\\.[0-9]{1,3}$"),
+            Self::Invitee => Cow::Borrowed("^(members|[^\\s@]+@[^\\s@]+)$"),
         }
     }
 
@@ -239,8 +246,17 @@ impl IdentifierFormat {
             Self::MajorMinorVersion => {
                 Cow::Borrowed("a `v<major>.<minor>` API version segment (for example `v22.0`)")
             }
+            Self::Invitee => Cow::Borrowed("`members` or an email address"),
         }
     }
+}
+
+fn is_email_address(value: &str) -> bool {
+    value.split_once('@').is_some_and(|(local, domain)| {
+        [local, domain]
+            .iter()
+            .all(|part| !part.is_empty() && !part.contains(|c: char| c == '@' || c.is_whitespace()))
+    })
 }
 
 fn is_major_minor_version(value: &str) -> bool {

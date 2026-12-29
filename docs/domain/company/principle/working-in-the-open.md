@@ -33,6 +33,9 @@ owner included, is also what makes trust visible.
   permissions. If colleagues need an update, offer the exact words and the channel where
   they would help. Post only after the person agrees to both. Make it easy to use that
   channel next time without asking anyone to repeat their report.
+- **A customer without a channel.** Whoever misses it asks the agent to set it up, unless
+  the company decided otherwise. Everyone the company chose is brought in with it. Talking
+  about a customer's work makes no channel by itself.
 - **Saying it is not recording it.** The channel tells people today; the company's system
   keeps it for whoever plans next week. When someone tells the agent in the channel that they
   are away, the agent records it too.

@@ -115,6 +115,10 @@ Standing, general and unassigned callers can signal without either binding
 one message within the caller's own bound company and connector, under the
 rules of `company message` (`project/instrukt/spec/feature/company/conversations`).
 
+`company customer-channel show|ensure|invite|forget` are `company-reply` as well,
+within the caller's own bound company and connector, under the rules of
+`company message` (`project/instrukt/spec/feature/company/customer-channels`).
+
 `company administer` is `company-reply` as well: from the caller's own company
 conversation it hands what a person typed there to that conversation's private
 administrative thread. The object check is that typed message in the running
