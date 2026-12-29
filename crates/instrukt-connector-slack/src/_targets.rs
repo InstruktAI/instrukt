@@ -27,48 +27,60 @@ use crate::{Slack, SlackError, admission, notice, slack_failed, split_conversati
 /// Hard cap on Slack pagination pages per member/channel list or channel lookup scan.
 const MAX_TARGET_PAGES: usize = 25;
 
-pub(crate) async fn list_members(slack: &Slack) -> Result<Vec<ReachableMember>, ConnectorError> {
-    let me = slack.me().await.map_err(slack_failed)?;
-    let mut members_by_id: BTreeMap<String, ReachableMember> = BTreeMap::new();
+/// Hand every entry Slack lists under `field` of `method` to `visit`, page by
+/// page, until it answers `true`. Whether the listing was read to its end or to
+/// where `visit` stopped it; `false` when [`MAX_TARGET_PAGES`] cut it off.
+pub(crate) async fn scan(
+    slack: &Slack,
+    method: &str,
+    args: &[(&str, &str)],
+    field: &str,
+    mut visit: impl FnMut(&Value) -> bool,
+) -> Result<bool, SlackError> {
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_TARGET_PAGES {
-        let mut args = vec![("limit", "200")];
+        let mut args = args.to_vec();
+        args.push(("limit", "200"));
         if let Some(ref c) = cursor {
             args.push(("cursor", c.as_str()));
         }
-        let body = slack
-            .api
-            .read("users.list", &args)
-            .await
-            .map_err(slack_failed)?;
-        if let Some(list) = body.get("members").and_then(Value::as_array) {
-            for record in list {
-                let Some(admitted) = admission(record, &me) else {
-                    continue;
-                };
-                let Some(id) = record
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                else {
-                    continue;
-                };
-                members_by_id.insert(
-                    id.to_owned(),
-                    ReachableMember {
-                        id: id.to_owned(),
-                        name: admitted.name,
-                        email: admitted.email,
-                        is_admin: admitted.is_admin,
-                    },
-                );
-            }
+        let body = slack.api.read(method, &args).await?;
+        let entries = body.get(field).and_then(Value::as_array);
+        if entries.into_iter().flatten().any(&mut visit) {
+            return Ok(true);
         }
         cursor = next_cursor(&body);
         if cursor.is_none() {
-            break;
+            return Ok(true);
         }
     }
+    Ok(false)
+}
+
+pub(crate) async fn list_members(slack: &Slack) -> Result<Vec<ReachableMember>, ConnectorError> {
+    let me = slack.me().await.map_err(slack_failed)?;
+    let mut members_by_id: BTreeMap<String, ReachableMember> = BTreeMap::new();
+    scan(slack, "users.list", &[], "members", |record| {
+        if let Some(admitted) = admission(record, &me)
+            && let Some(id) = record
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        {
+            members_by_id.insert(
+                id.to_owned(),
+                ReachableMember {
+                    id: id.to_owned(),
+                    name: admitted.name,
+                    email: admitted.email,
+                    is_admin: admitted.is_admin,
+                },
+            );
+        }
+        false
+    })
+    .await
+    .map_err(slack_failed)?;
     let mut members: Vec<ReachableMember> = members_by_id.into_values().collect();
     members.sort_by(|a, b| {
         (
@@ -270,57 +282,33 @@ async fn resolve_conversation(slack: &Slack, raw: &str) -> Result<ResolvedTarget
 
 async fn list_joined_channels(slack: &Slack) -> Result<Vec<ReachableChannel>, SlackError> {
     let mut by_id: BTreeMap<String, ReachableChannel> = BTreeMap::new();
-    let mut cursor: Option<String> = None;
-    for _ in 0..MAX_TARGET_PAGES {
-        let mut args = vec![
-            ("types", "public_channel,private_channel"),
-            ("exclude_archived", "true"),
-            ("limit", "200"),
-        ];
-        if let Some(ref c) = cursor {
-            args.push(("cursor", c.as_str()));
+    let args = [
+        ("types", "public_channel,private_channel"),
+        ("exclude_archived", "true"),
+    ];
+    scan(slack, "users.conversations", &args, "channels", |channel| {
+        let text = |field: &str| {
+            channel
+                .get(field)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        };
+        let flag = |field: &str| channel.get(field).and_then(Value::as_bool) == Some(true);
+        if let (false, Some(id), Some(name)) = (flag("is_archived"), text("id"), text("name")) {
+            by_id.insert(
+                id.to_owned(),
+                ReachableChannel {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    group: None,
+                    address: format!("#{name}"),
+                    is_private: flag("is_private"),
+                },
+            );
         }
-        let body = slack.api.read("users.conversations", &args).await?;
-        if let Some(list) = body.get("channels").and_then(Value::as_array) {
-            for channel in list {
-                if channel.get("is_archived").and_then(Value::as_bool) == Some(true) {
-                    continue;
-                }
-                let Some(id) = channel
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                else {
-                    continue;
-                };
-                let Some(name) = channel
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                else {
-                    continue;
-                };
-                let is_private = channel
-                    .get("is_private")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                by_id.insert(
-                    id.to_owned(),
-                    ReachableChannel {
-                        id: id.to_owned(),
-                        name: name.to_owned(),
-                        group: None,
-                        address: format!("#{name}"),
-                        is_private,
-                    },
-                );
-            }
-        }
-        cursor = next_cursor(&body);
-        if cursor.is_none() {
-            break;
-        }
-    }
+        false
+    })
+    .await?;
     let mut channels: Vec<ReachableChannel> = by_id.into_values().collect();
     channels.sort_by(|a, b| (&a.address, &a.id).cmp(&(&b.address, &b.id)));
     Ok(channels)

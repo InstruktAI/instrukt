@@ -301,6 +301,8 @@ oauth_config:
       - app_mentions:read
       - chat:write
       - channels:history
+      - channels:join
+      - channels:manage
       - channels:read
       - files:read
       - groups:history

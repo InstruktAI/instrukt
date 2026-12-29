@@ -11,10 +11,15 @@
 //! - [`Declaration`] and [`Declared`] — the fields a kind's `connectors.<kind>`
 //!   entry takes, as data configuration validates against, and the values one
 //!   company declared.
+mod _channels;
 mod _connector;
 mod _declaration;
 mod _values;
 
+pub use _channels::{
+    ALL_MEMBERS, Account, CUSTOMER_CHANNELS, ChannelConcern, ChannelCreation, ChannelFacts,
+    ChannelProvisioning, ChannelRef, RefusedInvitation,
+};
 pub use _connector::{
     Connector, ContextSelector, Inbox, Kind, SecretResolver, select_from_candidates,
 };

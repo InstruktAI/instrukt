@@ -1,11 +1,13 @@
-//! `instrukt company list|reply|status|members|channels|message|react|scheduled`:
+//! `instrukt company list|reply|status|members|channels|message|react|customer-channel|scheduled`:
 //! local company listing for the platform operator, and direct explicit
 //! replies, active-turn progress updates, workspace member and reachable
-//! channel discovery, direct outreach, requested reactions, and native
+//! channel discovery, direct outreach, requested reactions, customer channels
+//! (`company_customer_channel`), and native
 //! scheduled chat messages for company conversation sessions.
 use std::io::Read as _;
 use std::process::ExitCode;
 
+use super::company_customer_channel::{self, CustomerChannelCommand};
 use crate::{context::Ctx, wiring};
 use instrukt_company::conversations::{
     CancelScheduledRequest, ExplicitReply, OutreachContext, OutreachRequest, OutreachTarget,
@@ -187,6 +189,11 @@ enum Command {
         /// Emit the placed reaction as JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// Set up, look up and fill the one internal channel a customer has.
+    CustomerChannel {
+        #[command(subcommand)]
+        command: CustomerChannelCommand,
     },
     /// List or cancel native scheduled chat messages on a company connector.
     Scheduled {
@@ -530,6 +537,7 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Command::CustomerChannel { command } => company_customer_channel::run(&command, ctx),
         Command::Scheduled { command } => match command {
             ScheduledCommand::List {
                 company,

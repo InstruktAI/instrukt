@@ -38,6 +38,8 @@ mod configuration_editing;
 mod contributor_pull_requests;
 #[path = "cases/conversations.rs"]
 mod conversations;
+#[path = "cases/customer-channels.rs"]
+mod customer_channels;
 #[path = "cases/delivery-cycle.rs"]
 mod delivery_cycle;
 #[path = "cases/dependencies-and-holds.rs"]

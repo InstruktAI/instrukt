@@ -5,12 +5,13 @@ expression: "common::stdout(&schema(&[\"connectors\"]).success())"
 connectors (object, optional) — The connectors the company's people reach its agent through, one named entry each; an entry under a kind's own key, such as `slack`, is of that kind.
 connectors.slack (object, optional) — Each company's workspace has its own Slack app, named `office`: Slack shows that name as the sender of every answer and in front of the status line. Create the app from the manifest below and install it to the workspace.
     A further connector of this kind has an app of its own, created from the same manifest with both names in it replaced by that connector's handle without the `@`.
-    The manifest includes `channels:read`, `groups:read`, and `im:read` to read public channels, private channels, and direct messages alongside `files:read` and the history scopes, and `reactions:write` to place a reaction, such as a check mark, on a message when someone asks for it.
+    The manifest includes `channels:read`, `groups:read`, and `im:read` to read public channels, private channels, and direct messages alongside `files:read` and the history scopes, and `reactions:write` to place a reaction, such as a check mark, on a message when someone asks for it. `channels:manage` and `channels:join` serve customer channels alone: a company that does not turn on `customer_channels` can leave both out.
     The app token is generated in the app's settings as an app-level token with the scope `connections:write`; its reference goes into `app_token`.
     The bot token is issued when the app is installed to the workspace; its reference goes into `bot_token`.
-    After any scope change (including upgrading an existing app for `channels:read`, `groups:read`, `im:read`, `files:read`, or `reactions:write`), a person who may manage the workspace's Slack apps opens the app on `api.slack.com/apps`, adds the manifest's scopes under OAuth & Permissions and reinstalls the app to the workspace. If Slack then shows another bot token than the stored one, its holder enters it through private entry (`instrukt secrets set <NAME> --company <name>`); it never goes into a message.
+    After any scope change (including upgrading an existing app for `channels:read`, `groups:read`, `im:read`, `files:read`, `reactions:write`, `channels:manage`, or `channels:join`), a person who may manage the workspace's Slack apps opens the app on `api.slack.com/apps`, adds the manifest's scopes under OAuth & Permissions and reinstalls the app to the workspace. If Slack then shows another bot token than the stored one, its holder enters it through private entry (`instrukt secrets set <NAME> --company <name>`); it never goes into a message.
     An app without `files:read` or `reactions:write` keeps serving: `instrukt events status` names what is missing and stops naming it once Slack grants it. To verify reactions, have the agent check off a test message and look at that message in Slack.
-    The agent hears a channel only once it has been invited to it.
+    Where `customer_channels` is on, the same holds for `channels:manage` and `channels:join`.
+    The agent hears a channel only once it is in it: a person invites it, or it enters a customer's channel it sets up.
     Manifest:
     display_information:
       name: office
@@ -29,6 +30,8 @@ connectors.slack (object, optional) — Each company's workspace has its own Sla
           - app_mentions:read
           - chat:write
           - channels:history
+          - channels:join
+          - channels:manage
           - channels:read
           - files:read
           - groups:history
@@ -53,6 +56,7 @@ connectors.slack.admit (one of: members | admins_only | public_visitors, optiona
 connectors.slack.app_token (${NAME} secret reference, required) — the app-level token with the scope `connections:write`, generated in the Slack app's settings; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.slack.bot_token (${NAME} secret reference, required) — the bot token Slack issues when the app is installed to the workspace; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.slack.context_messages (integer, optional, default 30) — the largest number of earlier messages that accompany an addressed message: a positive whole number; 30 when omitted
+connectors.slack.customer_channels (list of string, optional) — turns on one public internal channel per customer, set up on request, and names who is invited: `[members]` for every full member, or a list of email addresses; off when omitted. It limits invitations, not visibility: every full member can find and read a public channel
 connectors.slack.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
 connectors.slack.kind (one of: slack, optional, default "slack") — registered connector kind; defaults to the map key when omitted
 connectors.slack.procedure (string, optional) — optional jailed procedure snippet id executed for verified visitors (valid only when `admit: public_visitors`)
@@ -222,6 +226,7 @@ connectors.<name>.admit (one of: members | admins_only | public_visitors, option
 connectors.<name>.app_token (${NAME} secret reference, required) — the app-level token with the scope `connections:write`, generated in the Slack app's settings; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.<name>.bot_token (${NAME} secret reference, required) — the bot token Slack issues when the app is installed to the workspace; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.<name>.context_messages (integer, optional, default 30) — the largest number of earlier messages that accompany an addressed message: a positive whole number; 30 when omitted
+connectors.<name>.customer_channels (list of string, optional) — turns on one public internal channel per customer, set up on request, and names who is invited: `[members]` for every full member, or a list of email addresses; off when omitted. It limits invitations, not visibility: every full member can find and read a public channel
 connectors.<name>.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
 connectors.<name>.kind (one of: slack, required, default "slack") — registered connector kind; defaults to the map key when omitted
 connectors.<name>.procedure (string, optional) — optional jailed procedure snippet id executed for verified visitors (valid only when `admit: public_visitors`)

@@ -54,6 +54,25 @@ already exists:
 4. **Verify.** The finding clears by itself once Slack reports the scope. Then
    have the agent check off a test message and look at that message in Slack.
    A check mark in the agent's reply does not show that it worked.
+
+### The company's agent can set up a channel per customer
+
+On request, the agent creates or adopts one public channel per customer in the
+company's Slack workspace and invites the company's own people
+(`instrukt company customer-channel`). It is off until a company wants it, and an
+existing app needs no change until then. For a company that wants it:
+
+1. **Let the company decide.** Every full member can find and read a public
+   channel. The company chooses who is invited: everyone, or the people it names.
+2. **Grant the scopes.** A person who may manage the workspace's Slack apps opens
+   the app on `api.slack.com/apps`, adds `channels:manage` and `channels:join` to
+   the bot token scopes under **OAuth & Permissions** and reinstalls the app. When
+   Slack then shows another bot token, its holder enters it with `instrukt secrets
+   set <NAME> --company <name>`.
+3. **Turn it on** with `connectors.<name>.customer_channels` in the company's
+   settings: `[members]` for everyone, or a list of email addresses.
+4. **Verify.** `instrukt events status` names no missing scope.
+
 ### Company guest applications run an installed manager
 
 The service of a company guest application now runs a root-owned copy of

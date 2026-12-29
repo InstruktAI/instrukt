@@ -278,6 +278,18 @@ pub fn base_descriptor(path: &[&str]) -> Option<CommandDescriptor> {
         ["company", "react"] => D::write(A::CompanyReply, G::CompanyReact).opening(Quiet),
         ["company", "members"] => D::write(A::CompanyReply, G::CompanyMembers).opening(Quiet),
         ["company", "channels"] => D::write(A::CompanyReply, G::CompanyChannels).opening(Quiet),
+        ["company", "customer-channel", "show"] => {
+            D::write(A::CompanyReply, G::CompanyCustomerChannelShow).opening(Quiet)
+        }
+        ["company", "customer-channel", "ensure"] => {
+            D::write(A::CompanyReply, G::CompanyCustomerChannelEnsure).opening(Quiet)
+        }
+        ["company", "customer-channel", "invite"] => {
+            D::write(A::CompanyReply, G::CompanyCustomerChannelInvite).opening(Quiet)
+        }
+        ["company", "customer-channel", "forget"] => {
+            D::write(A::CompanyReply, G::CompanyCustomerChannelForget).opening(Quiet)
+        }
         ["sessions", "list"] => D::read(A::SessionObserve, G::SessionsList),
         ["history", "search"] => D::excluded(A::HistoryRead, Quiet, true),
         ["history", "show"] => D::excluded(A::HistoryRead, Quiet, true),
@@ -493,7 +505,8 @@ pub fn check_with_caller(
         (["mcp", ..], _) if leaf.get_flag("operator") => TargetAddress::EnvironmentMcp,
         (["mcp", ..], _) => TargetAddress::Mcp(raw("company")),
         (["company", "members" | "channels" | "message" | "react"], _)
-        | (["company", "scheduled", "list" | "cancel"], _) => {
+        | (["company", "scheduled", "list" | "cancel"], _)
+        | (["company", "customer-channel", ..], _) => {
             TargetAddress::CompanyOutreach(leaf.get_one("company"))
         }
         (["events", "bind"], _) => TargetAddress::Bind(BindingRequest {

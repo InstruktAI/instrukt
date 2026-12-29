@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use tokio::sync::watch;
 
+use crate::_channels::ChannelProvisioning;
 use crate::_declaration::{Declaration, Declared};
 use crate::_values::{
     Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CapturedSource,
@@ -225,6 +226,10 @@ pub trait Connector: Send + Sync {
         Err(ConnectorError::new(
             "this connector does not support listing channels",
         ))
+    }
+    /// Creating, joining and filling channels, where this connector can.
+    fn channel_provisioning(&self) -> Option<&dyn ChannelProvisioning> {
+        None
     }
     /// Resolve a target address (`email`, `#channel`, or raw conversation id)
     /// to an opaque provider conversation destination within this connector.

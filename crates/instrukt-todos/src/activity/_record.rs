@@ -56,6 +56,10 @@ pub enum GovernedAction {
     CompanyScheduledCancel,
     CompanyMembers,
     CompanyChannels,
+    CompanyCustomerChannelShow,
+    CompanyCustomerChannelEnsure,
+    CompanyCustomerChannelInvite,
+    CompanyCustomerChannelForget,
     /// Retired from CLI emission; kept strictly to deserialize immutable
     /// historical `state/activity.db` rows.
     CompanyTargets,
@@ -167,6 +171,10 @@ impl GovernedAction {
             Self::CompanyScheduledCancel => "company.scheduled.cancel",
             Self::CompanyMembers => "company.members",
             Self::CompanyChannels => "company.channels",
+            Self::CompanyCustomerChannelShow => "company.customer-channel.show",
+            Self::CompanyCustomerChannelEnsure => "company.customer-channel.ensure",
+            Self::CompanyCustomerChannelInvite => "company.customer-channel.invite",
+            Self::CompanyCustomerChannelForget => "company.customer-channel.forget",
             Self::CompanyTargets => "company.targets",
             Self::SessionsList => "sessions.list",
             Self::HistoryExtract => "history.extract",
@@ -286,6 +294,10 @@ impl FromStr for GovernedAction {
             "company.scheduled.cancel" => Self::CompanyScheduledCancel,
             "company.members" => Self::CompanyMembers,
             "company.channels" => Self::CompanyChannels,
+            "company.customer-channel.show" => Self::CompanyCustomerChannelShow,
+            "company.customer-channel.ensure" => Self::CompanyCustomerChannelEnsure,
+            "company.customer-channel.invite" => Self::CompanyCustomerChannelInvite,
+            "company.customer-channel.forget" => Self::CompanyCustomerChannelForget,
             "company.targets" => Self::CompanyTargets,
             "sessions.list" => Self::SessionsList,
             "history.extract" => Self::HistoryExtract,
@@ -552,6 +564,10 @@ mod tests {
             GovernedAction::CompanyScheduledCancel,
             GovernedAction::CompanyTargets,
             GovernedAction::CompanyReact,
+            GovernedAction::CompanyCustomerChannelShow,
+            GovernedAction::CompanyCustomerChannelEnsure,
+            GovernedAction::CompanyCustomerChannelInvite,
+            GovernedAction::CompanyCustomerChannelForget,
         ] {
             let parsed: GovernedAction = action.as_str().parse().unwrap();
             assert_eq!(parsed, action);

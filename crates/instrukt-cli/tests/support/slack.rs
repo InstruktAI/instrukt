@@ -165,6 +165,10 @@ struct Workspace {
     dm_channels: std::collections::BTreeMap<String, String>,
     /// Named channels for `users.conversations` and `conversations.info` target tests.
     channels: std::collections::BTreeMap<String, ChannelRecord>,
+    /// Why Slack refuses to invite a user, by user id.
+    refused_invitations: std::collections::BTreeMap<String, String>,
+    /// Every invitation received: channel and user.
+    invitations: Vec<(String, String)>,
     /// Number of calls received on `conversations.open` (must remain zero).
     conversations_open_calls: usize,
     /// One-shot error code returned by the next `chat.postMessage` call (e.g. `ratelimited` or `user_not_found`).
@@ -201,7 +205,7 @@ pub struct Reaction {
     pub name: String,
 }
 
-const DEFAULT_SCOPES: &str = "app_mentions:read,chat:write,channels:history,channels:read,files:read,groups:history,groups:read,im:history,im:read,reactions:write,users:read,users:read.email";
+const DEFAULT_SCOPES: &str = "app_mentions:read,chat:write,channels:history,channels:join,channels:manage,channels:read,files:read,groups:history,groups:read,im:history,im:read,reactions:write,users:read,users:read.email";
 
 #[derive(Debug, Clone)]
 struct HostedFile {
@@ -218,6 +222,49 @@ pub struct ChannelRecord {
     pub is_private: bool,
     pub is_archived: bool,
     pub is_member: bool,
+    /// The people in it, the agent's bot user among them once it is.
+    pub readers: std::collections::BTreeSet<String>,
+    pub creator: String,
+    /// Sharing it with another organization awaits approval.
+    pub pending_ext_shared: bool,
+}
+impl ChannelRecord {
+    /// The record `conversations.info` gives, with the facts that say who the
+    /// channel is open to.
+    fn info(&self) -> Value {
+        json!({
+            "id": self.id,
+            "name": self.name,
+            "is_channel": true,
+            "is_im": false,
+            "is_private": self.is_private,
+            "is_archived": self.is_archived,
+            "is_general": self.name == "general",
+            "is_member": self.is_member,
+            "is_shared": false,
+            "is_ext_shared": false,
+            "is_org_shared": false,
+            "is_pending_ext_shared": self.pending_ext_shared,
+            "pending_shared": [],
+            "pending_connected_team_ids": [],
+            "shared_team_ids": [TEAM],
+            "context_team_id": TEAM,
+            "creator": self.creator,
+        })
+    }
+}
+
+/// `entries` as one page of a Slack listing under `field`: at most [`PAGE`]
+/// of them from `cursor` on, and the cursor of the next.
+fn listed(field: &str, entries: &[Value], cursor: Option<&str>) -> Value {
+    let from: usize = cursor.map_or(0, |at| at.parse().unwrap());
+    let page: Vec<&Value> = entries.iter().skip(from).take(PAGE).collect();
+    let next = if from + PAGE < entries.len() {
+        (from + PAGE).to_string()
+    } else {
+        String::new()
+    };
+    json!({"ok": true, field: page, "response_metadata": {"next_cursor": next}})
 }
 
 struct ExtraAppState {
@@ -725,17 +772,7 @@ impl FakeSlack {
             "conversations.info" => {
                 let channel = arg("channel").unwrap();
                 if let Some(ch) = w.channels.get(channel) {
-                    json!({
-                        "ok": true,
-                        "channel": {
-                            "id": ch.id,
-                            "name": ch.name,
-                            "is_private": ch.is_private,
-                            "is_archived": ch.is_archived,
-                            "is_member": ch.is_member,
-                            "is_im": false,
-                        }
-                    })
+                    json!({"ok": true, "channel": ch.info()})
                 } else if channel.starts_with('D') {
                     let users = w
                         .messages
@@ -762,6 +799,75 @@ impl FakeSlack {
                     json!({"ok": false, "error": "channel_not_found"})
                 } else {
                     json!({"ok":true,"channel":{"id":channel,"name":channel.to_ascii_lowercase(),"is_member":true,"is_archived":false}})
+                }
+            }
+            // As Slack documents: public channels whether the app is in them or
+            // not, private ones only where it is, archived ones by default.
+            "conversations.list" => {
+                let entries: Vec<Value> = w
+                    .channels
+                    .values()
+                    .filter(|ch| !ch.is_private || ch.is_member)
+                    .map(ChannelRecord::info)
+                    .collect();
+                listed("channels", &entries, arg("cursor"))
+            }
+            "conversations.members" => match w.channels.get(arg("channel").unwrap()) {
+                Some(ch) => {
+                    let entries: Vec<Value> = ch.readers.iter().map(|id| json!(id)).collect();
+                    listed("members", &entries, arg("cursor"))
+                }
+                None => json!({"ok": false, "error": "channel_not_found"}),
+            },
+            "conversations.create" => {
+                let name = arg("name").unwrap().to_owned();
+                if w.channels.values().any(|ch| ch.name == name) {
+                    return json!({"ok": false, "error": "name_taken"});
+                }
+                let id = format!("CNEW{}", w.channels.len() + 1);
+                let created = ChannelRecord {
+                    id: id.clone(),
+                    name,
+                    is_private: arg("is_private") == Some("true"),
+                    is_archived: false,
+                    is_member: true,
+                    readers: [BOT_USER.to_owned()].into(),
+                    creator: BOT_USER.into(),
+                    pending_ext_shared: false,
+                };
+                let info = created.info();
+                w.channels.insert(id, created);
+                json!({"ok": true, "channel": info})
+            }
+            "conversations.join" => match w.channels.get_mut(arg("channel").unwrap()) {
+                Some(ch) if ch.is_archived => json!({"ok": false, "error": "is_archived"}),
+                Some(ch) => {
+                    ch.is_member = true;
+                    ch.readers.insert(BOT_USER.into());
+                    json!({"ok": true, "channel": ch.info()})
+                }
+                None => json!({"ok": false, "error": "channel_not_found"}),
+            },
+            // With `force` the others are invited although one is refused.
+            // Slack documents the answer with its `errors` for a refused call.
+            "conversations.invite" => {
+                let channel = arg("channel").unwrap().to_owned();
+                assert_eq!(arg("force"), Some("true"));
+                let mut errors = Vec::new();
+                for user in arg("users").unwrap().split(',') {
+                    w.invitations.push((channel.clone(), user.to_owned()));
+                    if let Some(cause) = w.refused_invitations.get(user) {
+                        errors.push(json!({"user": user, "ok": false, "error": cause}));
+                    } else {
+                        let ch = w.channels.get_mut(&channel).unwrap();
+                        ch.readers.insert(user.to_owned());
+                    }
+                }
+                match errors.first() {
+                    Some(first) => {
+                        json!({"ok": false, "error": first["error"], "errors": errors})
+                    }
+                    None => json!({"ok": true}),
                 }
             }
             "users.info" => match w.people.get(arg("user").unwrap()) {
@@ -1321,8 +1427,35 @@ impl FakeSlack {
                 is_private,
                 is_archived,
                 is_member,
+                readers: is_member.then(|| BOT_USER.to_owned()).into_iter().collect(),
+                creator: "USTEVEN".into(),
+                pending_ext_shared: false,
             },
         );
+    }
+
+    /// Change what Slack holds of the channel `id`.
+    pub fn change_channel(&self, id: &str, change: impl FnOnce(&mut ChannelRecord)) {
+        change(self.workspace.lock().unwrap().channels.get_mut(id).unwrap());
+    }
+
+    /// Slack's channels as they are now, by id.
+    pub fn channels(&self) -> std::collections::BTreeMap<String, ChannelRecord> {
+        self.workspace.lock().unwrap().channels.clone()
+    }
+
+    /// Slack refuses to invite `user`, giving `cause`; `None` lifts it.
+    pub fn refuse_invitation(&self, user: &str, cause: Option<&str>) {
+        let refused = &mut self.workspace.lock().unwrap().refused_invitations;
+        match cause {
+            Some(cause) => refused.insert(user.into(), cause.into()),
+            None => refused.remove(user),
+        };
+    }
+
+    /// Everyone an invitation was asked for, in the order Slack received them.
+    pub fn invitations(&self) -> Vec<(String, String)> {
+        self.workspace.lock().unwrap().invitations.clone()
     }
 
     pub fn set_dm_channel(&self, user: &str, channel: &str) {

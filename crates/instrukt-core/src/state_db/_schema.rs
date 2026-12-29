@@ -210,6 +210,20 @@ pub(super) const SCHEMA: Schema = Schema {
             "ALTER TABLE conversation_turns ADD COLUMN edited_at TEXT;
              ALTER TABLE conversation_turns ADD COLUMN edit_feedback_at TEXT;",
         ),
+        // Version 75: which channel of the messaging workspace is a
+        // customer's. One channel per customer, one customer per channel.
+        Migration::Sql(
+            "CREATE TABLE customer_channels (
+                 company      TEXT NOT NULL,
+                 customer     TEXT NOT NULL,
+                 connector    TEXT NOT NULL,
+                 workspace    TEXT NOT NULL,
+                 channel      TEXT NOT NULL,
+                 confirmed_at TEXT NOT NULL,
+                 PRIMARY KEY (company, customer),
+                 UNIQUE (company, workspace, channel)
+             );",
+        ),
     ],
 };
 
