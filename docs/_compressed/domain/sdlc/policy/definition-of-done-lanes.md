@@ -1,6 +1,6 @@
 ---
-source_sha256: f7a855df5c14ec1050cbbd89ea2a65de0c7649e741aa679131defcde2fab20a2
-model: claude-opus-5-6
+source_sha256: 8968dc166d8ed0fd6fc8c49bc2338b5fcc0f49c31cd9c4084b6686b1b98a7c0b
+model: gpt-6.3-astra
 ---
 - primary review question = is this change a good, economical evolution of this system in service of the authorized outcome?
 - catalog = five organizing lenses + surface-triggered specialist checks, defined once here; loaded on demand by `sdlc/procedure/lifecycle/review` (owns severity tiers, citation rules, consequence thresholds, verdict arithmetic), `sdlc/procedure/lifecycle/work/review-build`, `sdlc/procedure/lifecycle/work/review-commits`, `sdlc/procedure/lifecycle/prepare/review-prd` (required before recording `prd_approved` on `kind: feature`), and optional specialist preparation reviews `sdlc/procedure/lifecycle/prepare/review-architecture` and `sdlc/procedure/lifecycle/prepare/review-plan`.
@@ -47,6 +47,7 @@ model: claude-opus-5-6
 
 ## Architectural economy & paradigm fit
 - authority = `sdlc/principle/design-fundamentals`, `sdlc/policy/backward-compatibility-hygiene`, `sdlc/policy/substrate-anchoring`, `general/principle/grounding`, `sdlc/policy/state-storage`, `sdlc/policy/code-quality`.
+- MUST when suites/setup/triggers change in CI project apply `sdlc/policy/ci-pipeline-conventions` across delivery: check budget, each repeated heavy run's reason, coverage retained by moves from diff and recorded evidence at assigned stage (`sdlc/procedure/lifecycle/review` static boundary). Relaxation without required approval (`sdlc/policy/process-change-authority`) = Critical. Other introduced/worsened verification cost breach = Important.
 - MUST assess architectural economy upfront alongside correctness -- NEVER defer simplification, subtraction or superseded-code removal to a late-only pass.
 - MUST use established data layer, reuse/parameterize existing components (not copy-paste or single-consumer abstractions), remove code/fallbacks/unused dependencies superseded or made redundant by the change, and follow patterns established by adjacent code.
 - MUST forward migrate project-owned persisted state/config/artifacts; any owned persisted/serialized field-set change (add/rename/remove/tighten required) includes migration rewriting existing records + old-shape golden-fixture loading through new model (test opt-out above); rename without schema version bump requires unconditional normalization since latest-stamped records skip version-gated hop; NEVER version-tolerance branches in domain code.

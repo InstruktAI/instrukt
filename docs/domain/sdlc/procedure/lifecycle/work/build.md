@@ -156,9 +156,11 @@ rejection pass.)
      behavior-preserving preparatory deepening in its own commit when
      owner-local and coherent, or record larger debt and out-of-scope
      observations in `deferrals` (`sdlc/procedure/lifecycle/work/deferrals`).
-   - Run relevant deterministic checks continuously (including a non-dev
-     production build, lint/typecheck, affected migration/rewind fixtures, and
-     targeted behavioral tests) as increments land rather than waiting for CI.
+   - Run relevant deterministic checks as increments land, including
+     lint/typecheck, targeted behavioral tests and applicable non-dev production
+     build and migration/rewind checks. In CI projects apply the division of
+     work in `sdlc/policy/ci-pipeline-conventions`. When a local experiment needs
+     a heavy setup, record the question and result in `log` for the reviewer.
    - Commit clean, cohesive units (`general/policy/commits`). Keep concise
      records of consequential decisions, rejected approaches, and remaining
      uncertainties in `log` so any independent reviewer or successor can follow

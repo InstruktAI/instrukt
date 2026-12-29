@@ -1,5 +1,5 @@
 ---
-source_sha256: 4f7e395575efe655dc9350762566ccf6523ac441a61672b6114107e51d9e6a73
+source_sha256: 92f01d1a2ddd253a30c3bc56eba2cb8129987b2ddce61a1e3fe4b23a4b24c19e
 model: claude-opus-5-6
 ---
 - goal = deliver approved intent cleanly inside `<slug>/work` (by continuing engineering owner under `sdlc/procedure/lifecycle/overview` or delegated `builder`), producing economical, well-tested, review-ready commits.
@@ -20,7 +20,7 @@ model: claude-opus-5-6
    - MUST handle reachable conditions (`sdlc/concept/defect-evidence`) and boundary security controls (`sdlc/policy/security-awareness`); NEVER build semantic validators/classifiers/auto-fixers over agent free text (`general/principle/intelligence-boundaries`, `sdlc/policy/no-semantic-validators`).
    - MUST author pending doc/spec updates alongside code in `<slug>/work` (`general/procedure/doc-snippet-authoring`) when contracts change.
    - MUST honor structural ratchet (`sdlc/policy/definition-of-done`): keep behavior-preserving preparatory deepening in its own commit when owner-local and coherent, or record larger debt and out-of-scope observations in `deferrals` (`sdlc/procedure/lifecycle/work/deferrals`).
-   - MUST run relevant deterministic checks continuously (non-dev production build, lint/typecheck, affected migration/rewind fixtures, targeted behavioral tests) as increments land rather than waiting for CI.
+   - MUST run relevant deterministic checks continuously (non-dev production build, lint/typecheck, affected migration/rewind fixtures, targeted behavioral tests) as increments land, in CI projects divide work per `sdlc/policy/ci-pipeline-conventions`. MUST record heavy local experiment question and result in `log` for reviewer.
    - MUST commit cohesive units (`general/policy/commits`); record concise consequential decisions, rejected approaches and open uncertainties in `log` for reviewer/successor continuity.
 4. **Verify readiness before review**: confirm authorized outcomes and in-scope bindings (`instrukt specs coverage --check` when applicable) with no weakened spec assertions; observe user-facing changes directly when not covered by CI `verifier` and note what was verified; confirm clean tree (`git status`) and commits (`git log --oneline -10`); delegated `builder` stamps `instrukt todo stamp {slug} --build-complete` and returns a concise completion summary, continuing owner proceeds straight to independent review without `--build-complete`.
 ## Outputs & Recovery

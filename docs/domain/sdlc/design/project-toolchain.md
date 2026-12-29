@@ -24,8 +24,13 @@ their documentation:
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `install` | provisions every present toolchain: `uv sync` (python); corepack + lockfile-detected package manager (pnpm/npm/yarn/bun) + frozen install (node, incl. frontend); `cargo fetch` (rust) |
 | `lint`    | lints whatever is present                                                                                                                                                              |
-| `test`    | runs every suite present (python + frontend + rust)                                                                                                                                    |
+| `test`    | runs all configured tests in the development loop                                                                                                                                     |
 | `format`  | formats whatever is present                                                                                                                                                            |
+
+For projects with CI, the delivery command and the division of work between
+commands follow `sdlc/policy/ci-pipeline-conventions`. The project owns the
+tools behind those commands. Without CI, its documented test command
+covers every configured suite.
 
 **Blessed defaults** — configs the flavor _offers_ (never prescribes) to seed a
 greenfield setup or raise a brownfield one that is missing or weaker. The agent
@@ -42,8 +47,8 @@ project's documented checks, and the offered skeleton defaults (the steward).
 **Recipes delegate; they carry no inline logic.** A `Makefile` target is a thin
 convention name: its recipe is a single delegation to a script or typed module
 entrypoint that owns the behavior (a `tools/`/`bin/` bash script when it only
-shells out to binaries, a module entrypoint when it earns a test). Projects are
-offered the convention, never mandated — see `sdlc/policy/no-inline-logic`,
+shells out to binaries, a module entrypoint when it earns a test). See
+`sdlc/policy/no-inline-logic`,
 which governs every file that can carry an executable body.
 
 ## Invariants
@@ -67,10 +72,11 @@ project's documented test command against the exact candidate.
 
 A procedure reads the project's documented checks and executes their commands
 under their supported options. File scoping follows that documentation where
-allowed; the test suite remains unscoped:
+allowed. Required suites run unscoped within their tier.
 
 - `lint` → the project's lint command.
-- `test` → the project's test command (unscoped).
+- `test` → the project's development test command (unscoped).
+- `e2e` → the project's delivery command where applicable.
 - `format` → the project's format command.
 
 Spec coverage keeps its own CLI: it runs through `instrukt specs coverage`, and
