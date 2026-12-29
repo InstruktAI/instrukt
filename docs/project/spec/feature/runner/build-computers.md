@@ -43,8 +43,10 @@ wherever it runs.
   counts as one.
 - The shared messaging endpoint refuses a company environment's key on
   everything build computers use, so the separation does not depend on that
-  environment. The home computer uses no build computer while it cannot
-  establish this, and says so.
+  environment. The home computer uses no build computer while the endpoint lets
+  a key speak under another computer's name, and says so
+  (`project/instrukt/spec/domain/runner`). Which keys hold a grant at all is the
+  endpoint's own configuration, reviewed with its deployment.
 
 ### Choosing where a todo runs
 

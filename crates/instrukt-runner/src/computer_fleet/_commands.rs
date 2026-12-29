@@ -109,7 +109,11 @@ impl Worker {
                     else {
                         return;
                     };
-                    tracing::warn!(event = "peer_commands_interrupted", %error);
+                    if matches!(error, PeerError::Unvouched) {
+                        tracing::info!(event = "peer_commands_withheld", %error);
+                    } else {
+                        tracing::warn!(event = "peer_commands_interrupted", %error);
+                    }
                     if !stopping.load(Ordering::Relaxed) {
                         std::thread::park_timeout(delay);
                     }
@@ -162,6 +166,10 @@ fn serve(
     delay: &mut Duration,
 ) -> Result<(), PeerError> {
     let peers = Peers::new(fleet.client()?, computer.clone());
+    // Whoever could speak as another computer could change its todos.
+    if !peers.vouched()? {
+        return Err(PeerError::Unvouched);
+    }
     let mut listener = peers.listen()?;
     tracing::info!(event = "peer_commands_listening");
     while !stopping.load(Ordering::Relaxed) {

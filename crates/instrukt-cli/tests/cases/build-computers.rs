@@ -25,6 +25,8 @@ use crate::fixtures::work::{Computer, Project};
 
 const HOME: &str = "aaaaaaaaaaaaaaaa";
 const LAPTOP: &str = "bbbbbbbbbbbbbbbb";
+/// A third computer of the developer.
+const ASKER: &str = "cccccccccccccccc";
 
 /// The record of `project`'s computer, read and written beside its binary.
 fn record(project: &Project) -> anyhow::Result<(Work, ProjectRef)> {
@@ -68,7 +70,7 @@ fn share_a_remote(project: &Project, laptop: &Computer) -> anyhow::Result<()> {
 
 #[test]
 fn todo_commands_on_the_computer_a_todo_runs_on_act_on_its_home_record() -> anyhow::Result<()> {
-    let cluster = NatsServer::new();
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
     let project = Project::new();
     let laptop = project.other_computer();
     fleet::join_cluster(&project.env, &cluster, HOME);
@@ -182,10 +184,10 @@ fn computers<const N: usize>(project: &Tracked, args: [&str; N]) -> anyhow::Resu
 
 /// `instrukt run` on the computer `id` of `project`, once it answers the
 /// others.
-fn answering(project: &Tracked, id: &str) -> anyhow::Result<fleet::Runner> {
+fn answering(cluster: &NatsServer, project: &Tracked, id: &str) -> anyhow::Result<fleet::Runner> {
     let runner = fleet::evaluation_runner(&project.env);
-    let asker = MachineId::parse("cccccccccccccccc").context("a machine id")?;
-    let peers = Peers::new(fleet::cluster_client(&project.env), asker);
+    let asker = MachineId::parse(ASKER).context("a machine id")?;
+    let peers = Peers::new(cluster.client_of(ASKER), asker);
     let computer = MachineId::parse(id).context("a machine id")?;
     let question = serde_json::to_vec(&PeerMessage::Offer {
         project: ProjectSlug::parse("demo")?,
@@ -208,9 +210,9 @@ fn answering(project: &Tracked, id: &str) -> anyhow::Result<fleet::Runner> {
 // spec: project/instrukt/spec/feature/runner/build-computers UC-BC1
 #[test]
 fn a_todo_the_home_computer_has_no_place_for_runs_on_a_build_computer() -> anyhow::Result<()> {
-    let cluster = NatsServer::new();
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
     let (home, laptop) = home_and_laptop(&cluster)?;
-    let undesignated = answering(&laptop, LAPTOP)?;
+    let undesignated = answering(&cluster, &laptop, LAPTOP)?;
     change(&home, "first");
     change(&home, "second");
 
@@ -222,7 +224,7 @@ fn a_todo_the_home_computer_has_no_place_for_runs_on_a_build_computer() -> anyho
     drop(undesignated);
     set_runner(&laptop.env, "build_computer", true.into())?;
     computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
-    let runner = answering(&laptop, LAPTOP)?;
+    let runner = answering(&cluster, &laptop, LAPTOP)?;
     home.tick();
     assert_eq!(laptop.rt.started_count(), 0, "T3 does not link them yet");
     let listed = home.todo(["list"]);
@@ -235,7 +237,7 @@ fn a_todo_the_home_computer_has_no_place_for_runs_on_a_build_computer() -> anyho
     let running = || (home.rt.started_count(), laptop.rt.started_count());
     assert_eq!(running(), (1, 1), "{:?}", laptop.rt.calls());
     let session = laptop.rt.fake().threads().remove(0);
-    let service = answering(&home, HOME)?;
+    let service = answering(&cluster, &home, HOME)?;
     assert_eq!(laptop.rt.branch(&session).as_deref(), Some("second/work"));
     let shown = home.todo(["show", "second"]);
     assert!(shown.starts_with("runs on: Test computer"), "{shown}");
@@ -292,14 +294,41 @@ fn assign(project: &Tracked, todo: &str, computer: &str) -> assert_cmd::assert::
         .assert()
 }
 
-// spec: project/instrukt/spec/feature/runner/build-computers UC-BC5
 #[test]
-fn a_person_can_choose_the_computer_a_todo_runs_on() -> anyhow::Result<()> {
+fn no_other_computer_is_used_while_the_server_does_not_say_truly_who_speaks() -> anyhow::Result<()>
+{
+    // This server admits any key and lets each do everything.
     let cluster = NatsServer::new();
     let (home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&laptop.env, "build_computer", true.into())?;
+    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     _links::link(&home.env, &laptop.env);
-    let runner = answering(&laptop, LAPTOP)?;
+    _room::load(&laptop.env, 32, 0.0);
+    let _runner = fleet::evaluation_runner(&laptop.env);
+    change(&home, "stays");
+
+    home.tick();
+
+    assert_eq!((home.rt.started_count(), laptop.rt.started_count()), (1, 0));
+    let told = home
+        .env
+        .instrukt(home.repo.path())
+        .args(["fleet", "computers"])
+        .assert()
+        .failure();
+    let told = String::from_utf8(told.get_output().stderr.clone())?;
+    assert!(told.contains("under another one's name"), "{told}");
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/runner/build-computers UC-BC5
+#[test]
+fn a_person_can_choose_the_computer_a_todo_runs_on() -> anyhow::Result<()> {
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    _links::link(&home.env, &laptop.env);
+    let runner = answering(&cluster, &laptop, LAPTOP)?;
     let running = || (home.rt.started_count(), laptop.rt.started_count());
     // The laptop would decline: it is not ready and under pressure.
     _room::grade(&laptop.env, "cpu", "severe");
@@ -346,13 +375,13 @@ fn a_person_can_choose_the_computer_a_todo_runs_on() -> anyhow::Result<()> {
 
 #[test]
 fn a_start_whose_answer_never_came_does_not_strand_the_todo() -> anyhow::Result<()> {
-    let cluster = NatsServer::new();
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
     let (mut home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&laptop.env, "build_computer", true.into())?;
     computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     _links::link(&home.env, &laptop.env);
     _room::load(&laptop.env, 32, 0.0);
-    let _runner = answering(&laptop, LAPTOP)?;
+    let _runner = answering(&cluster, &laptop, LAPTOP)?;
     change(&home, "taken");
     // It starts there, but the laptop is gone before it can say so.
     laptop.rt.start_without_printing_ids();
@@ -373,13 +402,13 @@ fn a_start_whose_answer_never_came_does_not_strand_the_todo() -> anyhow::Result<
 // spec: project/instrukt/spec/feature/runner/build-computers UC-BC2
 #[test]
 fn a_build_computer_is_made_ready_for_a_project_without_anyone_waiting() -> anyhow::Result<()> {
-    let cluster = NatsServer::new();
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
     let (home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&home.env, "max_active_todos", 9.into())?;
     set_runner(&laptop.env, "build_computer", true.into())?;
     _links::link(&home.env, &laptop.env);
     _room::load(&laptop.env, 32, 0.0);
-    let _runner = answering(&laptop, LAPTOP)?;
+    let _runner = answering(&cluster, &laptop, LAPTOP)?;
     let running = || (home.rt.started_count(), laptop.rt.started_count());
     let owed = || -> anyhow::Result<u32> {
         let db = laptop.env.instrukt_home().join("state/instrukt.db");
@@ -432,13 +461,13 @@ fn a_build_computer_is_made_ready_for_a_project_without_anyone_waiting() -> anyh
 // spec: project/instrukt/spec/feature/runner/build-computers UC-BC4
 #[test]
 fn a_todo_goes_on_at_home_once_its_computer_was_away_for_ninety_minutes() -> anyhow::Result<()> {
-    let cluster = NatsServer::new();
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
     let (mut home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&laptop.env, "build_computer", true.into())?;
     computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     _links::link(&home.env, &laptop.env);
     _room::load(&laptop.env, 32, 0.0);
-    let _runner = answering(&laptop, LAPTOP)?;
+    let _runner = answering(&cluster, &laptop, LAPTOP)?;
     change(&home, "taken");
     home.tick();
     let session = laptop.rt.fake().threads().remove(0);
@@ -477,7 +506,7 @@ fn a_todo_goes_on_at_home_once_its_computer_was_away_for_ninety_minutes() -> any
         &worktree,
         ["commit", "-q", "--allow-empty", "-m", "built there"],
     );
-    let service = answering(&home, HOME)?;
+    let service = answering(&cluster, &home, HOME)?;
     there(&["stamp", "taken", "--build-started"]).success();
     drop(service);
     let built = laptop.env.git(&worktree, ["rev-parse", "HEAD"]);
@@ -504,7 +533,7 @@ fn a_todo_goes_on_at_home_once_its_computer_was_away_for_ninety_minutes() -> any
     assert_eq!(home.env.git(&here, ["rev-parse", "HEAD"]), built);
 
     laptop.env.readiness_server();
-    let _service = answering(&home, HOME)?;
+    let _service = answering(&cluster, &home, HOME)?;
     laptop.env.git(
         &worktree,
         ["commit", "-q", "--allow-empty", "-m", "too late"],
@@ -540,13 +569,13 @@ fn a_computer_under_pressure_starts_no_todo_until_the_pressure_has_passed() -> a
 
 #[test]
 fn a_todo_starts_on_the_computer_with_the_most_room() -> anyhow::Result<()> {
-    let cluster = NatsServer::new();
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
     let (home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&home.env, "max_active_todos", 3.into())?;
     set_runner(&laptop.env, "build_computer", true.into())?;
     computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     _links::link(&home.env, &laptop.env);
-    let _runner = answering(&laptop, LAPTOP)?;
+    let _runner = answering(&cluster, &laptop, LAPTOP)?;
     let running = || (home.rt.started_count(), laptop.rt.started_count());
 
     _room::load(&home.env, 8, 0.5);
@@ -565,7 +594,7 @@ fn a_todo_starts_on_the_computer_with_the_most_room() -> anyhow::Result<()> {
 #[test]
 fn a_running_home_computer_records_a_command_from_the_computer_a_todo_runs_on() -> anyhow::Result<()>
 {
-    let cluster = NatsServer::new();
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
     let project = Project::new();
     fleet::join_cluster(&project.env, &cluster, HOME);
     project.create("placed", "change", "Run me elsewhere.");
@@ -585,7 +614,7 @@ fn a_running_home_computer_records_a_command_from_the_computer_a_todo_runs_on() 
         .record
         .id;
     let _runner = fleet::evaluation_runner(&project.env);
-    let elsewhere = Peers::new(fleet::cluster_client(&project.env), laptop);
+    let elsewhere = Peers::new(cluster.client_of(LAPTOP), laptop);
 
     let reply = send(
         &elsewhere,

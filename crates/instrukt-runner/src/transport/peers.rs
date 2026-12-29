@@ -18,6 +18,8 @@ use super::{NatsClient, NatsError};
 
 const QUESTIONS: &str = "instrukt.peers.v1.ask";
 const ANSWERS: &str = "instrukt.peers.v1.answer";
+/// How long the server may take to pass on a message to its own sender.
+const VOUCH_WAIT: Duration = Duration::from_secs(5);
 
 /// The largest question or answer: what a NATS server takes in one message
 /// by default.
@@ -53,6 +55,8 @@ pub enum PeerError {
     Unconfirmed,
     #[error("{what} of {bytes} bytes is larger than the {MAX_BODY} one message holds")]
     TooLarge { what: &'static str, bytes: usize },
+    #[error("the messaging server lets a computer speak or listen under another one's name")]
+    Unvouched,
     #[error("cannot name the question: the system's randomness is unavailable")]
     Randomness,
     #[error(transparent)]
@@ -102,6 +106,40 @@ impl Peers {
             .receive(&mut answers, remaining)?
             .map(|answer| answer.payload.into())
             .ok_or(PeerError::Unconfirmed)
+    }
+
+    /// Whether the messaging server says truly who speaks: it lets this
+    /// computer neither speak under another name nor hear what is meant for
+    /// another one. Without that no answer and no question can be trusted.
+    /// It says nothing of keys that may manage the server's streams, which
+    /// can have the server itself pass on a message.
+    pub fn vouched(&self) -> Result<bool, PeerError> {
+        let me = &self.computer;
+        let stranger = fresh_name()?;
+        let name = fresh_name()?;
+        let mut mine = self.client.subscribe(&format!("{ANSWERS}.{me}.*.{name}"))?;
+        let mut overheard = self
+            .client
+            .subscribe(&format!("{QUESTIONS}.{stranger}.*.{name}"))?;
+        // The server handles what one connection sends in its order: once
+        // the last of these is here, so is every other one it let through.
+        for subject in [
+            format!("{QUESTIONS}.{stranger}.{me}.{name}"),
+            format!("{ANSWERS}.{me}.{stranger}.{name}"),
+            format!("{ANSWERS}.{me}.{me}.{name}"),
+        ] {
+            self.client.send(&subject, Vec::new())?;
+        }
+        let first = self
+            .client
+            .receive(&mut mine, VOUCH_WAIT)?
+            .ok_or(PeerError::Unconfirmed)?;
+        let forged = !first
+            .subject
+            .as_str()
+            .ends_with(&format!("{me}.{me}.{name}"));
+        let heard = self.client.receive(&mut overheard, Duration::ZERO)?;
+        Ok(!forged && heard.is_none())
     }
 
     /// Listens for questions to this computer.

@@ -23,7 +23,7 @@ use crate::interfaces::{
 };
 use crate::runtime::{RuntimeAdapter, RuntimeError};
 use crate::sessions::SessionsError;
-use crate::transport::peers::Peers;
+use crate::transport::peers::{PeerError, Peers};
 
 /// How long a present computer may take to say whether it takes work.
 const OFFER_WAIT: Duration = Duration::from_secs(5);
@@ -39,16 +39,26 @@ const INTRODUCTION_WAIT: Duration = Duration::from_secs(10);
 
 /// The developer's other computers seen lately, each with what it says of
 /// itself; `None` for one that does not answer.
-pub fn introductions(home: &Home, now: Timestamp) -> Vec<(MachineId, Option<Introduction>)> {
+/// Fails with the reason when none can be asked.
+pub fn introductions(
+    home: &Home,
+    now: Timestamp,
+) -> Result<Vec<(MachineId, Option<Introduction>)>, String> {
     let computers = BuildComputers::new(home, true, now);
-    let others = computers.fleet().map_or(&[][..], |(_, others)| others);
-    others
+    let Some((peers, others)) = computers.join()? else {
+        return Ok(Vec::new());
+    };
+    let computers = BuildComputers {
+        fleet: OnceCell::from(Some((peers, others.clone()))),
+        ..computers
+    };
+    Ok(others
         .iter()
         .map(|computer| {
             let said = computers.ask(computer, &PeerMessage::Introduce, INTRODUCTION_WAIT);
             (computer.clone(), said)
         })
-        .collect()
+        .collect())
 }
 
 /// Why a todo cannot run on the computer a person named.
@@ -199,16 +209,16 @@ impl<'a> BuildComputers<'a> {
     fn fleet(&self) -> Option<&(Peers, Vec<MachineId>)> {
         self.fleet
             .get_or_init(|| {
-                self.takes_part
-                    .then(|| self.join())
-                    .and_then(|joined| {
-                        joined
-                            .inspect_err(
-                                |error| tracing::warn!(event = "build_computers_unread", %error),
-                            )
-                            .ok()
-                    })
-                    .flatten()
+                if !self.takes_part {
+                    return None;
+                }
+                self.join().unwrap_or_else(|error| {
+                    // Not a warning: a developer without build computers
+                    // has nothing to act on. `instrukt fleet computers`
+                    // tells one who has.
+                    tracing::info!(event = "build_computers_unused", %error);
+                    None
+                })
             })
             .as_ref()
     }
@@ -239,7 +249,12 @@ impl<'a> BuildComputers<'a> {
             .filter(|computer| *computer != me)
             .collect();
         let client = fleet.client().map_err(|error| error.to_string())?;
-        Ok(Some((Peers::new(client, me), others)))
+        let peers = Peers::new(client, me);
+        match peers.vouched() {
+            Ok(true) => Ok(Some((peers, others))),
+            Ok(false) => Err(PeerError::Unvouched.to_string()),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     fn ask<T: DeserializeOwned>(

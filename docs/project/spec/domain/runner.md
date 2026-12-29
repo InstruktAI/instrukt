@@ -1589,6 +1589,12 @@ follow a change, and the messaging server vouches for who asks and who answers.
   the subjects that name it as the one asking or answering, and only those
   addressed to it for listening. A key without this grant, as a company
   environment's, neither reaches a computer nor learns of one.
+- Before a computer asks or answers anything, it tries whether the server lets
+  it speak under another name or hear what is meant for another one. While it
+  does, the computer takes no part, and `instrukt fleet computers` says so.
+- A key that may manage the server's streams can have the server itself pass on
+  a message under any name. Every computer of the developer needs that right for
+  its events. No key of a company environment holds it.
 - Nothing is kept on the endpoint. A question reaches a computer that listens
   at that moment. Without an answer in time the asker reports the outcome as
   unconfirmed, never as refused.

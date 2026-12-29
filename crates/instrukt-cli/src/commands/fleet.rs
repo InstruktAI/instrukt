@@ -225,7 +225,8 @@ fn check(ctx: &mut Ctx, project: Option<ProjectSlug>, reason: &str) -> anyhow::R
 }
 
 fn computers(ctx: &mut Ctx, json: bool) -> anyhow::Result<ExitCode> {
-    let others = build_computers::introductions(&ctx.home, ctx.clock.now());
+    let others = build_computers::introductions(&ctx.home, ctx.clock.now())
+        .map_err(|reason| anyhow::anyhow!("no other computer is used: {reason}"))?;
     if json {
         let rows: Vec<_> = others
             .iter()
