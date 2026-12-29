@@ -855,6 +855,8 @@ pub(crate) fn stream_while(
         for frame in frames {
             match frame["_tag"].as_str() {
                 Some("Ping") => send(&mut socket, json!({"_tag":"Pong"}))?,
+                // Sent unasked while nothing else is, to keep the stream open.
+                Some("Pong") => {}
                 Some("Chunk") if frame["requestId"] == RPC_REQUEST_ID => {
                     // The server sends the next chunk once this one is taken.
                     send(

@@ -73,7 +73,8 @@ fn row(state: &Path, sequence: usize, id: &str) -> Value {
 }
 
 /// `orchestration.subscribeShell` from a sequence: the project metadata, the
-/// changes missed, the marker that says so, then each change as it is made.
+/// changes missed, the heartbeat of a quiet stream, the marker that says it has
+/// caught up, then each change as it is made.
 pub(super) fn stream(
     dir: &Path,
     socket: &mut tungstenite::WebSocket<TcpStream>,
@@ -85,7 +86,7 @@ pub(super) fn stream(
     assert_eq!(request["payload"]["httpSnapshotFallback"], true);
     append(&state, STREAMS, &after.to_string());
     let mut read = usize::try_from(after).unwrap();
-    let mut send = |values: Vec<Value>| {
+    let send = |socket: &mut tungstenite::WebSocket<TcpStream>, values: Vec<Value>| {
         socket
             .send(tungstenite::Message::Text(
                 json!({"_tag":"Chunk","requestId":request["id"],"values":values})
@@ -99,12 +100,12 @@ pub(super) fn stream(
         std::fs::read_to_string(state.join(PRUNED)).map_or(0, |text| text.parse().unwrap());
     let head = head(&state);
     if read < pruned || read > head {
-        send(vec![json!({"kind":"snapshot-required"})]);
+        send(socket, vec![json!({"kind":"snapshot-required"})]);
         return;
     }
     let metadata = json!({"kind":"snapshot","snapshot":{"snapshotSequence":head,"projects":[],
         "threads":[],"archivedThreads":[]}});
-    if !send(vec![metadata]) {
+    if !send(socket, vec![metadata]) {
         return;
     }
     let mut marked = false;
@@ -112,14 +113,21 @@ pub(super) fn stream(
         let changes = changed(&state);
         while read <= changes.len() {
             let item = row(&state, read + 1, &changes[read - 1]);
-            if !send(vec![item]) {
+            if !send(socket, vec![item]) {
                 return;
             }
             read += 1;
         }
         if !marked {
             marked = true;
-            if !send(vec![json!({"kind":"synchronized"})]) {
+            let heartbeat = json!({"_tag":"Pong"}).to_string();
+            if socket
+                .send(tungstenite::Message::Text(heartbeat.into()))
+                .is_err()
+            {
+                return;
+            }
+            if !send(socket, vec![json!({"kind":"synchronized"})]) {
                 return;
             }
             std::fs::write(state.join(MARKED), read.to_string()).unwrap();

@@ -2055,6 +2055,7 @@ fn thread_changes(
         for frame in frame.as_array().cloned().unwrap_or_else(|| vec![frame]) {
             match frame["_tag"].as_str() {
                 Some("Ping") => send(&mut socket, json!({"_tag":"Pong"}))?,
+                Some("Pong") => {}
                 Some("Chunk") => {
                     send(&mut socket, json!({"_tag":"Ack","requestId":"contract"}))?;
                     for item in frame["values"].as_array().context("stream values")? {
