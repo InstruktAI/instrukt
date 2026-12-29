@@ -263,24 +263,6 @@ pending messages, reply destinations or session authority to its replacement
 (`sdlc/policy/security-awareness`). Runner owns the handoff
 (`project/instrukt/spec/domain/runner`).
 
-<!-- planned-change:teams-outreach-parity -->
-
-The Teams adapter binds the tenant and bot to the admitted route. It carries
-the verified conversation reference with the message, including the service
-destination and the containing chat or channel and thread as applicable.
-The stable conversation identity excludes the changeable service address.
-Company records an optional credential-free reply reference with the
-addressed turn at dispatch. A separate posting process reads that reference
-for the active turn or, outside that turn, the latest admitted destination
-of the selected conversation. A missing or ambiguous required reference
-precludes posting. The reference retires with its turn
-(`project/instrukt/spec/feature/work/state-database`).
-Reply operations use only the verified destination under the matching declaration.
-It translates directory evidence, message history and file references into
-the shared connector vocabulary under
-`project/instrukt/spec/feature/company/teams-conversations`.
-
-<!-- change:teams-outreach-parity -->
 
 The Teams adapter binds the tenant and bot to the admitted route. It carries
 the verified conversation reference with the message, including the service
@@ -302,7 +284,6 @@ It translates directory evidence, message history and file references into
 the shared connector vocabulary under
 `project/instrukt/spec/feature/company/teams-conversations`.
 
-<!-- /planned-change:teams-outreach-parity -->
 
 The adapter verifies a channel file's effective grants against the current
 audience. For a site-local group it resolves membership only on the verified

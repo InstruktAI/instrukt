@@ -20,18 +20,6 @@ enable Teams, route the public HTTPS endpoint, and package and install the
 Teams app. It names each credential and its company secret. Setup and
 diagnostics never display credential values.
 
-<!-- planned-change:teams-outreach-parity -->
-
-The setup lists each required permission, its purpose, reach and approver.
-The tenant administrator authorizes Microsoft Graph reads for files,
-tenant membership and the configured Entra administrator mapping. The app
-requests resource-specific consent for channel messages in the installed
-team (`ChannelMessage.Read.Group`) and group chat messages in the installed
-chat (`ChatMessage.Read.Chat`). Setup identifies the corresponding owner’s
-installation consent and makes clear that this includes unmentioned messages.
-Missing grants are identified before setup is reported complete.
-
-<!-- change:teams-outreach-parity -->
 
 The setup lists each permission, its purpose, reach and approver.
 The tenant administrator authorizes Microsoft Graph reads for files,
@@ -47,7 +35,6 @@ complete. Without an optional grant, or in a team that installed the app
 before it asked for channel names, everything else keeps working and what needs
 the grant is refused with its name.
 
-<!-- /planned-change:teams-outreach-parity -->
 
 Only authenticated Teams deliveries for the configured tenant and bot can
 reach the declaring company. A request that cannot be verified or matched
@@ -83,17 +70,6 @@ update. In a shared space it addresses the bot when the update mentions the
 bot; an update without that mention is passed on without its text. A restored
 message is no edit, and it starts nothing.
 
-<!-- planned-change:teams-outreach-parity -->
-
-To tell whether an edited message was the latest in its conversation, the
-connector reads the discussion it already has consent for: the group chat, the
-channel thread of a reply, or for a post at the top of a channel the replies
-under it and the channel's posts. It counts what people wrote between the
-message and its edit. A deleted message counts for nothing. An edited post that
-is missing from the posts read counts as not established. In personal chat it
-holds no consent to read the chat, so it cannot establish this.
-
-<!-- change:teams-outreach-parity -->
 
 To tell whether an edited message was the latest in its conversation, the
 connector reads the discussion it already has consent for: the group chat, the
@@ -103,7 +79,6 @@ message and its edit. A deleted message counts for nothing. An edited post that
 is missing from the posts read counts as not established. In personal chat it
 does not establish this.
 
-<!-- /planned-change:teams-outreach-parity -->
 
 The agent receives the text of the update it accepted. When Microsoft's record
 of an addressed message shows an edit, the connector keeps the text from the
@@ -111,21 +86,6 @@ notification, so a later edit changes neither the request nor whether it is
 delivered. An edited message does not count as newly addressed among earlier
 messages, where it can still contribute its text.
 
-<!-- planned-change:teams-outreach-parity -->
-
-The connector supplies earlier discussion from the consented group chat or
-channel thread, including messages without a mention. It preserves speakers,
-addressing and authorship evidence and supplies the context limit. Reading
-a message for context never starts a turn or authorizes its writer to act.
-No other chat or thread, private platform message or service notice enters
-that discussion. A failed required read is distinct from an empty discussion.
-Admission, context selection and explicit replies follow
-`project/instrukt/spec/feature/company/conversations`. Personal chat answers
-are posted as native Teams Markdown; shared group-chat and channel answers are
-rendered in Adaptive Cards that carry authorship evidence so the connector can
-reconcile its own posts when reading discussion context.
-
-<!-- change:teams-outreach-parity -->
 
 The connector supplies earlier discussion from the consented group chat or
 channel thread, including messages without a mention. It preserves speakers,
@@ -145,7 +105,6 @@ is a private platform message. When Microsoft does not let the connector read
 that chat, nothing earlier is supplied, the operator's log says why, and the
 message is delivered all the same. Only a temporary failure makes it wait.
 
-<!-- /planned-change:teams-outreach-parity -->
 
 Voice transcript echoes (`project/instrukt/spec/feature/company/message-attachments`)
 render as an Adaptive Card across personal chats, group chats, and channel
@@ -158,7 +117,6 @@ discussion capture excludes own-bot transcript posts. Long transcripts split
 across ordered cards within `TEAMS_MESSAGE_LIMIT` and the Bot Connector
 Adaptive Card payload ceiling.
 
-<!-- planned:teams-outreach-parity -->
 
 ### Writing to members and channels
 
@@ -194,7 +152,6 @@ A destination belongs to the bot it was resolved for. Another bot in the same
 tenant has its own personal chats and installations, and neither its references
 nor its destinations are accepted here (`sdlc/policy/security-awareness`).
 
-<!-- /planned:teams-outreach-parity -->
 
 <!-- planned:teams-message-reactions -->
 
@@ -254,16 +211,6 @@ or installed conversations. Schema inspection and validation are local.
   and keys. Concurrent verifications share a refresh. With current keys,
   an ignored activity costs zero calls.
 
-<!-- planned-change:teams-outreach-parity -->
-
-- **Standing and discussion.** Each addressed question costs one speaker
-  lookup and one call per mapping read, membership batch or active assignment
-  page, including batches for groups assigned a role. After admission, add
-  one team lookup when needed, one read per addressed record or discussion
-  page fetched and one per selected speaker who needs enrichment. Personal
-  chat needs no history read.
-
-<!-- change:teams-outreach-parity -->
 
 - **Standing and discussion.** Each addressed question costs one speaker
   lookup and one call per mapping read, membership batch or active assignment
@@ -273,7 +220,6 @@ or installed conversations. Schema inspection and validation are local.
   chat, add one read per page back to what the member wrote before, also when
   the chat consent is missing.
 
-<!-- /planned-change:teams-outreach-parity -->
 
 - **Edited messages.** An edit that mentions the bot, of a message the agent
   never received, adds one read per page of the group chat or thread. A post at
@@ -289,7 +235,6 @@ or installed conversations. Schema inspection and validation are local.
 - **Posting.** Each answer part, voice transcript echo part, notice, refusal,
   private message or supported status operation costs one send.
 
-<!-- planned:teams-outreach-parity -->
 
 - **Members.** Listing costs one read per page of members, one per administrator
   group, one per page of a role's assignments, and one per page of the members
@@ -306,7 +251,6 @@ or installed conversations. Schema inspection and validation are local.
   A private message to a member who never wrote costs one member lookup and
   one opening.
 
-<!-- /planned:teams-outreach-parity -->
 
 - **Scheduled messages.** Native scheduled chat messages
   (`instrukt company message --at`, `instrukt company scheduled list`, and
@@ -357,7 +301,6 @@ An edited message has these limits:
   that a later edit removed is not available.
 - An edit Teams fails to deliver is not read back later.
 
-<!-- planned:teams-outreach-parity -->
 
 Writing to members and channels has these limits:
 
@@ -376,7 +319,6 @@ Writing to members and channels has these limits:
   conversation has brought its own. Tenants in the government clouds are not
   covered.
 
-<!-- /planned:teams-outreach-parity -->
 
 <!-- planned:teams-message-reactions -->
 
@@ -445,7 +387,6 @@ Then one fixed reply in that thread says that corrections need a new message
 And nothing more reaches the agent
 ```
 
-<!-- planned:teams-outreach-parity -->
 
 ### UC-TM6: Write to a colleague who has never used the bot
 
@@ -471,4 +412,3 @@ Then the message appears as a reply in that thread
 But a channel of a team without the bot, or a deleted thread, is refused and nothing is posted
 ```
 
-<!-- /planned:teams-outreach-parity -->

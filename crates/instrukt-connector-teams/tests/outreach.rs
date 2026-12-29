@@ -8,6 +8,7 @@
 //! granted is a 403.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[path = "support/microsoft.rs"]
@@ -425,10 +426,12 @@ fn held(
     })?)
 }
 
-fn origin(nonce: &str, answer_to: Option<&str>) -> PostOrigin {
+fn origin(answer_to: Option<&str>) -> PostOrigin {
+    static NEXT_MARKER: AtomicU64 = AtomicU64::new(1);
+    let sequence = NEXT_MARKER.fetch_add(1, Ordering::Relaxed);
     PostOrigin {
         version: 1,
-        nonce: nonce.to_owned(),
+        nonce: sequence.to_string(),
         digest: "digest".to_owned(),
         answer_to: answer_to.map(str::to_owned),
     }
@@ -476,12 +479,12 @@ async fn a_question_sent_to_a_new_member_is_read_back_with_their_answer() -> Tes
     microsoft.resolve("ada@acme.example", None).await?;
     assert!(!connector.direct_conversation_begun(ADA).await?);
 
-    let asked = origin("asked", Some("t3:asking"));
+    let asked = origin(Some("t3:asking"));
     microsoft
         .send(
             "Ada@Acme.example",
             "Office closes at six.",
-            Some(&origin("told", None)),
+            Some(&origin(None)),
         )
         .await?;
     microsoft
@@ -503,12 +506,7 @@ async fn a_question_sent_to_a_new_member_is_read_back_with_their_answer() -> Tes
     )?;
     let context = RequestContext::new(Some(&registration), Some(&reference));
     connector
-        .answer(
-            &chat,
-            "An earlier answer.",
-            Some(&origin("reply", None)),
-            context,
-        )
+        .answer(&chat, "An earlier answer.", Some(&origin(None)), context)
         .await?;
     connector
         .direct_message(ADA, "Sign in here: secret-link", context)
@@ -555,7 +553,7 @@ async fn without_the_chat_consent_only_what_needs_it_is_refused() -> TestResult 
     })?;
     let connector = microsoft.connector()?;
     let begun = connector.direct_conversation_begun(ADA).await;
-    let asked = origin("asked", Some("t3:asking"));
+    let asked = origin(Some("t3:asking"));
     let refused = [
         cause(begun.map_err(Into::into)),
         cause(

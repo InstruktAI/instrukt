@@ -608,20 +608,6 @@ no separate messaging queue or local outbox
   `(company, connector)`, with canonical `#channel` addresses, privacy, and
   provider identifiers.
 
-<!-- planned-change:teams-outreach-parity -->
-
-- **Direct outreach (`instrukt company message [--company <company> --connector <connector>] --to <email | #channel | conversation-id> --text <text>`):**
-  Sends a verbatim outreach message (with `--text -` reading from stdin) within
-  the resolved `(company, connector)` to a workspace member addressed by
-  canonical email (resolved to a direct message with that member), a reachable
-  channel addressed by `#channel` name (resolved to that channel), or an
-  optional raw conversation identifier. Refused when unbound without both
-  `--company` and `--connector`, when the text is empty, when a target email
-  does not match a full workspace member of that connector, or when a `#channel`
-  or conversation target is not reachable by that connector; a refused call
-  posts nothing and names the unresolved target.
-
-<!-- change:teams-outreach-parity -->
 
 - **Direct outreach (`instrukt company message [--company <company> --connector <connector>] --to <email | #channel | conversation-id> --text <text>`):**
   Sends a verbatim outreach message (with `--text -` reading from stdin) within
@@ -636,23 +622,7 @@ no separate messaging queue or local outbox
   several parts and one is refused, the command fails and says how many were
   posted.
 
-<!-- /planned-change:teams-outreach-parity -->
 
-<!-- planned-change:teams-outreach-parity -->
-
-- **Asking a person something (`instrukt company message --to <target> --text <text> --reply-to-me`):**
-  The message also carries the address of the calling session. The person sees
-  an ordinary message and answers it like any other, in their own conversation.
-  The question accompanies their first addressed message after it, marked with
-  the session that waits (`answer=<session>` on the agent post in the context
-  envelope). The core shows a session as waiting only when the post's
-  authorship marker was made for that same session. instrukt forwards nothing;
-  what the agent there does with the mark is `company/procedure/assistance`.
-  All of this lives in the conversation core and is the same on every
-  connector: whoever can be messaged can be asked. Refused before anything is
-  posted when there is no calling session or together with `--at`.
-
-<!-- change:teams-outreach-parity -->
 
 - **Asking a person something (`instrukt company message --to <target> --text <text> --reply-to-me`):**
   The message also carries the address of the calling session. The person sees
@@ -667,7 +637,6 @@ no separate messaging queue or local outbox
   read the question back when they answer. Refused before anything is posted
   when it cannot, when there is no calling session, or together with `--at`.
 
-<!-- /planned-change:teams-outreach-parity -->
 
 - **Only as the first message (`instrukt company message --to <target> --text <text> --first`):**
   The message is posted only when the direct conversation with that member holds
