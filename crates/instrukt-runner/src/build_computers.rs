@@ -19,8 +19,8 @@ use sha2::{Digest as _, Sha256};
 
 use crate::computer_fleet::{self, LastSeen, Unopened};
 use crate::interfaces::{
-    ChosenComputer, HostReply, HostedTodo, Introduction, Offer, OpenOffer, PeerMessage, Placements,
-    ProjectRef, TodoPlacement, WorkInterfaceError,
+    ChosenComputer, HostReply, HostedTodo, Introduction, ListStanding, Offer, OpenOffer,
+    PeerMessage, Placements, ProjectRef, TodoPlacement, WorkInterfaceError,
 };
 use crate::runtime::{RuntimeAdapter, SessionPlace};
 use crate::sessions::SessionsError;
@@ -48,6 +48,28 @@ pub fn introductions(
     home: &Home,
     now: Timestamp,
 ) -> Result<Vec<(MachineId, Option<Introduction>)>, String> {
+    ask_each(home, now, &PeerMessage::Introduce)
+}
+
+/// What each of the developer's other computers seen lately has of
+/// `project`'s todos; `None` for one that does not answer.
+/// Fails with the reason when none can be asked.
+pub fn lists(
+    home: &Home,
+    now: Timestamp,
+    project: &ProjectSlug,
+) -> Result<Vec<(MachineId, Option<ListStanding>)>, String> {
+    let message = PeerMessage::Lists {
+        project: project.clone(),
+    };
+    ask_each(home, now, &message)
+}
+
+fn ask_each<T: DeserializeOwned>(
+    home: &Home,
+    now: Timestamp,
+    message: &PeerMessage,
+) -> Result<Vec<(MachineId, Option<T>)>, String> {
     takes_part(home)?;
     let computers = BuildComputers::new(home, true, now);
     let Some((peers, others)) = computers.join()? else {
@@ -60,7 +82,7 @@ pub fn introductions(
     Ok(others
         .iter()
         .map(|computer| {
-            let said = computers.ask(computer, &PeerMessage::Introduce, INTRODUCTION_WAIT);
+            let said = computers.ask(computer, message, INTRODUCTION_WAIT);
             (computer.clone(), said)
         })
         .collect())

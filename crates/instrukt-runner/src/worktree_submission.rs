@@ -23,7 +23,7 @@ use crate::interfaces::{TodoWorkspaceOwnership, WorkInterfaceError};
 use crate::state::{self, RunnerState, StateError};
 
 /// One active ad-hoc worktree submission recorded on this computer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorktreeSubmission {
     pub project: ProjectSlug,
     pub worktree: PathBuf,
@@ -86,9 +86,9 @@ pub enum SubmissionError {
     Machine(#[from] instrukt_core::machine::MachineError),
 }
 
-/// Verifies Git and worktree-ownership facts for `cwd`, upserts
-/// `worktree_submissions`, and appends `runner.worktree_submitted` atomically.
-pub fn submit(
+/// Verifies Git and worktree-ownership facts for `cwd` and names what a
+/// submission of it hands in. Records nothing.
+pub fn inspect(
     home: &Home,
     cwd: &Path,
     env: &Env,
@@ -99,12 +99,7 @@ pub fn submit(
         cwd: cwd.to_path_buf(),
     })?;
     let canonical = git::canonical_path(&raw_root);
-    let worktree_text = canonical
-        .to_str()
-        .ok_or_else(|| SubmissionError::NonUtf8Worktree {
-            worktree: canonical.clone(),
-        })?
-        .to_owned();
+    path_text(&canonical)?;
 
     let listed = git::worktrees(&canonical)?;
     let primary_checkout = listed
@@ -158,76 +153,84 @@ pub fn submit(
         })?;
 
     let session = Configuration::load_global(home)?.caller(env)?;
-    let submission_id = generate_submission_id()?;
-    let source = instrukt_core::machine::machine_id(home)?.to_string();
-
-    let submission = WorktreeSubmission {
-        project: project.clone(),
-        worktree: canonical,
-        submission_id: submission_id.clone(),
-        branch: branch.clone(),
-        head: head.clone(),
-        session: session.clone(),
-        submitted_at: now,
-    };
-    let event = Event::WorktreeSubmitted {
+    Ok(WorktreeSubmission {
         project,
+        worktree: canonical,
+        submission_id: generate_submission_id()?,
         branch,
         head,
-        worktree: worktree_text.clone(),
-        session: session.clone(),
-        submission_id: submission_id.clone(),
-    };
-    let context = EmissionContext {
-        source,
-        time: now,
-        project_owner: EventHomeOwner::Unresolved,
-        caller_session: session.as_ref().map(ToString::to_string),
-    };
+        session,
+        submitted_at: now,
+    })
+}
 
+/// Records `submission` of a worktree here and appends
+/// `runner.worktree_submitted`, both or neither.
+pub fn record_submission(
+    home: &Home,
+    submission: &WorktreeSubmission,
+) -> Result<(), SubmissionError> {
+    let worktree = path_text(&submission.worktree)?;
+    let (event, context) = announcement(home, submission, worktree.clone())?;
     RunnerState::new(home).write(|tx| -> Result<(), SubmissionError> {
-        record(tx, &submission, &worktree_text)?;
+        record(tx, submission, &worktree)?;
         event_log::append(tx, &event, &context)?;
         Ok(())
-    })?;
-    Ok(submission)
+    })
 }
 
-/// A checkout whose work went to integration on another computer.
-#[derive(Debug, Clone)]
-pub struct HandedOver<'a> {
-    pub project: &'a ProjectSlug,
-    pub worktree: &'a Path,
-    pub branch: &'a str,
-    pub head: &'a CommitSha,
-    pub session: Option<SessionRef>,
+/// Hands `submission`, whose worktree is on another computer, to integration
+/// here. That computer releases the worktree, so no row of it is kept. A
+/// repeat names the same submission and is announced once.
+pub fn accept(home: &Home, submission: &WorktreeSubmission) -> Result<(), SubmissionError> {
+    let worktree = path_text(&submission.worktree)?;
+    let (event, context) = announcement(home, submission, worktree)?;
+    RunnerState::new(home).write(|tx| -> Result<(), SubmissionError> {
+        event_log::append(tx, &event, &context)?;
+        Ok(())
+    })
 }
 
-/// Keeps `checkout` as one that waits here until its head is on the
-/// canonical branch and is then released. Announces nothing, since the
-/// computer that integrates it already knows.
-pub fn await_merge(
+fn announcement(
     home: &Home,
-    checkout: HandedOver<'_>,
-    now: Timestamp,
-) -> Result<(), SubmissionError> {
-    let worktree = git::canonical_path(checkout.worktree);
-    let text = worktree
-        .to_str()
-        .ok_or_else(|| SubmissionError::NonUtf8Worktree {
-            worktree: worktree.clone(),
-        })?
-        .to_owned();
-    let submission = WorktreeSubmission {
-        project: checkout.project.clone(),
+    submission: &WorktreeSubmission,
+    worktree: String,
+) -> Result<(Event, EmissionContext), SubmissionError> {
+    let event = Event::WorktreeSubmitted {
+        project: submission.project.clone(),
+        branch: submission.branch.clone(),
+        head: submission.head.clone(),
         worktree,
-        submission_id: generate_submission_id()?,
-        branch: checkout.branch.to_owned(),
-        head: checkout.head.clone(),
-        session: checkout.session,
-        submitted_at: now,
+        session: submission.session.clone(),
+        submission_id: submission.submission_id.clone(),
     };
-    RunnerState::new(home).write(|tx| Ok(record(tx, &submission, &text)?))
+    let context = EmissionContext {
+        source: instrukt_core::machine::machine_id(home)?.to_string(),
+        time: submission.submitted_at,
+        project_owner: EventHomeOwner::Unresolved,
+        caller_session: submission.session.as_ref().map(ToString::to_string),
+    };
+    Ok((event, context))
+}
+
+fn path_text(worktree: &Path) -> Result<String, SubmissionError> {
+    let text = worktree.to_str().map(str::to_owned);
+    text.ok_or_else(|| SubmissionError::NonUtf8Worktree {
+        worktree: worktree.to_path_buf(),
+    })
+}
+
+/// Keeps the worktree of `submission` as one that waits here until its head is
+/// on the canonical branch and is then released. Announces nothing, since the
+/// computer that integrates it already knows.
+pub fn await_merge(home: &Home, submission: &WorktreeSubmission) -> Result<(), SubmissionError> {
+    let worktree = git::canonical_path(&submission.worktree);
+    let text = path_text(&worktree)?;
+    let waiting = WorktreeSubmission {
+        worktree,
+        ..submission.clone()
+    };
+    RunnerState::new(home).write(|tx| Ok(record(tx, &waiting, &text)?))
 }
 
 fn record(
@@ -420,7 +423,7 @@ fn validate_branch_and_status(
     Ok(branch)
 }
 
-fn generate_submission_id() -> Result<String, SubmissionError> {
+pub fn generate_submission_id() -> Result<String, SubmissionError> {
     let mut bytes = [0u8; 16];
     SystemRandom::new()
         .fill(&mut bytes)

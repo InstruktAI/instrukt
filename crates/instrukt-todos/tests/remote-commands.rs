@@ -27,8 +27,8 @@ use instrukt_test_support::repo;
 use instrukt_todos::evidence::{Actor, StampFact};
 use instrukt_todos::work::{
     Checkout, CreateRequest, RemoteCommand, RemoteError, RemoteOperation, RemoteReply,
-    RemoteRequest, ReservedAttempt, StampRequest, TodoAddress, TodoId, TodoRecord, Work, WorkError,
-    publish, send,
+    RemoteRequest, ReservedAttempt, Selection, StampRequest, Stay, TodoAddress, TodoId, TodoRecord,
+    Work, WorkError, publish, send,
 };
 use jiff::Timestamp;
 use nkeys::KeyPair;
@@ -155,12 +155,15 @@ impl HomeComputer {
         operation: &str,
     ) -> TestResult<RemoteCommand> {
         Ok(RemoteCommand {
-            todo: self.record("placed")?.id,
             computer: machine(computer)?,
-            generation,
+            stay: Some(Stay {
+                todo: self.record("placed")?.id,
+                generation,
+            }),
+            build_computer: true,
             operation: operation.into(),
             request: format!("digest of {operation}"),
-            session: SessionRef::parse(HERE)?,
+            session: Some(SessionRef::parse(HERE)?),
             checkout: None,
             selection: None,
         })
@@ -359,11 +362,13 @@ impl Elsewhere {
     ) -> TestResult<RemoteReply> {
         let request = RemoteRequest {
             project: home.project.slug.clone(),
-            todo: self.todo.clone(),
-            slug: slug("placed")?,
-            generation: self.generation,
+            todo: Some(self.todo.clone()),
+            slug: Some(slug("placed")?),
+            identity: None,
+            generation: Some(self.generation),
+            build_computer: true,
             command: command.into(),
-            session: SessionRef::parse(session)?,
+            session: Some(SessionRef::parse(session)?),
             checkout: Some(checkout.clone()),
             operation,
         };
@@ -584,11 +589,13 @@ impl HomeComputer {
     fn request(&self, generation: u32, command: &str, text: &str) -> TestResult<RemoteRequest> {
         Ok(RemoteRequest {
             project: self.project.slug.clone(),
-            todo: self.record("placed")?.id,
-            slug: slug("placed")?,
-            generation,
+            todo: Some(self.record("placed")?.id),
+            slug: Some(slug("placed")?),
+            identity: None,
+            generation: Some(generation),
+            build_computer: true,
             command: command.into(),
-            session: SessionRef::parse(HERE)?,
+            session: Some(SessionRef::parse(HERE)?),
             checkout: None,
             operation: RemoteOperation::WriteArtifact {
                 name: "log".into(),
@@ -627,6 +634,156 @@ fn a_command_whose_answer_is_lost_on_the_way_is_recorded_once() -> TestResult {
     let revision = home.record("placed")?.revision;
     assert_eq!(reply, RemoteReply::AlreadyApplied { revision });
     assert_eq!(home.log_versions("placed")?, 1);
+    Ok(())
+}
+
+impl HomeComputer {
+    /// This record's answer to `operation` on `todo`, or on the list, from a
+    /// session on the laptop that works on no todo there.
+    fn list_command(
+        &self,
+        command: &str,
+        session: &str,
+        todo: Option<&str>,
+        operation: RemoteOperation,
+    ) -> TestResult<RemoteReply> {
+        self.list_command_of(true, command, session, todo, operation)
+    }
+
+    fn list_command_of(
+        &self,
+        build_computer: bool,
+        command: &str,
+        session: &str,
+        todo: Option<&str>,
+        operation: RemoteOperation,
+    ) -> TestResult<RemoteReply> {
+        let request = RemoteRequest {
+            project: self.project.slug.clone(),
+            todo: None,
+            slug: todo.map(slug).transpose()?,
+            identity: None,
+            generation: None,
+            build_computer,
+            command: command.into(),
+            session: Some(SessionRef::parse(session)?),
+            checkout: None,
+            operation,
+        };
+        let question = Question {
+            from: machine(LAPTOP)?,
+            body: serde_json::to_vec(&request)?,
+        };
+        let answer = self.work().answer(&self.project, &question)?;
+        Ok(serde_json::from_slice(&answer)?)
+    }
+}
+
+impl HomeComputer {
+    /// Records `session` as the one that drives the todo `placed`.
+    fn dispatch(&self, session: &str, worktree: Option<PathBuf>) -> TestResult {
+        let (work, placed, owner) = (self.work(), slug("placed")?, RoleName::parse("todo-owner")?);
+        work.record_claim(&self.project, &placed, &Claimant::Runner)?;
+        let DispatchReservation::Start { key, .. } =
+            work.reserve_dispatch(&self.project, &placed, &owner, &Lane::Work)?
+        else {
+            return Err("the orchestrator was not reserved afresh".into());
+        };
+        let binding = SessionBinding {
+            session: SessionRef::parse(session)?,
+            key: key.clone(),
+            worktree,
+            title: None,
+        };
+        let accepted = AcceptedDispatch {
+            role: owner,
+            key,
+            binding,
+        };
+        work.record_dispatch(&self.project, &placed, &accepted)?;
+        Ok(())
+    }
+}
+
+fn creating(name: &str, group: Option<&str>) -> TestResult<RemoteOperation> {
+    Ok(RemoteOperation::Create {
+        request: CreateRequest {
+            slug: slug(name)?,
+            content: "Thought of on the laptop.".into(),
+            kind: TodoKind::Change,
+            icebox: false,
+            after: Vec::new(),
+            group: group.map(slug).transpose()?,
+            schedule: None,
+            catch_up: None,
+            human_involved: None,
+            hold: None,
+        },
+    })
+}
+
+fn logging(text: &str) -> RemoteOperation {
+    RemoteOperation::WriteArtifact {
+        name: "log".into(),
+        content: text.into(),
+    }
+}
+
+#[test]
+fn a_todo_created_from_elsewhere_is_there_once_when_the_answer_was_lost() -> TestResult {
+    let home = HomeComputer::new()?;
+
+    let created = home.list_command("one", HERE, None, creating("child", Some("other"))?)?;
+    let again = home.list_command("one", HERE, None, creating("child", Some("other"))?)?;
+    let reused = home.list_command("one", HERE, None, creating("second", None)?)?;
+
+    assert!(is_done(&created), "{created:?}");
+    let child = home.record("child")?;
+    let revision = child.revision;
+    assert_eq!(again, RemoteReply::AlreadyApplied { revision });
+    assert!(is_refused(&reused), "{reused:?}");
+    assert_eq!(child.created_by, Actor::Session(SessionRef::parse(HERE)?));
+    assert_eq!(child.group.map(|parent| parent.slug), Some(slug("other")?));
+    assert!(home.record("second").is_err());
+    Ok(())
+}
+
+#[test]
+fn a_session_of_an_ended_stay_cannot_come_back_through_the_list() -> TestResult {
+    let home = HomeComputer::new()?;
+    let generation = home.place_on(LAPTOP)?;
+    home.dispatch(HERE, None)?;
+    let while_there = home.list_command("one", HERE, Some("placed"), logging("there"))?;
+    home.work().place(&home.project, &slug("placed")?, None)?;
+
+    let earlier = home.list_command("two", HERE, Some("placed"), logging("late"))?;
+    let elsewhere = home.list_command("three", HERE, Some("other"), logging("noted"))?;
+    let another = home.list_command("four", "t3:another", Some("placed"), logging("noted"))?;
+
+    assert!(is_done(&while_there), "{while_there:?}");
+    assert!(is_refused(&earlier), "{earlier:?}");
+    assert!(is_done(&elsewhere), "{elsewhere:?}");
+    assert!(is_done(&another), "{another:?}");
+    assert!(generation > 0);
+    Ok(())
+}
+
+#[test]
+fn a_computer_that_is_no_build_computer_learns_nothing_of_the_list() -> TestResult {
+    let home = HomeComputer::new()?;
+    let ask = |todo, operation| home.list_command_of(false, "one", HERE, todo, operation);
+    let listing = RemoteOperation::List {
+        selection: Selection::Active,
+    };
+
+    let known = ask(Some("other"), RemoteOperation::Show)?;
+    let unknown = ask(Some("unknown"), RemoteOperation::Show)?;
+
+    assert!(is_refused(&known), "{known:?}");
+    assert_eq!(known, unknown);
+    assert_eq!(known, ask(None, listing)?);
+    assert_eq!(known, ask(None, creating("child", None)?)?);
+    assert!(home.record("child").is_err());
     Ok(())
 }
 
@@ -717,29 +874,10 @@ fn a_worker_elsewhere_completes_once_with_the_commits_it_made() -> TestResult {
     let elsewhere = Elsewhere::of(&home, home.place_on(LAPTOP)?)?;
     let start = elsewhere.checkout()?;
     elsewhere.publish(&start)?;
-    let (owner, builder) = (RoleName::parse("todo-owner")?, RoleName::parse("builder")?);
+    let builder = RoleName::parse("builder")?;
     // The orchestrator elsewhere holds the claim of this computer.
     let work = home.work();
-    work.record_claim(&home.project, &placed, &Claimant::Runner)?;
-    let DispatchReservation::Start { key, .. } =
-        work.reserve_dispatch(&home.project, &placed, &owner, &Lane::Work)?
-    else {
-        return Err("the orchestrator was not reserved afresh".into());
-    };
-    work.record_dispatch(
-        &home.project,
-        &placed,
-        &AcceptedDispatch {
-            role: owner,
-            key: key.clone(),
-            binding: SessionBinding {
-                session: SessionRef::parse(ORCHESTRATOR)?,
-                key,
-                worktree: Some(start.root.clone()),
-                title: None,
-            },
-        },
-    )?;
+    home.dispatch(ORCHESTRATOR, Some(start.root.clone()))?;
 
     let reserving = RemoteOperation::ReserveAttempt {
         role: builder.clone(),

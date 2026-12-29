@@ -49,20 +49,32 @@ pub struct Placement {
 /// transport vouches for `computer`; everything else is that computer's word.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteCommand {
-    pub todo: TodoId,
     pub computer: MachineId,
-    pub generation: u32,
+    /// The stay of the todo it was given under; `None` for a command on the
+    /// project's list.
+    pub stay: Option<Stay>,
+    /// The sender is one of the developer's build computers, which may use
+    /// the whole list.
+    pub build_computer: bool,
     /// Names this command, the same each time it is sent.
     pub operation: String,
     /// The digest of what the command asks, so one name never covers two
     /// different commands.
     pub request: String,
-    pub session: SessionRef,
+    /// `None` for a person's own command.
+    pub session: Option<SessionRef>,
     /// The session's checkout there, for a command that reads it.
     pub checkout: Option<Checkout>,
     /// What a worker it reserves runs on there. Its accounts are that
     /// computer's, so it chose this itself.
     pub selection: Option<AgentSelection>,
+}
+
+/// One stay of a todo on another computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stay {
+    pub todo: TodoId,
+    pub generation: u32,
 }
 
 /// How a remote command stands against the record.
@@ -79,56 +91,33 @@ pub(super) fn outside() -> WorkError {
     WorkError::refused("this todo does not run on the computer the command came from")
 }
 
-/// Judges `command` against the placement and the applied commands `conn`
-/// shows.
+fn continued() -> WorkError {
+    WorkError::refused(
+        "this todo was continued elsewhere while its computer was away; nothing was recorded",
+    )
+}
+
+/// Judges `command`, on the todo `todo` or on the list as a whole, against
+/// the placements and the applied commands `conn` shows.
 fn standing(
     conn: &Connection,
     path: &Path,
     command: &RemoteCommand,
+    todo: Option<&TodoId>,
 ) -> Result<Standing, WorkError> {
-    let placed: Option<(Option<String>, u32)> = conn
-        .query_row(
-            "SELECT computer, generation FROM todo_placements WHERE todo_id = ?1",
-            params![command.todo.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(StateDbError::sqlite(path))?;
-    let Some((computer, generation)) = placed else {
-        return Err(outside());
-    };
-    if generation != command.generation {
-        // Only a computer that names a generation it held learns that the
-        // todo moved on; any other sender gets the uniform refusal.
-        let held = conn
-            .query_row(
-                "SELECT 1 FROM todo_placement_history
-                 WHERE todo_id = ?1 AND generation = ?2 AND computer = ?3",
-                params![
-                    command.todo.as_str(),
-                    command.generation,
-                    command.computer.as_str()
-                ],
-                |_| Ok(()),
-            )
-            .optional()
-            .map_err(StateDbError::sqlite(path))?;
-        return Err(if held.is_some() {
-            WorkError::refused(
-                "this todo was continued elsewhere while its computer was away; nothing was recorded",
-            )
-        } else {
-            outside()
-        });
-    }
-    if computer.as_deref() != Some(command.computer.as_str()) {
-        return Err(outside());
+    match (&command.stay, todo) {
+        (Some(stay), Some(todo)) if stay.todo == *todo => admit_stay(conn, path, command, stay)?,
+        (None, todo) if command.build_computer => {
+            if let Some(todo) = todo {
+                admit_to_list(conn, path, command, todo)?;
+            }
+        }
+        _ => return Err(outside()),
     }
     let applied: Option<(String, u64)> = conn
         .query_row(
-            "SELECT request, revision FROM todo_remote_commands
-             WHERE todo_id = ?1 AND operation = ?2",
-            params![command.todo.as_str(), command.operation],
+            "SELECT request, revision FROM todo_remote_commands WHERE operation = ?1",
+            params![command.operation],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
@@ -142,70 +131,181 @@ fn standing(
     }
 }
 
+fn placed(
+    conn: &Connection,
+    path: &Path,
+    todo: &TodoId,
+) -> Result<Option<(Option<String>, u32)>, WorkError> {
+    Ok(conn
+        .query_row(
+            "SELECT computer, generation FROM todo_placements WHERE todo_id = ?1",
+            params![todo.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(StateDbError::sqlite(path))?)
+}
+
+/// Admits a command on the project's list to `todo`, unless its session
+/// worked on that todo during a stay that ended: it does not know what
+/// happened since.
+fn admit_to_list(
+    conn: &Connection,
+    path: &Path,
+    command: &RemoteCommand,
+    todo: &TodoId,
+) -> Result<(), WorkError> {
+    let there = placed(conn, path, todo)?.and_then(|(computer, _)| computer);
+    if there.as_deref() != Some(command.computer.as_str()) && worked_on(conn, path, command, todo)?
+    {
+        return Err(continued());
+    }
+    Ok(())
+}
+
+/// Whether the stay `command` names is over while its session never worked on
+/// the todo.
+pub(super) fn past_its_stay(
+    conn: &Connection,
+    path: &Path,
+    command: &RemoteCommand,
+) -> Result<bool, WorkError> {
+    let Some(stay) = &command.stay else {
+        return Ok(false);
+    };
+    let lasting = placed(conn, path, &stay.todo)?.is_some_and(|(computer, generation)| {
+        computer.as_deref() == Some(command.computer.as_str()) && generation == stay.generation
+    });
+    Ok(!lasting && !worked_on(conn, path, command, &stay.todo)?)
+}
+
+/// Whether the session of `command` ever held an assignment on `todo`.
+fn worked_on(
+    conn: &Connection,
+    path: &Path,
+    command: &RemoteCommand,
+    todo: &TodoId,
+) -> Result<bool, WorkError> {
+    let session = command.session.as_ref().map(ToString::to_string);
+    Ok(conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM session_bindings WHERE todo_id = ?1 AND session = ?2)",
+            params![todo.as_str(), session],
+            |row| row.get(0),
+        )
+        .map_err(StateDbError::sqlite(path))?)
+}
+
+/// Admits a command given under `stay` while that stay lasts.
+fn admit_stay(
+    conn: &Connection,
+    path: &Path,
+    command: &RemoteCommand,
+    stay: &Stay,
+) -> Result<(), WorkError> {
+    let Some((computer, generation)) = placed(conn, path, &stay.todo)? else {
+        return Err(outside());
+    };
+    if generation != stay.generation {
+        // Only a computer that names a generation it held learns that the
+        // todo moved on; any other sender gets the uniform refusal.
+        let held = conn
+            .query_row(
+                "SELECT 1 FROM todo_placement_history
+                 WHERE todo_id = ?1 AND generation = ?2 AND computer = ?3",
+                params![
+                    stay.todo.as_str(),
+                    stay.generation,
+                    command.computer.as_str()
+                ],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(StateDbError::sqlite(path))?;
+        return Err(if held.is_some() {
+            continued()
+        } else {
+            outside()
+        });
+    }
+    if computer.as_deref() != Some(command.computer.as_str()) {
+        return Err(outside());
+    }
+    Ok(())
+}
+
 /// Admits `command` to the todo it entered, `entered`, before its operation
-/// reads the record. A todo that does not exist here is refused as one that
-/// runs elsewhere is.
-pub(super) fn admit_todo(
+/// reads the record, or without one to the list. To a command that may not
+/// use the list, a todo that does not exist here is refused as one that runs
+/// elsewhere is.
+pub(super) fn admit(
     store: &Store,
     command: &RemoteCommand,
     entered: Option<&TodoId>,
 ) -> Result<(), WorkError> {
-    if entered != Some(&command.todo) {
-        return Err(outside());
-    }
     let standing = store.read(Err(()), |conn, path, _| {
-        Ok(Ok(standing(conn, path, command)?))
+        Ok(Ok(standing(conn, path, command, entered)?))
     })?;
     match standing {
+        // No todo was ever recorded here.
+        Err(()) if command.build_computer && command.stay.is_none() => Ok(()),
         Err(()) => Err(outside()),
         Ok(Standing::New) => Ok(()),
         Ok(Standing::Applied(revision)) => Err(WorkError::AlreadyApplied { revision }),
     }
 }
 
-/// Runs `act` while `command`'s placement stands and cannot end.
+/// Runs `act` while `command`'s stay lasts and cannot end.
 pub(super) fn while_placed<T>(
     store: &Store,
     command: &RemoteCommand,
     act: impl FnOnce() -> Result<T, WorkError>,
 ) -> Result<T, WorkError> {
     store.write(|tx, path, _| {
-        standing(tx, path, command)?;
+        standing(
+            tx,
+            path,
+            command,
+            command.stay.as_ref().map(|stay| &stay.todo),
+        )?;
         act()
     })
 }
 
 /// Admits `command` again inside the transaction of its change, which writes
 /// `changed`, and records it as applied there, unless the change is what a
-/// refusal leaves behind (`refusing`). A command changes its own todo and no
-/// other.
+/// refusal leaves behind (`refusing`). A command given under a stay changes
+/// its own todo and no other. One on the list acts on `target`, with the
+/// related todos its operation writes.
 pub(super) fn apply(
     tx: &Transaction<'_>,
     path: &Path,
     command: &RemoteCommand,
+    target: Option<&TodoId>,
     changed: &[(&TodoId, u64)],
     refusing: bool,
 ) -> Result<(), WorkError> {
-    let revision = match changed {
+    let (todo, revision) = match changed {
         [] => return Ok(()),
-        [(todo, revision)] if **todo == command.todo => *revision,
-        _ => return Err(outside()),
+        [(todo, revision)] => (*todo, *revision),
+        several => *several
+            .iter()
+            .find(|(todo, _)| command.stay.is_none() && Some(*todo) == target)
+            .ok_or_else(outside)?,
     };
-    if let Standing::Applied(revision) = standing(tx, path, command)? {
+    if let Standing::Applied(revision) = standing(tx, path, command, Some(todo))? {
         return Err(WorkError::AlreadyApplied { revision });
     }
     if refusing {
         return Ok(());
     }
+    // The todo a command creates is written later in this transaction.
+    tx.execute_batch("PRAGMA defer_foreign_keys = ON")
+        .map_err(StateDbError::sqlite(path))?;
     tx.execute(
         "INSERT INTO todo_remote_commands (todo_id, operation, request, revision)
          VALUES (?1, ?2, ?3, ?4)",
-        params![
-            command.todo.as_str(),
-            command.operation,
-            command.request,
-            revision
-        ],
+        params![todo.as_str(), command.operation, command.request, revision],
     )
     .map_err(StateDbError::sqlite(path))?;
     Ok(())
@@ -364,6 +464,13 @@ impl Work {
     fn generation(&self, todo: &TodoId) -> Result<u32, WorkError> {
         Ok(self.placement_row(todo)?.map_or(0, |row| row.generation))
     }
+}
+
+/// The name of the computer `todo` runs on, when `placed` holds it.
+pub(super) fn runs_on(placed: &[Placement], todo: &TodoId) -> Option<String> {
+    let placed = placed.iter().find(|placed| placed.todo == *todo)?;
+    let name = placed.name.clone();
+    Some(name.unwrap_or_else(|| placed.computer.to_string()))
 }
 
 impl From<Placement> for TodoPlacement {

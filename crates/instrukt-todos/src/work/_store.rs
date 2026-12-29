@@ -443,6 +443,13 @@ impl Store {
 
     /// Every local item of the project and whether this computer records a
     /// GitHub project board for it, read together in one lock-free snapshot.
+    /// The identity of the live todo named `slug`.
+    pub fn live_id(&self, slug: &TodoSlug) -> Result<Option<TodoId>, WorkError> {
+        let items = self.items()?;
+        Ok(super::_session::find_in(&items, slug, false)
+            .map(|index| items[index].record.id.clone()))
+    }
+
     pub fn list_snapshot(&self) -> Result<(Vec<LocalItem>, bool), WorkError> {
         self.read((Vec::new(), false), |conn, path, project| {
             Ok((

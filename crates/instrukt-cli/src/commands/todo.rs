@@ -25,8 +25,8 @@ use instrukt_todos::evidence::{
 };
 use instrukt_todos::work::{
     CreateRequest, DiffLine, GitHubCommentStampRequest, GitHubDecisionKind, ListEntry, ManualHold,
-    Outcome, Placement, ReflectionStatus, Selection, StampRequest, TodoAddress, TodoId, TodoView,
-    UpdateRequest, Work, describe,
+    Outcome, ReflectionStatus, Selection, StampRequest, TodoAddress, TodoView, UpdateRequest, Work,
+    describe,
 };
 use jiff::{SignedDuration, Timestamp};
 
@@ -535,7 +535,10 @@ pub fn run(args: TodoArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         bail!("the todos module is off; switch it on with `modules.todos: true` in instrukt.yaml");
     }
     // What reaches a todo recorded elsewhere is screened there.
-    let recorded_here = !crate::wiring::work(ctx)?.runs_for_another(&ctx.cwd)?;
+    let recorded_here = match &root {
+        Some(root) => !crate::wiring::work(ctx)?.recorded_elsewhere(root)?,
+        None => true,
+    };
     if let Some(finding) = config::validate_todos_screening(&ctx.home, root.as_deref())
         .context("cannot validate screening configuration for todos")?
         .filter(|_| recorded_here)
@@ -640,10 +643,9 @@ impl Session<'_> {
                 if listing.entries.is_empty() {
                     ctx.out.line("no todos")?;
                 }
-                let placed = work.placements()?;
                 for entry in &listing.entries {
                     let mut line = list_line(entry);
-                    if let Some(computer) = runs_on(&placed, &entry.record.id) {
+                    if let Some(computer) = &entry.runs_on {
                         line.push_str(&format!(" · on {computer}"));
                     }
                     ctx.out.line(&line)?;
@@ -661,14 +663,9 @@ impl Session<'_> {
                 Ok(ExitCode::SUCCESS)
             }
             TodoCommand::Show(args) => {
-                let view = work.show(project, &args.todo)?;
-                let runs_on = runs_on(&work.placements()?, &view.record.id);
-                let evidence = crate::wiring::work_evidence(ctx)?;
-                let env = crate::wiring::environment(ctx)?;
-                let ledger_result: anyhow::Result<instrukt_todos::workflow::TodoLedger> =
-                    instrukt_todos::workflow::Workflow::new(ctx.home.clone(), evidence, env)
-                        .ledger_for_view(&ctx.cwd, &view)
-                        .map_err(anyhow::Error::from);
+                let shown = crate::wiring::work(ctx)?.shown(project, &args.todo)?;
+                let (view, runs_on) = (shown.view, shown.runs_on);
+                let ledger_result = shown.ledger.map_err(anyhow::Error::msg);
                 if args.json {
                     let ledger = ledger_result?;
                     ctx.out.json(&serde_json::json!({
@@ -841,12 +838,6 @@ impl Session<'_> {
     }
 
     fn create(&self, args: CreateArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-        if self.work.runs_for_another(&self.cwd)? {
-            bail!(
-                "the todo of this checkout is recorded on its home computer, where the project's todos are kept; create `{}` there, or ask for it with `instrukt events raise`",
-                args.slug
-            );
-        }
         let request = CreateRequest {
             slug: args.slug.clone(),
             content: args.content,
@@ -1335,12 +1326,6 @@ fn reflection_word(status: &ReflectionStatus) -> String {
 }
 
 /// The name of the other computer `todo` runs on, if it runs on one.
-fn runs_on(placed: &[Placement], todo: &TodoId) -> Option<String> {
-    let placed = placed.iter().find(|placed| placed.todo == *todo)?;
-    let name = placed.name.clone();
-    Some(name.unwrap_or_else(|| placed.computer.to_string()))
-}
-
 fn list_line(entry: &ListEntry) -> String {
     let record = &entry.record;
     let mut parts = vec![

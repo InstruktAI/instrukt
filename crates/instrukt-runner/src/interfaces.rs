@@ -1230,6 +1230,32 @@ pub enum PeerMessage {
     /// That it is the computer whose runtime was just signed in to. Answered
     /// with a list of [`crate::build_computers::proof`].
     Prove,
+    /// Whether it is there; any answer says so.
+    Reach,
+    /// What it has of a project's todos.
+    Lists { project: ProjectSlug },
+}
+
+/// The answer to [`PeerMessage::Lists`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ListStanding {
+    /// The name its developer gave it.
+    pub name: Option<String>,
+    /// Whether it keeps lists for the developer's other computers too. A
+    /// build computer keeps its own only, and one that merely receives
+    /// events keeps none.
+    pub serves: bool,
+    pub has: ListPresence,
+}
+
+/// What a computer has of one project's todos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListPresence {
+    Nothing,
+    /// The project with its todos switched on, and no todo of it yet.
+    Project,
+    Todos,
 }
 
 /// The answer to [`PeerMessage::Introduce`].
@@ -1303,6 +1329,10 @@ pub enum HostReply {
 /// leaves the command unconfirmed for its sender.
 pub trait PeerCommands: Send + Sync {
     fn answer(&self, question: &crate::transport::peers::Question) -> Option<Vec<u8>>;
+
+    /// What this computer has of `project`'s todos; `None` when it cannot
+    /// say.
+    fn lists(&self, project: &ProjectSlug) -> Option<ListPresence>;
 }
 
 /// Exact execution coverage requested from the independent extraction owner.
