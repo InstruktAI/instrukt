@@ -268,6 +268,15 @@ admission. Recording needs no opt-in; publication does (Verdict publication).
 | Settlement | The first verdict establishes the settlement. A locally handed-off settlement, a revision of a commit already contained in the canonical branch, or a no-op revision matching the current verdict and report digest is refused. While the canonical branch does not contain the commit, the session that recorded the current version may revise it; another independent reviewing session may revise it only when the runner's session-presence check confirms the prior recording session is `NotHeld` (absent, archived or misplaced), failing closed on `Held` or `CannotSay` (`project/instrukt/spec/feature/work/review-conversation`, Revision of the verdict). |
 | Report | A non-empty report is retained whole with its digest. |
 
+
+For a project whose todos another computer keeps, a verdict or exemption given
+on a build computer is admitted there, under these rules, once the commit
+arrived (`project/instrukt/spec/feature/runner/worktree-submission`, From a
+build computer). Whether an earlier reviewer is still there is asked of the
+runtime on both computers. The same verdict or exemption offered again by its
+own session is the one that stands.
+
+
 A first verdict can record the number of the request already associated with
 the reviewing session. Request standing and live runtime activity do not
 control recording. A revision becomes current when the write commits.

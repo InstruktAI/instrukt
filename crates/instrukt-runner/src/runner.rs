@@ -301,7 +301,7 @@ pub(super) fn tick_phase(
         cx.wiring.company.as_deref(),
         now,
     );
-    let considered = considered(&admitted);
+    let considered = with_their_keeper(cx.home, considered(&admitted));
     let host_admission =
         crate::host_resources::evaluate_wake(crate::host_resources::WakeAdmissionContext {
             home: cx.home,
@@ -712,7 +712,7 @@ fn run(
         history.refresh(cx.home, cx.env, &current, cx.wiring, Arc::clone(&clock));
         evaluation.refresh(cx.home, cx.env, &current, cx.wiring, &clock);
         peer_commands.refresh(cx.home, cx.env, &current, cx.wiring);
-        let considered = considered(&admitted);
+        let considered = with_their_keeper(cx.home, considered(&admitted));
         let (deferred_reclamation_busy, next_deferred) =
             match deferred.settled("worktree_reclamation_thread_ended") {
                 Ok(reported) => (false, DeferredPass::Idle(reported)),
@@ -1982,6 +1982,23 @@ impl EventWake<'_, '_> {
         }
         self.owed.put_project(considered.project.slug.clone(), owed);
     }
+}
+
+/// `considered` without the todos and the automatic review of a project this
+/// computer leaves to the one that keeps its list.
+fn with_their_keeper(home: &Home, mut considered: Vec<Considered>) -> Vec<Considered> {
+    for project in &mut considered {
+        let slug = &project.project.slug;
+        let elsewhere = instrukt_core::todo_lists::left_to_keeper(home, &project.config, slug)
+            .unwrap_or_else(|error| {
+                tracing::warn!(event = "todo_list_keeper_unread", project = %slug, %error);
+                true
+            });
+        project.todos &= !elsewhere;
+        project.review &= !elsewhere;
+        project.contributor_intake &= !elsewhere;
+    }
+    considered
 }
 
 /// Whether the considered project's code is on GitHub: todos need it

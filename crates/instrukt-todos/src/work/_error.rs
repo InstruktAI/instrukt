@@ -37,6 +37,9 @@ pub enum WorkError {
     /// The state database could not be opened, read or written.
     #[error(transparent)]
     StateDb(#[from] instrukt_core::state_db::StateDbError),
+    /// It cannot be told which computer keeps the project's list.
+    #[error(transparent)]
+    TodoList(#[from] instrukt_core::todo_lists::TodoListError),
     /// The project's documentation could not be read for grounding.
     #[error(transparent)]
     Docs(#[from] instrukt_core::docs::DocsError),

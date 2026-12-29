@@ -8,9 +8,7 @@ use instrukt_core::ids::{ProjectSlug, TodoSlug};
 use instrukt_core::publication::PublishedRecord;
 use instrukt_runner::interfaces::{ProjectRef, TodoKind};
 use instrukt_todos::evidence::TodoStatus;
-use instrukt_todos::work::suppressions::KnownIssues;
 use instrukt_todos::work::{CreateRequest, Selection, Work};
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Debug, clap::Args)]
@@ -131,10 +129,7 @@ Once every question is faced, file it:
 /// checkout; otherwise the adopted project the caller stands in. Refused,
 /// naming `--project` and the projects this computer records, when neither
 /// resolves.
-pub fn owning_project(
-    ctx: &Ctx,
-    named: Option<&ProjectSlug>,
-) -> anyhow::Result<(ProjectSlug, PathBuf)> {
+pub fn owning_project(ctx: &Ctx, named: Option<&ProjectSlug>) -> anyhow::Result<ProjectRef> {
     let refused = |what: String| -> anyhow::Error {
         let known = PublishedRecord::load_all(&ctx.home)
             .map(|records| {
@@ -153,36 +148,41 @@ pub fn owning_project(
     };
     if let Some(named) = named {
         let record = PublishedRecord::load(&ctx.home, named)
-            .with_context(|| format!("cannot read the publication state of `{named}`"))?
-            .ok_or_else(|| refused(format!("this computer records no project `{named}`")))?;
-        return Ok((named.clone(), record.checkout));
+            .with_context(|| format!("cannot read the publication state of `{named}`"))?;
+        if let Some(record) = record {
+            return Ok(ProjectRef {
+                slug: named.clone(),
+                root: record.checkout,
+            });
+        }
+        return crate::wiring::work(ctx)?
+            .project_elsewhere(named)?
+            .ok_or_else(|| refused(format!("this computer records no project `{named}`")));
     }
     let root = instrukt_core::git::worktree_root(&ctx.cwd)?
         .ok_or_else(|| refused("this is not an adopted project".to_owned()))?;
     let project = Configuration::load_at(&ctx.home, &root)?
         .project()?
         .ok_or_else(|| refused("this is not an adopted project".to_owned()))?;
-    Ok((project, root))
+    Ok(ProjectRef {
+        slug: project,
+        root,
+    })
 }
 
-/// The work record of the project at `root`, with the todos module on there.
-fn work_at(ctx: &Ctx, root: &std::path::Path) -> anyhow::Result<(Work, ProjectRef)> {
-    if !config::module_enabled(&ctx.home, Some(root), Module::Todos)
-        .context("cannot read the todos module switch")?
+/// The work record of `project`, with the todos module on there. One without
+/// a checkout here has it on where its todos are kept.
+fn work_of(ctx: &Ctx, project: &ProjectRef) -> anyhow::Result<Work> {
+    if PublishedRecord::load(&ctx.home, &project.slug)?.is_some()
+        && !config::module_enabled(&ctx.home, Some(&project.root), Module::Todos)
+            .context("cannot read the todos module switch")?
     {
         anyhow::bail!(
             "the todos module is off in {}; switch it on with `modules.todos: true` in its instrukt.yaml",
-            root.display()
+            project.root.display()
         );
     }
-    let work = Work::new(
-        ctx.home.clone(),
-        crate::wiring::environment(ctx)?,
-        ctx.clock.shared(),
-        crate::runtimes::registry(),
-    );
-    let project = work.project_at(root)?;
-    Ok((work, project))
+    crate::wiring::work(ctx)
 }
 
 /// `fix-` followed by the description's words, at most 40 characters.
@@ -209,8 +209,8 @@ pub fn run(args: BugsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     match args.command {
         Command::Report(args) => report(args, ctx),
         Command::List { project, json } => {
-            let (_, root) = owning_project(ctx, project.as_ref())?;
-            let (work, project) = work_at(ctx, &root)?;
+            let project = owning_project(ctx, project.as_ref())?;
+            let work = work_of(ctx, &project)?;
             let mut bugs = Vec::new();
             for selection in [Selection::Active, Selection::Iceboxed] {
                 bugs.extend(
@@ -248,8 +248,8 @@ pub fn run(args: BugsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Suppressions { project, json } => {
-            let (project, _) = owning_project(ctx, project.as_ref())?;
-            let records = KnownIssues::new(&ctx.home, &project).list()?;
+            let project = owning_project(ctx, project.as_ref())?;
+            let records = crate::wiring::work(ctx)?.known_issues(&project)?;
             if json {
                 ctx.out.json(&records)?;
             } else {
@@ -263,15 +263,16 @@ pub fn run(args: BugsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Suppress { signal, reason } => {
-            let (project, _) = owning_project(ctx, None)?;
-            let retained = KnownIssues::new(&ctx.home, &project).retain(&signal, &reason)?;
+            let project = owning_project(ctx, None)?;
+            let retained =
+                crate::wiring::work(ctx)?.keep_known_issue(&project, &signal, &reason)?;
             ctx.activity_ref = Some(retained.id.to_string());
             ctx.out.json(&retained)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Unsuppress { id } => {
-            let (project, _) = owning_project(ctx, None)?;
-            KnownIssues::new(&ctx.home, &project).remove(&id)?;
+            let project = owning_project(ctx, None)?;
+            crate::wiring::work(ctx)?.forget_known_issue(&project, &id)?;
             ctx.out.line(&format!("removed suppression {id}"))?;
             Ok(ExitCode::SUCCESS)
         }
@@ -291,12 +292,12 @@ fn report(args: ReportArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     // The owning project is resolved first: a report naming no project this
     // computer holds is refused before anything else, with or without
     // `--approved`.
-    let (_, root) = owning_project(ctx, args.project.as_ref())?;
+    let project = owning_project(ctx, args.project.as_ref())?;
     if !args.approved {
         eprint!("{QUESTIONS}");
         return Ok(ExitCode::SUCCESS);
     }
-    let (work, project) = work_at(ctx, &root)?;
+    let work = work_of(ctx, &project)?;
     let slug = match args.slug {
         Some(slug) => slug,
         None => default_slug(&args.description)?,

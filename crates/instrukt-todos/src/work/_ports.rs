@@ -42,6 +42,9 @@ impl Pickup for Work {
         project: &ProjectRef,
         kinds: &[TodoKind],
     ) -> Result<Vec<PickupCandidate>, WorkInterfaceError> {
+        if !self.hands_out(&project.slug)? {
+            return Ok(Vec::new());
+        }
         let s = Session::open_read(self, project)?;
         let machine = s.machine()?;
         // The runner's own claims on this computer that no session took up

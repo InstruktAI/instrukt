@@ -44,7 +44,7 @@ pub struct ManualHold {
 }
 
 /// `instrukt todo create`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CreateRequest {
     pub slug: TodoSlug,
     pub content: String,
@@ -93,7 +93,8 @@ where
 }
 
 /// A listing selection; the active set is the default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Selection {
     #[default]
     Active,
@@ -148,6 +149,16 @@ pub struct TodoView {
     pub children: Vec<TodoRef>,
 }
 
+/// A todo as `instrukt todo show` presents it, with its ledger.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ShownTodo {
+    pub view: TodoView,
+    /// `Err` with the reason when the ledger cannot be read.
+    pub ledger: Result<crate::workflow::TodoLedger, String>,
+    /// The name of the other computer it runs on.
+    pub runs_on: Option<String>,
+}
+
 /// One prerequisite with the status this computer knows of it.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PrerequisiteView {
@@ -162,7 +173,7 @@ pub struct RecordedWork {
 }
 
 /// `instrukt todo list`: read from the state database alone.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Listing {
     pub entries: Vec<ListEntry>,
     /// Whether this computer records a GitHub project board for the listed
@@ -172,7 +183,8 @@ pub struct Listing {
 }
 
 /// Workflow-derived phase surfaced on each listed todo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ListPhase {
     NotStarted,
     Preparation,
@@ -189,7 +201,7 @@ impl ListPhase {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ListEntry {
     pub record: TodoRecord,
     pub reflection: ReflectionStatus,
@@ -199,6 +211,8 @@ pub struct ListEntry {
     pub claimed_on: Option<instrukt_core::machine::MachineId>,
     /// Workflow-derived lifecycle phase (`not started`, `preparation`, or `work`).
     pub phase: ListPhase,
+    /// The name of the other computer it runs on.
+    pub runs_on: Option<String>,
 }
 
 impl Work {
@@ -207,6 +221,11 @@ impl Work {
         project: &ProjectRef,
         request: CreateRequest,
     ) -> Result<Outcome<TodoRecord>, WorkError> {
+        if let Some(home) = self.list_elsewhere(project)? {
+            return home.create(request);
+        }
+        self.admit_first_todo(&project.slug)?;
+        self.admit_new_list(&project.slug)?;
         let mut s = Session::open(self, project)?;
         if request.content.trim().is_empty() {
             return Err(WorkError::refused(
@@ -313,6 +332,7 @@ impl Work {
             check_prerequisites(s, index)?;
             Ok(index)
         })?;
+        self.keep_list_here(&project.slug);
         Ok(Outcome {
             value: s.items[index].record.clone(),
             reflection: s.status(index),
@@ -325,12 +345,57 @@ impl Work {
     /// Reads only this computer's local record without contacting GitHub
     /// or acquiring locks on a current-schema database.
     pub fn show(&self, project: &ProjectRef, address: &TodoAddress) -> Result<TodoView, WorkError> {
-        if let Some(home) = self.elsewhere(project, &address.slug)? {
+        if let Some(home) = self.elsewhere_at(project, address)? {
             return home.read(RemoteOperation::Show);
         }
         let s = Session::open_read(self, project)?;
         let index = s.locate(address)?;
         Ok(view(&s, index))
+    }
+
+    /// The todo `id` whatever became of it.
+    pub(super) fn show_by_id(
+        &self,
+        project: &ProjectRef,
+        id: &TodoId,
+    ) -> Result<Option<TodoView>, WorkError> {
+        let s = Session::open_read(self, project)?;
+        Ok(s.find_id(id).map(|index| view(&s, index)))
+    }
+
+    /// [`Work::show`] with the todo's ledger, as the computer that records it
+    /// has both. A todo of another computer that runs here shows the
+    /// checkout here.
+    pub fn shown(
+        self,
+        project: &ProjectRef,
+        address: &TodoAddress,
+    ) -> Result<ShownTodo, WorkError> {
+        if let Some(home) = self.elsewhere_at(project, address)?
+            && !home.in_its_checkout()?
+        {
+            return home.read(RemoteOperation::ShowAll);
+        }
+        self.shown_here(project, address)
+    }
+
+    /// The todo with a ledger that observes this computer's checkouts.
+    pub(super) fn shown_here(
+        self,
+        project: &ProjectRef,
+        address: &TodoAddress,
+    ) -> Result<ShownTodo, WorkError> {
+        let view = self.show(project, address)?;
+        let runs_on = super::_placement::runs_on(&self.placements()?, &view.record.id);
+        let (home, env) = (self.home().clone(), self.env().clone());
+        let ledger = crate::workflow::Workflow::new(home, std::sync::Arc::new(self), env)
+            .ledger_for_view(&project.root, &view)
+            .map_err(|error| error.to_string());
+        Ok(ShownTodo {
+            view,
+            ledger,
+            runs_on,
+        })
     }
 
     /// Every record of the project's work this computer holds, retained
@@ -359,6 +424,9 @@ impl Work {
     /// The project's todos as this computer's state database holds them:
     /// no listing ever reads GitHub.
     pub fn list(&self, project: &ProjectRef, selection: Selection) -> Result<Listing, WorkError> {
+        if let Some(home) = self.list_elsewhere(project)? {
+            return home.list(selection);
+        }
         // A local read: no GitHub request, and no lock on a current schema;
         // a database behind this build's schema migrates once under the
         // writer lock (`state-database`, "Writing"). Withdrawn work past its
@@ -376,6 +444,7 @@ impl Work {
             .filter(|it| !past_recovery(&it.record, now))
             .collect();
         let machine = machine::machine_id(&self.home)?;
+        let placed = self.placements()?;
         let wanted = match selection {
             Selection::Active => vec![TodoStatus::Active, TodoStatus::StructuralHolder],
             Selection::Iceboxed => vec![TodoStatus::Iceboxed],
@@ -408,6 +477,7 @@ impl Work {
                         .map(|c| c.machine.clone())
                         .filter(|on| on != &machine),
                     phase,
+                    runs_on: super::_placement::runs_on(&placed, &it.record.id),
                 }
             })
             .collect();
@@ -458,6 +528,9 @@ impl Work {
         project: &ProjectRef,
         slug: &TodoSlug,
     ) -> Result<Outcome<TodoRecord>, WorkError> {
+        if let Some(home) = self.elsewhere(project, slug)? {
+            return home.change(RemoteOperation::Freeze);
+        }
         self.transition(project, slug, "frozen", |record, _| {
             if record.status != TodoStatus::Active {
                 return Err(WorkError::refused(format!(
@@ -476,6 +549,9 @@ impl Work {
         project: &ProjectRef,
         slug: &TodoSlug,
     ) -> Result<Outcome<TodoRecord>, WorkError> {
+        if let Some(home) = self.elsewhere(project, slug)? {
+            return home.change(RemoteOperation::Unfreeze);
+        }
         self.transition(project, slug, "unfrozen", |record, _| {
             if record.status != TodoStatus::Iceboxed {
                 return Err(WorkError::refused(format!(
@@ -508,6 +584,9 @@ impl Work {
         project: &ProjectRef,
         slug: &TodoSlug,
     ) -> Result<Outcome<TodoRecord>, WorkError> {
+        if let Some(home) = self.elsewhere(project, slug)? {
+            return home.change(RemoteOperation::Remove);
+        }
         let mut s = Session::open(self, project)?;
         let store = Store::new(&self.home, &project.slug);
         let index = s.enter(slug)?;
@@ -528,6 +607,7 @@ impl Work {
             s.now,
             prepared.branch.clone(),
             prepared.worktrees,
+            self.remote(),
         )? {
             Ok(row) => row,
             Err(refusal) => return Err(s.refusal(index, refusal)),
@@ -560,6 +640,9 @@ impl Work {
         project: &ProjectRef,
         key: &str,
     ) -> Result<Outcome<TodoRecord>, WorkError> {
+        if let Some(home) = self.list_elsewhere(project)? {
+            return home.reactivate(key);
+        }
         let mut s = Session::open(self, project)?;
         // An identity, a slug, or `<slug>@<identity-prefix>`.
         let address: Option<TodoAddress> = key.parse().ok();
@@ -594,6 +677,7 @@ impl Work {
             )));
         }
         let id = s.items[index].record.id.clone();
+        s.set_target(&id);
         // A child restored after its group completed (or already qualifies for
         // completion) returns ungrouped without reopening delivered work. The
         // transaction rechecks this against live rows under the writer lock.
@@ -644,6 +728,11 @@ impl Work {
         slug: &TodoSlug,
         commit: &CommitSha,
     ) -> Result<Outcome<TodoRecord>, WorkError> {
+        if self.elsewhere(project, slug)?.is_some() {
+            return Err(WorkError::refused(format!(
+                "`{slug}` is recorded on your home computer, where its delivery is recorded too"
+            )));
+        }
         let mut s = Session::open(self, project)?;
         let index = s.enter(slug)?;
         if s.items[index].record.status != TodoStatus::Active {
@@ -1419,7 +1508,7 @@ impl Work {
         project: &ProjectRef,
         address: &TodoAddress,
     ) -> Result<Vec<Artifact>, WorkError> {
-        if let Some(home) = self.elsewhere(project, &address.slug)? {
+        if let Some(home) = self.elsewhere_at(project, address)? {
             let view: TodoView = home.read(RemoteOperation::Show)?;
             return Ok(view.record.artifacts);
         }
@@ -1433,7 +1522,7 @@ impl Work {
         address: &TodoAddress,
         name: &str,
     ) -> Result<String, WorkError> {
-        if let Some(home) = self.elsewhere(project, &address.slug)? {
+        if let Some(home) = self.elsewhere_at(project, address)? {
             return home.read(RemoteOperation::ReadArtifact { name: name.into() });
         }
         let record = self.local_record(project, address)?;
@@ -1456,7 +1545,7 @@ impl Work {
         old: &str,
         new: &str,
     ) -> Result<Vec<DiffLine>, WorkError> {
-        if let Some(home) = self.elsewhere(project, &address.slug)? {
+        if let Some(home) = self.elsewhere_at(project, address)? {
             return home.read(RemoteOperation::DiffArtifact {
                 name: name.into(),
                 old: old.into(),
@@ -2575,6 +2664,7 @@ mod tests {
             ready,
             claimed_on: None,
             phase: ListPhase::NotStarted,
+            runs_on: None,
         }
     }
 

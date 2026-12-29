@@ -276,6 +276,17 @@ pub(super) const SCHEMA: Schema = Schema {
                  UNIQUE (company, workspace, channel)
              );",
         ),
+        // Version 78: which of the developer's computers keeps a project's
+        // todos, once a build computer found out. Unknown for every project
+        // until it asks. And a command from another computer is looked up by
+        // its own name, before the todo it creates exists.
+        Migration::Sql(
+            "CREATE TABLE todo_list_keepers (
+                 project  TEXT PRIMARY KEY,
+                 computer TEXT NOT NULL
+             );
+             CREATE INDEX todo_remote_commands_name ON todo_remote_commands (operation);",
+        ),
     ],
 };
 

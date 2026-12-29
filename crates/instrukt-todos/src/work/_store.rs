@@ -441,6 +441,13 @@ impl Store {
         self.read(Vec::new(), load_items)
     }
 
+    /// The identity of the live todo named `slug`.
+    pub fn live_id(&self, slug: &TodoSlug) -> Result<Option<TodoId>, WorkError> {
+        let items = self.items()?;
+        Ok(super::_session::find_in(&items, slug, false)
+            .map(|index| items[index].record.id.clone()))
+    }
+
     /// Every local item of the project and whether this computer records a
     /// GitHub project board for it, read together in one lock-free snapshot.
     pub fn list_snapshot(&self) -> Result<(Vec<LocalItem>, bool), WorkError> {
@@ -654,7 +661,8 @@ impl Store {
     /// transaction after optimistic concurrency admission (`admission`),
     /// recording `branch` and `worktrees` as recovery evidence, clearing ETag /
     /// mention cursors / validators, completing qualifying parent holders, and
-    /// emitting fleet records.
+    /// emitting fleet records. A `command` from another computer is admitted
+    /// again and recorded as applied in the same transaction.
     pub fn withdraw(
         &self,
         base: &LocalItem,
@@ -662,6 +670,7 @@ impl Store {
         at: Timestamp,
         branch: Option<ReleasedBranch>,
         worktrees: Vec<PathBuf>,
+        command: Option<&super::RemoteCommand>,
     ) -> Result<Result<LocalItem, Refusal>, WorkError> {
         let id = &base.record.id;
         let (outcome, completed_holders) = self.write(|tx, path, project| {
@@ -678,6 +687,10 @@ impl Store {
             };
             if matches!(admission(&live, base), Admission::Changed) {
                 return Ok((Err(Refusal::Changed(Some(live.record.slug))), Vec::new()));
+            }
+            if let Some(command) = command {
+                let changed = [(id, live.record.revision + 1)];
+                super::_placement::apply(tx, path, command, Some(id), &changed, false)?;
             }
             forget_etag(tx, path, project, id)?;
             let before = live.record.clone();
@@ -2703,6 +2716,7 @@ mod tests {
                 Timestamp::from_second(1_800_000_100).unwrap(),
                 None,
                 Vec::new(),
+                None,
             )
             .unwrap();
         assert!(completed.is_ok());

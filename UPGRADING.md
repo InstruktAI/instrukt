@@ -2,6 +2,19 @@
 
 ## 0.1.0
 
+### A build computer uses the home computer's todo list
+
+A computer with `runner.build_computer: true` now works with the todo list of
+the developer's home computer, for every project that one has. Todos such a
+computer recorded for the same project before are no longer listed or started.
+They stay in its record.
+
+1. **Update every computer of the developer.** A computer on an earlier version
+   does not answer the new questions, and commands on the list are refused
+   until it does.
+2. **Run `instrukt install --check` on each build computer.** It names open
+   todos that are only there. Create anew on the list what is still wanted.
+
 ### The runner service on a Mac runs without launchd's throttle
 
 The runner's launchd definition now names a process type, so macOS no longer

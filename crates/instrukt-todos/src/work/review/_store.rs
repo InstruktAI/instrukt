@@ -42,7 +42,7 @@ pub(super) enum Held {
 }
 
 /// A derived approval: one the tick recorded, or one an import brought.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Derived {
     pub candidate: CommitSha,
     pub canonical: String,

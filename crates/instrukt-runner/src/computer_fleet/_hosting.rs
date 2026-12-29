@@ -18,8 +18,8 @@ use crate::build_computers::proof;
 use crate::build_readiness::{self, Verdict};
 use crate::host_resources::disk_admits;
 use crate::interfaces::{
-    HostReply, HostedTodo, Introduction, Offer, OpenOffer, ProjectReadiness, ProjectRef,
-    RunnerWiring,
+    HostReply, HostedTodo, Introduction, ListPresence, ListStanding, Offer, OpenOffer,
+    ProjectReadiness, ProjectRef, RunnerWiring,
 };
 use crate::runtime::{ExecutionRootMode, HostRoom, SessionPlace};
 use crate::sessions::Sessions;
@@ -134,16 +134,38 @@ impl Hosting {
             Vec::new()
         };
         Introduction {
-            name: Sessions::new(&self.home, global, &self.env, &self.wiring.runtimes)
-                .adapter()
-                .ok()
-                .and_then(|adapter| adapter.environment(&self.home).ok())
-                .and_then(|environment| environment.label),
+            name: self.name(),
             build_computer,
             projects: known
                 .into_iter()
                 .map(|standing| self.told(standing))
                 .collect(),
+        }
+    }
+
+    /// This computer's name in the runtime.
+    fn name(&self) -> Option<String> {
+        let admitted = self.current.get();
+        let sessions = Sessions::new(
+            &self.home,
+            admitted.global(),
+            &self.env,
+            &self.wiring.runtimes,
+        );
+        let environment = sessions.adapter().ok()?.environment(&self.home).ok()?;
+        environment.label
+    }
+
+    /// What this computer says of a project's todos, of which it `has` this
+    /// much.
+    pub(super) fn lists(&self, has: ListPresence) -> ListStanding {
+        let admitted = self.current.get();
+        let global = admitted.global();
+        ListStanding {
+            name: self.name(),
+            serves: !global.runner_build_computer().unwrap_or(true)
+                && !global.receives_only(&self.home),
+            has,
         }
     }
 

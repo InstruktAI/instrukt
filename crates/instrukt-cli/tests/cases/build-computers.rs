@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use instrukt_core::config::Env;
 use instrukt_core::home::Home;
-use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
+use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
 use instrukt_runner::interfaces::{
     HostReply, HostedTodo, Offer, PeerMessage, Placements as _, ProjectRef,
@@ -17,12 +17,14 @@ use instrukt_runner::interfaces::{
 use instrukt_runner::runtime::RuntimeRegistry;
 use instrukt_runner::transport::peers::{PeerError, Peers, Question};
 use instrukt_todos::evidence::Actor;
+use instrukt_todos::work::review;
 use instrukt_todos::work::{RemoteOperation, RemoteReply, RemoteRequest, TodoAddress, Work, send};
 
 use crate::common::TestEnv;
 use crate::common::nats::NatsServer;
 use crate::common::t3_readiness::{_links, _room};
 use crate::common::wait_until;
+use crate::fixtures::documented::sync;
 use crate::fixtures::flavor::{Tracked, change};
 use crate::fixtures::history as fleet;
 use crate::fixtures::work::{Computer, Project};
@@ -392,14 +394,12 @@ fn an_orchestrator_on_a_build_computer_works_as_one_at_home() -> anyhow::Result<
     instrukt(&["todo", "update", "there", "--release"]).success();
     let raise = |todo: &str| instrukt(&["events", "raise", todo, "--obligation", "Overlaps here."]);
     raise("there").success();
-    insta::assert_snapshot!(refusal(raise("here"))?, @"instrukt: from this computer a condition is raised about `there`, the todo that runs here; name any other in the obligation");
-    let parked = refusal(instrukt(&["todo", "freeze", "there"]))?;
-    insta::assert_snapshot!(parked, @"instrukt: `there` runs here and is recorded on its home computer; run this command there");
-    let more = ["more", "Follow up.", "--kind", "change"];
-    let created = refusal(instrukt(&[&["todo", "create"][..], &more].concat()))?;
-    insta::assert_snapshot!(created, @"instrukt: the todo of this checkout is recorded on its home computer, where the project's todos are kept; create `more` there, or ask for it with `instrukt events raise`");
-    let other = refusal(instrukt(&["todo", "show", "here"]))?;
-    insta::assert_snapshot!(other, @"instrukt: demo has no todo `here`; list the project's work with `instrukt todo list`");
+    raise("here").success();
+    // The rest of the list is open to it as well.
+    instrukt(&["todo", "freeze", "here"]).success();
+    instrukt(&["todo", "unfreeze", "here"]).success();
+    let delivered = ["todo", "deliver", "there", "--commit", &"a".repeat(40)];
+    insta::assert_snapshot!(refusal(instrukt(&delivered))?, @"instrukt: `there` is recorded on your home computer, where its delivery is recorded too");
 
     // It hands the todo back and later takes it up again.
     instrukt(&["todo", "update", "there", "--unclaim"]).success();
@@ -485,6 +485,407 @@ fn an_orchestrator_on_a_build_computer_works_as_one_at_home() -> anyhow::Result<
     laptop.tick();
     assert!(!checkout.exists());
     Ok(())
+}
+
+/// `instrukt` in the checkout of `computer`, from the agent session `who`.
+fn agent(computer: &Tracked, who: &str, args: &[&str]) -> assert_cmd::assert::Assert {
+    computer
+        .env
+        .instrukt(computer.repo.path())
+        .env("T3CODE_THREAD_ID", who)
+        .args(args)
+        .assert()
+}
+
+fn said(command: assert_cmd::assert::Assert) -> anyhow::Result<String> {
+    let run = command.success();
+    Ok(String::from_utf8(run.get_output().stdout.clone())?)
+}
+
+/// The names of the todos the computer of `project` has on record itself.
+fn recorded(project: &Tracked) -> anyhow::Result<Vec<String>> {
+    let home = Home::at_user_home(project.env.home().to_path_buf());
+    let clock = Arc::new(jiff::Timestamp::now);
+    let work = Work::new(home, Env::default(), clock, RuntimeRegistry::default());
+    let todos = work.stored_work(&ProjectSlug::parse("demo")?)?;
+    let mut names: Vec<String> = todos.iter().map(|todo| todo.slug.to_string()).collect();
+    names.sort();
+    Ok(names)
+}
+
+/// The names `instrukt todo list` shows.
+fn listed(list: &str) -> Vec<&str> {
+    // Below them the home computer explains its board, once it has one.
+    let todos = list.lines().take_while(|line| !line.is_empty());
+    todos.filter_map(|line| line.split(' ').next()).collect()
+}
+
+/// Has the agent `who` on `computer` create the todo `slug`.
+fn create(computer: &Tracked, slug: &str, kind: &str) -> assert_cmd::assert::Assert {
+    let todo = ["todo", "create", slug, "Thought of there.", "--approved"];
+    agent(
+        computer,
+        "laptop-agent",
+        &[&todo[..], &["--kind", kind]].concat(),
+    )
+}
+
+// spec: project/instrukt/spec/feature/work/todos UC-TD15
+#[test]
+fn work_starts_on_another_computer_in_the_one_list() -> anyhow::Result<()> {
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    home.todo([
+        "create",
+        "here",
+        "Later.",
+        "--kind",
+        "change",
+        "--approved",
+        "--icebox",
+    ]);
+    let service = answering(&cluster, &home, HOME)?;
+
+    said(create(&laptop, "more", "change"))?;
+    let list = said(agent(&laptop, "laptop-agent", &["todo", "list"]))?;
+    let parked = said(agent(
+        &laptop,
+        "laptop-agent",
+        &["todo", "list", "--iceboxed"],
+    ))?;
+    // The laptop does nothing from here on, and the home computer picks up.
+    drop(service);
+    home.tick();
+    let working = shown(&home, "more")?["ledger"]["claimed"].clone();
+    // With the home computer gone nothing is recorded on either.
+    let lost = refusal(create(&laptop, "lost", "change"))?;
+
+    assert_eq!(
+        (listed(&list), listed(&parked)),
+        (vec!["more"], vec!["here"])
+    );
+    assert_eq!(working, true);
+    assert_eq!(home.rt.fake().threads().len(), 1);
+    insta::assert_snapshot!(lost, @"instrukt: your home computer keeps the todos of `demo` and cannot be reached: it does not answer; nothing was recorded");
+    assert_eq!(recorded(&home)?, ["here", "more"]);
+    assert_eq!(recorded(&laptop)?, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn a_todo_is_changed_and_approved_from_another_computer() -> anyhow::Result<()> {
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    change(&home, "here");
+    let hold = ["update", "here", "--hold", "--reason", "Waits."];
+    home.todo([&hold[..], &["--needs-human", "true"]].concat());
+    let _service = answering(&cluster, &home, HOME)?;
+    let there = |args: &[&str]| agent(&laptop, "laptop-agent", args);
+    let read = |todo: &str| -> anyhow::Result<serde_json::Value> {
+        Ok(serde_json::from_str(&said(there(&[
+            "todo", "show", todo, "--json",
+        ]))?)?)
+    };
+
+    said(there(&[
+        "todo",
+        "artifacts",
+        "write",
+        "here",
+        "log",
+        "Noted there.",
+    ]))?;
+    assert_eq!(
+        home.todo(["artifacts", "read", "here", "log"]).trim_end(),
+        "Noted there."
+    );
+    assert_eq!(read("here")?, shown(&home, "here")?);
+    said(there(&["todo", "freeze", "here"]))?;
+    assert_eq!(shown(&home, "here")?["record"]["status"], "iceboxed");
+    said(there(&["todo", "unfreeze", "here"]))?;
+    let identity = read("here")?["record"]["id"].clone();
+    let retained = format!("here@{}", identity.as_str().context("an identity")?);
+    said(there(&["todo", "remove", "here"]))?;
+    assert_eq!(read(&retained)?["record"]["status"], "removed");
+    said(there(&["todo", "reactivate", "here"]))?;
+    assert_eq!(shown(&home, "here")?["record"]["status"], "active");
+    said(there(&["todo", "update", "here", "--release"]))?;
+    let place = ["todo", "update", "here", "--computer", "home"];
+    insta::assert_snapshot!(said(there(&place))?.trim_end(), @"here starts on your home computer next");
+
+    // A person approves there, after an independent review, as at home.
+    said(create(&laptop, "idea", "feature"))?;
+    said(there(&[
+        "todo",
+        "artifacts",
+        "write",
+        "idea",
+        "prd",
+        "The plan.",
+    ]))?;
+    let approve = ["todo", "stamp", "idea", "--prd-approved", "--by", "human"];
+    let approve = [
+        &approve[..],
+        &["--reason", "\"Yes\" (2030-01-01T00:00:00Z)"],
+    ]
+    .concat();
+    let unreviewed = refusal(there(&approve))?;
+    let report = [
+        "todo",
+        "artifacts",
+        "write",
+        "idea",
+        "prd-review-findings",
+        "Sound.",
+    ];
+    said(agent(&laptop, "reviewer", &report))?;
+    let verdict = [
+        "todo",
+        "stamp",
+        "idea",
+        "--verdict",
+        "approve",
+        "--phase",
+        "prd_review",
+    ];
+    said(agent(&laptop, "reviewer", &verdict))?;
+    said(there(&approve))?;
+    insta::assert_snapshot!(unreviewed, @"instrukt: approving the PRD requires a current independent `prd_review` verdict `approve` of the current prd (sha256:8fe5cea302b55eedcdf6be44565e119bad4f877508c76726e09b0d69e6c0ba5f) and `prd-review-findings`: no `prd_review` verdict is recorded");
+    let gate = &shown(&home, "idea")?["ledger"]["gates"]["prd_approval"]["status"];
+    assert_eq!(gate, "approved", "{gate}");
+    Ok(())
+}
+
+#[test]
+fn a_defect_is_reported_from_another_computer() -> anyhow::Result<()> {
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    let _service = answering(&cluster, &home, HOME)?;
+    let there = |args: &[&str]| agent(&laptop, "laptop-agent", args);
+    let read = |args: &[&str]| -> anyhow::Result<serde_json::Value> {
+        Ok(serde_json::from_str(&said(there(args))?)?)
+    };
+
+    said(there(&[
+        "bugs", "suppress", "a signal", "--reason", "Known.",
+    ]))?;
+    let bug = ["bugs", "report", "--approved", "The parser drops a list."];
+    said(there(&[&bug[..], &["--slug", "fix-list"]].concat()))?;
+
+    let open =
+        serde_json::json!([{"slug": "fix-list", "status": "active", "phase": "not started"}]);
+    assert_eq!(read(&["bugs", "list", "--json"])?, open);
+    let known = read(&["bugs", "suppressions", "--json"])?;
+    assert_eq!(known[0]["signal"], "a signal", "{known}");
+    assert_eq!(recorded(&home)?, ["fix-list"]);
+    let known_at_home = home
+        .env
+        .instrukt(home.repo.path())
+        .args(["bugs", "suppressions", "--json"])
+        .output()?;
+    let known_at_home: serde_json::Value = serde_json::from_slice(&known_at_home.stdout)?;
+    assert_eq!(known_at_home, known);
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/work/todos UC-TD16
+#[test]
+fn a_project_started_on_another_computer_keeps_its_todos_there() -> anyhow::Result<()> {
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = (Tracked::without_nats(true), Tracked::without_nats(true));
+    fleet::join_cluster(&home.env, &cluster, HOME);
+    fleet::join_cluster(&laptop.env, &cluster, LAPTOP);
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    // The home computer works on other projects and does not have this one.
+    let published = Home::at_user_home(home.env.home().to_path_buf()).publication_state_dir();
+    std::fs::remove_dir_all(published)?;
+
+    // Whether the home computer has a list of it is asked once.
+    let alone = refusal(create(&laptop, "first", "change"))?;
+    let service = answering(&cluster, &home, HOME)?;
+    said(create(&laptop, "first", "change"))?;
+    drop(service);
+    said(create(&laptop, "second", "change"))?;
+    laptop.tick();
+
+    insta::assert_snapshot!(alone, @"instrukt: your home computer cannot be reached, so it is not known where the todos of `demo` are kept; nothing was recorded");
+    assert_eq!(laptop.rt.fake().threads().len(), 2);
+    assert_eq!(recorded(&laptop)?, ["first", "second"]);
+
+    // Set up on the home computer later, the project gets no second list.
+    sync(&home.env, &home.repo);
+    let _service = answering(&cluster, &laptop, LAPTOP)?;
+    let doubled = ["create", "third", "Draw.", "--kind", "change", "--approved"];
+    let doubled = home
+        .env
+        .instrukt(home.repo.path())
+        .arg("todo")
+        .args(doubled)
+        .assert();
+    insta::assert_snapshot!(refusal(doubled)?, @"instrukt: the todos of `demo` are kept on Test computer, where the project was started; use them there");
+    Ok(())
+}
+
+#[test]
+fn looking_at_a_list_that_has_no_todo_yet_settles_no_computer_for_it() -> anyhow::Result<()> {
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = (Tracked::without_nats(false), Tracked::without_nats(false));
+    fleet::join_cluster(&home.env, &cluster, HOME);
+    fleet::join_cluster(&laptop.env, &cluster, LAPTOP);
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    drop_global(&laptop.env, "llm")?;
+    let published = Home::at_user_home(home.env.home().to_path_buf()).publication_state_dir();
+    std::fs::remove_dir_all(published)?;
+    let _services = (
+        answering(&cluster, &home, HOME)?,
+        answering(&cluster, &laptop, LAPTOP)?,
+    );
+
+    // Only the laptop has the project, and it could not keep its list.
+    said(agent(&laptop, "laptop-agent", &["todo", "list"]))?;
+    let unready = refusal(create(&laptop, "first", "change"))?;
+    sync(&home.env, &home.repo);
+    change(&home, "at-home");
+    said(create(&laptop, "there", "change"))?;
+
+    insta::assert_snapshot!(unready, @"instrukt: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)");
+    assert_eq!(recorded(&home)?, ["at-home", "there"]);
+    assert_eq!(recorded(&laptop)?, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn todos_from_before_a_computer_joined_are_named_and_not_worked_on() -> anyhow::Result<()> {
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = (Tracked::without_nats(false), Tracked::without_nats(true));
+    fleet::join_cluster(&home.env, &cluster, HOME);
+    fleet::join_cluster(&laptop.env, &cluster, LAPTOP);
+    change(&home, "kept");
+    change(&laptop, "older");
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    // What installing says of this project and of the todos module.
+    let installation = || -> anyhow::Result<Vec<String>> {
+        let mut check = laptop.env.instrukt(laptop.repo.path());
+        let checked = check.args(["install", "--check", "--json"]).output()?;
+        let report: serde_json::Value = serde_json::from_slice(&checked.stdout)?;
+        let said = ["findings", "notices"].map(|part| report[part].as_array().cloned());
+        let said = said.into_iter().flatten().flatten();
+        let said = said.filter_map(|line| line.as_str().map(str::to_owned));
+        let ours = |line: &String| line.contains("`modules.todos`") || line.contains("demo:");
+        Ok(said
+            .filter(ours)
+            .map(|line| laptop.env.normalized_text(&line))
+            .collect())
+    };
+    drop_global(&laptop.env, "llm")?;
+    let undecided = installation()?;
+
+    let _service = answering(&cluster, &home, HOME)?;
+    laptop.tick();
+    let list = said(agent(&laptop, "laptop-agent", &["todo", "list"]))?;
+    laptop.tick();
+    let settled = installation()?;
+
+    insta::assert_debug_snapshot!(undecided, @r#"
+    [
+        "[TMP]/home/.instrukt/instrukt.yaml `modules.todos`: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)",
+        "[TMP]/demo/instrukt.yaml `modules.todos`: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)",
+    ]
+    "#);
+    insta::assert_debug_snapshot!(settled, @r#"
+    [
+        "project demo: its todos are kept on your home computer, and open ones from before are only here: older; create anew what you still want",
+    ]
+    "#);
+    assert_eq!(listed(&list), ["kept"]);
+    assert_eq!(laptop.rt.fake().threads().len(), 0);
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/runner/worktree-submission UC-WS6
+#[test]
+fn a_small_change_made_on_another_computer_is_reviewed_and_handed_in_at_home() -> anyhow::Result<()>
+{
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    let service = answering(&cluster, &home, HOME)?;
+    let checkout = laptop.env.path("small-change");
+    let folder = checkout.to_str().context("a UTF-8 path")?;
+    laptop.repo.git([
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "fix/typo",
+        folder,
+        "origin/main",
+    ]);
+    let by = |who: &str, args: &[&str], report: &str| {
+        laptop
+            .env
+            .instrukt(&checkout)
+            .env("T3CODE_THREAD_ID", who)
+            .args(args)
+            .write_stdin(report.to_owned())
+            .assert()
+    };
+    std::fs::write(checkout.join("NOTES.md"), "Fixed.\n")?;
+    laptop.env.git(&checkout, ["add", "NOTES.md"]);
+    let commit = ["repo", "commit", "--review", "--message", "fix: a typo"];
+    said(by("author", &commit, ""))?;
+    let head = laptop.env.git(&checkout, ["rev-parse", "HEAD"]);
+    let base = laptop.env.git(&checkout, ["rev-parse", "HEAD~1"]);
+    let (head, base) = (head.trim(), base.trim());
+    let verdict = ["review", "record", "--head", head, "--base", base];
+    let approve = [&verdict[..], &["--verdict", "approve", "--report", "-"]].concat();
+
+    let own = refusal(by("author", &approve, "Fine by me."))?;
+    said(by("reviewer", &approve, "Sound."))?;
+    said(by("author", &["repo", "submit"], ""))?;
+    drop(service);
+
+    insta::assert_snapshot!(own.replace(head, "[HEAD]"), @"instrukt: session t3:author authored reviewed commits [HEAD]; the review needs a session none of them names");
+    // All integration needs is at home while the other computer is away.
+    let kept = review::evidence(
+        &Home::at_user_home(home.env.home().to_path_buf()),
+        &ProjectSlug::parse("demo")?,
+        &CommitSha::parse(head).map_err(anyhow::Error::msg)?,
+    )?;
+    let kept = kept
+        .current()
+        .map(|version| (version.verdict, version.report.as_str()));
+    assert_eq!(kept, Some((review::Verdict::Approve, "Sound.")));
+    assert_eq!(home.repo.git(["cat-file", "-t", head]).trim(), "commit");
+    assert_eq!(submissions(&home)?, [format!("fix/typo {head}")]);
+    assert_eq!(submissions(&laptop)?, Vec::<String>::new());
+    assert_eq!(
+        home.repo.git(["ls-remote", "origin", "refs/instrukt/*"]),
+        ""
+    );
+    // Its own computer frees the worktree once the work is on main.
+    home.repo
+        .git(["push", "-q", "origin", &format!("{head}:main")]);
+    laptop.repo.git(["fetch", "-q", "origin"]);
+    laptop.tick();
+    assert!(!checkout.exists());
+    Ok(())
+}
+
+/// The branch and commit of each worktree this computer announced to its
+/// integrator.
+fn submissions(project: &Tracked) -> anyhow::Result<Vec<String>> {
+    let home = Home::at_user_home(project.env.home().to_path_buf());
+    let db = instrukt_core::state_db::StateRead::open(&home)?.context("a state database")?;
+    let mut read = db.conn().prepare(
+        "SELECT json_extract(envelope, '$.data.branch') || ' ' || json_extract(envelope, '$.data.head')
+         FROM events WHERE name = 'runner.worktree_submitted'",
+    )?;
+    let rows = read.query_map([], |row| row.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// What `instrukt todo update` answers in the checkout of `project`.
@@ -671,7 +1072,33 @@ fn a_build_computer_is_made_ready_for_a_project_without_anyone_waiting() -> anyh
     let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
     let (home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&home.env, "max_active_todos", 9.into())?;
+    let unmet = || -> anyhow::Result<Vec<String>> {
+        let check = laptop
+            .env
+            .instrukt(laptop.repo.path())
+            .args(["install", "--check", "--json"])
+            .output()?;
+        let report: serde_json::Value = serde_json::from_slice(&check.stdout)?;
+        let findings = report["findings"].as_array().context("findings")?;
+        Ok(findings
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(|finding| laptop.env.normalized_text(finding))
+            .collect())
+    };
+    let undesignated = unmet()?;
     set_runner(&laptop.env, "build_computer", true.into())?;
+    // Its todos are screened at home, so installing asks for nothing of that here.
+    let designated = unmet()?;
+    let dropped: Vec<_> = undesignated
+        .iter()
+        .filter(|finding| !designated.contains(finding))
+        .map(String::as_str)
+        .collect();
+    insta::assert_snapshot!(dropped.join("\n"), @r"
+    [TMP]/home/.instrukt/instrukt.yaml `modules.todos`: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)
+    [TMP]/demo/instrukt.yaml `modules.todos`: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)
+    ");
     _links::link(&home.env, &laptop.env);
     _room::load(&laptop.env, 32, 0.0);
     let _runner = answering(&cluster, &laptop, LAPTOP)?;
@@ -928,11 +1355,13 @@ fn a_running_home_computer_records_a_command_from_the_computer_a_todo_runs_on() 
         &MachineId::parse(HOME).context("a machine id")?,
         &RemoteRequest {
             project: demo.slug.clone(),
-            todo,
-            slug,
-            generation,
+            todo: Some(todo),
+            slug: Some(slug),
+            identity: None,
+            generation: Some(generation),
+            build_computer: false,
             command: "one".into(),
-            session: SessionRef::parse("t3:elsewhere")?,
+            session: Some(SessionRef::parse("t3:elsewhere")?),
             checkout: None,
             operation: RemoteOperation::WriteArtifact {
                 name: "log".into(),

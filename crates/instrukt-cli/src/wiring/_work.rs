@@ -14,7 +14,7 @@ use instrukt_core::interfaces::{
     CommitExemption, GitHubActors, InterfaceError, SessionRoleLookup, TodoExistence,
     TodoTargetWorkspace,
 };
-use instrukt_runner::interfaces::WorkPorts;
+use instrukt_runner::interfaces::{ProjectRef, WorkPorts};
 use instrukt_todos::evidence::WorkEvidence;
 use instrukt_todos::work::{Work, WorkError, WorkExistence};
 
@@ -46,20 +46,20 @@ pub(super) fn available_todo_existence(
         return Ok(None);
     };
     let work = Arc::new(work(ctx)?);
-    // On a build computer, and in a checkout that runs here for another one,
-    // which todos exist is known on their home computers, so here none is
-    // called unknown.
-    if config::Configuration::load_global(&ctx.home)?.runner_build_computer()?
-        || work.runs_for_another(&root)?
-    {
-        return Ok(None);
-    }
     let project = match work.project_at(&root) {
         Ok(project) => project,
         // No project slug to ask about: the core context's no-answer case.
         Err(WorkError::NoProject) => return Ok(None),
         Err(err) => return Err(err.into()),
     };
+    // Which todos exist is known on the computer that keeps the project's
+    // list, so on another one none is called unknown.
+    let build_computer = config::Configuration::load_global(&ctx.home)?.runner_build_computer()?;
+    if !instrukt_core::todo_lists::served_here(&ctx.home, build_computer, &project.slug)?
+        || work.runs_for_another(&root)?
+    {
+        return Ok(None);
+    }
     Ok(Some(Arc::new(WorkExistence::new(work, project))))
 }
 
@@ -97,19 +97,16 @@ pub(super) fn commit_exemption(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn Commi
         return Ok(None);
     };
     Ok(Some(Arc::new(ReviewExemption {
-        home: ctx.home.clone(),
-        project: instrukt_todos::work::review::project(slug, &root),
-        clock: ctx.clock.clone(),
+        work: work(ctx)?,
+        project: ProjectRef { slug, root },
     })))
 }
 
-/// The commit command's exemption, admitted and recorded by
-/// `instrukt_todos::work::review::exempt` exactly as `instrukt review
-/// exempt` records it.
+/// The commit command's exemption, recorded as `instrukt review exempt`
+/// records it.
 struct ReviewExemption {
-    home: instrukt_core::home::Home,
-    project: instrukt_todos::work::review::ReviewProject,
-    clock: crate::clock::Clock,
+    work: Work,
+    project: ProjectRef,
 }
 
 impl CommitExemption for ReviewExemption {
@@ -124,14 +121,13 @@ impl CommitExemption for ReviewExemption {
             basis: basis.to_owned(),
             caller: caller.cloned(),
         };
-        instrukt_todos::work::review::exempt(&self.home, &self.project, &request, &|| {
-            self.clock.now()
-        })
-        .map(|_| ())
-        .map_err(|error| InterfaceError {
-            module: "todos",
-            message: error.to_string(),
-        })
+        self.work
+            .exempt_from_review(&self.project, &request)
+            .map(|_| ())
+            .map_err(|error| InterfaceError {
+                module: "todos",
+                message: error.to_string(),
+            })
     }
 }
 
