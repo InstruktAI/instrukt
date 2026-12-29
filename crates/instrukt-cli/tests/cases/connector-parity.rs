@@ -749,48 +749,10 @@ fn teams_outage_notice_mentions_waiting_member_once_without_fabricating() -> any
     Ok(())
 }
 
-fn parse_logfmt_fields(line: &str) -> BTreeMap<String, String> {
-    let mut fields = BTreeMap::new();
-    let mut rest = line.trim();
-    while !rest.is_empty() {
-        rest = rest.trim_start();
-        let Some((key, after_eq)) = rest.split_once('=') else {
-            break;
-        };
-        let key_token = key.rsplit_once(char::is_whitespace).map_or(key, |(_, k)| k);
-        if let Some(quoted) = after_eq.strip_prefix('"') {
-            let mut value = String::new();
-            let mut chars = quoted.chars();
-            let mut consumed = 0usize;
-            while let Some(ch) = chars.next() {
-                consumed += ch.len_utf8();
-                if ch == '\\'
-                    && let Some(escaped) = chars.next()
-                {
-                    consumed += escaped.len_utf8();
-                    value.push(escaped);
-                    continue;
-                }
-                if ch == '"' {
-                    break;
-                }
-                value.push(ch);
-            }
-            fields.insert(key_token.to_owned(), value);
-            rest = &quoted[consumed..];
-        } else {
-            let end = after_eq.find(char::is_whitespace).unwrap_or(after_eq.len());
-            fields.insert(key_token.to_owned(), after_eq[..end].to_owned());
-            rest = &after_eq[end..];
-        }
-    }
-    fields
-}
-
 fn omitted_mention_records(run_log: &str) -> Vec<BTreeMap<String, String>> {
     run_log
         .lines()
-        .map(parse_logfmt_fields)
+        .map(common::parse_logfmt_fields)
         .filter(|fields| fields.get("event").map(String::as_str) == Some("notice_mention_omitted"))
         .collect()
 }
