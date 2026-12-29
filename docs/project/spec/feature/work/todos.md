@@ -189,7 +189,21 @@ home computer reflects the record to GitHub.
 - A command is confirmed only once the home record holds it. When the home
   computer cannot be reached the command fails, says that nothing was
   confirmed, and leaves nothing behind on the build computer to apply later.
-- A command repeated because its answer was lost takes effect once.
+- A command repeated because its answer was lost takes effect once. A reply on
+  GitHub and a raised condition are therefore sent once: without an answer the
+  command says that they may have been posted.
+- A person's approval is recorded from a conversation on the build computer as
+  from one on the home computer, under the same conditions, which the home
+  computer checks.
+- `instrukt repo commit` in the todo's checkout asks the home computer who the
+  session's commits are by, and commits nothing without that answer. The home
+  computer sends the public name of the role's bot, never its key.
+- `instrukt events raise` there raises a condition about that todo only.
+- Creating, freezing, unfreezing, removing, reactivating and delivering a todo,
+  and choosing its computer, happen on the home computer. A command for the todo
+  that is not carried there is refused, naming the home computer.
+- The documentation checks on the build computer do not report a pending todo as
+  unknown, since only the home computer knows which todos exist.
 - A build computer reaches only the todos that run on it. A command for any
   other todo, one from a computer that is not a build computer, and one whose
   origin cannot be established are refused.
@@ -200,7 +214,8 @@ home computer reflects the record to GitHub.
   placement, `refs/instrukt/placed/<todo id>/<generation>`, and never to the
   todo's work branch. The home computer alone moves that branch, forward and
   only while the todo runs there, so a push from before a continuation changes
-  nothing.
+  nothing. At a finalize-ready handoff it publishes that branch first, so the
+  handoff does not wait for the runner's next round.
 
 <!-- /planned:run-todos-on-linked-computers -->
 

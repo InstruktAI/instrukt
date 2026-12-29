@@ -61,6 +61,7 @@ use std::sync::Arc;
 
 use instrukt_core::config::{Configuration, Env};
 use instrukt_core::home::Home;
+use instrukt_core::ids::SessionRef;
 use instrukt_runner::interfaces::ProjectRef;
 use jiff::Timestamp;
 
@@ -94,7 +95,9 @@ pub use _ops::{
 pub use _placement::{Placement, RemoteCommand};
 pub use _ports::WorkExistence;
 pub(crate) use _ports::waits_on_person;
-pub use _remote::{RemoteCommands, RemoteError, RemoteOperation, RemoteReply, RemoteRequest, send};
+pub use _remote::{
+    CommitAuthor, RemoteCommands, RemoteError, RemoteOperation, RemoteReply, RemoteRequest, send,
+};
 pub use _session::{PendingReason, ReflectionStatus, describe};
 pub use _stamps::StampRequest;
 
@@ -176,6 +179,15 @@ impl Work {
 
     pub(crate) fn runtimes(&self) -> &instrukt_runtime::RuntimeRegistry {
         &self.runtimes
+    }
+
+    /// The session that acts: the one a command from elsewhere names, else
+    /// the caller here.
+    pub(crate) fn acting(&self, config: &Configuration) -> Result<Option<SessionRef>, WorkError> {
+        match &self.remote {
+            Some(command) => Ok(Some(command.session.clone())),
+            None => Ok(config.caller(&self.env)?),
+        }
     }
 
     pub(crate) fn remote(&self) -> Option<&RemoteCommand> {

@@ -202,7 +202,8 @@ pub enum Claimant {
 }
 
 /// The outcome of recording an execution claim.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ClaimOutcome {
     /// The claim is recorded in this computer's record: this computer holds
     /// it, whether or not GitHub answered its reflection.

@@ -55,7 +55,7 @@ pub trait TodoExistence: Send + Sync {
 
 /// Work-recorded workspace facts for a target todo whose pending
 /// documentation is being read (`project/instrukt/spec/feature/docs/progressive-retrieval`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TodoTargetRecord {
     /// Recorded driver branch, when one exists (`<slug>/work`).
     pub branch: Option<String>,

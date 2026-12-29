@@ -838,6 +838,12 @@ impl Session<'_> {
     }
 
     fn create(&self, args: CreateArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+        if self.work.runs_for_another(&self.cwd)? {
+            bail!(
+                "the todo of this checkout is recorded on its home computer, where the project's todos are kept; create `{}` there, or ask for it with `instrukt events raise`",
+                args.slug
+            );
+        }
         let request = CreateRequest {
             slug: args.slug.clone(),
             content: args.content,

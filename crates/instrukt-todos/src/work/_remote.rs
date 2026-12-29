@@ -12,24 +12,31 @@ use std::time::Duration;
 
 use instrukt_core::capabilities::Action;
 use instrukt_core::config::{self, AgentSelection, Agents, Env, Module};
+use instrukt_core::github::Bot;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
+use instrukt_core::interfaces::GitHubActors as _;
 use instrukt_core::machine::MachineId;
 use instrukt_core::publication::PublishedRecord;
 use instrukt_core::state_db::StateRead;
-use instrukt_runner::interfaces::{PeerCommands, PeerMessage, ProjectRef};
+use instrukt_runner::event_log::DbEventLog;
+use instrukt_runner::events::SignalCaller;
+use instrukt_runner::fleet_attention::RaiseTarget;
+use instrukt_runner::interfaces::{Claimant, Claims as _, PeerCommands, PeerMessage, ProjectRef};
+use instrukt_runner::state::RunnerState;
 use instrukt_runner::transport::peers::{PeerError, Peers, Question};
 use instrukt_runtime::RuntimeRegistry;
 use serde::{Deserialize, Serialize};
 
 use super::_error::WorkError;
 use super::_handover;
-use super::_model::{TodoId, digest_of};
+use super::_model::{TodoId, TodoRecord, digest_of};
 use super::_placement::{self, RemoteCommand};
 use super::_session::Session;
 use super::{
-    AttemptRequest, AttemptResolution, Checkout, Clock, GitHubAccess, NativeBinding, StampRequest,
-    StoppedChild, TodoAddress, TodoView, Work, recorded_assignment,
+    AttemptRequest, AttemptResolution, Checkout, Clock, DriverPlacement, GitHubAccess,
+    GitHubCommentStampRequest, NativeBinding, StampRequest, StoppedChild, TodoAddress,
+    UpdateRequest, Work, WorkspaceRequest, recorded_assignment,
 };
 
 /// An operation a session elsewhere may ask for on its own todo.
@@ -70,20 +77,67 @@ pub enum RemoteOperation {
         reason: String,
         evidence: Option<StoppedChild>,
     },
+    DiffArtifact {
+        name: String,
+        old: String,
+        new: String,
+    },
+    /// Enters the todo's workspace as its orchestrator, from the checkout
+    /// there.
+    Enter {
+        role: RoleName,
+        evidence: Option<DriverPlacement>,
+    },
+    /// Takes the execution claim.
+    Claim,
+    Update {
+        request: UpdateRequest,
+    },
+    /// Records what an owner decided in a GitHub comment.
+    Decide {
+        request: GitHubCommentStampRequest,
+    },
+    /// Answers a GitHub comment on the todo.
+    Reply {
+        comment: String,
+        body: String,
+    },
+    /// Raises a condition about the todo.
+    Raise {
+        obligation: String,
+    },
+    /// Who the session's commits are by.
+    Author,
+}
+
+/// The role a session holds at home and the bot its commits are by. Public
+/// names only: the bot's key stays at home.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitAuthor {
+    pub role: RoleName,
+    pub bot: Bot,
 }
 
 impl RemoteOperation {
     /// The action a role needs a grant for.
     fn action(&self) -> Action {
         match self {
-            Self::Show => Action::TodoRead,
-            Self::ReadArtifact { .. } => Action::ArtifactRead,
+            Self::Show | Self::Author => Action::TodoRead,
+            Self::ReadArtifact { .. } | Self::DiffArtifact { .. } => Action::ArtifactRead,
             Self::WriteArtifact { .. } => Action::ArtifactWrite,
-            Self::Stamp { .. } => Action::Stamp,
+            Self::Stamp { .. } | Self::Decide { .. } => Action::Stamp,
+            Self::Enter { .. } | Self::Claim | Self::Reply { .. } => Action::TodoOrchestration,
+            Self::Update { .. } => Action::TodoWrite,
+            Self::Raise { .. } => Action::AttentionRaise,
             Self::ReserveAttempt { .. }
             | Self::BindAttempt { .. }
             | Self::ResolveAttempt { .. } => Action::AssignmentWrite,
         }
+    }
+
+    /// Whether it acts outside the record, where a repeat would act twice.
+    pub(super) fn acts_outside(&self) -> bool {
+        matches!(self, Self::Reply { .. } | Self::Raise { .. })
     }
 }
 
@@ -185,13 +239,14 @@ impl Work {
             RemoteOperation::ReserveAttempt { selection, .. } => selection.clone(),
             _ => None,
         };
+        let session = request.session;
         let work = self.for_remote(RemoteCommand {
             todo: request.todo,
             computer: question.from.clone(),
             generation: request.generation,
             operation: request.command,
             request: digest_of(&String::from_utf8_lossy(&question.body)).to_string(),
-            session: request.session,
+            session: session.clone(),
             checkout: request.checkout,
             selection,
         });
@@ -199,42 +254,46 @@ impl Work {
         if let Err(error) = work.admit_role(request.operation.action()) {
             return refusal(error);
         }
-        if let Err(error) = work.take_commits(project, todo) {
+        let handing_over = matches!(
+            request.operation,
+            RemoteOperation::Stamp {
+                request: StampRequest::FinalizeReady,
+            }
+        );
+        if let Err(error) = work.take_commits(project, todo, handing_over) {
             return refusal(error);
         }
+        let address = TodoAddress {
+            slug: todo.clone(),
+            identity: None,
+        };
+        // A handoff commits with its event, as from this computer.
+        let events = DbEventLog::new(RunnerState::new(work.home()), work.now());
+        let logs = matches!(
+            request.operation,
+            RemoteOperation::Stamp { .. }
+                | RemoteOperation::Update { .. }
+                | RemoteOperation::Decide { .. }
+        );
         let done = match request.operation {
-            RemoteOperation::Show => work
-                .show(
-                    project,
-                    &TodoAddress {
-                        slug: todo.clone(),
-                        identity: None,
-                    },
-                )
-                .map(|view| reply(&without_contents(view))),
+            RemoteOperation::Show => work.show(project, &address).map(|mut view| {
+                drop_contents(&mut view.record);
+                reply(&view)
+            }),
             RemoteOperation::ReadArtifact { name } => work
-                .read_artifact(
-                    project,
-                    &TodoAddress {
-                        slug: todo.clone(),
-                        identity: None,
-                    },
-                    &name,
-                )
+                .read_artifact(project, &address, &name)
                 .map(|content| reply(&content)),
+            RemoteOperation::DiffArtifact { name, old, new } => work
+                .diff_artifact(project, &address, &name, &old, &new)
+                .map(|lines| reply(&lines)),
             RemoteOperation::WriteArtifact { name, content } => work
                 .write_artifact(project, todo, &name, &content)
                 .map(|mut written| {
                     written.value.content = None;
                     reply(&written)
                 }),
-            RemoteOperation::Stamp {
-                request: StampRequest::Approval { .. } | StampRequest::CarriedApproval { .. },
-            } => Err(WorkError::refused(
-                "a person's approval is recorded on the todo's home computer or on GitHub",
-            )),
             RemoteOperation::Stamp { request } => work
-                .stamp(project, todo, &request, &cwd, None)
+                .stamp(project, todo, &request, &cwd, Some(&events))
                 .map(|stamped| reply(&stamped)),
             RemoteOperation::ReserveAttempt {
                 role,
@@ -292,8 +351,82 @@ impl Work {
                     },
                 )
                 .map(|resolved| reply(&resolved)),
+            RemoteOperation::Enter { role, evidence } => work
+                .workspace_entry(
+                    project,
+                    &WorkspaceRequest {
+                        todo,
+                        role: &role,
+                        cwd: &cwd,
+                        evidence: evidence.as_ref(),
+                    },
+                )
+                .map(|entry| reply(&entry)),
+            RemoteOperation::Claim => {
+                let claimant = Claimant::Session(session);
+                match work.record_claim(project, todo, &claimant) {
+                    Ok(claimed) => Ok(reply(&claimed)),
+                    Err(error) => Err(WorkError::refused(error.to_string())),
+                }
+            }
+            RemoteOperation::Update { request } => work
+                .update(project, todo, request, Some(&events))
+                .map(|mut updated| {
+                    drop_contents(&mut updated.value.record);
+                    reply(&updated)
+                }),
+            RemoteOperation::Decide { request } => work
+                .stamp_from_github_comment(project, todo, &request)
+                .map(|stamped| reply(&stamped)),
+            RemoteOperation::Reply { comment, body } => work
+                .reply_to_github_comment(project, todo, &comment, &body)
+                .map(|posted| reply(&posted)),
+            RemoteOperation::Raise { obligation } => work
+                .raise(project, todo, &session, &obligation)
+                .map(|raised| reply(&raised)),
+            RemoteOperation::Author => work.author(&session).map(|author| reply(&author)),
         };
+        if done.is_ok() && logs {
+            // What it recorded is announced at once, as after a command here.
+            instrukt_runner::transport::announce(work.home(), work.now());
+        }
         done.unwrap_or_else(refusal)
+    }
+
+    fn raise(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+        session: &SessionRef,
+        obligation: &str,
+    ) -> Result<String, WorkError> {
+        let caller = SignalCaller {
+            session: Some(session),
+            recorded: None,
+        };
+        RaiseTarget::resolve(self.home(), &project.root, caller)
+            .and_then(|target| {
+                target.signal(self, std::slice::from_ref(todo), obligation, || self.now())
+            })
+            .map_err(|error| WorkError::refused(error.to_string()))
+    }
+
+    /// Who the commits of `session` are by, when this record gives it a role.
+    fn author(&self, session: &SessionRef) -> Result<Option<CommitAuthor>, WorkError> {
+        let Some(db) = StateRead::open(self.home())? else {
+            return Ok(None);
+        };
+        let Some(assignment) = recorded_assignment(&db, session, &[])? else {
+            return Ok(None);
+        };
+        let bot = self
+            .github
+            .actor(assignment.role.as_str())
+            .map_err(|error| WorkError::refused(error.to_string()))?;
+        Ok(Some(CommitAuthor {
+            role: assignment.role,
+            bot,
+        }))
     }
 
     /// Holds the remote session to the grants of the role this record binds it
@@ -315,18 +448,28 @@ impl Work {
     }
 
     /// Takes the commits a remote command's checkout names, once the command
-    /// is admitted to its todo.
-    fn take_commits(&self, project: &ProjectRef, todo: &TodoSlug) -> Result<(), WorkError> {
+    /// is admitted to its todo. For a handoff they are then published, which
+    /// otherwise waits for the runner's next round.
+    fn take_commits(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+        handing_over: bool,
+    ) -> Result<(), WorkError> {
         let mut s = Session::open_read(self, project)?;
         let index = s.enter(todo)?;
         let record = &s.items[index].record;
         match self.remote() {
             Some(command) => match &command.checkout {
-                Some(checkout) => _handover::receive(&s, record, command, checkout),
-                None => Ok(()),
+                Some(checkout) => _handover::receive(&s, record, command, checkout)?,
+                None => return Ok(()),
             },
-            None => Ok(()),
+            None => return Ok(()),
         }
+        if handing_over {
+            _handover::publish_branch(&s, record)?;
+        }
+        Ok(())
     }
 }
 
@@ -421,12 +564,11 @@ fn reply<T: Serialize>(result: &T) -> RemoteReply {
     }
 }
 
-/// `view` without what its artifacts say, which a caller reads one by one.
-fn without_contents(mut view: TodoView) -> TodoView {
-    for artifact in &mut view.record.artifacts {
+/// Leaves out what the artifacts say, which a caller reads one by one.
+fn drop_contents(record: &mut TodoRecord) {
+    for artifact in &mut record.artifacts {
         for version in &mut artifact.versions {
             version.content = None;
         }
     }
-    view
 }

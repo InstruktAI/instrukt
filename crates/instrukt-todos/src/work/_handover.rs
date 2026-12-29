@@ -15,6 +15,7 @@ use instrukt_core::{git, github};
 use super::_error::WorkError;
 use super::_model::{TodoId, TodoRecord};
 use super::_placement::{self, RemoteCommand};
+use super::_publication::{self, Pushed};
 use super::_session::Session;
 use super::Checkout;
 
@@ -47,10 +48,7 @@ pub(super) fn receive(
     command: &RemoteCommand,
     checkout: &Checkout,
 ) -> Result<(), WorkError> {
-    let work_branch = record
-        .branch
-        .clone()
-        .unwrap_or_else(|| format!("{}/work", record.slug));
+    let work_branch = work_branch(record);
     if checkout.branch != work_branch {
         return Err(WorkError::refused(format!(
             "work on this todo happens on `{work_branch}`, not on `{}`",
@@ -113,6 +111,30 @@ pub(super) fn receive(
         git::run(root, ["update-ref", &branch, head.as_str(), from])?;
         Ok(())
     })
+}
+
+/// Publishes the work branch of `record` where the project's other branches
+/// are.
+pub(super) fn publish_branch(s: &Session<'_>, record: &TodoRecord) -> Result<(), WorkError> {
+    let root = &s.project.root;
+    let branch = work_branch(record);
+    match _publication::push(root, &remote(root, &s.base)?, &branch) {
+        Pushed::Published => Ok(()),
+        Pushed::Diverged => Err(WorkError::refused(format!(
+            "the published `{branch}` has commits this todo's checkout lacks; merge them first"
+        ))),
+        Pushed::Unreached(reason) => {
+            tracing::warn!(event = "handoff_branch_unpublished", branch, reason);
+            Err(WorkError::refused(format!(
+                "the home computer cannot publish `{branch}` now; hand it over again later"
+            )))
+        }
+    }
+}
+
+fn work_branch(record: &TodoRecord) -> String {
+    let recorded = record.branch.clone();
+    recorded.unwrap_or_else(|| format!("{}/work", record.slug))
 }
 
 /// Frees the work branch `branch` of `todo`, whose commits came from another

@@ -285,6 +285,148 @@ fn a_todo_the_home_computer_has_no_place_for_runs_on_a_build_computer() -> anyho
     Ok(())
 }
 
+/// What a refused command says.
+fn refusal(command: assert_cmd::assert::Assert) -> anyhow::Result<String> {
+    let refused = command.failure();
+    Ok(String::from_utf8(refused.get_output().stderr.clone())?)
+}
+
+#[test]
+fn an_orchestrator_on_a_build_computer_works_as_one_at_home() -> anyhow::Result<()> {
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    crate::common::agent_profiles(&home.env, "roles: {todo-owner: {github_app: author}}");
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
+    _links::link(&home.env, &laptop.env);
+    let _laptop = answering(&cluster, &laptop, LAPTOP)?;
+    change(&home, "there");
+    change(&home, "here");
+    assign(&home, "there", "test computer").success();
+    home.tick();
+    let session = laptop.rt.fake().threads().remove(0);
+    let _home = answering(&cluster, &home, HOME)?;
+    let checkout = laptop.rt.worktree(&session).context("its checkout")?;
+    let instrukt = |args: &[&str]| {
+        laptop
+            .env
+            .instrukt(&checkout)
+            .env("T3CODE_THREAD_ID", laptop.rt.native_id(&session))
+            .args(args)
+            .assert()
+    };
+    let work = || -> anyhow::Result<String> {
+        let entered = instrukt(&["todo", "work", "there"]).success();
+        Ok(String::from_utf8(entered.get_output().stdout.clone())?)
+    };
+
+    assert!(work()?.starts_with("pickup: held by this session"));
+    instrukt(&["todo", "stamp", "there", "--build-started"]).success();
+    std::fs::write(checkout.join("parser.rs"), "fn parse() {}\n")?;
+    laptop.env.git(&checkout, ["add", "parser.rs"]);
+    let message = "feat: parse lists";
+    instrukt(&[
+        "repo",
+        "commit",
+        "--todo",
+        "there",
+        "--review",
+        "--human-involved",
+        "false",
+        "--message",
+        message,
+    ])
+    .success();
+    let commit = laptop.env.git(
+        &checkout,
+        ["log", "-1", "--format=%an%n%(trailers:key=Todo)"],
+    );
+    assert_eq!(commit.trim(), "instruktai-author[bot]\nTodo: there");
+
+    let hold = ["--hold", "--reason", "Waits.", "--needs-human", "true"];
+    instrukt(&[&["todo", "update", "there"][..], &hold].concat()).success();
+    assert!(home.todo(["show", "there"]).contains("Waits."));
+    instrukt(&["todo", "update", "there", "--release"]).success();
+    let raise = |todo: &str| instrukt(&["events", "raise", todo, "--obligation", "Overlaps here."]);
+    raise("there").success();
+    assert!(refusal(raise("here"))?.contains("raised about `there`"));
+    let parked = refusal(instrukt(&["todo", "freeze", "there"]))?;
+    assert!(parked.contains("run this command there"), "{parked}");
+    let more = ["more", "Follow up.", "--kind", "change"];
+    let created = refusal(instrukt(&[&["todo", "create"][..], &more].concat()))?;
+    assert!(created.contains("create `more` there"), "{created}");
+    let other = refusal(instrukt(&["todo", "show", "here"]))?;
+    assert!(other.contains("has no todo `here`"), "{other}");
+
+    // It hands the todo back and later takes it up again.
+    instrukt(&["todo", "update", "there", "--unclaim"]).success();
+    assert!(!home.todo(["list"]).contains("claimed there"));
+    assert!(work()?.starts_with("pickup: claimed by this session"));
+
+    // A reviewer it starts there approves the commit, and it hands that over.
+    let reviewing = laptop
+        .env
+        .instrukt(&checkout)
+        .env("T3CODE_THREAD_ID", laptop.rt.native_id(&session))
+        .args(["todo", "attempt", "there", "--role", "build-reviewer"])
+        .args(["--procedure", "acme/procedure/review-build"])
+        .args(["--args", "there", "--brief", "-"])
+        .write_stdin("Review the commit.")
+        .assert()
+        .success();
+    let reviewing: serde_json::Value = serde_json::from_slice(&reviewing.get_output().stdout)?;
+    let of = |field: &str| reviewing[field].as_str().unwrap_or_default().to_owned();
+    let attempt = reviewing["attempt"].to_string();
+    instrukt(&[
+        "todo",
+        "bind",
+        "there",
+        "--role",
+        "build-reviewer",
+        "--attempt",
+        &attempt,
+        "--session",
+        "t3:reviewer",
+        "--worktree",
+        &of("worktree"),
+        "--branch",
+        &of("branch"),
+        "--base",
+        &of("base"),
+    ])
+    .success();
+    for args in [
+        &["artifacts", "write", "there", "review-findings", "Sound."][..],
+        &[
+            "stamp",
+            "there",
+            "--verdict",
+            "approve",
+            "--phase",
+            "build_review",
+        ],
+    ] {
+        laptop
+            .env
+            .instrukt(&checkout)
+            .env("T3CODE_THREAD_ID", "reviewer")
+            .arg("todo")
+            .args(args)
+            .assert()
+            .success();
+    }
+    let findings = ["verification-findings", "Nothing to run."];
+    instrukt(&[&["todo", "artifacts", "write", "there"][..], &findings].concat()).success();
+    instrukt(&["todo", "stamp", "there", "--verification", "tier_0_skip"]).success();
+    instrukt(&["todo", "stamp", "there", "--finalize-ready"]).success();
+    let built = laptop.env.git(&checkout, ["rev-parse", "HEAD"]);
+    assert_eq!(home.repo.git(["rev-parse", "there/work"]), built);
+    let shown: serde_json::Value = serde_json::from_str(&home.todo(["show", "there", "--json"]))?;
+    let gate = &shown["ledger"]["gates"]["integrate_review_gate"];
+    assert_eq!(gate["finalize_stamped"], true, "{gate}");
+    Ok(())
+}
+
 /// What `instrukt todo update` answers in the checkout of `project`.
 fn assign(project: &Tracked, todo: &str, computer: &str) -> assert_cmd::assert::Assert {
     project

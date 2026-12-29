@@ -182,10 +182,7 @@ impl<'w> Session<'w> {
     /// The session the caller runs in: the active runtime's, when one is
     /// active, or for a command from another computer the session there.
     pub fn caller_session(&self) -> Result<Option<SessionRef>, WorkError> {
-        if let Some(remote) = self.work.remote() {
-            return Ok(Some(remote.session.clone()));
-        }
-        Ok(self.config.caller(self.work.env())?)
+        self.work.acting(&self.config)
     }
 
     /// The model a stamp by `actor` records: for a session, what its
@@ -933,6 +930,15 @@ impl<'w> Session<'w> {
 
     /// The error for a todo this computer's record does not hold.
     pub fn absent(&self, slug: &TodoSlug) -> WorkError {
+        match self.work.elsewhere(&self.project, slug) {
+            Ok(Some(_)) => {
+                return WorkError::refused(format!(
+                    "`{slug}` runs here and is recorded on its home computer; run this command there"
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => return error,
+        }
         WorkError::UnknownTodo {
             project: self.project.slug.clone(),
             todo: slug.clone(),

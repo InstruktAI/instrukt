@@ -945,10 +945,10 @@ pub(super) fn readiness(
     Ok(candidate)
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceEntry {
     pub title: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<instrukt_core::config::AgentSelection>,
     pub key: String,
     pub from: String,
@@ -978,6 +978,7 @@ fn recorded_driver<'a>(record: &'a TodoRecord, role: &RoleName) -> Option<&'a Bi
 /// registered worktree `path` (compared canonically, so a symlinked stored
 /// path matches) on `branch`.
 fn own_placement(
+    checkouts: Checkouts<'_>,
     b: &Binding,
     caller: Option<&SessionRef>,
     path: Option<&Path>,
@@ -988,8 +989,7 @@ fn own_placement(
     };
     Ok(b.session.as_ref() == Some(caller)
         && b.attempt.branch.as_deref() == Some(branch)
-        && tree.is_dir()
-        && canonical(tree)? == canonical(path)?)
+        && checkouts.same(tree, path)?)
 }
 
 /// What the record alone decides about an orchestrator's workspace entry,
@@ -1059,7 +1059,8 @@ fn driver_claim<'a>(
 
 /// Where the phase branch's registered linked worktree is, relative to the
 /// caller's worktree.
-struct Placement {
+struct Placement<'a> {
+    checkouts: Checkouts<'a>,
     branch: String,
     /// The branch's registered linked worktree, if any.
     path: Option<PathBuf>,
@@ -1070,8 +1071,29 @@ struct Placement {
 }
 
 /// Resolve `branch`'s registered linked worktree in `project_root` and
-/// whether `cwd` stands in it.
-fn placement(project_root: &Path, branch: String, cwd: &Path) -> Result<Placement, WorkError> {
+/// whether `cwd` stands in it. A caller elsewhere is taken up only from the
+/// todo's own checkout there.
+fn placement<'a>(
+    checkouts: Checkouts<'a>,
+    project_root: &Path,
+    branch: String,
+    cwd: &Path,
+) -> Result<Placement<'a>, WorkError> {
+    if let Checkouts::Sent(sent) = checkouts {
+        let root = sent
+            .filter(|checkout| checkout.branch == branch)
+            .map(|checkout| checkout.root.clone())
+            .ok_or_else(|| {
+                WorkError::refused(format!("run this in the todo's checkout of `{branch}`"))
+            })?;
+        return Ok(Placement {
+            checkouts,
+            branch,
+            path: Some(root.clone()),
+            root,
+            in_workspace: true,
+        });
+    }
     let listing = git::run(project_root, ["worktree", "list", "--porcelain"])?;
     let path = listing
         .split("\n\n")
@@ -1093,6 +1115,7 @@ fn placement(project_root: &Path, branch: String, cwd: &Path) -> Result<Placemen
         None => false,
     };
     Ok(Placement {
+        checkouts,
         branch,
         path,
         root,
@@ -1130,7 +1153,7 @@ struct EntryAdmission<'a> {
 /// runner claim; a caller outside it is described the phase to place.
 fn admit_driver<'a>(
     claim: DriverClaim<'a>,
-    placement: &Placement,
+    placement: &Placement<'_>,
     evidence: Option<&DriverPlacement>,
     runtime: &instrukt_core::ids::RuntimeName,
     project: &str,
@@ -1144,6 +1167,7 @@ fn admit_driver<'a>(
         recorded,
     } = claim;
     let Placement {
+        checkouts,
         branch,
         path,
         root,
@@ -1153,7 +1177,9 @@ fn admit_driver<'a>(
     // binding was bound from verified native placement, so the same
     // session in the same worktree, branch and runtime needs no new proof.
     let resumable = match recorded {
-        Some(b) if *in_workspace && own_placement(b, caller, path.as_deref(), branch)? => {
+        Some(b)
+            if *in_workspace && own_placement(*checkouts, b, caller, path.as_deref(), branch)? =>
+        {
             b.attempt.runtime.as_ref() == Some(runtime)
         }
         _ => false,
@@ -1192,7 +1218,7 @@ fn admit_driver<'a>(
         .unwrap_or_else(|| keyed::todo_key(project, record.id.as_str(), role.as_str(), number));
     let already_bound = *in_workspace
         && match driver {
-            Some(b) => own_placement(b, caller, path.as_deref(), branch)?,
+            Some(b) => own_placement(*checkouts, b, caller, path.as_deref(), branch)?,
             None => false,
         };
     let admission = if let Some(proof) = evidence {
@@ -1206,8 +1232,9 @@ fn admit_driver<'a>(
             || proof.key != key
             || proof.branch != *branch
             || proof.source.trim().is_empty()
-            || path.as_ref().map(|p| canonical(p)).transpose()? != Some(canonical(&proof.worktree)?)
-            || head(root, "HEAD")? != proof.head
+            || path.as_ref().map(|p| checkouts.root(p)).transpose()?
+                != Some(checkouts.root(&proof.worktree)?)
+            || checkouts.head(root)? != proof.head
         {
             return Err(WorkError::refused(
                 "native placement evidence differs from the recorded phase assignment",
@@ -1219,7 +1246,7 @@ fn admit_driver<'a>(
         {
             return Err(WorkError::refused("phase is bound to another orchestrator"));
         }
-        clean(root)?;
+        checkouts.settled(root)?;
         if already_bound {
             Admission::Bound { reopen }
         } else {
@@ -1258,6 +1285,9 @@ impl Work {
             cwd,
             evidence,
         } = *request;
+        if let Some(home) = self.elsewhere(project, todo)? {
+            return home.enter(role, evidence);
+        }
         let mut s = Session::open(self, project)?;
         let index = match s.find(todo, true) {
             Some(index) => index,
@@ -1280,7 +1310,7 @@ impl Work {
         let claim = driver_claim(record, role, &machine, caller.as_ref())?;
         let branch = claim.branch(todo);
         let default = instrukt_core::github::default_branch(&project.root)?;
-        let placement = placement(&project.root, branch, cwd)?;
+        let placement = placement(self.checkouts(), &project.root, branch, cwd)?;
         let entry = admit_driver(claim, &placement, evidence, &runtime, project.slug.as_str())?;
         let title = entry
             .driver
@@ -1643,8 +1673,9 @@ mod tests {
     }
 
     /// The caller standing in `tree`, the registered worktree of `work`.
-    fn in_workspace(tree: &Path) -> Placement {
+    fn in_workspace(tree: &Path) -> Placement<'static> {
         Placement {
+            checkouts: Checkouts::Here,
             branch: "work".into(),
             path: Some(tree.to_path_buf()),
             root: tree.to_path_buf(),
@@ -1656,7 +1687,7 @@ mod tests {
         record: &'a TodoRecord,
         role: &'a RoleName,
         caller: Option<&'a SessionRef>,
-        placement: &Placement,
+        placement: &Placement<'_>,
         evidence: Option<&DriverPlacement>,
     ) -> Result<EntryAdmission<'a>, WorkError> {
         let claim = driver_claim(record, role, &this_machine(), caller)?;
@@ -1746,6 +1777,7 @@ mod tests {
         let role = orchestrator_role();
         let caller = session("driver-1");
         let outside = Placement {
+            checkouts: Checkouts::Here,
             branch: "bug-fix/work".into(),
             path: None,
             root: PathBuf::from("/nonexistent"),

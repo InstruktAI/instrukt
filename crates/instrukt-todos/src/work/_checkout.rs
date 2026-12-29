@@ -70,6 +70,17 @@ impl<'a> Checkouts<'a> {
         }
     }
 
+    /// Whether `recorded` still is a checkout and is the one at `path`.
+    pub fn same(self, recorded: &Path, path: &Path) -> Result<bool, WorkError> {
+        match self {
+            Self::Here => {
+                Ok(recorded.is_dir()
+                    && _attempts::canonical(recorded)? == _attempts::canonical(path)?)
+            }
+            Self::Sent(_) => Ok(recorded == path),
+        }
+    }
+
     /// The root of the checkout `dir` lies in.
     pub fn containing(self, dir: &Path) -> Result<Option<PathBuf>, WorkError> {
         match self {

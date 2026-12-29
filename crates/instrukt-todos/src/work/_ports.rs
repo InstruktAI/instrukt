@@ -23,6 +23,7 @@ use super::_envelope::ShownStatus;
 use super::_error::WorkError;
 use super::_model::{Binding, Claim, TodoId, TodoRecord};
 use super::_reflection_session::ReflectionSession;
+use super::_remote::RemoteOperation;
 use super::_session::{self, Session};
 use super::_store;
 use super::Work;
@@ -122,6 +123,9 @@ impl Claims for Work {
         todo: &TodoSlug,
         claimant: &Claimant,
     ) -> Result<ClaimOutcome, WorkInterfaceError> {
+        if let Some(home) = self.elsewhere(project, todo)? {
+            return Ok(home.claim()?);
+        }
         let mut s = Session::open(self, project)?;
         let index = s.enter(todo)?;
         let machine = s.machine()?;
@@ -1154,6 +1158,10 @@ impl WorkEvidence for Work {
         project: &ProjectRef,
         todo: &TodoSlug,
     ) -> Result<Option<TodoEvidence>, WorkInterfaceError> {
+        if let Some(home) = self.elsewhere(project, todo)? {
+            let view: super::TodoView = home.read(RemoteOperation::Show)?;
+            return Ok(Some(to_evidence(view.record, view.expanded_prerequisites)));
+        }
         let s = Session::open_read(self, project)?;
         let Some(index) = s.find(todo, true) else {
             return Ok(None);
@@ -1284,7 +1292,11 @@ impl TodoTargetWorkspace for Work {
             .map_err(StateDbError::sqlite(state.path()))
             .map_err(|e| failed(e.to_string()))?
         else {
-            return Ok(None);
+            // A todo recorded elsewhere has its checkout here while it runs
+            // here.
+            let runs_here = super::_hosted::hosted_here(&state, project, slug)
+                .map_err(|e| failed(e.to_string()))?;
+            return Ok(runs_here.then(TodoTargetRecord::default));
         };
         let branch: Option<String> = state
             .conn()

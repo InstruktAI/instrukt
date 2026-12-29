@@ -17,6 +17,8 @@ mod _runner;
 mod _work;
 mod _workflow;
 
+pub(crate) use _work::work;
+
 use anyhow::Context as _;
 use instrukt_runner::{
     install::{Scheduler, WakeUp},
@@ -135,10 +137,17 @@ pub fn core_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
 /// staged-docs gate follows the staged `instrukt.yaml`'s `modules.todos`
 /// switch, while preserving `commit_exemption` and the remaining core slots.
 pub fn commit_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
+    let elsewhere = _work::commit_author(ctx)?;
     Ok(CoreWiring {
         caller_identity: caller_lookup(ctx)?,
-        github_actors: Some(ctx.github.clone()),
-        session_role: Some(Arc::new(RecordedRole(ctx.home.clone()))),
+        github_actors: Some(match &elsewhere {
+            Some(author) => author.clone(),
+            None => ctx.github.clone(),
+        }),
+        session_role: Some(match elsewhere {
+            Some(author) => author,
+            None => Arc::new(RecordedRole(ctx.home.clone())),
+        }),
         todo_existence: _work::available_todo_existence(ctx)?,
         todo_target_workspace: None,
         commit_exemption: _work::commit_exemption(ctx)?,

@@ -10,12 +10,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use instrukt_core::config::{AgentSelection, Configuration};
-use instrukt_core::ids::{ProjectSlug, SessionRef, TodoSlug};
+use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::machine::{self, MachineId};
 use instrukt_core::state_db::rusqlite::{OptionalExtension as _, params};
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
 use instrukt_runner::computer_fleet;
-use instrukt_runner::interfaces::ProjectRef;
+use instrukt_runner::interfaces::{ClaimOutcome, ProjectRef};
 use instrukt_runner::transport::peers::Peers;
 use serde::de::DeserializeOwned;
 
@@ -23,8 +23,10 @@ use super::_error::WorkError;
 use super::_model::TodoId;
 use super::_remote::{self, RemoteOperation, RemoteReply, RemoteRequest};
 use super::{
-    _handover, AttemptRequest, AttemptResolution, Binding, Checkout, NativeBinding, Outcome,
-    ReflectionStatus, ReservedAttempt, StampRequest, TodoView, Version, Work,
+    _handover, AttemptRequest, AttemptResolution, Binding, Checkout, Checkouts, CommitAuthor,
+    DriverPlacement, GitHubCommentStampRequest, GitHubReplyOutcome, NativeBinding, Outcome,
+    ReflectionStatus, ReservedAttempt, StampRequest, TodoView, UpdateReport, UpdateRequest,
+    Version, Work, WorkspaceEntry,
 };
 use crate::evidence::{Actor, StampRecord};
 
@@ -41,6 +43,21 @@ pub(super) struct Hosted {
     slug: TodoSlug,
     home: MachineId,
     generation: u32,
+}
+
+/// Whether `slug` runs here and is recorded elsewhere.
+pub(super) fn hosted_here(
+    db: &StateRead,
+    project: &ProjectSlug,
+    slug: &TodoSlug,
+) -> Result<bool, StateDbError> {
+    db.conn()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM hosted_todos WHERE project = ?1 AND slug = ?2)",
+            params![project.as_str(), slug.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(StateDbError::sqlite(db.path()))
 }
 
 /// What home made of an operation.
@@ -125,6 +142,78 @@ impl Work {
     }
 }
 
+impl Work {
+    /// The todo that runs here for another computer in whose checkout `dir`
+    /// lies.
+    fn hosted_at(&self, dir: &Path) -> Result<Option<(ProjectRef, TodoSlug)>, WorkError> {
+        let Some(root) = Checkouts::Here.containing(dir)? else {
+            return Ok(None);
+        };
+        let branch = Checkouts::Here.branch(&root)?;
+        let Some(slug) = branch
+            .strip_suffix("/work")
+            .and_then(|slug| TodoSlug::parse(slug).ok())
+        else {
+            return Ok(None);
+        };
+        let project = match self.project_at(&root) {
+            Ok(project) => project,
+            Err(WorkError::NoProject) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let hosted = self.elsewhere(&project, &slug)?.is_some();
+        Ok(hosted.then_some((project, slug)))
+    }
+
+    /// Whether `dir` is the checkout of a todo recorded on another computer.
+    pub fn runs_for_another(&self, dir: &Path) -> Result<bool, WorkError> {
+        Ok(self.hosted_at(dir)?.is_some())
+    }
+
+    /// Who the calling session's commits in `dir` are by, as the todo's home
+    /// has it; `None` outside such a checkout, outside a session, and for a
+    /// session without a role there.
+    pub fn author_elsewhere(&self, dir: &Path) -> Result<Option<CommitAuthor>, WorkError> {
+        let Some((project, slug)) = self.hosted_at(dir)? else {
+            return Ok(None);
+        };
+        let Some(home) = self.elsewhere(&project, &slug)? else {
+            return Ok(None);
+        };
+        // A person's own commit is by them.
+        if home.config()?.caller(self.env())?.is_none() {
+            return Ok(None);
+        }
+        home.read(RemoteOperation::Author)
+    }
+
+    /// Raises a condition about `todos` at the home of the todo whose
+    /// checkout `dir` is in, and returns its identity there; `None` outside
+    /// such a checkout.
+    pub fn raise_elsewhere(
+        &self,
+        dir: &Path,
+        todos: &[TodoSlug],
+        obligation: &str,
+    ) -> Result<Option<String>, WorkError> {
+        let Some((project, slug)) = self.hosted_at(dir)? else {
+            return Ok(None);
+        };
+        if todos.iter().any(|todo| *todo != slug) {
+            return Err(WorkError::refused(format!(
+                "from this computer a condition is raised about `{slug}`, the todo that runs here; name any other in the obligation"
+            )));
+        }
+        let Some(home) = self.elsewhere(&project, &slug)? else {
+            return Ok(None);
+        };
+        home.read(RemoteOperation::Raise {
+            obligation: obligation.into(),
+        })
+        .map(Some)
+    }
+}
+
 impl Elsewhere<'_> {
     pub fn caller(&self) -> Result<SessionRef, WorkError> {
         self.config()?.caller(self.work.env())?.ok_or_else(|| {
@@ -189,7 +278,13 @@ impl Elsewhere<'_> {
             .client()
             .map_err(|error| unreachable(error.to_string()))?;
         let peers = Peers::new(client, machine::machine_id(self.work.home())?);
-        let reply = _remote::send(&peers, &self.hosted.home, &request, PATIENCE, ATTEMPTS)
+        // What acts outside the record is asked once: a repeat would act twice.
+        let attempts = if request.operation.acts_outside() {
+            1
+        } else {
+            ATTEMPTS
+        };
+        let reply = _remote::send(&peers, &self.hosted.home, &request, PATIENCE, attempts)
             .map_err(|error| WorkError::refused(error.to_string()))?;
         match reply {
             RemoteReply::Done { result } => serde_json::from_value(result)
@@ -208,7 +303,7 @@ impl Elsewhere<'_> {
     /// What a worker for `procedure`, or `role` without one, runs on here.
     pub fn selection(
         &self,
-        role: &instrukt_core::ids::RoleName,
+        role: &RoleName,
         procedure: Option<&str>,
     ) -> Result<Option<AgentSelection>, WorkError> {
         super::_attempts::selection_here(
@@ -247,14 +342,6 @@ impl Elsewhere<'_> {
     }
 
     pub fn stamp(&self, request: &StampRequest) -> Result<Outcome<StampRecord>, WorkError> {
-        if matches!(
-            request,
-            StampRequest::Approval { .. } | StampRequest::CarriedApproval { .. }
-        ) {
-            return Err(WorkError::refused(
-                "a person's approval is recorded on the todo's home computer or on GitHub",
-            ));
-        }
         let stamped = self.ask_with_checkout(RemoteOperation::Stamp {
             request: request.clone(),
         })?;
@@ -330,6 +417,72 @@ impl Elsewhere<'_> {
                 self.outcome(binding.cloned(), view.reflection)
             }
         }
+    }
+
+    pub fn enter(
+        &self,
+        role: &RoleName,
+        evidence: Option<&DriverPlacement>,
+    ) -> Result<Option<WorkspaceEntry>, WorkError> {
+        let entering = RemoteOperation::Enter {
+            role: role.clone(),
+            evidence: evidence.cloned(),
+        };
+        match self.ask_with_checkout(entering.clone())? {
+            Answer::Done(entry) => Ok(entry),
+            // Entered already: asked anew, home names the entry it recorded.
+            Answer::Applied => match self.ask_with_checkout(entering)? {
+                Answer::Done(entry) => Ok(entry),
+                Answer::Applied => Err(self.unreadable()),
+            },
+        }
+    }
+
+    pub fn claim(&self) -> Result<ClaimOutcome, WorkError> {
+        match self.ask(RemoteOperation::Claim)? {
+            Answer::Done(outcome) => Ok(outcome),
+            Answer::Applied => Ok(ClaimOutcome::Claimed),
+        }
+    }
+
+    pub fn update(&self, request: UpdateRequest) -> Result<Outcome<UpdateReport>, WorkError> {
+        match self.ask(RemoteOperation::Update { request })? {
+            Answer::Done(outcome) => Ok(outcome),
+            Answer::Applied => {
+                let view = self.view()?;
+                let report = UpdateReport {
+                    record: view.record,
+                    warnings: Vec::new(),
+                };
+                self.outcome(Some(report), view.reflection)
+            }
+        }
+    }
+
+    pub fn decide(
+        &self,
+        request: &GitHubCommentStampRequest,
+    ) -> Result<Outcome<StampRecord>, WorkError> {
+        let decided = self.ask(RemoteOperation::Decide {
+            request: request.clone(),
+        })?;
+        match decided {
+            Answer::Done(outcome) => Ok(outcome),
+            Answer::Applied => {
+                let view = self.view()?;
+                let comment = Some(request.comment_key.as_str());
+                let mut stamps = view.record.stamps.iter().rev();
+                let stamp = stamps.find(|stamp| stamp.source_comment_key.as_deref() == comment);
+                self.outcome(stamp.cloned(), view.reflection)
+            }
+        }
+    }
+
+    pub fn reply(&self, comment: &str, body: &str) -> Result<GitHubReplyOutcome, WorkError> {
+        self.read(RemoteOperation::Reply {
+            comment: comment.into(),
+            body: body.into(),
+        })
     }
 
     fn view(&self) -> Result<TodoView, WorkError> {

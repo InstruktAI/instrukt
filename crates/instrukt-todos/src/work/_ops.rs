@@ -37,7 +37,7 @@ use crate::evidence::{
 
 /// A manual dispatch hold with its required causal reason and person-wait
 /// statement (`dependencies-and-holds`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ManualHold {
     pub reason: String,
     pub needs_human: bool,
@@ -60,13 +60,16 @@ pub struct CreateRequest {
 }
 
 /// `instrukt todo update`: every given change, applied together.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct UpdateRequest {
     pub slug: Option<TodoSlug>,
     pub kind: Option<TodoKind>,
     /// `Some(None)` clears the schedule.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "given")]
     pub schedule: Option<Option<TaskSchedule>>,
     /// `Some(None)` leaves the group.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "given")]
     pub group: Option<Option<TodoSlug>>,
     /// Replaces the whole prerequisite set; empty clears it.
     pub after: Option<Vec<TodoSlug>>,
@@ -78,6 +81,15 @@ pub struct UpdateRequest {
     pub unclaim: bool,
     /// Permits permanent orphan-artifact handling during a kind migration.
     pub force: bool,
+}
+
+/// A field that is present, whose own value may be none.
+fn given<'de, T, D>(value: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(value).map(Some)
 }
 
 /// A listing selection; the active set is the default.
@@ -110,7 +122,7 @@ pub struct Outcome<T> {
 }
 
 /// What `instrukt todo update` changed, with the warnings it raised.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UpdateReport {
     pub record: TodoRecord,
     pub warnings: Vec<String>,
@@ -421,6 +433,9 @@ impl Work {
         request: UpdateRequest,
         events: Option<&dyn EventLog>,
     ) -> Result<Outcome<UpdateReport>, WorkError> {
+        if let Some(home) = self.elsewhere(project, slug)? {
+            return home.update(request);
+        }
         let mut s = Session::open(self, project)?;
         let index = s.enter(slug)?;
         let actor = s.actor()?;
@@ -1431,6 +1446,13 @@ impl Work {
         old: &str,
         new: &str,
     ) -> Result<Vec<DiffLine>, WorkError> {
+        if let Some(home) = self.elsewhere(project, &address.slug)? {
+            return home.read(RemoteOperation::DiffArtifact {
+                name: name.into(),
+                old: old.into(),
+                new: new.into(),
+            });
+        }
         let record = self.local_record(project, address)?;
         let slug = &address.slug;
         let artifact = record
