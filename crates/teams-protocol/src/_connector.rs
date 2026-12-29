@@ -11,9 +11,14 @@ use url::Url;
 
 use crate::_auth::{AccessToken, BotCredentials, TokenAudience, TokenProvider};
 use crate::_http::{
-    HttpMethod, HttpRequest, HttpTransport, MAX_JSON_RESPONSE_BYTES, ProtocolError, RequestKind,
-    encode_segment, map_http_status, map_transport_error, validate_id, validate_service_url,
+    HttpMethod, HttpRequest, HttpResponse, HttpTransport, MAX_JSON_RESPONSE_BYTES, ProtocolError,
+    RequestKind, encode_segment, map_http_status, map_transport_error, validate_id,
+    validate_service_url,
 };
+
+/// Microsoft's public-cloud service URL for a message that answers no incoming
+/// activity, which would otherwise have brought its own.
+pub const PROACTIVE_SERVICE_URL: &str = "https://smba.trafficmanager.net/teams";
 
 /// Outbound Bot Connector message payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +126,47 @@ impl ConnectorClient {
             .await
     }
 
+    /// Open the personal chat between the bot and the tenant user
+    /// `user_aad_id`, returning its conversation id: the existing one when there
+    /// is one. Nothing is posted. Forbidden when the app is not installed for
+    /// that person.
+    pub async fn open_personal_chat(
+        &self,
+        creds: &BotCredentials,
+        service_url: &Url,
+        user_aad_id: &str,
+    ) -> Result<String, ProtocolError> {
+        let kind = RequestKind::ConnectorOpenPersonalChat;
+        let base = validate_service_url(service_url.as_str())?;
+        let member = validate_id(user_aad_id, "user id")?;
+        let url = join_connector_path(&base, "/v3/conversations")?;
+        let token = self
+            .tokens
+            .bot_token(creds, TokenAudience::BotFramework)
+            .await?;
+        let resp = self
+            .post_json(
+                kind,
+                &token,
+                url,
+                &json!({
+                    "bot": { "id": format!("28:{}", creds.app_id) },
+                    "isGroup": false,
+                    "members": [{ "id": member }],
+                    "tenantId": creds.tenant_id,
+                    "channelData": { "tenant": { "id": creds.tenant_id } },
+                }),
+            )
+            .await?;
+        serde_json::from_slice::<SendReceiptRaw>(&resp.body)
+            .ok()
+            .and_then(|raw| raw.id)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or(ProtocolError::Decode {
+                operation: kind.as_str(),
+            })
+    }
+
     /// Post a reply strictly inside a Teams channel thread
     /// (`{channel_id};messageid={root_message_id}`). Never falls back to a
     /// top-level channel post.
@@ -167,29 +213,14 @@ impl ConnectorClient {
             .tokens
             .bot_token(creds, TokenAudience::BotFramework)
             .await?;
-        let body = serde_json::to_vec(&json!({ "type": "typing" }))
-            .map_err(|_| ProtocolError::InvalidInput("typing serialization failed"))?;
-        let mut headers = bearer_headers(&token)?;
-        headers.insert(
-            CONTENT_TYPE,
-            http::HeaderValue::from_static("application/json"),
-        );
-        let resp = self
-            .transport
-            .send(HttpRequest {
-                kind: RequestKind::ConnectorTyping,
-                method: HttpMethod::Post,
-                url,
-                headers,
-                body: Some(body),
-                max_response_bytes: MAX_JSON_RESPONSE_BYTES,
-            })
-            .await
-            .map_err(|e| map_transport_error(RequestKind::ConnectorTyping, e))?;
-        if !(200..300).contains(&resp.status) {
-            return Err(map_http_status(RequestKind::ConnectorTyping, resp.status));
-        }
-        Ok(())
+        self.post_json(
+            RequestKind::ConnectorTyping,
+            &token,
+            url,
+            &json!({ "type": "typing" }),
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Resolve a Teams `team_id` (`19:...@thread.tacv2`) to its Entra group GUID
@@ -298,14 +329,15 @@ impl ConnectorClient {
         })
     }
 
-    async fn post_activity(
+    async fn post_json(
         &self,
+        kind: RequestKind,
         token: &AccessToken,
         url: Url,
-        body: Value,
-    ) -> Result<ActivityReceipt, ProtocolError> {
-        let bytes = serde_json::to_vec(&body)
-            .map_err(|_| ProtocolError::InvalidInput("activity serialization failed"))?;
+        body: &Value,
+    ) -> Result<HttpResponse, ProtocolError> {
+        let bytes = serde_json::to_vec(body)
+            .map_err(|_| ProtocolError::InvalidInput("Bot Connector body serialization failed"))?;
         let mut headers = bearer_headers(token)?;
         headers.insert(
             CONTENT_TYPE,
@@ -314,7 +346,7 @@ impl ConnectorClient {
         let resp = self
             .transport
             .send(HttpRequest {
-                kind: RequestKind::ConnectorSend,
+                kind,
                 method: HttpMethod::Post,
                 url,
                 headers,
@@ -322,10 +354,22 @@ impl ConnectorClient {
                 max_response_bytes: MAX_JSON_RESPONSE_BYTES,
             })
             .await
-            .map_err(|e| map_transport_error(RequestKind::ConnectorSend, e))?;
+            .map_err(|e| map_transport_error(kind, e))?;
         if !(200..300).contains(&resp.status) {
-            return Err(map_http_status(RequestKind::ConnectorSend, resp.status));
+            return Err(map_http_status(kind, resp.status));
         }
+        Ok(resp)
+    }
+
+    async fn post_activity(
+        &self,
+        token: &AccessToken,
+        url: Url,
+        body: Value,
+    ) -> Result<ActivityReceipt, ProtocolError> {
+        let resp = self
+            .post_json(RequestKind::ConnectorSend, token, url, &body)
+            .await?;
         // HTTP 2xx confirms Teams accepted the post; returning a decode error
         // here would prompt callers to retry and double-post to users, so an
         // empty or undecodable receipt body yields an empty receipt ID.
