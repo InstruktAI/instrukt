@@ -66,7 +66,7 @@ pub(crate) enum OutreachTarget {
 }
 
 impl OutreachTarget {
-    fn conversation_id(&self) -> String {
+    pub(crate) fn conversation_id(&self) -> String {
         match self {
             Self::Personal { chat_id, .. } | Self::GroupChat { chat_id } => chat_id.clone(),
             Self::Channel { channel_id } => channel_id.clone(),
@@ -258,35 +258,49 @@ fn withheld(error: &ProtocolError) -> bool {
     )
 }
 
+/// A conversation Microsoft confirmed, and where the Bot Connector serves it.
+pub(crate) struct Located {
+    pub target: OutreachTarget,
+    pub service_url: Url,
+    display: String,
+}
+
 pub(crate) async fn resolve(
     inputs: &TargetInputs<'_>,
     spec: &TargetSpec,
     context: RequestContext<'_>,
 ) -> Result<ResolvedTarget, TargetError> {
-    with_wait_scope(async move {
-        check_registration(inputs.registration, context)?;
-        match spec {
-            TargetSpec::Email(email) => resolve_email(inputs, email).await,
-            TargetSpec::Channel(name) => resolve_channel(inputs, name).await,
-            TargetSpec::Conversation(raw) if context.reply_reference.is_some() => {
-                resolve_held(inputs, raw, context).await
-            }
-            TargetSpec::Conversation(raw) => resolve_listed(inputs, raw).await,
+    with_wait_scope(async move { resolved(inputs, locate(inputs, spec, context).await?) }).await
+}
+
+/// Find `spec` and have Microsoft confirm it, under the registration and the
+/// held reference of `context`.
+pub(crate) async fn locate(
+    inputs: &TargetInputs<'_>,
+    spec: &TargetSpec,
+    context: RequestContext<'_>,
+) -> Result<Located, TargetError> {
+    check_registration(inputs.registration, context)?;
+    match spec {
+        TargetSpec::Email(email) => resolve_email(inputs, email).await,
+        TargetSpec::Channel(name) => resolve_channel(inputs, name).await,
+        TargetSpec::Conversation(raw) if context.reply_reference.is_some() => {
+            resolve_held(inputs, raw, context).await
         }
-    })
-    .await
+        TargetSpec::Conversation(raw) => resolve_listed(inputs, raw).await,
+    }
 }
 
 fn proactive_service_url() -> Result<Url, ConnectorError> {
     validate_service_url(PROACTIVE_SERVICE_URL).map_err(connector_error)
 }
 
-fn resolved(
-    inputs: &TargetInputs<'_>,
-    target: OutreachTarget,
-    service_url: &Url,
-    display: String,
-) -> Result<ResolvedTarget, TargetError> {
+fn resolved(inputs: &TargetInputs<'_>, located: Located) -> Result<ResolvedTarget, TargetError> {
+    let Located {
+        target,
+        service_url,
+        display,
+    } = located;
     let conversation = target.conversation_id();
     let kind = match &target {
         OutreachTarget::Personal { recipient, .. } => TargetKind::Direct {
@@ -318,10 +332,7 @@ fn resolved(
     })
 }
 
-async fn resolve_email(
-    inputs: &TargetInputs<'_>,
-    email: &str,
-) -> Result<ResolvedTarget, TargetError> {
+async fn resolve_email(inputs: &TargetInputs<'_>, email: &str) -> Result<Located, TargetError> {
     let users = inputs
         .graph
         .find_users_by_mail(&inputs.standing.bot_credentials, email)
@@ -349,7 +360,11 @@ async fn resolve_email(
         chat_id,
         recipient: member.id,
     };
-    resolved(inputs, target, &service_url, email.to_owned())
+    Ok(Located {
+        target,
+        service_url,
+        display: email.to_owned(),
+    })
 }
 
 /// Open the personal chat with the full member `id`, called `display` in what
@@ -399,10 +414,7 @@ pub(crate) async fn personal_chat_of(
     Ok((chat_id, service_url))
 }
 
-async fn resolve_channel(
-    inputs: &TargetInputs<'_>,
-    name: &str,
-) -> Result<ResolvedTarget, TargetError> {
+async fn resolve_channel(inputs: &TargetInputs<'_>, name: &str) -> Result<Located, TargetError> {
     let wanted = name.to_lowercase();
     let teams = all_teams(inputs).await?;
     let named = |team: &GraphTeam| {
@@ -456,7 +468,11 @@ async fn resolve_channel(
     let target = OutreachTarget::Channel {
         channel_id: channel.channel.id,
     };
-    resolved(inputs, target, &proactive_service_url()?, address)
+    Ok(Located {
+        target,
+        service_url: proactive_service_url()?,
+        display: address,
+    })
 }
 
 /// Resolve a conversation the host holds a verified reference for, confirming
@@ -465,7 +481,7 @@ async fn resolve_held(
     inputs: &TargetInputs<'_>,
     raw: &str,
     context: RequestContext<'_>,
-) -> Result<ResolvedTarget, TargetError> {
+) -> Result<Located, TargetError> {
     let creds = &inputs.standing.bot_credentials;
     let (_envelope, held, service_url) = parse_verified_destination(
         inputs.registration,
@@ -486,7 +502,11 @@ async fn resolve_held(
                 chat_id,
                 recipient: held.sender_aad_id,
             };
-            resolved(inputs, target, &service_url, raw.to_owned())
+            Ok(Located {
+                target,
+                service_url,
+                display: raw.to_owned(),
+            })
         }
         TeamsTarget::GroupChat { chat_id } => {
             inputs
@@ -499,7 +519,11 @@ async fn resolve_held(
                     })
                 })?;
             let target = OutreachTarget::GroupChat { chat_id };
-            resolved(inputs, target, &service_url, raw.to_owned())
+            Ok(Located {
+                target,
+                service_url,
+                display: raw.to_owned(),
+            })
         }
         TeamsTarget::Channel {
             team_id,
@@ -525,17 +549,18 @@ async fn resolve_held(
                 channel_id,
                 root_id: thread_root_id,
             };
-            resolved(inputs, target, &service_url, raw.to_owned())
+            Ok(Located {
+                target,
+                service_url,
+                display: raw.to_owned(),
+            })
         }
     }
 }
 
 /// Resolve a raw id the host holds no reference for: a channel this app can
 /// post to, or a thread in one.
-async fn resolve_listed(
-    inputs: &TargetInputs<'_>,
-    raw: &str,
-) -> Result<ResolvedTarget, TargetError> {
+async fn resolve_listed(inputs: &TargetInputs<'_>, raw: &str) -> Result<Located, TargetError> {
     let (channel_id, root_id) = match raw.split_once(THREAD_SEPARATOR) {
         Some((channel_id, root_id)) => (channel_id, Some(root_id)),
         None => (raw, None),
@@ -561,7 +586,11 @@ async fn resolve_listed(
                 channel_id: channel_id.to_owned(),
             },
         };
-        return resolved(inputs, target, &proactive_service_url()?, address);
+        return Ok(Located {
+            target,
+            service_url: proactive_service_url()?,
+            display: address,
+        });
     }
     Err(TargetError::NotFound(format!(
         "`{raw}` is neither a conversation this connector knows nor a channel open to this app; address a member by email"

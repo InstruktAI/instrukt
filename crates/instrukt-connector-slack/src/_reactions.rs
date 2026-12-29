@@ -36,33 +36,31 @@ struct AddReactionResponse {
     ok: bool,
 }
 
-/// One message as Slack names it, in the conversation the caller gave.
-#[derive(Debug, PartialEq, Eq)]
-struct SlackMessage {
-    conversation: String,
-    ts: String,
-}
-
 pub(crate) async fn react(
     slack: &Slack,
-    address: MessageAddress<'_>,
+    address: &MessageAddress,
     reaction: Option<&str>,
 ) -> Result<ReactionReceipt, ConnectorError> {
-    let message = slack_message(address)?;
+    let MessageAddress {
+        conversation,
+        message,
+    } = address;
+    if !is_ts(message) {
+        return Err(ConnectorError::new(format!(
+            "`{message}` is not a Slack message id; expected the `message=<id>` of an envelope, such as `1700000000.000100`"
+        )));
+    }
     let name = emoji_name(reaction)?;
-    resolve_target(
-        slack,
-        &TargetSpec::Conversation(message.conversation.clone()),
-    )
-    .await
-    .map_err(|error| match error {
-        TargetError::Provider(error) => error,
-        unreachable => ConnectorError::new(unreachable.to_string()),
-    })?;
-    let (channel, _) = split_conversation(&message.conversation);
+    resolve_target(slack, &TargetSpec::Conversation(conversation.clone()))
+        .await
+        .map_err(|error| match error {
+            TargetError::Provider(error) => error,
+            unreachable => ConnectorError::new(unreachable.to_string()),
+        })?;
+    let (channel, _) = split_conversation(conversation);
     let request = AddReactionRequest {
         channel,
-        timestamp: &message.ts,
+        timestamp: message,
         name,
     };
     let answer = slack
@@ -87,39 +85,23 @@ pub(crate) async fn react(
     };
     Ok(ReactionReceipt {
         conversation: channel.to_owned(),
-        message: message.ts,
+        message: message.clone(),
         reaction: name.to_owned(),
-        already_present,
+        already_present: Some(already_present),
     })
-}
-
-fn slack_message(address: MessageAddress<'_>) -> Result<SlackMessage, ConnectorError> {
-    match address {
-        MessageAddress::InConversation {
-            conversation,
-            message,
-        } => {
-            if !is_ts(message) {
-                return Err(ConnectorError::new(format!(
-                    "`{message}` is not a Slack message id; expected the `message=<id>` of an envelope, such as `1700000000.000100`"
-                )));
-            }
-            Ok(SlackMessage {
-                conversation: conversation.to_owned(),
-                ts: message.to_owned(),
-            })
-        }
-        MessageAddress::Link(link) => linked_message(link).ok_or_else(|| {
-            ConnectorError::new(format!(
-                "`{link}` is not a link to a Slack message; expected `https://<workspace>.slack.com/archives/<channel>/p<digits>`"
-            ))
-        }),
-    }
 }
 
 /// The message a Slack message link's path names. A reply's link also carries
 /// its thread in the query, which names another message and is not read.
-fn linked_message(link: &str) -> Option<SlackMessage> {
+pub(crate) fn linked_message(link: &str) -> Result<MessageAddress, ConnectorError> {
+    message_in_path(link).ok_or_else(|| {
+        ConnectorError::new(format!(
+            "`{link}` is not a link to a Slack message; expected `https://<workspace>.slack.com/archives/<channel>/p<digits>`"
+        ))
+    })
+}
+
+fn message_in_path(link: &str) -> Option<MessageAddress> {
     let url = Url::parse(link).ok()?;
     if url.scheme() != "https" || !url.host_str()?.ends_with(".slack.com") {
         return None;
@@ -134,9 +116,9 @@ fn linked_message(link: &str) -> Option<SlackMessage> {
     let (seconds, fraction) = digits.split_at_checked(digits.len().checked_sub(TS_FRACTION)?)?;
     let ts = format!("{seconds}.{fraction}");
     let channel_id = !channel.is_empty() && channel.bytes().all(|b| b.is_ascii_alphanumeric());
-    (channel_id && is_ts(&ts)).then(|| SlackMessage {
+    (channel_id && is_ts(&ts)).then(|| MessageAddress {
         conversation: channel.to_owned(),
-        ts,
+        message: ts,
     })
 }
 
@@ -170,20 +152,20 @@ fn emoji_name(reaction: Option<&str>) -> Result<&str, ConnectorError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SlackMessage, emoji_name, linked_message, slack_message};
+    use super::{emoji_name, is_ts, message_in_path};
     use instrukt_connector::MessageAddress;
 
-    fn message(conversation: &str, ts: &str) -> Option<SlackMessage> {
-        Some(SlackMessage {
+    fn message(conversation: &str, ts: &str) -> Option<MessageAddress> {
+        Some(MessageAddress {
             conversation: conversation.into(),
-            ts: ts.into(),
+            message: ts.into(),
         })
     }
 
     #[test]
     fn a_reply_link_names_the_reply_and_not_its_thread() {
         assert_eq!(
-            linked_message(
+            message_in_path(
                 "https://example.slack.com/archives/C1/p1700000005000200?thread_ts=1700000000.000100&cid=C1"
             ),
             message("C1", "1700000005.000200")
@@ -193,7 +175,7 @@ mod tests {
     #[test]
     fn a_channel_link_names_no_message() {
         assert_eq!(
-            linked_message("https://example.slack.com/archives/C1"),
+            message_in_path("https://example.slack.com/archives/C1"),
             None
         );
     }
@@ -201,7 +183,7 @@ mod tests {
     #[test]
     fn a_link_with_a_cut_off_message_part_names_no_message() {
         assert_eq!(
-            linked_message("https://example.slack.com/archives/C1/p000200"),
+            message_in_path("https://example.slack.com/archives/C1/p000200"),
             None
         );
     }
@@ -209,33 +191,16 @@ mod tests {
     #[test]
     fn a_link_to_another_host_names_no_message() {
         assert_eq!(
-            linked_message("https://slack.com.example.com/archives/C1/p1700000005000200"),
+            message_in_path("https://slack.com.example.com/archives/C1/p1700000005000200"),
             None
-        );
-    }
-
-    #[test]
-    fn a_message_id_is_passed_on_unchanged() {
-        assert_eq!(
-            slack_message(MessageAddress::InConversation {
-                conversation: "C1/1700000000.000100",
-                message: "1700000005.000200",
-            })
-            .ok(),
-            message("C1/1700000000.000100", "1700000005.000200")
         );
     }
 
     #[test]
     fn a_shortened_message_id_is_refused() {
         // Slack reads a shorter fraction as another time.
-        assert!(
-            slack_message(MessageAddress::InConversation {
-                conversation: "C1",
-                message: "1700000005.0002",
-            })
-            .is_err()
-        );
+        assert!(is_ts("1700000005.000200"));
+        assert!(!is_ts("1700000005.0002"));
     }
 
     #[test]
