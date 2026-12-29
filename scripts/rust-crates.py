@@ -6,8 +6,9 @@ every selected crate, those with a library target, and those with a binary
 target (nothing is printed when no path is given).
 
 CI mode (`--ci`) reads changed paths from standard input (one per line) and
-prints key=value lines describing Rust package selection, binary impact, and
-whether any crates/ path had no workspace owner. Paths not owned by Rust can
+prints key=value lines describing Rust package selection, binary impact,
+whether any crates/ path had no workspace owner, and whether the change reaches
+Rust only through the embedded platform documents. Paths not owned by Rust can
 be written to `--unowned-out PATH`.
 
 Validation mode (`--validate-packages`) checks CI_RUST_MODE, CI_RUST_PACKAGES,
@@ -89,6 +90,12 @@ BINARY_OUTSIDE_INPUTS: frozenset[PurePath] = frozenset(
         PurePath("docs/_assets/publication/knowledge-reading.md"),
     }
 )
+
+# The crate that only carries documents into the program: its own sources do not
+# change with them, so an edit that reaches nothing else needs the tests that
+# read those documents (scripts/ci-packages.sh embedded-docs), not every
+# dependent's suite.
+EMBEDDED_DOCS_READERS: tuple[str, ...] = ("instrukt-platform-docs",)
 
 # CI-only test readers outside crates/ (none compiled into the shipped binary).
 CI_OUTSIDE_INPUTS: dict[PurePath, tuple[str, ...]] = {
@@ -303,7 +310,6 @@ def _is_workspace_binary_input(path: PurePath) -> bool:
         text in {"Cargo.toml", "Cargo.lock"}
         or text.startswith("rust-toolchain")
         or path.is_relative_to(PurePath(".cargo"))
-        or path.is_relative_to(PurePath("schemas"))
     )
 
 
@@ -331,6 +337,7 @@ def _run_ci(unowned_out: str | None) -> int:
     workspace_all = False
     binary = False
     unknown_rust = False
+    embedded_docs = False
     seeds: set[str] = set()
     unowned: list[str] = []
 
@@ -359,7 +366,10 @@ def _run_ci(unowned_out: str | None) -> int:
         matched_outside = False
         for directory, readers in OUTSIDE_INPUTS.items():
             if path.is_relative_to(directory):
-                seeds.update(readers)
+                if readers == EMBEDDED_DOCS_READERS:
+                    embedded_docs = True
+                else:
+                    seeds.update(readers)
                 if directory in BINARY_OUTSIDE_INPUTS:
                     binary = True
                 matched_outside = True
@@ -377,6 +387,9 @@ def _run_ci(unowned_out: str | None) -> int:
             for item in unowned:
                 handle.write(f"{item}\n")
 
+    embedded_docs_only = embedded_docs and not workspace_all and not seeds
+    if embedded_docs and not embedded_docs_only:
+        seeds.update(EMBEDDED_DOCS_READERS)
     if workspace_all:
         lines = [
             "rust=true",
@@ -386,6 +399,7 @@ def _run_ci(unowned_out: str | None) -> int:
             "rust_packages=",
             "rust_lib_packages=",
             f"unknown_rust={'true' if unknown_rust else 'false'}",
+            "embedded_docs=false",
         ]
     elif seeds:
         chosen = reverse_closure(seeds, crates)
@@ -398,16 +412,18 @@ def _run_ci(unowned_out: str | None) -> int:
             f"rust_packages={' '.join(all_names)}",
             f"rust_lib_packages={' '.join(lib_names)}",
             "unknown_rust=false",
+            "embedded_docs=false",
         ]
     else:
         lines = [
             "rust=false",
-            "binary=false",
+            f"binary={'true' if embedded_docs_only else 'false'}",
             "rust_mode=none",
             "rust_lib_mode=none",
             "rust_packages=",
             "rust_lib_packages=",
             "unknown_rust=false",
+            f"embedded_docs={'true' if embedded_docs_only else 'false'}",
         ]
     sys.stdout.write("\n".join(lines) + "\n")
     return 0

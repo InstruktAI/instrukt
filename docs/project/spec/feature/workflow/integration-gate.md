@@ -52,6 +52,17 @@ reactions) and emits
 `runner.ci_completed`. That event wakes the standing integrator and identifies
 the candidate commit and check outcome. Promotion applies to
 exactly the verified commit; a different commit does not inherit that result.
+<!-- planned:reduce-ci-and-integration-cycles -->
+
+Checks belong to a commit, not to the pull request that started them. A
+finalized commit that is already a fast-forward of remote canonical main, needs
+no documentation fold or merge, and already carries every required green check
+is a verified candidate. Publishing it to `origin/integrate` has the runner
+judge those results and its review coverage as for any candidate, and it needs
+no pull request of its own. A check that reported under a name the canonical
+branch does not require, as this repository's checks on a todo's own pull
+request do (`project/instrukt/policy/testing`), leaves the requirement open.
+<!-- /planned:reduce-ci-and-integration-cycles -->
 
 The candidate's own statuses and check runs are judged against the checks
 GitHub requires on the canonical branch. A required result belongs to that

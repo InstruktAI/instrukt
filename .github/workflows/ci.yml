@@ -17,7 +17,11 @@ on:
     branches: [main]
   # A pull request (opened, synchronized or reopened) runs the checks and Rust
   # packages its changed files reach (scripts/ci-changes.sh); every required
-  # check still reports.
+  # check still reports. A todo's own pull request, from `<slug>/work` in this
+  # repository, runs the fast checks only: its head is not what reaches main,
+  # and the integration candidate runs the full selection once. The checks it
+  # defers carry other names there, so its commit lacks required checks and
+  # GitHub refuses it on main.
   pull_request:
   # A release runs all Linux checks on the tagged revision before it builds.
   workflow_call:
@@ -52,6 +56,11 @@ env:
 # succeeded; when it fails they are dropped, so no other hook, such as
 # cargo-fmt or the Python hooks, is left out. Three kinds of job rest on the
 # deselection rule:
+# - The names of `pinned Graphify contract`, `pinned T3 contract` and the
+#   aggregate change on a todo's own pull request. Their condition reads only
+#   the `github` context, which is the same whether a job runs or is skipped.
+#   It covers every run scripts/ci-changes.sh puts in the development lane, so
+#   none of them can satisfy a required check with work it deferred.
 # - `shellcheck`, `dependency audit`, `pinned Graphify contract` and
 #   `pinned T3 contract` carry required names. Each depends on `changes`,
 #   runs unless cancelled and gates its steps, never its job: a check whose steps are skipped still reports success
@@ -72,6 +81,9 @@ jobs:
     outputs:
       shell: ${{ steps.changes.outputs.shell }}
       rust: ${{ steps.changes.outputs.rust }}
+      lane: ${{ steps.changes.outputs.lane }}
+      suite: ${{ steps.changes.outputs.suite }}
+      embedded_docs: ${{ steps.changes.outputs.embedded_docs }}
       docs: ${{ steps.changes.outputs.docs }}
       deps: ${{ steps.changes.outputs.deps }}
       graphify: ${{ steps.changes.outputs.graphify }}
@@ -143,7 +155,10 @@ jobs:
   # Builds once on Linux and runs the OS-independent checks once: every check
   # of .pre-commit-config.yaml over every file, use-case coverage, the
   # committed configuration and the instruction files; where Rust is selected,
-  # also clippy and the doctests (scripts/ci-ubuntu-build.sh). The test archive
+  # also clippy and the doctests, with the unit tests on a todo's own pull
+  # request (scripts/ci-ubuntu-build.sh). Where the documents compiled into the
+  # program are the only Rust input reached, it runs the tests that read them,
+  # and no archive or shard starts. The test archive
   # the shards run is built by the archive job, so the shards do not wait for
   # these checks. Its last step writes the completion record the aggregate
   # requires.
@@ -154,6 +169,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       record: ${{ steps.record.outputs.record }}
+      embedded_docs: ${{ steps.embedded-docs.outputs.embedded_docs }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -193,6 +209,7 @@ jobs:
           CI_RUST_PACKAGES: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_packages || '' }}
           CI_RUST_LIB_MODE: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_lib_mode || '' }}
           CI_RUST_LIB_PACKAGES: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_lib_packages || '' }}
+          CI_LANE: ${{ needs.changes.result == 'success' && needs.changes.outputs.lane || '' }}
         run: scripts/ci-ubuntu-build.sh
       - name: use-case coverage
         run: scripts/check-coverage.sh
@@ -203,19 +220,48 @@ jobs:
       - name: compressed units and entrypoint budgets
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.docs != 'false' }}
         run: scripts/check-docs-units-and-budget.sh
+      - name: Keep the pinned cargo-nextest between runs
+        id: nextest-cache
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.embedded_docs != 'false' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-nextest
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-${{ steps.test-tools.outputs.NEXTEST_VERSION }}
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.embedded_docs != 'false' && steps.nextest-cache.outputs.cache-hit != 'true' }}
+        with:
+          tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
+      - name: Install shasum
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.embedded_docs != 'false' }}
+        run: sudo apt-get update && sudo apt-get install -y libdigest-sha-perl
+      - name: Keep the pinned disposable-test NATS server between runs
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.embedded_docs != 'false' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/nats-server
+          key: nats-server-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/instrukt-runner/src/installation/nats-server.sha256') }}
+      - name: Install the pinned disposable-test NATS server
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.embedded_docs != 'false' }}
+        run: scripts/install-nats-server.sh "$RUNNER_TEMP/nats-server"
+      - name: embedded-document tests
+        id: embedded-docs
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.embedded_docs != 'false' }}
+        run: |
+          scripts/ci-packages.sh embedded-docs
+          echo "embedded_docs=passed" >> "$GITHUB_OUTPUT"
       - name: Record completion
         id: record
         run: echo "record=built" >> "$GITHUB_OUTPUT"
 
-  # Builds the nextest archive of every test binary once, where Rust is
-  # selected, and uploads it for the shards. It runs beside the build job, so
+  # Builds the nextest archive of every test binary once, where the test suite
+  # is selected, and uploads it for the shards. It runs beside the build job, so
   # the shards wait on the archive alone. The aggregate examines it through the
   # partitions it feeds: when it fails, is cancelled or never starts, the shard
   # job does not start and no partition record exists.
   ubuntu-archive:
     name: archive ubuntu
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust != 'false') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.suite != 'false') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -315,14 +361,17 @@ jobs:
   # never ran, and a job keeps the outputs it wrote when it is cancelled or
   # fails afterwards. It leaves a job unexamined only where the classifier
   # deselected it: a document-only change requires the build job's record and
-  # result; a change reaching neither validation nor Rust requires nothing. The
+  # result, with the embedded-document tests' own record where those are
+  # selected; a change reaching neither validation nor Rust requires nothing.
+  # On a todo's own pull request the shards are deselected and this job reports
+  # under a name that is not required. The
   # archive job is examined through the partitions it feeds and not on its own:
   # every partition record is written by a leg that ran from its archive, and
   # when it does not succeed the shard job does not start, so the shard job's
   # result and every partition record are unmet. It runs on always(), because a
   # skipped required check reads as passing.
   ubuntu-check:
-    name: fmt, clippy, test (ubuntu-latest)
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && endsWith(github.head_ref, '/work') && 'fmt, clippy, unit tests (development)' || 'fmt, clippy, test (ubuntu-latest)' }}
     needs: [changes, ubuntu-build, ubuntu-test]
     if: ${{ always() }}
     runs-on: ubuntu-latest
@@ -338,6 +387,7 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           CHANGES_VALIDATE: ${{ needs.changes.outputs.validate }}
           CHANGES_RUST: ${{ needs.changes.outputs.rust }}
+          CHANGES_LANE: ${{ needs.changes.outputs.lane }}
           CHANGES_REUSED: ${{ needs.changes.outputs.reused }}
           CHANGES_REASON: ${{ needs.changes.outputs.reason }}
         run: scripts/ci-changes.sh --report-ubuntu-mode
@@ -345,9 +395,11 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           CHANGES_VALIDATE: ${{ needs.changes.outputs.validate }}
-          CHANGES_RUST: ${{ needs.changes.outputs.rust }}
+          CHANGES_SUITE: ${{ needs.changes.outputs.suite }}
+          CHANGES_EMBEDDED_DOCS: ${{ needs.changes.outputs.embedded_docs }}
           BUILD_RESULT: ${{ needs.ubuntu-build.result }}
           BUILD_RECORD: ${{ needs.ubuntu-build.outputs.record }}
+          EMBEDDED_DOCS_RECORD: ${{ needs.ubuntu-build.outputs.embedded_docs }}
           TEST_RESULT: ${{ needs.ubuntu-test.result }}
           SHARD_1: ${{ needs.ubuntu-test.outputs.shard_1 }}
           SHARD_2: ${{ needs.ubuntu-test.outputs.shard_2 }}
@@ -357,7 +409,7 @@ jobs:
           SHARD_6: ${{ needs.ubuntu-test.outputs.shard_6 }}
           SHARD_7: ${{ needs.ubuntu-test.outputs.shard_7 }}
           SHARD_8: ${{ needs.ubuntu-test.outputs.shard_8 }}
-        run: scripts/ci-verify-jobs.sh "$CHANGES_RESULT" "$CHANGES_VALIDATE" "$CHANGES_RUST" "$BUILD_RESULT" "$BUILD_RECORD" "$TEST_RESULT" "$SHARD_1" "$SHARD_2" "$SHARD_3" "$SHARD_4" "$SHARD_5" "$SHARD_6" "$SHARD_7" "$SHARD_8"
+        run: scripts/ci-verify-jobs.sh "$CHANGES_RESULT" "$CHANGES_VALIDATE" "$CHANGES_SUITE" "$CHANGES_EMBEDDED_DOCS" "$BUILD_RESULT" "$BUILD_RECORD" "$EMBEDDED_DOCS_RECORD" "$TEST_RESULT" "$SHARD_1" "$SHARD_2" "$SHARD_3" "$SHARD_4" "$SHARD_5" "$SHARD_6" "$SHARD_7" "$SHARD_8"
 
   dependencies:
     name: dependency audit
@@ -394,9 +446,9 @@ jobs:
         run: cargo deny --locked check
 
   graphify-contract:
-    name: pinned Graphify contract
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && endsWith(github.head_ref, '/work') && 'Graphify contract (at integration)' || 'pinned Graphify contract' }}
     needs: changes
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.lane != 'development') }}
     runs-on: ubuntu-latest
     steps:
       - name: Report deselected check status
@@ -439,9 +491,9 @@ jobs:
         run: cargo nextest run --locked -p instrukt-cli --features graphify-contract --test integration -E 'test(=graph_engine::real_pinned_graphify_contract)'
 
   t3-contract:
-    name: pinned T3 contract
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && endsWith(github.head_ref, '/work') && 'T3 contract (at integration)' || 'pinned T3 contract' }}
     needs: changes
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.lane != 'development') }}
     runs-on: ubuntu-latest
     steps:
       - name: Report deselected check status

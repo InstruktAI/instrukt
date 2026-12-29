@@ -194,6 +194,11 @@ dependency PRs, against the stable pin. It is a required green result for the
 repository's dependency automerge. The `t3-contract` feature selects the
 real-release check; missing prerequisites under that feature fail rather than
 skip it. The ordinary hook and test commands retain their existing scope.
+<!-- planned:reduce-ci-and-integration-cycles -->
+
+A todo's own pull request defers the job to its integration candidate
+(`project/instrukt/policy/testing`).
+<!-- /planned:reduce-ci-and-integration-cycles -->
 
 `.github/workflows/t3-nightly.yml` runs hourly on the default branch. It
 resolves the newest version-ordered `v*-nightly.*` tag and its commit using

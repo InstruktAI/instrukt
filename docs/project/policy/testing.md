@@ -81,12 +81,35 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   pins when it enables the hook, or by the first commit or every-file run
   that needs it. That installation and the tool's first run after it are not
   counted in the ten seconds. No commit is refused because a tool is missing.
+<!-- planned:reduce-ci-and-integration-cycles -->
+- A commit that merges one branch leaves out clippy and the unit tests when
+  every file that check applies to is one parent's own version. Both parents
+  had the check, and CI runs it on the merge. A resolution or edit that gives
+  such a file content neither parent holds runs it, as every other commit does.
+<!-- /planned:reduce-ci-and-integration-cycles -->
+<!-- planned-change:reduce-ci-and-integration-cycles -->
 - Linux checks the inputs a pull request changes. Each required check
   reports on every pull request, including when its steps have no work.
   The result distinguishes a deliberate skip, reused verification and a
   check that ran. A selected check needs successful completion evidence.
   Linux runs platform-independent checks once and builds the selected
   test binaries once for parallel shards. Every selected partition must pass.
+<!-- change:reduce-ci-and-integration-cycles -->
+- Linux checks the inputs a pull request changes. Each required check
+  reports on every pull request except a todo's own, including when its steps
+  have no work. The result distinguishes a deliberate skip, reused
+  verification and a check that ran. A selected check needs successful
+  completion evidence. Linux runs platform-independent checks once and builds
+  the selected test binaries once for parallel shards. Every selected partition
+  must pass.
+- A todo's own pull request, from `<slug>/work` in this repository, runs the
+  fast checks: commit checks, clippy, doctests and unit tests of the selected
+  packages, coverage, configuration, documents and the dependency audit. The
+  test shards, the pinned Graphify and T3 contracts and CodeQL run on the
+  integration candidate, once for the commit they protect. The checks that did
+  less or did not run carry names that are not required, so GitHub refuses that
+  commit on `main` until a pull request from another branch has checked it.
+<!-- /planned-change:reduce-ci-and-integration-cycles -->
 - A push to `main` still produces a `ci` result for that commit. It reuses
   successful pull-request verification only for the same commit, repository,
   integration base and check scope. Without that evidence it runs the checks
@@ -101,6 +124,15 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   cover clippy across targets, package tests and applicable doctests. Scripts,
   fixtures, shipped configuration and documents read by tests count even
   when the binary omits them. Workspace inputs reach the whole workspace.
+<!-- planned:reduce-ci-and-integration-cycles -->
+- The platform documents compiled into the program are the exception. A change
+  that reaches Rust only through them leaves every crate's sources as they
+  were. It runs the CLI test files whose outcome depends on those documents,
+  which `scripts/ci-packages.sh` lists, beside the document checks, and starts
+  no archive or shard. A document that a test or another crate also reads
+  selects as any Rust input does. A new test that depends on the content of the
+  carried documents is added to that list.
+<!-- /planned:reduce-ci-and-integration-cycles -->
 - On Linux, commit checks run over all files for the checks reached, with
   shell, Python, formatting and the size and suppression ratchet selected
   by their inputs. Dependency and pinned contract checks follow their own
@@ -121,6 +153,12 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   hand when macOS should catch up sooner.
   Pull requests and individual pushes to `main` stay independent of hosted
   macOS capacity.
+<!-- planned:reduce-ci-and-integration-cycles -->
+- CodeQL analyses integration pull requests and pushes to `main` that change
+  what it reads, and all of `main` weekly, through
+  `.github/workflows/codeql.yml`. GitHub's default CodeQL setup stays off:
+  while it is on, GitHub refuses that workflow's results.
+<!-- /planned:reduce-ci-and-integration-cycles -->
 - Local edge self-update builds the exact canonical `main` revision after
   Linux CI succeeds. It runs no workspace tests or doctests. Hosted CI
   owns full macOS verification. Installation still checks the executable

@@ -2889,6 +2889,9 @@ fn ci_changes_selects_docs_validation_only_for_docs_and_root_config() {
     t3=false
     python=false
     validate=true
+    lane=integration
+    suite=false
+    embedded_docs=false
     binary=false
     rust_mode=none
     rust_lib_mode=none
@@ -2915,6 +2918,9 @@ fn ci_changes_compiles_company_base_docs_into_core_dependents_and_binary() {
     t3=false
     python=false
     validate=true
+    lane=integration
+    suite=true
+    embedded_docs=false
     binary=true
     rust_mode=selected
     rust_lib_mode=selected
@@ -2963,6 +2969,171 @@ fn ci_changes_maps_assistance_doc_to_company_and_platform_docs_with_binary() {
             "instrukt-cli instrukt-company instrukt-platform-docs"
         )
     );
+}
+
+#[test]
+fn ci_changes_selects_only_the_document_tests_for_embedded_platform_docs() {
+    let f = CiFixture::new();
+    let kv = parse_kv(&f.classify(
+        "docs/domain/company/principle/working-in-the-open.md\ndocs/_compressed/domain/company/principle/working-in-the-open.md\n",
+        &[],
+    ));
+    assert_eq!(
+        (
+            kv["embedded_docs"].as_str(),
+            kv["suite"].as_str(),
+            kv["docs"].as_str(),
+            kv["validate"].as_str(),
+            kv["binary"].as_str()
+        ),
+        ("true", "false", "true", "true", "true")
+    );
+}
+
+#[test]
+fn ci_changes_runs_the_suite_when_embedded_docs_change_beside_another_rust_input() {
+    let f = CiFixture::new();
+    let kv = parse_kv(&f.classify(
+        "docs/system/policy/care.md\ncrates/instrukt-connector-slack/src/app-manifest.yaml\n",
+        &[],
+    ));
+    assert_eq!(
+        (
+            kv["embedded_docs"].as_str(),
+            kv["suite"].as_str(),
+            kv["rust_packages"].as_str()
+        ),
+        (
+            "false",
+            "true",
+            "instrukt-cli instrukt-connector-slack instrukt-platform-docs"
+        )
+    );
+}
+
+#[test]
+fn ci_changes_selects_no_check_for_static_root_files() {
+    let f = CiFixture::new();
+    let kv = parse_kv(&f.classify(
+        "renovate.json\n.gitignore\nMakefile\nassets/logo.svg\nschemas/agents.schema.json\n",
+        &[],
+    ));
+    assert_eq!(
+        (
+            kv["reason"].as_str(),
+            kv["validate"].as_str(),
+            kv["suite"].as_str(),
+            kv["deps"].as_str(),
+            kv["t3"].as_str(),
+            kv["graphify"].as_str()
+        ),
+        ("classified", "false", "false", "false", "false", "false")
+    );
+}
+
+/// The lane and suite of a pull request that changes a Rust source.
+fn pull_request_lane(head_ref: &str, head_repo: &str) -> (String, String, String) {
+    let f = CiFixture::new();
+    let base = f.edge.commit_main("README.md");
+    f.edge
+        .repo
+        .write("crates/instrukt-screening/src/new.rs", "fn a() {}\n");
+    let head = f.edge.repo.commit("add screening file");
+    let kv = parse_kv(&f.stdout_of(
+        "ci-changes.sh",
+        &[],
+        &[
+            ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_HEAD_REF", head_ref),
+            ("PR_HEAD_REPO", head_repo),
+            ("BASE_SHA", &base),
+            ("HEAD_SHA", &head),
+        ],
+        None,
+    ));
+    (kv["lane"].clone(), kv["suite"].clone(), kv["rust"].clone())
+}
+
+#[test]
+fn ci_changes_defers_the_suite_on_a_todos_own_pull_request() {
+    assert_eq!(
+        pull_request_lane("my-todo/work", "fixture/project"),
+        ("development".into(), "false".into(), "true".into())
+    );
+}
+
+#[test]
+fn ci_changes_runs_the_suite_on_an_integration_pull_request() {
+    assert_eq!(
+        pull_request_lane("chore/integrate-my-todo", "fixture/project"),
+        ("integration".into(), "true".into(), "true".into())
+    );
+}
+
+#[test]
+fn ci_changes_runs_the_suite_on_a_forks_work_branch() {
+    assert_eq!(
+        pull_request_lane("my-todo/work", "other/fork"),
+        ("integration".into(), "true".into(), "true".into())
+    );
+}
+
+/// Whether the Rust check of a commit runs, for a merge of two branches that
+/// each changed `src/a.rs` or `src/b.rs`; `edit` changes the staged merge.
+fn merge_commit_runs_rust_check(staged: bool, edit: impl Fn(&common::Repo)) -> bool {
+    let env = TestEnv::new();
+    let repo = env.git_repo("merge");
+    repo.write("src/a.rs", "fn a() {}\n")
+        .write("src/b.rs", "fn b() {}\n");
+    repo.commit("base");
+    repo.git(["checkout", "--quiet", "-b", "side"]);
+    repo.write("src/b.rs", "fn b2() {}\n");
+    repo.commit("side");
+    repo.git(["checkout", "--quiet", "main"]);
+    repo.write("src/a.rs", "fn a2() {}\n");
+    repo.commit("main");
+    repo.git(["merge", "--quiet", "--no-ff", "--no-commit", "side"]);
+    edit(&repo);
+    repo.git(["add", "-A"]);
+    let mut check = env.command(&common::tool_executable("python3"), repo.path());
+    check.arg(repo_script("commit-check.py")).args([
+        "--pattern",
+        r"\.rs$",
+        "--run",
+        "git version",
+        "--not-on-clean-merge",
+        "--",
+        "src/b.rs",
+    ]);
+    if staged {
+        check.env("COMMIT_CHECKS_STAGED", "1");
+    }
+    let out = check.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    !out.stdout.is_empty()
+}
+
+#[test]
+fn a_clean_merge_commit_leaves_out_the_rust_check() {
+    assert!(!merge_commit_runs_rust_check(true, |repo| {
+        repo.write("notes.md", "folded documentation\n");
+    }));
+}
+
+#[test]
+fn a_merge_commit_that_changes_rust_beyond_both_parents_runs_the_rust_check() {
+    assert!(merge_commit_runs_rust_check(true, |repo| {
+        repo.write("src/a.rs", "fn resolved() {}\n");
+    }));
+}
+
+#[test]
+fn a_check_of_every_file_during_a_clean_merge_runs_the_rust_check() {
+    assert!(merge_commit_runs_rust_check(false, |_| {}));
 }
 
 #[test]
@@ -3155,6 +3326,9 @@ fn ci_changes_falls_back_to_every_check_on_metadata_failure() {
     t3=true
     python=true
     validate=true
+    lane=integration
+    suite=true
+    embedded_docs=false
     binary=true
     rust_mode=workspace
     rust_lib_mode=workspace
@@ -3181,6 +3355,9 @@ fn ci_changes_falls_back_to_every_check_on_unknown_crate_directory() {
     t3=true
     python=true
     validate=true
+    lane=integration
+    suite=true
+    embedded_docs=false
     binary=true
     rust_mode=workspace
     rust_lib_mode=workspace
@@ -3207,6 +3384,9 @@ fn ci_changes_falls_back_to_every_check_on_unknown_script_path() {
     t3=true
     python=true
     validate=true
+    lane=integration
+    suite=true
+    embedded_docs=false
     binary=true
     rust_mode=workspace
     rust_lib_mode=workspace
@@ -3370,6 +3550,9 @@ fn ci_push_reuses_verified_pr_run_and_satisfies_aggregate_from_produced_outputs(
     t3=false
     python=false
     validate=false
+    lane=integration
+    suite=false
+    embedded_docs=false
     binary=false
     rust_mode=none
     rust_lib_mode=none
@@ -3401,8 +3584,10 @@ fn ci_push_reuses_verified_pr_run_and_satisfies_aggregate_from_produced_outputs(
         &[
             "success",
             &push_kv["validate"],
-            &push_kv["rust"],
+            &push_kv["suite"],
+            &push_kv["embedded_docs"],
             "skipped",
+            "",
             "",
             "skipped",
             "",
@@ -3508,6 +3693,9 @@ fn ci_push_denies_reuse_when_proof_step_was_skipped_and_runs_full_linux() {
     t3=true
     python=true
     validate=true
+    lane=integration
+    suite=true
+    embedded_docs=false
     binary=true
     rust_mode=workspace
     rust_lib_mode=workspace
@@ -3694,6 +3882,36 @@ fn ci_packages_scopes_linux_invocations_to_selected_crates() {
 }
 
 #[test]
+fn ci_build_runs_the_unit_tests_only_on_a_todos_own_pull_request() {
+    let f = CiFixture::new();
+    f.stdout_of(
+        "ci-ubuntu-build.sh",
+        &[],
+        &[
+            ("CI_LANE", "development"),
+            ("CI_RUST_MODE", "selected"),
+            ("CI_RUST_PACKAGES", "instrukt-cli instrukt-connector-slack"),
+            ("CI_RUST_LIB_MODE", "selected"),
+            ("CI_RUST_LIB_PACKAGES", "instrukt-connector-slack"),
+        ],
+        None,
+    );
+    insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @r"
+    clippy -p instrukt-cli -p instrukt-connector-slack --all-targets --locked -- -D warnings
+    test -p instrukt-connector-slack --locked --doc
+    test -p instrukt-cli -p instrukt-connector-slack --locked --lib --bins
+    ");
+}
+
+#[test]
+fn ci_packages_refuses_embedded_document_tests_whose_file_is_gone() {
+    let f = CiFixture::new();
+    let out = f.run_script("ci-packages.sh", &["embedded-docs"], &[], None);
+    assert!(!out.status.success());
+    assert!(!f.cargo_calls.exists());
+}
+
+#[test]
 fn ci_packages_skips_doctests_on_valid_bin_only_selection() {
     let f = CiFixture::new();
     let out = f.stdout_of(
@@ -3757,7 +3975,7 @@ fn ci_verify_jobs_rejects_absent_partition_record() {
         !f.run_script(
             "ci-verify-jobs.sh",
             &[
-                "success", "true", "true", "success", "built", "success", "1/2", ""
+                "success", "true", "true", "false", "success", "built", "", "success", "1/2", "",
             ],
             &[],
             None
@@ -3773,13 +3991,34 @@ fn ci_verify_jobs_rejects_failed_changes_job_with_stale_false_outputs() {
     assert!(
         !f.run_script(
             "ci-verify-jobs.sh",
-            &["failure", "false", "false", "skipped", "", "skipped", "1/1"],
+            &[
+                "failure", "false", "false", "false", "skipped", "", "", "skipped", "1/1"
+            ],
             &[],
             None
         )
         .status
         .success()
     );
+}
+
+#[test]
+fn ci_verify_jobs_requires_the_embedded_document_tests_own_record() {
+    let f = CiFixture::new();
+    let verify = |record: &str| {
+        f.run_script(
+            "ci-verify-jobs.sh",
+            &[
+                "success", "true", "false", "true", "success", "built", record, "skipped", "",
+            ],
+            &[],
+            None,
+        )
+        .status
+        .success()
+    };
+    assert!(verify("passed"));
+    assert!(!verify(""));
 }
 
 #[test]
