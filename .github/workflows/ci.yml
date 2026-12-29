@@ -232,9 +232,12 @@ jobs:
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.embedded_docs != 'false' && steps.nextest-cache.outputs.cache-hit != 'true' }}
         with:
           tool: cargo-nextest@${{ steps.test-tools.outputs.NEXTEST_VERSION }}
+      - name: Refresh the package index
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.embedded_docs != 'false' }}
+        run: sudo apt-get update
       - name: Install shasum
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.embedded_docs != 'false' }}
-        run: sudo apt-get update && sudo apt-get install -y libdigest-sha-perl
+        run: sudo apt-get install -y libdigest-sha-perl
       - name: Keep the pinned disposable-test NATS server between runs
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.embedded_docs != 'false' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -247,9 +250,7 @@ jobs:
       - name: embedded-document tests
         id: embedded-docs
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.embedded_docs != 'false' }}
-        run: |
-          scripts/ci-packages.sh embedded-docs
-          echo "embedded_docs=passed" >> "$GITHUB_OUTPUT"
+        run: scripts/ci-packages.sh embedded-docs >> "$GITHUB_OUTPUT"
       - name: Record completion
         id: record
         run: echo "record=built" >> "$GITHUB_OUTPUT"

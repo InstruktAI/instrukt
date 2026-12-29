@@ -11,7 +11,9 @@
 #   scripts/ci-packages.sh nextest-run
 #   scripts/ci-packages.sh unit-tests
 # The next one takes no selection: it runs the tests that read the platform
-# documents compiled into the program.
+# documents compiled into the program. Only after they passed does it print its
+# completion record, one step-output line; everything else goes to standard
+# error.
 #   scripts/ci-packages.sh embedded-docs
 set -eu
 
@@ -98,7 +100,8 @@ if [ "$action" = embedded-docs ]; then
     done
     run_with_hostile_git_config cargo nextest run --locked --profile ci \
         -p instrukt-platform-docs -p instrukt-cli \
-        -E "package(instrukt-platform-docs) | $filter"
+        -E "package(instrukt-platform-docs) | $filter" >&2
+    printf 'embedded_docs=passed\n'
     exit 0
 fi
 
