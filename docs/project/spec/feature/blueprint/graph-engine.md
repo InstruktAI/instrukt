@@ -50,9 +50,11 @@ continues using the existing command contract below.
 CI installs the version from the same file and exercises the real tool's
 code-only generation through the adapter and the node-link contract. Ordinary
 tests fake uv and Graphify only at the process boundary. Renovate updates Cargo
-dependencies, GitHub Actions SHA pins and the Graphify pin (PyPI datasource);
-dependency PRs merge automatically after required CI checks pass, without a
-human technical approval gate (C16's dependency policy).
+dependencies, GitHub Actions SHA pins and the Graphify pin (PyPI datasource).
+The shared InstruktAI Renovate preset decides how those PRs merge: a minor,
+patch or digest update merges automatically once the release is three days old
+and every check has passed, a security fix skips the wait, and a major update
+waits for a person.
 
 Dependency-update failure observation belongs to
 `project/instrukt/spec/feature/runner/event-activation`; integrator assessment

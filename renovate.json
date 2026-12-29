@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:recommended"
+    "github>InstruktAI/workflows//renovate/default#v1"
   ],
   "enabledManagers": [
     "cargo",
@@ -36,16 +36,6 @@
     }
   ],
   "packageRules": [
-    {
-      "matchManagers": [
-        "cargo",
-        "github-actions",
-        "custom.regex"
-      ],
-      "automerge": true,
-      "automergeType": "pr",
-      "platformAutomerge": true
-    },
     {
       "matchPackageNames": [
         "pingdotgg/t3code"
