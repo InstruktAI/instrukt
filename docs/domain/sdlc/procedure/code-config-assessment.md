@@ -33,9 +33,10 @@ again without undoing a defensible project choice.
 
 1. Find and document the project's install, lint, test and format commands in
    its own project documentation. Each command runs tools the project declares
-   and provisions. A configured suite is run by test. Keep this contract beside
-   the project's tooling; do not add an `actions` key to `instrukt.yaml` or
-   create an empty check or invent a suite to satisfy a name.
+   and provisions. Map each configured suite to its command and caller. For
+   projects with CI, apply `sdlc/policy/ci-pipeline-conventions` to the fast
+   loop and the delivery gate. Keep this contract beside the project's tooling.
+   Do not add an `actions` key to `instrukt.yaml` or invent a suite or empty check.
 2. Assess the project's own quality tools and configuration; instrukt ships no blessed quality template and owns no quality tooling. Preserve a deliberate, evidenced project choice. Resolve existing
    quality debt by fixing the code and configuration, not by disabling checks or
    adding suppressions to obtain a green result. A proposed relaxation of
@@ -50,11 +51,15 @@ again without undoing a defensible project choice.
    present, and preserve project-owned hook behavior beside them.
 5. Prove the resulting contract from a clean project environment: the install
    command succeeds; the lint command, run unscoped, succeeds; and the test
-   command succeeds when a suite is configured. Establish that the expected
-   project-declared tools actually ran from the project's environment. Run the
-   installation command again when changed declarations require it.
-6. Commit a complete, coherent assessment only after its applicable proof is
-   green, then route the required independent review. If a human-owned
+   command succeeds when a development suite is configured. Establish which tools
+   actually ran from the project's environment. Repeat installation when
+   changed declarations require it. For projects with CI, measure the fast
+   loop against its budget and trace the delivery checks to their blocking gates.
+   For checks first available on the committed candidate, identify the
+   evidence due at integration. Confirm each result at its assigned stage.
+6. Commit a complete, coherent assessment once all pre-commit proof is
+   green, then route the required independent review. Required CI results
+   gate integration. If a human-owned
    consequence blocks completion, finish independent work and report the
    assessment as incomplete with the blocked consequence named.
 
@@ -62,9 +67,10 @@ again without undoing a defensible project choice.
 
 - A self-contained project toolchain, live quality configuration, and documented
   project checks, valid `instrukt.yaml` declarations and instrukt's hook sections.
-- A final report with the install, unscoped lint, and applicable test outputs;
-  evidence of which project tools ran and where they resolved; material
-  technical decisions; and any unresolved blocker. A passing exit status
+- A final report with install, unscoped lint and applicable test outputs,
+  which project tools ran and where they resolved, material technical decisions
+  and unresolved blockers. Include measured cost and delivery evidence or outstanding CI checks where
+  CI applies. A passing exit status
   without evidence that the intended checks ran is not completion.
 
 ## Recovery

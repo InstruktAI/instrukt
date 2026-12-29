@@ -1,5 +1,5 @@
 ---
-source_sha256: 50146abf35bfcd8e1f8e4aee68a24e1d89101b1076847547b3cca80cc9a6d794
+source_sha256: 5fa4518b4465f61d57da96d100472b9512c13a29ee0d59746ac865d51a1572b7
 model: gpt-6.3-astra
 ---
 - scope = all CI repos, all flavors; required CI checks gate merge.
@@ -8,6 +8,10 @@ model: gpt-6.3-astra
 - MUST expose delivery lane `make e2e` wherever heavy verification or delivery gate exists (every deployed site/service); exercise built/deployed shape through real interfaces, heavy suites gate delivery; CI only routine caller. Pure libraries/scripts MAY omit.
 - MUST compose repo-blind fast job `make lint test`, gate job `make e2e`, deploy after both; deployed repo missing target or CI invocation fails review.
 - MUST frontend Makefile delegate thinly to `package.json` scripts -- single cross-language interface. Site smoke suite implements `e2e`; visual snapshots local only, platform-keyed baselines, never CI tier.
+- MUST set project `make test` time budget beside checks from representative timings, specifying environment, warm state and measurement including repeated setup/fixtures. Fix overruns caused by change or move proof intact to delivery. Raising budget for slow check weakens control (`sdlc/policy/process-change-authority`).
+- MUST when suite/setup/triggers change trace an affected change through development, review, live verification and integration. Account for expensive starts across jobs and test time from timings where available, identify estimates and check against first applicable run.
+- MUST run heavy suite once at gate for protected candidate, justify each additional run. MAY use real service for focused development reproduction/experiment. MUST choose smallest sufficient setup, keep required independent live evidence (`sdlc/policy/live-verification`).
+- MUST reuse successful evidence from gate-accepted source with matching repository, exact revision, integration base, inputs, environment and required scope. Show execution, reuse, inapplicability and reason. Uncertain impact -> full applicable suite. Any unmet reuse condition -> execute. Coverage or blocking changes follow `sdlc/policy/process-change-authority`.
 - MUST look in organisation's shared workflows repository before writing pipeline logic; generic CI lives there, public button-contract reference `InstruktAI/workflows`.
 - MUST within organisation compose generic jobs at released version; local plumbing owns triggers, permissions, inputs, secrets. MAY run project jobs alongside/after shared jobs.
 - PREFER unchanged shared workflow; improve upstream for all consumers. MAY diverge locally for justified need (urgent fix, experiment, upstream-bound improvement); declare reason and way back.

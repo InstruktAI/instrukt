@@ -14,7 +14,7 @@ description: 'Shared CI workflows, fast and delivery checks, security coverage a
   documents these commands in its project docs, and procedures run those checks.
   Required CI checks remain the merge gate.
 - Every repo with heavy verification adds the mandatory **delivery lane**:
-  `make e2e` — the suites too slow for the agent loop (browser/visual suites
+  `make e2e` — the suites too slow for the agent loop (browser smoke tests
   for sites, integration harnesses for services, release-grade test runs).
   CI is its only routine caller.
 - CI composition is therefore universal and repo-blind: fast job runs
@@ -30,6 +30,32 @@ description: 'Shared CI workflows, fast and delivery checks, security coverage a
   a local instrument (platform-keyed baselines) and never a CI tier. Repos
   may add private targets (`test-agents`, `coverage`, …) freely — the
   contract mandates the two shared buttons, it does not forbid more.
+
+### Cost across a delivery
+
+- Each project sets a time budget for `make test` beside its check commands.
+  State the reference environment, what is warm and how to measure elapsed
+  time. Use representative timings. Count setup the command repeats, including
+  work hidden in fixtures. When a change takes the loop over budget, fix the
+  cost or move the expensive proof intact to the delivery gate. Raising the
+  budget to fit a slow check weakens the control (`sdlc/policy/process-change-authority`).
+- When changing a suite, its setup or its triggers, trace one affected change
+  through development, review, live verification and integration. Account for
+  expensive starts as well as test time, including separate jobs on the same
+  inputs. Use recorded timings where available. Identify estimates and check
+  them against the first applicable run.
+- Run each heavy suite once at the gate for the candidate it protects. Each
+  further run needs a distinct reason, such as a changed candidate, a failed
+  attempt, a different platform or an upgrade from existing state. During
+  development a focused reproduction or experiment may need the real service.
+  Choose the smallest setup that can answer that question. Independent live
+  verification keeps its own required evidence (`sdlc/policy/live-verification`).
+- Use existing successful evidence when the receiving gate accepts its source
+  and the repository, exact revision, integration base, inputs, environment
+  and required scope match. Show what ran, what was reused and what was
+  inapplicable, with the reason. Uncertain impact selects the full applicable
+  suite. If any condition fails, run the check. Changes to required
+  coverage or when it blocks follow `sdlc/policy/process-change-authority`.
 
 ### Shared workflows
 
@@ -111,6 +137,10 @@ queue time, another recipient or repeated investigation of the same alert.
 `make test` must stay fast or agents stop running it; heavy suites must gate
 releases or regressions ship. Two named tiers keep both true and give CI one
 standardized entry across every language and flavor.
+
+A test can spend most of its time installing a release. A short mission can
+spend most of its time creating sites. Looking at the cost of the whole
+delivery exposes both, even when each individual job finishes quickly.
 
 Pipeline logic copied into each project drifts, and a fix made in one copy
 reaches none of the others; a shared home makes every improvement everyone's.

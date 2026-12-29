@@ -171,6 +171,8 @@ Apply the archetype matrix, execution-host rules, and dynamic tiering of
     perturbations (cancel/abort mid-flow, reload/restart, duplicate submit,
     invalid boundary input, post-run persisted-state check);
   - every Layer 2 reliability trigger whose semantic condition matches the diff;
+  - what each expensive setup proves and why any repeat of a delivery check
+    is necessary (`sdlc/policy/ci-pipeline-conventions`);
   - isolation slot strategy (single slot or CI job for Tier 1; parallel slots
     or CI matrix jobs bounded by Layer 1's concurrency cap for Tier 2).
 

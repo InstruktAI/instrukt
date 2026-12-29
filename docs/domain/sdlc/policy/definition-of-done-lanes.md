@@ -261,6 +261,14 @@ simplification, subtraction, or superseded-code removal to a late-only pass:
    available service event without a declared fallback is **Critical**; a
    missing cost statement for recurring/polling callers is **Important**.
 
+9. **Verification cost** — When suites, setup or triggers change in a CI
+   project, apply `sdlc/policy/ci-pipeline-conventions` across the delivery.
+   From the diff and recorded evidence, check the project budget, the reason
+   for each repeated heavy run and the protection retained by any move.
+   An introduced or worsened breach is **Important**. Judge the checks at
+   their assigned stage under the static review boundary in
+   `sdlc/procedure/lifecycle/review`.
+
 Paradigm violations with material architectural or maintenance consequence are
 **Important** at minimum. An introduced or worsened violation on the change
 path, superseded code left behind, copy-paste of a parameterizable component,
