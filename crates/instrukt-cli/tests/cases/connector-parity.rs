@@ -1,16 +1,12 @@
-//! Shared behavioral parity acceptance suite across both internal company
-//! messaging connectors (`slack` and `teams`) through the real compiled
-//! `instrukt` binary, isolated homes, ephemeral NATS, and controlled loopback
-//! provider fixtures (`FakeSlack`, `FakeTeams`, `FakeT3`, `FakeMcp`,
-//! `FakeOAuthMcp`).
+//! Focused behavioral parity tests across both internal company messaging
+//! connectors (`slack` and `teams`) through the real compiled `instrukt`
+//! binary, isolated homes, ephemeral NATS, and controlled loopback provider
+//! fixtures (`FakeSlack`, `FakeTeams`, `FakeT3`, `FakeMcp`, `FakeOAuthMcp`).
 //!
-//! Exercises equivalent user outcomes, unattended scheduled delivery and
-//! credential separation, revoked-access refusal, restart/registration
-//! continuity, Teams outage waiting-member mentions, Teams shared-space
-//! `--reply-to-me` history readability, Teams CLI parity surfaces (`status`,
-//! `--thread-link`, `mcp sign-in --to`, `customer-channel` refusal), and
-//! native Slack scheduling lifecycle (timezone offset, inspect, cancel +
-//! replace, cancel before fire).
+//! Each test covers one distinct behavioral path not already proven by the
+//! existing bound UC-CV31 (native scheduling and Teams unsupported refusal) and
+//! UC-CV34 (Slack automated-turn company credential / `--operator` isolation)
+//! scenario tests in `cases/conversations.rs`.
 
 use std::time::Duration;
 
@@ -26,7 +22,6 @@ use crate::fixtures::teams::{
     group_chat_activity, personal_activity, wait_condition,
 };
 
-const STEVEN_ERP: &str = "steven-erp-login";
 const ADA_ERP: &str = "ada-erp-login";
 const ACME_ERP: &str = "acme-erp-login";
 const OPERATOR_HOSTING: &str = "operator-hosting-login";
@@ -59,90 +54,88 @@ fn run_in_session(
         .assert()
 }
 
-/// Slack parity & scheduled delivery acceptance:
-/// - Interactive DM turn uses member credentials; unattended runtime scheduled
-///   wakeup uses company credentials (`--operator` and `--thread-link` refused)
-///   and posts only to the bound destination across recurrence and restart.
-/// - Revoked DM membership (guest or deactivated) and archived/unjoined
-///   channels fail closed on unattended `company reply` with zero posts.
-/// - Native Slack scheduling supports explicit timezone offsets, inspection,
-///   cancel + replace, and cancellation before delivery.
-#[test]
-fn unattended_scheduled_delivery_and_revoked_access_on_slack() -> anyhow::Result<()> {
-    let erp = FakeMcp::start("erp", &[(STEVEN_ERP, "steven"), (ACME_ERP, "acme")]);
-    let hosting = FakeMcp::start("hosting", &[(OPERATOR_HOSTING, "operator")]);
-    let mut c = Company::on(
-        common::TestEnv::new(),
-        ", history: false",
-        &format!(
-            "mcp: {{hosting: {{url: '{}', description: Host ops, login: '${{OPERATOR_HOSTING}}'}}}}\n",
-            hosting.url
-        ),
-        "",
-    );
-    set_secret(&c.env, None, "OPERATOR_HOSTING", OPERATOR_HOSTING);
-    set_secret(&c.env, Some(COMPANY), "STEVEN_ERP", STEVEN_ERP);
-    set_secret(&c.env, Some(COMPANY), "ACME_ERP", ACME_ERP);
-    patch_company(
-        &c.env,
-        COMPANY,
-        &format!(
-            "members:\n  steven: {{name: Steven Example, email: steven@example.com, credentials: {{erpnext: '${{STEVEN_ERP}}'}}}}\nmcp:\n  erpnext: {{url: '{}', description: Company ERP, credential: erpnext, login: '${{ACME_ERP}}'}}\n",
-            erp.url
-        ),
-    );
+/// Start a Slack company with an answered DM binding for Steven ready for an
+/// unattended scheduled wakeup turn.
+fn slack_dm_after_settled_turn() -> (Company, String, String) {
+    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
     c.slack.set_admin("USTEVEN", true);
     c.slack.set_dm_channel("USTEVEN", "D_STEVEN");
-    c.slack.add_channel("C_OPS", "ops", false, false, true);
     c.run();
-
-    // 1. Interactive DM turn: uses Steven's own MCP credential and settles.
     c.slack.direct("D_STEVEN", "USTEVEN", "Remind me later.");
-    let dm_session = c.session();
-    wait_for_binding(&c.env, &dm_session);
-    let dm_native = c.runtime.native_id(&dm_session);
-
-    let erp_before = erp.received().len();
-    run_in_session(
-        &c.env,
-        &dm_native,
-        &["mcp", "call", "erpnext", "whoami", "--json", "{}"],
-    )
-    .success();
-    assert_eq!(
-        erp.received()[erp_before].authorization.as_deref(),
-        Some(STEVEN_ERP)
-    );
-    c.reply(&dm_session, None, "I will remind you.");
-    c.runtime.set_status(&dm_session, "idle");
-
-    // 2. Unattended runtime scheduled wakeup in the same bound DM session:
-    //    uses company credential, refuses --operator and --thread-link, and
-    //    posts only to D_STEVEN across recurrence and runner restart.
+    let session = c.session();
+    wait_for_binding(&c.env, &session);
+    let native = c.runtime.native_id(&session);
+    c.reply(&session, None, "I will remind you.");
+    c.runtime.set_status(&session, "idle");
     c.runtime.records(
-        &dm_session,
-        "Scheduled reminder for steven@example.com: send daily check-in.",
+        &session,
+        "Scheduled reminder for steven@example.com.",
         &scheduled_author("reminder-dm-1"),
     );
-    let erp_before = erp.received().len();
-    run_in_session(
-        &c.env,
-        &dm_native,
-        &["mcp", "call", "erpnext", "whoami", "--json", "{}"],
-    )
-    .success();
-    assert_eq!(
-        erp.received()[erp_before].authorization.as_deref(),
-        Some(ACME_ERP),
-        "unattended scheduled wakeup must use company credential, never member personal login"
-    );
-    run_in_session(&c.env, &dm_native, &["mcp", "--operator", "list"]).failure();
-    assert!(hosting.received().is_empty());
+    (c, session, native)
+}
 
+/// Start a Slack company with an answered `#ops` channel-thread binding ready
+/// for an unattended scheduled wakeup turn.
+fn slack_channel_thread_after_settled_turn() -> (Company, String, String, String) {
+    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    c.slack.add_channel("C_OPS", "ops", false, false, true);
+    c.run();
+    let root = c
+        .slack
+        .mention("C_OPS", "USTEVEN", "<@UAGENT> Watch #ops", None);
+    let session = c.session();
+    wait_for_binding(&c.env, &session);
+    let native = c.runtime.native_id(&session);
+    c.reply(&session, None, "Watching #ops.");
+    c.runtime.set_status(&session, "idle");
+    c.runtime.records(
+        &session,
+        "Scheduled #ops thread update.",
+        &scheduled_author("reminder-chan-1"),
+    );
+    (c, session, native, root)
+}
+
+/// Start a Teams company with an answered personal-chat binding for Ada ready
+/// for an unattended scheduled wakeup turn.
+fn teams_personal_after_settled_turn(
+    personal_conv: &str,
+) -> anyhow::Result<(TeamsCompany, String, String)> {
+    let c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    c.teams.install_for(USER_ADA_ID, personal_conv);
+    let before = c.runtime.threads();
+    let ask = personal_activity(
+        "parity-pm-settled-1",
+        personal_conv,
+        USER_ADA_ID,
+        "Ada Example",
+        "Remind me tomorrow morning.",
+    );
+    assert_eq!(c.deliver_activity(&ask, Some(&jwt))?, 200);
+    let session = c.wait_for_session(&before)?;
+    wait_for_binding(&c.env, &session);
+    let native = c.runtime.native_id(&session);
+    c.reply_via_cli(&session, "Scheduled via runtime.")?;
+    let _ = c.wait_for_posts(1)?;
+    c.runtime.records(
+        &session,
+        "Scheduled reminder for ada@example.com.",
+        &scheduled_author("teams-reminder-1"),
+    );
+    Ok((c, session, native))
+}
+
+#[test]
+fn slack_unattended_reply_delivers_across_recurrence_and_restart() -> anyhow::Result<()> {
+    let (mut c, session, native) = slack_dm_after_settled_turn();
+
+    // Unattended turn carries no addressed administrator speaker.
     let posts_before = c.slack.posts().len();
     run_in_session(
         &c.env,
-        &dm_native,
+        &native,
         &["company", "reply", "--thread-link", "--text", "Link?"],
     )
     .failure();
@@ -150,29 +143,29 @@ fn unattended_scheduled_delivery_and_revoked_access_on_slack() -> anyhow::Result
 
     run_in_session(
         &c.env,
-        &dm_native,
+        &native,
         &["company", "reply", "--text", "First scheduled check-in."],
     )
     .success();
     let posts = c.slack.posts();
     assert_eq!(posts.len(), posts_before + 1);
-    let last = posts.last().ok_or_else(|| anyhow!("missing Slack post"))?;
-    assert_eq!(last.channel, "D_STEVEN");
-    assert_eq!(last.markdown.as_deref(), Some("First scheduled check-in."));
+    let first = posts.last().ok_or_else(|| anyhow!("missing Slack post"))?;
+    assert_eq!(first.channel, "D_STEVEN");
+    assert_eq!(first.markdown.as_deref(), Some("First scheduled check-in."));
 
-    // Recurrence + runner restart preserve destination.
+    // Recurrence across a runner restart preserves the exact destination.
     c.kill_runner();
     c.run();
-    c.runtime.set_status(&dm_session, "idle");
+    c.runtime.set_status(&session, "idle");
     c.runtime.records(
-        &dm_session,
+        &session,
         "Scheduled reminder recurrence for steven@example.com.",
         &scheduled_author("reminder-dm-1"),
     );
     let posts_before = c.slack.posts().len();
     run_in_session(
         &c.env,
-        &dm_native,
+        &native,
         &["company", "reply", "--text", "Second scheduled check-in."],
     )
     .success();
@@ -185,19 +178,24 @@ fn unattended_scheduled_delivery_and_revoked_access_on_slack() -> anyhow::Result
             .channel,
         "D_STEVEN"
     );
+    Ok(())
+}
 
-    // 3. Revoked DM membership fails closed on unattended `company reply` and `company message`.
-    c.slack.change("USTEVEN", |p| p.guest = true);
+#[test]
+fn slack_unattended_reply_refuses_revoked_dm_member() -> anyhow::Result<()> {
+    let (c, _session, native) = slack_dm_after_settled_turn();
     let posts_before = c.slack.posts().len();
+
+    c.slack.change("USTEVEN", |p| p.guest = true);
     run_in_session(
         &c.env,
-        &dm_native,
+        &native,
         &["company", "reply", "--text", "Should not reach guest."],
     )
     .failure();
     run_in_session(
         &c.env,
-        &dm_native,
+        &native,
         &[
             "company",
             "message",
@@ -208,11 +206,7 @@ fn unattended_scheduled_delivery_and_revoked_access_on_slack() -> anyhow::Result
         ],
     )
     .failure();
-    assert_eq!(
-        c.slack.posts().len(),
-        posts_before,
-        "demoted guest must receive zero posts"
-    );
+    assert_eq!(c.slack.posts().len(), posts_before);
 
     c.slack.change("USTEVEN", |p| {
         p.guest = false;
@@ -220,7 +214,7 @@ fn unattended_scheduled_delivery_and_revoked_access_on_slack() -> anyhow::Result
     });
     run_in_session(
         &c.env,
-        &dm_native,
+        &native,
         &[
             "company",
             "reply",
@@ -230,29 +224,18 @@ fn unattended_scheduled_delivery_and_revoked_access_on_slack() -> anyhow::Result
     )
     .failure();
     assert_eq!(c.slack.posts().len(), posts_before);
-    c.slack.change("USTEVEN", |p| p.deleted = false);
+    Ok(())
+}
 
-    // 4. Channel archival and bot removal fail closed on unattended `company reply`.
-    let before_sessions = c.sessions();
-    let root = c
-        .slack
-        .mention("C_OPS", "USTEVEN", "<@UAGENT> Watch #ops", None);
-    let chan_session = c.wait_for_new_session(&before_sessions);
-    wait_for_binding(&c.env, &chan_session);
-    let chan_native = c.runtime.native_id(&chan_session);
-    c.reply(&chan_session, None, "Watching #ops.");
-    c.runtime.set_status(&chan_session, "idle");
-    c.runtime.records(
-        &chan_session,
-        "Scheduled #ops update.",
-        &scheduled_author("reminder-chan-1"),
-    );
+#[test]
+fn slack_unattended_reply_refuses_archived_or_unjoined_channel() -> anyhow::Result<()> {
+    let (c, _session, native, root) = slack_channel_thread_after_settled_turn();
+    let posts_before = c.slack.posts().len();
 
     c.slack.change_channel("C_OPS", |ch| ch.is_archived = true);
-    let posts_before = c.slack.posts().len();
     run_in_session(
         &c.env,
-        &chan_native,
+        &native,
         &["company", "reply", "--text", "Archived channel post."],
     )
     .failure();
@@ -264,7 +247,7 @@ fn unattended_scheduled_delivery_and_revoked_access_on_slack() -> anyhow::Result
     });
     run_in_session(
         &c.env,
-        &chan_native,
+        &native,
         &["company", "reply", "--text", "Removed bot post."],
     )
     .failure();
@@ -273,7 +256,7 @@ fn unattended_scheduled_delivery_and_revoked_access_on_slack() -> anyhow::Result
     c.slack.change_channel("C_OPS", |ch| ch.is_member = true);
     run_in_session(
         &c.env,
-        &chan_native,
+        &native,
         &["company", "reply", "--text", "Channel restored post."],
     )
     .success();
@@ -284,174 +267,44 @@ fn unattended_scheduled_delivery_and_revoked_access_on_slack() -> anyhow::Result
         .ok_or_else(|| anyhow!("missing restored channel post"))?;
     assert_eq!(last.channel, "C_OPS");
     assert_eq!(last.thread.as_deref(), Some(root.as_str()));
-
-    // 5. Native Slack scheduling: >120d refusal, timezone offset, inspect, change (cancel + replace), cancel.
-    run_in_session(
-        &c.env,
-        &dm_native,
-        &[
-            "company",
-            "message",
-            "--to",
-            "steven@example.com",
-            "--text",
-            "Too far ahead",
-            "--at",
-            "2099-06-15T10:00:00+02:00",
-        ],
-    )
-    .failure();
-
-    let offset = jiff::tz::Offset::constant(2);
-    let first_utc = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() + 48 * 3600)?;
-    let second_utc = jiff::Timestamp::from_second(first_utc.as_second() + 5400)?;
-    let first_at = offset
-        .to_datetime(first_utc)
-        .strftime("%Y-%m-%dT%H:%M:%S+02:00")
-        .to_string();
-    let second_at = offset
-        .to_datetime(second_utc)
-        .strftime("%Y-%m-%dT%H:%M:%S+02:00")
-        .to_string();
-
-    let scheduled_out = common::stdout(
-        &run_in_session(
-            &c.env,
-            &dm_native,
-            &[
-                "company",
-                "message",
-                "--to",
-                "steven@example.com",
-                "--text",
-                "Original reminder",
-                "--at",
-                &first_at,
-                "--json",
-            ],
-        )
-        .success(),
-    );
-    let scheduled: Value = serde_json::from_str(&scheduled_out)?;
-    let first_id = scheduled["id"]
-        .as_str()
-        .ok_or_else(|| anyhow!("missing scheduled id"))?
-        .to_owned();
-    assert_eq!(scheduled["post_at"], first_utc.to_string());
-
-    let list_out = common::stdout(
-        &run_in_session(
-            &c.env,
-            &dm_native,
-            &[
-                "company",
-                "scheduled",
-                "list",
-                "--to",
-                "steven@example.com",
-                "--json",
-            ],
-        )
-        .success(),
-    );
-    let listed: Vec<Value> = serde_json::from_str(&list_out)?;
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0]["id"], first_id);
-
-    // Change via cancel + re-schedule.
-    run_in_session(
-        &c.env,
-        &dm_native,
-        &["company", "scheduled", "cancel", "--id", &first_id],
-    )
-    .success();
-    let replacement_out = common::stdout(
-        &run_in_session(
-            &c.env,
-            &dm_native,
-            &[
-                "company",
-                "message",
-                "--to",
-                "steven@example.com",
-                "--text",
-                "Updated reminder",
-                "--at",
-                &second_at,
-                "--json",
-            ],
-        )
-        .success(),
-    );
-    let replacement: Value = serde_json::from_str(&replacement_out)?;
-    let second_id = replacement["id"]
-        .as_str()
-        .ok_or_else(|| anyhow!("missing replacement scheduled id"))?
-        .to_owned();
-    assert_eq!(replacement["post_at"], second_utc.to_string());
-
-    let list_after_change: Vec<Value> = serde_json::from_str(&common::stdout(
-        &run_in_session(
-            &c.env,
-            &dm_native,
-            &[
-                "company",
-                "scheduled",
-                "list",
-                "--to",
-                "steven@example.com",
-                "--json",
-            ],
-        )
-        .success(),
-    ))?;
-    assert_eq!(list_after_change.len(), 1);
-    assert_eq!(list_after_change[0]["id"], second_id);
-
-    // Cancel before delivery leaves empty pending schedule.
-    run_in_session(
-        &c.env,
-        &dm_native,
-        &["company", "scheduled", "cancel", "--id", &second_id],
-    )
-    .success();
-    let list_after_cancel: Vec<Value> = serde_json::from_str(&common::stdout(
-        &run_in_session(
-            &c.env,
-            &dm_native,
-            &[
-                "company",
-                "scheduled",
-                "list",
-                "--to",
-                "steven@example.com",
-                "--json",
-            ],
-        )
-        .success(),
-    ))?;
-    assert!(list_after_cancel.is_empty());
     Ok(())
 }
 
-/// Teams parity & scheduled delivery acceptance:
-/// - Native Teams scheduling is refused locally with zero Microsoft wire calls.
-/// - Interactive personal turn uses Ada's personal credential; unattended
-///   runtime scheduled wakeup uses company credentials (`--operator` and
-///   `--thread-link` refused) and preserves native personal Markdown rendering
-///   across restart.
-/// - Revoked personal standing (disabled, guest, uninstalled), group-chat
-///   removal, deleted channel thread root, and Graph outage fail closed on
-///   unattended `company reply` with zero posts and no widening.
 #[test]
-fn unattended_scheduled_delivery_and_revoked_access_on_teams() -> anyhow::Result<()> {
+fn slack_unattended_reply_refuses_deleted_or_tombstoned_thread_root() -> anyhow::Result<()> {
+    let (c, _session, native, root) = slack_channel_thread_after_settled_turn();
+    let posts_before = c.slack.posts().len();
+
+    // Tombstoned thread root (deleted with replies remaining) fails closed.
+    c.slack.tombstone_message(&root);
+    run_in_session(
+        &c.env,
+        &native,
+        &["company", "reply", "--text", "Tombstoned thread post."],
+    )
+    .failure();
+    assert_eq!(c.slack.posts().len(), posts_before);
+
+    // Completely deleted thread root fails closed with zero posts.
+    c.slack.delete_message(&root);
+    run_in_session(
+        &c.env,
+        &native,
+        &["company", "reply", "--text", "Deleted thread post."],
+    )
+    .failure();
+    assert_eq!(c.slack.posts().len(), posts_before);
+    Ok(())
+}
+
+#[test]
+fn teams_unattended_reply_uses_company_credentials_and_survives_restart() -> anyhow::Result<()> {
     let erp = FakeMcp::start("erp", &[(ADA_ERP, "ada"), (ACME_ERP, "acme")]);
     let hosting = FakeMcp::start("hosting", &[(OPERATOR_HOSTING, "operator")]);
     let mut c = TeamsCompany::start(false)?;
     set_secret(&c.env, None, "OPERATOR_HOSTING", OPERATOR_HOSTING);
     set_secret(&c.env, Some(COMPANY), "ADA_ERP", ADA_ERP);
     set_secret(&c.env, Some(COMPANY), "ACME_ERP", ACME_ERP);
-    // Add host-level operator MCP server for --operator isolation proof.
     let global_cfg_path = c.home().global_config();
     let mut global_cfg = std::fs::read_to_string(&global_cfg_path)?;
     global_cfg.push_str(&format!(
@@ -467,14 +320,13 @@ fn unattended_scheduled_delivery_and_revoked_access_on_teams() -> anyhow::Result
             erp.url
         ),
     );
-    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
-    let personal_conv = "a:1personal-ada-sched";
-    c.teams.install_for(USER_ADA_ID, personal_conv);
 
-    // 1. Interactive personal turn: Ada's personal credential + native Markdown reply.
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let personal_conv = "a:1personal-ada-cred";
+    c.teams.install_for(USER_ADA_ID, personal_conv);
     let before = c.runtime.threads();
     let ask = personal_activity(
-        "parity-pm-sched-1",
+        "parity-pm-cred-1",
         personal_conv,
         USER_ADA_ID,
         "Ada Example",
@@ -485,6 +337,7 @@ fn unattended_scheduled_delivery_and_revoked_access_on_teams() -> anyhow::Result
     wait_for_binding(&c.env, &session);
     let native = c.runtime.native_id(&session);
 
+    // Interactive personal turn uses Ada's personal login.
     let erp_before = erp.received().len();
     run_in_session(
         &c.env,
@@ -497,46 +350,13 @@ fn unattended_scheduled_delivery_and_revoked_access_on_teams() -> anyhow::Result
         Some(ADA_ERP)
     );
     c.reply_via_cli(&session, "Scheduled via runtime.")?;
-    let initial_posts = c.wait_for_posts(1)?;
-    assert_eq!(initial_posts[0].conversation_id, personal_conv);
-    assert_eq!(
-        initial_posts[0].text.as_deref(),
-        Some("Scheduled via runtime.")
-    );
-    assert!(initial_posts[0].card_body_text.is_none());
+    let _ = c.wait_for_posts(1)?;
 
-    // 2. Native Teams scheduling commands fail locally with ZERO Microsoft wire calls.
-    let wire_before = c.teams.total_wire_requests();
-    for args in [
-        vec![
-            "message",
-            "--to",
-            "ada@example.com",
-            "--text",
-            "Later",
-            "--at",
-            "2099-01-01T09:00:00Z",
-        ],
-        vec!["scheduled", "list"],
-        vec!["scheduled", "cancel", "--id", "Q123"],
-    ] {
-        assert!(
-            c.company(Some(&session), &args)?.is_err(),
-            "Teams must refuse native scheduling command: {args:?}"
-        );
-    }
-    assert_eq!(
-        c.teams.total_wire_requests(),
-        wire_before,
-        "refused Teams native scheduling commands must make zero Microsoft wire requests"
-    );
-
-    // 3. Unattended runtime scheduled wakeup in Ada's bound personal session:
-    //    uses company credential, refuses --operator and --thread-link, and
-    //    posts native personal Markdown back to `personal_conv`.
+    // Unattended scheduled wakeup uses company credential, refuses --operator
+    // and --thread-link, and preserves native personal Markdown rendering.
     c.runtime.records(
         &session,
-        "Scheduled reminder for ada@example.com: review weekly numbers.",
+        "Scheduled reminder for ada@example.com.",
         &scheduled_author("teams-reminder-1"),
     );
     let erp_before = erp.received().len();
@@ -579,7 +399,7 @@ fn unattended_scheduled_delivery_and_revoked_access_on_teams() -> anyhow::Result
         "unattended Teams personal reply must preserve native PersonalText Markdown rendering"
     );
 
-    // 4. Restart with same registration preserves the exact destination.
+    // Restart with the same registration preserves the exact destination.
     c.restart_processes()?;
     c.runtime.set_status(&session, "idle");
     c.runtime.records(
@@ -603,9 +423,16 @@ fn unattended_scheduled_delivery_and_revoked_access_on_teams() -> anyhow::Result
             .conversation_id,
         personal_conv
     );
+    Ok(())
+}
 
-    // 5. Revoked personal standing & Graph outage fail closed with zero posts.
+#[test]
+fn teams_unattended_reply_refuses_revoked_personal_standing_and_graph_outage() -> anyhow::Result<()>
+{
+    let personal_conv = "a:1personal-ada-revoke";
+    let (c, _session, native) = teams_personal_after_settled_turn(personal_conv)?;
     let posts_before = c.teams.posts().len();
+
     c.teams.set_user_disabled(USER_ADA_ID, true);
     run_in_session(
         &c.env,
@@ -652,9 +479,13 @@ fn unattended_scheduled_delivery_and_revoked_access_on_teams() -> anyhow::Result
     )
     .failure();
     assert_eq!(c.teams.posts().len(), posts_before);
-    c.teams.set_graph_unavailable(false);
+    Ok(())
+}
 
-    // 6. Group chat removal & deleted channel thread root refuse with zero posts (no widening).
+#[test]
+fn teams_unattended_reply_refuses_removed_group_chat() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
     let group_id = "19:group-sched@thread.v2";
     let grp_msg_id = "parity-grp-sched-1";
     c.teams
@@ -700,7 +531,13 @@ fn unattended_scheduled_delivery_and_revoked_access_on_teams() -> anyhow::Result
     )
     .failure();
     assert_eq!(c.teams.posts().len(), posts_before);
+    Ok(())
+}
 
+#[test]
+fn teams_unattended_reply_refuses_deleted_channel_thread_root() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
     let team_id = "88888888-8888-4888-8888-888888888888";
     let chan_id = "19:chan-sched@thread.tacv2";
     let root_id = "1700000500000";
@@ -798,7 +635,6 @@ fn teams_outage_notice_mentions_waiting_member_once_without_fabricating() -> any
         })],
     );
 
-    // 1. Open and settle the channel thread session normally first.
     let before = c.runtime.threads();
     let initial = channel_activity(
         root_id,
@@ -817,7 +653,6 @@ fn teams_outage_notice_mentions_waiting_member_once_without_fabricating() -> any
     c.reply_via_cli(&session, "Initial answer.")?;
     let posts_after_initial = c.wait_for_posts(1)?.len();
 
-    // 2. Simulate runtime send outage on Ada's follow-up in the same thread.
     c.runtime.flag("send-failure", true);
     let followup = channel_activity(
         followup_id,
@@ -833,8 +668,6 @@ fn teams_outage_notice_mentions_waiting_member_once_without_fabricating() -> any
     );
     assert_eq!(c.deliver_activity(&followup, Some(&jwt))?, 200);
 
-    // Wait until the runner has hit the failed send and recorded a failure for
-    // this conversation, then advance the operator clock past one minute.
     wait_condition(
         "runner records outage failure before advancing clock",
         Duration::from_secs(20),
@@ -890,8 +723,6 @@ fn teams_outage_notice_mentions_waiting_member_once_without_fabricating() -> any
         }]))
     );
 
-    // Advancing the clock further does not duplicate the notice; recovering
-    // delivers the saved question and answers cleanly.
     let inputs_before = c.runtime.message_count(&session);
     c.clock.advance_seconds(150);
     c.runtime.flag("send-failure", false);
@@ -933,7 +764,6 @@ fn teams_shared_space_reply_to_me_requires_readable_history() -> anyhow::Result<
         name: "General",
     });
 
-    // Establish an asking session + a held group-chat reference.
     let before = c.runtime.threads();
     let ask = personal_activity(
         "parity-pm-ask-1",
@@ -970,7 +800,6 @@ fn teams_shared_space_reply_to_me_requires_readable_history() -> anyhow::Result<
     assert_eq!(c.deliver_activity(&grp_init, Some(&jwt))?, 200);
     let _grp_session = c.wait_for_session(&before)?;
 
-    // Withhold RSC history reads on both channel and group chat.
     c.teams
         .set_channel_history_forbidden(team_id, chan_id, true);
     c.teams.set_chat_history_forbidden(group_id, true);
@@ -1016,7 +845,6 @@ fn teams_shared_space_reply_to_me_requires_readable_history() -> anyhow::Result<
         "withheld history consent must refuse before any Bot Connector post"
     );
 
-    // Ordinary outreach without `--reply-to-me` still works in both spaces.
     c.company(
         Some(&asking),
         &[
@@ -1035,7 +863,6 @@ fn teams_shared_space_reply_to_me_requires_readable_history() -> anyhow::Result<
     .map_err(anyhow::Error::msg)?;
     assert_eq!(c.teams.posts().len(), 2);
 
-    // Restoring RSC history consent allows `--reply-to-me` in both spaces.
     c.teams
         .set_channel_history_forbidden(team_id, chan_id, false);
     c.teams.set_chat_history_forbidden(group_id, false);
@@ -1067,40 +894,49 @@ fn teams_shared_space_reply_to_me_requires_readable_history() -> anyhow::Result<
     Ok(())
 }
 
-/// Teams CLI parity surfaces at the real connector boundary:
-/// - `company status` emits best-effort typing indicator only; `--clear` is a no-op.
-/// - `company reply --thread-link` enforces admin standing + personal destination
-///   (refuses non-admin or uninstalled app without posting shared reply; delivers
-///   private DM link first before shared reply when eligible).
-/// - `mcp sign-in --to <email>` delivers a private sign-in DM on Teams and refuses
-///   when the app is not installed for the target member.
-/// - `company customer-channel` refuses locally on Teams with zero Microsoft calls.
 #[test]
-fn teams_cli_parity_surfaces_status_thread_link_sign_in_and_customer_channel() -> anyhow::Result<()>
-{
-    let oauth = FakeOAuthMcp::start(OAuthMcpOptions {
-        name: "archive".to_owned(),
-        registration_supported: true,
-        pkce_s256_supported: true,
-        iss_parameter_supported: true,
-        openid_provider: true,
-        signed_return_supported: true,
-        id_token_algs: None,
-        ema_jwt_bearer_supported: false,
-        expected_client: None,
-    });
+fn teams_status_emits_typing_without_posting_chat_messages() -> anyhow::Result<()> {
     let c = TeamsCompany::start(false)?;
-    patch_company(
-        &c.env,
-        COMPANY,
-        &format!(
-            "mcp:\n  archive:\n    url: '{}'\n    description: Company archive\n    speaker_login: sign-in\n",
-            oauth.mcp_url
-        ),
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let personal_conv = "a:1personal-ada-status";
+    let before = c.runtime.threads();
+    let ask = personal_activity(
+        "parity-pm-status-1",
+        personal_conv,
+        USER_ADA_ID,
+        "Ada Example",
+        "Check status behavior",
     );
+    assert_eq!(c.deliver_activity(&ask, Some(&jwt))?, 200);
+    let session = c.wait_for_session(&before)?;
+    wait_for_binding(&c.env, &session);
+    let native = c.runtime.native_id(&session);
+
+    let typing_before = c.teams.typing_events().len();
+    run_in_session(
+        &c.env,
+        &native,
+        &["company", "status", "--text", "Checking ledger"],
+    )
+    .success();
+    wait_condition(
+        "Teams status update emits a Bot Connector typing activity",
+        Duration::from_secs(10),
+        || c.teams.typing_events().len() > typing_before,
+    )?;
+    assert!(
+        c.teams.posts().is_empty(),
+        "Teams status must never post a chat message"
+    );
+    Ok(())
+}
+
+#[test]
+fn teams_thread_link_enforces_admin_standing_and_personal_delivery_order() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
     let jwt = c.teams.sign_bot_jwt(APP_ID)?;
     let team_id = "88888888-8888-4888-8888-888888888888";
-    let chan_id = "19:chan-parity@thread.tacv2";
+    let chan_id = "19:chan-link@thread.tacv2";
     let root_id = "1700000700000";
     let bob_reply_id = "1700000705000";
     let ada_reply_id = "1700000710000";
@@ -1121,7 +957,7 @@ fn teams_cli_parity_surfaces_status_thread_link_sign_in_and_customer_channel() -
         team_id,
         chan_id,
         root_id,
-        msg(root_id, None, USER_BOB_ID, "Bob Example", "Need status"),
+        msg(root_id, None, USER_BOB_ID, "Bob Example", "Need help"),
         vec![
             msg(
                 bob_reply_id,
@@ -1140,8 +976,6 @@ fn teams_cli_parity_surfaces_status_thread_link_sign_in_and_customer_channel() -
         ],
     );
 
-    // 1. Bob (non-admin) starts the thread: `company status` sends typing only,
-    //    `--clear` is a no-op, and `--thread-link` is refused with zero posts.
     let before = c.runtime.threads();
     let bob_ask = channel_activity(
         bob_reply_id,
@@ -1160,23 +994,7 @@ fn teams_cli_parity_surfaces_status_thread_link_sign_in_and_customer_channel() -
     wait_for_binding(&c.env, &session);
     let native = c.runtime.native_id(&session);
 
-    let typing_before = c.teams.typing_events().len();
-    run_in_session(
-        &c.env,
-        &native,
-        &["company", "status", "--text", "Checking permissions"],
-    )
-    .success();
-    wait_condition(
-        "Teams status update emits a Bot Connector typing activity",
-        Duration::from_secs(10),
-        || c.teams.typing_events().len() > typing_before,
-    )?;
-    assert!(
-        c.teams.posts().is_empty(),
-        "Teams status must never post a chat message"
-    );
-
+    // Non-admin Bob is refused with zero posts.
     run_in_session(
         &c.env,
         &native,
@@ -1191,11 +1009,8 @@ fn teams_cli_parity_surfaces_status_thread_link_sign_in_and_customer_channel() -
     .failure();
     assert!(c.teams.posts().is_empty());
     c.reply_via_cli(&session, "Only an admin can get the thread link.")?;
-    assert_eq!(c.teams.posts().len(), 1);
 
-    // 2. Ada (admin) asks in the same thread:
-    //    - Without personal app installed, `--thread-link` fails and posts NO shared reply.
-    //    - With personal app installed, private link DM lands first, then shared reply.
+    // Admin Ada without personal app installed refuses without posting shared reply.
     let inputs_before = c.runtime.message_count(&session);
     let ada_ask = channel_activity(
         ada_reply_id,
@@ -1227,12 +1042,9 @@ fn teams_cli_parity_surfaces_status_thread_link_sign_in_and_customer_channel() -
         ],
     )
     .failure();
-    assert_eq!(
-        c.teams.posts().len(),
-        posts_before,
-        "missing personal app must refuse --thread-link without posting shared reply"
-    );
+    assert_eq!(c.teams.posts().len(), posts_before);
 
+    // Once Ada's personal app is installed, private link DM lands first, then shared reply.
     let ada_chat = "a:1personal-ada-link";
     c.teams.install_for(USER_ADA_ID, ada_chat);
     run_in_session(
@@ -1266,9 +1078,47 @@ fn teams_cli_parity_surfaces_status_thread_link_sign_in_and_customer_channel() -
         posts[posts_before + 1].card_body_text.as_deref(),
         Some("Check your DM.")
     );
+    Ok(())
+}
 
-    // 3. `instrukt mcp sign-in archive --to bob@example.com`:
-    //    refused when app is not installed for Bob; succeeds to Bob's personal chat when installed.
+#[test]
+fn teams_mcp_sign_in_delivers_private_dm_and_refuses_uninstalled_app() -> anyhow::Result<()> {
+    let oauth = FakeOAuthMcp::start(OAuthMcpOptions {
+        name: "archive".to_owned(),
+        registration_supported: true,
+        pkce_s256_supported: true,
+        iss_parameter_supported: true,
+        openid_provider: true,
+        signed_return_supported: true,
+        id_token_algs: None,
+        ema_jwt_bearer_supported: false,
+        expected_client: None,
+    });
+    let c = TeamsCompany::start(false)?;
+    patch_company(
+        &c.env,
+        COMPANY,
+        &format!(
+            "mcp:\n  archive:\n    url: '{}'\n    description: Company archive\n    speaker_login: sign-in\n",
+            oauth.mcp_url
+        ),
+    );
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let ada_chat = "a:1personal-ada-signin";
+    c.teams.install_for(USER_ADA_ID, ada_chat);
+    let before = c.runtime.threads();
+    let ask = personal_activity(
+        "parity-pm-signin-1",
+        ada_chat,
+        USER_ADA_ID,
+        "Ada Example",
+        "Send Bob a sign-in link.",
+    );
+    assert_eq!(c.deliver_activity(&ask, Some(&jwt))?, 200);
+    let session = c.wait_for_session(&before)?;
+    wait_for_binding(&c.env, &session);
+    let native = c.runtime.native_id(&session);
+
     let posts_before = c.teams.posts().len();
     run_in_session(
         &c.env,
@@ -1299,8 +1149,12 @@ fn teams_cli_parity_surfaces_status_thread_link_sign_in_and_customer_channel() -
             .is_some_and(|t| t.contains(&oauth.base_url)),
         "sign-in DM must contain the OAuth sign-in link"
     );
+    Ok(())
+}
 
-    // 4. `instrukt company customer-channel` refuses locally on Teams with ZERO Microsoft calls.
+#[test]
+fn teams_customer_channel_refuses_locally_with_zero_microsoft_calls() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
     let wire_before = c.teams.total_wire_requests();
     for args in [
         vec!["customer-channel", "show", "--customer", "erp:cust-1"],
@@ -1313,7 +1167,7 @@ fn teams_cli_parity_surfaces_status_thread_link_sign_in_and_customer_channel() -
             "cust-acme",
         ],
     ] {
-        let err = match c.company(Some(&session), &args)? {
+        let err = match c.company(None, &args)? {
             Ok(out) => return Err(anyhow!("expected customer-channel refusal, got: {out}")),
             Err(err) => err,
         };
