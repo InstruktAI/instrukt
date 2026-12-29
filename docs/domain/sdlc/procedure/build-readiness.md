@@ -60,7 +60,9 @@ computers that hand out todos read the recorded result and choose by it.
 8. Check that agents can work here too: a model of the project's
    `todo-owner` role is available (`instrukt agents availability`), and
    `instrukt config validate` accepts the configuration in the project's
-   checkout.
+   checkout. A finding that only todos recorded on this computer need, such as
+   missing `llm.screening`, is no obstacle: the todos that run here are recorded
+   elsewhere.
 9. Record the result, from the worktree:
    - The computer can do the work: `instrukt fleet ready`, naming the files of
      step 4.

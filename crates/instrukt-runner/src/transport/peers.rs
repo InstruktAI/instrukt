@@ -118,13 +118,22 @@ impl Peers {
         let stranger = fresh_name()?;
         let name = fresh_name()?;
         let mut mine = self.client.subscribe(&format!("{ANSWERS}.{me}.*.{name}"))?;
-        let mut overheard = self
-            .client
-            .subscribe(&format!("{QUESTIONS}.{stranger}.*.{name}"))?;
+        // None of these may bring anything: a question under another name,
+        // and what is meant for another computer.
+        let mut closed = [
+            format!("{QUESTIONS}.{me}.{stranger}.{name}"),
+            format!("{QUESTIONS}.{stranger}.*.{name}"),
+            format!("{ANSWERS}.{stranger}.*.{name}"),
+        ]
+        .iter()
+        .map(|subject| self.client.subscribe(subject))
+        .collect::<Result<Vec<_>, _>>()?;
         // The server handles what one connection sends in its order: once
         // the last of these is here, so is every other one it let through.
         for subject in [
+            format!("{QUESTIONS}.{me}.{stranger}.{name}"),
             format!("{QUESTIONS}.{stranger}.{me}.{name}"),
+            format!("{ANSWERS}.{stranger}.{me}.{name}"),
             format!("{ANSWERS}.{me}.{stranger}.{name}"),
             format!("{ANSWERS}.{me}.{me}.{name}"),
         ] {
@@ -138,8 +147,12 @@ impl Peers {
             .subject
             .as_str()
             .ends_with(&format!("{me}.{me}.{name}"));
-        let heard = self.client.receive(&mut overheard, Duration::ZERO)?;
-        Ok(!forged && heard.is_none())
+        for subject in &mut closed {
+            if self.client.receive(subject, Duration::ZERO)?.is_some() {
+                return Ok(false);
+            }
+        }
+        Ok(!forged)
     }
 
     /// Listens for questions to this computer.

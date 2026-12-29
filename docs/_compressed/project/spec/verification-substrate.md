@@ -1,6 +1,6 @@
 ---
-source_sha256: e33bf085478fb25b069c46e5070145702498a10563653acbb24029b055c873e3
-model: gemini-4-neon
+source_sha256: fe15b6458bfcd6be7a99fc68963a94bcf00f722a19379f99035cec18fb8d66b5
+model: claude-opus-5-6
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
 ### System archetypes and cheapest honest oracles
@@ -39,6 +39,12 @@ model: gemini-4-neon
 1. isolated real-binary integration suite (`crates/instrukt-cli/tests/cases/company-guest-applications.rs`) running `hosting/guest-app.sh` and `hosting/fleet-smoke.sh` against real `age` (when installed, else multi-recipient fallback), `flock`, `sha256sum`, `tar`, `jq`, `python3 -m venv` and built candidate `instrukt` (`instrukt events alert`, `instrukt tick` delivering through configured `runner.notify`, `instrukt backup run`, `instrukt backup restore`) across two isolated synthetic companies; host mutators (`systemctl`, `systemd-creds`, `id`/`useradd`/`userdel`/`chown`/`setpriv`/`getent`, `limactl`) are isolated behind fixture stubs (`systemctl start` parses and executes generated `Environment=`/`ExecStart=`) without mutating host accounts/services or claiming kernel UID enforcement or PID-1 timer scheduling.
 2. real Linux (Debian 13) container/guest proof across two isolated synthetic companies (`alpha` and `beta`) exercising real `systemd-creds --with-key=host`, `systemd-analyze timespan`/`calendar`, dual-recipient `age` encryption/recovery onto fresh host credential identity, dedicated unprivileged system OS user confinement (`useradd`, `setpriv --no-new-privs`, `0750`/`0440`/`a-w` kernel permissions denying company `secrets.env`, `state/instrukt.db`, cross-company and sibling app configs/state and release writes), `flock -w`, GNU `timeout -k`, offline `python3 -m venv` + `--require-hashes` wheelhouse deployment and real `userdel` on retirement (`systemctl` remains stubbed in PID-1-less containers).
 - blind spots on macOS without `limactl`/Incus (or PID-1-less Linux containers) = live PID-1 `systemd` `.timer` activation of `.service` units and live remote OAuth provider consent/revocation (alongside bare-metal KVM and real private overlay networks).
+### Todos on several computers
+- MUST give each computer isolated root with candidate binary, machine id, local messaging server; between them one more server whose keys hold exactly the rights `project/instrukt/spec/domain/runner` describes; clones share disposable bare repository.
+- one host = roots stand for two computers; whether each uses the other's files by mistake shows only on two hosts.
+- two hosts of one owner = their real runtime, linked by its owner; server and repository reached through a tunnel; runtime starts agents with host's own environment -> practice project's instructions MUST name candidate binary, otherwise agents use the installed one; keep practice project small; MUST remove its runtime projects, threads, checkouts, installed tools afterwards.
+- MUST observe home record, where the session runs, arriving commits, what is left on both sides after delivery; MUST try the opposite: key with a company's rights, build computer naming another linked one, cut connection; 90 minutes of absence needs real time -- the other side's runner keeps its own clock.
+- cannot establish owner's live server configuration, a computer's installed service, runtime behavior while a laptop sleeps.
 ### Execution host, isolation primitive, and concurrency
 - execution host = `local` by default for local CLI, daemon, hook, relocatable-runtime, and loopback webhook/NATS surfaces (Docker-free isolated-root execution on verification host; runs on workstations and containerized company workspaces without container privileges).
 - MUST build `cargo build -p instrukt-cli` once per candidate HEAD and invoke `./target/debug/instrukt` explicitly, NEVER `PATH`-resolved installed binary.

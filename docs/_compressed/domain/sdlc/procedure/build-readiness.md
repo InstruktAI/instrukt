@@ -1,5 +1,5 @@
 ---
-source_sha256: faf5b7775fb7e3532517926115af69f8ced067a4bb40c4ab0c036f8b53bc994e
+source_sha256: bac482b04a2bddac804519b97b9eb8df7e1f92397b3d6ec16cc958cb5922936c
 model: claude-opus-5-6
 ---
 - goal = known whether this computer can do one project's work because the work was done here once: code fetched, built, tested, verified; computers handing out todos read the recorded result and choose by it.
@@ -12,7 +12,7 @@ model: claude-opus-5-6
 5. MUST install what is missing at versions the project states; MAY install development tools that install without this computer's password; leave settings, services and versions other projects here use as they are.
 6. MUST do the work once: install, build, lint, whole test suite, exercise product as project's verification substrate describes; heavy work waits while the computer is busy with its owner's work.
 7. MUST judge what a failure says about the computer: run failing test again alone; passes alone | fails on project's own continuous integration as well -> says something about the project: report per `sdlc/policy/todo-creation-discipline`, leave out of the result.
-8. MUST check agents can work here: a model of project's `todo-owner` role available (`instrukt agents availability`), `instrukt config validate` accepts configuration in project's checkout.
+8. MUST check agents can work here: a model of project's `todo-owner` role available (`instrukt agents availability`), `instrukt config validate` accepts configuration in project's checkout; finding only todos recorded on this computer need (e.g. missing `llm.screening`) = no obstacle -- todos that run here are recorded elsewhere.
 9. MUST record result from the worktree: can do the work -> `instrukt fleet ready` naming files of step 4; cannot -> `instrukt fleet not-ready` with obstacle in one line the project's developer can act on, naming same files; without project's code, naming the project instead.
 10. MUST when password, licence, account | secret stands in the way first record not ready, then ask owner in this conversation and alert them per `general/procedure/event-handling/overview`; continue at step 5 once provided.
 11. MUST remove worktree and build leftovers; keep project's checkout and tools.

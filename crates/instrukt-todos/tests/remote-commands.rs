@@ -630,6 +630,35 @@ fn a_command_whose_answer_is_lost_on_the_way_is_recorded_once() -> TestResult {
 }
 
 #[test]
+fn a_server_vouches_for_no_one_once_a_key_can_do_one_thing_too_many() -> TestResult {
+    let ask = "instrukt.peers.v1.ask";
+    let answer = "instrukt.peers.v1.answer";
+    let own: (&[String], &[String]) = (&[], &[]);
+    let speaks = [
+        [format!("{ask}.{HOME}.*.*")],
+        [format!("{answer}.{HOME}.*.*")],
+    ];
+    let hears = [[format!("{ask}.*.*.*")], [format!("{answer}.*.*.*")]];
+    let vouched = |(publish, subscribe): (&[String], &[String])| -> TestResult<bool> {
+        let key = KeyPair::new_user();
+        let mut granted = grant(&key, HOME)?;
+        granted.publish.extend_from_slice(publish);
+        granted.subscribe.extend_from_slice(subscribe);
+        let server = NatsServer::granting(&[granted])?;
+        Ok(connect(&server, &key, HOME)?.vouched()?)
+    };
+
+    assert!(vouched(own)?);
+    for one in &speaks {
+        assert!(!vouched((one, &[]))?, "it may say {one:?}");
+    }
+    for one in &hears {
+        assert!(!vouched((&[], one))?, "it may hear {one:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_key_without_the_grant_of_a_computer_never_reaches_the_home_computer() -> TestResult {
     let home = HomeComputer::new()?;
     let generation = home.place_on(LAPTOP)?;
