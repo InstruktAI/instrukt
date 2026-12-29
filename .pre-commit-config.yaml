@@ -73,11 +73,13 @@ repos:
         language: system
         always_run: true
         require_serial: true
+      # A merge commit in which every such file is one parent's own version leaves
+      # this check out: both parents had it, and CI runs it on the merge.
       - id: cargo-clippy-and-unit-tests
         name: cargo clippy and colocated unit tests of the crates reached
         files: *rust
         entry: scripts/commit-check.py
-        args: [--pattern, *rust, --run, scripts/with-build-lock.sh scripts/check-rust.sh, --takes-files, --with-removed, --]
+        args: [--pattern, *rust, --run, scripts/with-build-lock.sh scripts/check-rust.sh, --takes-files, --with-removed, --not-on-clean-merge, --]
         language: system
         always_run: true
         require_serial: true
