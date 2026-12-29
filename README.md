@@ -517,6 +517,23 @@ npx skills add InstruktAI/instrukt@v0.1.0 --skill instrukt -g -y
 
 `instrukt -h` lists every command, and every command explains itself with `-h`.
 
+### A second computer
+
+A second computer can work through your todos next to the first, with one list for both.
+
+1. **Choose the home computer.** It keeps the todo list, hands out the work and brings finished work to `main`. Take the one that is always on. It needs no setting.
+2. **Connect the two.** Link them in the agent runtime and let both use the same messaging endpoint, the [computer fleet](docs/project/spec/domain/runner.md). Ask your agent to set this up.
+3. **Set `runner.build_computer: true` on the other one** and run `instrukt install` there. It finds the home computer of each project by itself. Leave the setting off on the home computer.
+
+From then on you create, read and change todos from either computer. `instrukt fleet computers`, on the home computer, shows which build computers take part.
+
+- **The second computer is off.** Todos run on the home computer. A todo that was running on the second computer goes on there when it returns within 90 minutes. After that the home computer continues it from the last pushed code.
+- **The home computer is off.** No new todo starts, and the list can be neither read nor changed until it is back. Such a command says so and records nothing.
+- **The setting is on nowhere.** Each computer works for itself. Keep a project's todos on one of them: with todos of it on two, a build computer you add later cannot tell which list is meant and refuses.
+- **The setting is on everywhere.** A project's list stays on the computer it was started on, and can be used only there.
+
+A company's own computer never takes part. [Build computers →](docs/project/spec/feature/runner/build-computers.md)
+
 ### Upgrading
 
 After the first install, a computer [updates itself](#it-keeps-itself-running). [`UPGRADING.md`](UPGRADING.md) covers changes that need your attention.
