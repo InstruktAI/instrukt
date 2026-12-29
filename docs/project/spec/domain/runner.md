@@ -1595,9 +1595,12 @@ follow a change, and the messaging server vouches for who asks and who answers.
 - The exchange carries what the owner of the operation defined and does not
   repeat a question by itself. Repeating one safely is that owner's rule.
 
-Besides those commands, a home computer asks two things of a build computer
-(`project/instrukt/spec/feature/runner/build-computers`). Both can be asked
+Besides those commands, a home computer asks three things of a build computer
+(`project/instrukt/spec/feature/runner/build-computers`). Each can be asked
 again without a second effect.
+
+- What it says of itself: whether it is a build computer, and which projects it
+  is ready for.
 
 - Whether it takes a todo of a project. A computer that does answers with where
   its runtime starts the session and the model that session runs on, chosen

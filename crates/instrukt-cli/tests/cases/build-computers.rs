@@ -168,6 +168,18 @@ fn home_and_laptop(cluster: &NatsServer) -> anyhow::Result<(Tracked, Tracked)> {
     Ok((home, laptop))
 }
 
+/// Runs `instrukt fleet` in the checkout of `project`'s computer.
+fn computers<const N: usize>(project: &Tracked, args: [&str; N]) -> anyhow::Result<String> {
+    let run = project
+        .env
+        .instrukt(project.repo.path())
+        .arg("fleet")
+        .args(args)
+        .assert()
+        .success();
+    Ok(String::from_utf8(run.get_output().stdout.clone())?)
+}
+
 /// `instrukt run` on the computer `id` of `project`, once it answers the
 /// others.
 fn answering(project: &Tracked, id: &str) -> anyhow::Result<fleet::Runner> {
@@ -178,6 +190,7 @@ fn answering(project: &Tracked, id: &str) -> anyhow::Result<fleet::Runner> {
     let question = serde_json::to_vec(&PeerMessage::Offer {
         project: ProjectSlug::parse("demo")?,
         role: RoleName::parse("todo-owner")?,
+        repository: None,
     })?;
     wait_until(
         "answers to other computers",
@@ -206,6 +219,7 @@ fn a_todo_the_home_computer_has_no_place_for_runs_on_a_build_computer() -> anyho
 
     drop(undesignated);
     set_runner(&laptop.env, "build_computer", true.into())?;
+    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     let _runner = answering(&laptop, LAPTOP)?;
     home.tick();
     assert_eq!(laptop.rt.started_count(), 0, "T3 does not link them yet");
@@ -251,12 +265,72 @@ fn a_todo_the_home_computer_has_no_place_for_runs_on_a_build_computer() -> anyho
     Ok(())
 }
 
+// spec: project/instrukt/spec/feature/runner/build-computers UC-BC2
+#[test]
+fn a_build_computer_is_made_ready_for_a_project_without_anyone_waiting() -> anyhow::Result<()> {
+    let cluster = NatsServer::new();
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    set_runner(&home.env, "max_active_todos", 9.into())?;
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    _links::link(&home.env, &laptop.env);
+    _room::load(&laptop.env, 32, 0.0);
+    let _runner = answering(&laptop, LAPTOP)?;
+    let running = || (home.rt.started_count(), laptop.rt.started_count());
+    let owed = || -> anyhow::Result<u32> {
+        let db = laptop.env.instrukt_home().join("state/instrukt.db");
+        let db = instrukt_core::state_db::rusqlite::Connection::open(db)?;
+        let sql = "SELECT count(*) FROM events WHERE name = 'runner.build_readiness_owed'";
+        Ok(db.query_row(sql, [], |row| row.get(0))?)
+    };
+
+    change(&home, "first");
+    home.tick();
+    home.tick();
+    assert_eq!(running(), (1, 0), "nobody waits for the laptop");
+    assert_eq!(owed()?, 1, "one check, however often it is asked");
+    assert!(computers(&home, ["computers"])?.contains("demo · not ready: it is being made ready"));
+
+    let no_compiler = [
+        "not-ready",
+        "--reason",
+        "no compiler",
+        "--needs",
+        "instrukt.yaml",
+    ];
+    computers(&laptop, no_compiler)?;
+    change(&home, "second");
+    home.tick();
+    assert_eq!(running(), (2, 0));
+    assert_eq!(owed()?, 1, "a result that stands is not checked again");
+    assert!(computers(&home, ["computers"])?.contains("demo · not ready: no compiler"));
+
+    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
+    change(&home, "third");
+    home.tick();
+    assert_eq!(running(), (2, 1), "it can do the work now");
+    assert!(computers(&home, ["computers"])?.contains("demo · ready"));
+
+    // The project asks for something else.
+    let config = home.repo.read("instrukt.yaml");
+    home.repo
+        .write("instrukt.yaml", &format!("{config}regenerable: [out]\n"));
+    home.repo.commit("chore: another need");
+    home.repo.git(["push", "--quiet", "origin", "main"]);
+    laptop.repo.git(["fetch", "-q", "origin"]);
+    change(&home, "fourth");
+    home.tick();
+    assert_eq!(running(), (3, 1));
+    assert_eq!(owed()?, 2, "the earlier result no longer stands");
+    Ok(())
+}
+
 // spec: project/instrukt/spec/feature/runner/build-computers UC-BC4
 #[test]
 fn a_todo_goes_on_at_home_once_its_computer_was_away_for_ninety_minutes() -> anyhow::Result<()> {
     let cluster = NatsServer::new();
     let (mut home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&laptop.env, "build_computer", true.into())?;
+    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     _links::link(&home.env, &laptop.env);
     _room::load(&laptop.env, 32, 0.0);
     let _runner = answering(&laptop, LAPTOP)?;
@@ -365,6 +439,7 @@ fn a_todo_starts_on_the_computer_with_the_most_room() -> anyhow::Result<()> {
     let (home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&home.env, "max_active_todos", 3.into())?;
     set_runner(&laptop.env, "build_computer", true.into())?;
+    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     _links::link(&home.env, &laptop.env);
     let _runner = answering(&laptop, LAPTOP)?;
     let running = || (home.rt.started_count(), laptop.rt.started_count());

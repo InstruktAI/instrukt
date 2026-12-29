@@ -195,3 +195,12 @@ rejection pass.)
   inside `<slug>/work` before requesting review. If required facts or
   contracts are missing and cannot be reconstructed from source, surface the
   gap explicitly rather than guessing.
+
+<!-- planned:run-todos-on-linked-computers -->
+
+- When the work fails because of the computer it runs on, such as a missing or
+  wrong tool, and not because of the change, run `instrukt fleet check` there
+  with the reason. An agent then finds out again what that computer can do
+  (`sdlc/procedure/build-readiness`).
+
+<!-- /planned:run-todos-on-linked-computers -->

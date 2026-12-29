@@ -84,12 +84,17 @@ current result the computer is not ready.
 - When a todo comes up for a project a build computer has no current result
   for, the runner starts a readiness check there and the todo starts elsewhere
   without waiting. A developer can also ask for a check.
-- An agent carries the check out on the build computer under its procedure and
-  records the result.
-- A result stops being current when the project's stated needs change, and when
-  a todo is recorded as failed there because of the computer itself. A current
-  result of not ready starts no new check by itself.
-- At most one check runs per project and computer.
+- An agent carries the check out on the build computer under
+  `sdlc/procedure/build-readiness`, started by the event
+  `runner.build_readiness_owed`, and records the result with
+  `instrukt fleet ready` or `instrukt fleet not-ready`. It names the files and
+  folders that state what the project needs. Which these are is the agent's
+  judgment.
+- A result stops being current when the project's code there holds other
+  content under those names. Whoever finds that work failed because of the
+  computer itself asks for a new check with `instrukt fleet check`, as a
+  developer can. A current result of not ready starts no new check by itself.
+- At most one check runs per project and computer, unless one is asked for.
 - The home computer sends no secret to a build computer, for a check or for a
   todo.
 
@@ -104,8 +109,10 @@ current result the computer is not ready.
   the only writer of main hold unchanged
   (`project/instrukt/spec/feature/workflow/integration-gate`). Integration runs
   on the home computer.
-- The home computer names the computer each active todo runs on. It lists the
-  build computers with, per project, whether each is ready and otherwise why.
+- The home computer names the computer each active todo runs on. With
+  `instrukt fleet computers` it lists the build computers and, per project,
+  whether each is ready and otherwise why. Computers go by the name they have in
+  the runtime.
 
 ### When the computer goes away
 

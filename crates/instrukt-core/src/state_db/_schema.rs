@@ -236,7 +236,8 @@ pub(super) const SCHEMA: Schema = Schema {
         ),
         // Version 76: the todos whose sessions run here while their record is
         // on another computer, and how long the computer a watched execution
-        // runs on has been away. None ran elsewhere before.
+        // runs on has been away. None ran elsewhere before. And whether
+        // this computer can do a project's work, which nobody asked before.
         Migration::Sql(
             "CREATE TABLE hosted_todos (
                  todo_id    TEXT PRIMARY KEY,
@@ -246,7 +247,16 @@ pub(super) const SCHEMA: Schema = Schema {
                  generation INTEGER NOT NULL
              );
              CREATE UNIQUE INDEX hosted_todos_name ON hosted_todos (project, slug);
-             ALTER TABLE executions ADD COLUMN absence TEXT;",
+             ALTER TABLE executions ADD COLUMN absence TEXT;
+             CREATE TABLE build_readiness (
+                 project        TEXT PRIMARY KEY,
+                 verdict        TEXT NOT NULL,
+                 reason         TEXT,
+                 at             TEXT NOT NULL,
+                 session        TEXT,
+                 checked_commit TEXT,
+                 needs          TEXT NOT NULL
+             );",
         ),
     ],
 };

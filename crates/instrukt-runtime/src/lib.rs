@@ -19,7 +19,7 @@ pub use _types::{
     ExecutionRootMode, ExecutionRootStatus, HostRoom, HostStrain, InputObservation, InputState,
     LaunchInteractionMode, LaunchRuntimeMode, NativeActivity, NativeLaunch, ObservedSnapshot,
     ObservedTurn, OpeningInput, OpeningText, Presence, ProviderFacts, ProviderSnapshot,
-    RUNTIME_COMMAND_TIMEOUT, ReportedModel, ResolvedLaunchModes, RuntimeStart, SelectionOperation,
-    SendEvidence, SessionPlace, SessionState, Thread, TurnFile, TurnState, TypedInput, UsageWindow,
-    WorktreeActivity, WorktreeRequest,
+    RUNTIME_COMMAND_TIMEOUT, ReportedModel, ResolvedLaunchModes, RuntimeEnvironment, RuntimeStart,
+    SelectionOperation, SendEvidence, SessionPlace, SessionState, Thread, TurnFile, TurnState,
+    TypedInput, UsageWindow, WorktreeActivity, WorktreeRequest,
 };

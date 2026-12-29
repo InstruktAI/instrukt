@@ -1,6 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
-assertion_line: 437
 expression: h.help()
 ---
 Context engineering for coding agents
@@ -24,7 +23,7 @@ Commands:
   review     Independent review evidence of exact commits, and moving it between computers
   events     Discover producer-declared event types and their schemas
   ticks      Scheduled tick status
-  fleet      Read the live fleet membership record and capability-removal readiness
+  fleet      The developer's computers: fleet membership, and which projects each can build
   backup     Encrypted offsite backup, generation listing and guarded restore of this instrukt home
   is-safe    Check whether untrusted text is safe (free of prompt injection) before reading it
   jail       Inspect and exercise jailed stranger-facing procedure execution on this guest

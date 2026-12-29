@@ -264,6 +264,14 @@ pub struct HostRoom {
     pub idle_cores: f64,
 }
 
+/// How the runtimes of a developer's computers know one of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeEnvironment {
+    pub id: String,
+    /// The name its developer gave it there.
+    pub label: Option<String>,
+}
+
 /// Where a session is that is not on this computer, in the runtime's own
 /// names: one of the environments it is linked to, and the project there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

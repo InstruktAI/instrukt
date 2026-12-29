@@ -6,7 +6,7 @@ use instrukt_core::home::Home;
 use instrukt_core::ids::SessionRef;
 use instrukt_runtime::{
     ExecutionRootCause, LaunchInteractionMode, LaunchRuntimeMode, ResolvedLaunchModes,
-    RuntimeError, RuntimeStart, TurnFile,
+    RuntimeEnvironment, RuntimeError, RuntimeStart, TurnFile,
 };
 use serde_json::json;
 
@@ -352,9 +352,8 @@ fn admitted_provider<'a>(
     Ok(provider)
 }
 
-/// The environment id of this computer's server, by which linked servers
-/// address it.
-pub(crate) fn environment(access: Access<'_>) -> Result<String, RuntimeError> {
+/// The identity of a server, by which linked servers address it, and its name.
+pub(crate) fn environment(access: Access<'_>) -> Result<RuntimeEnvironment, RuntimeError> {
     let server = access.admit("orchestration:read", "instrukt-launch-metadata")?;
     let config = server
         .call(
@@ -366,11 +365,18 @@ pub(crate) fn environment(access: Access<'_>) -> Result<String, RuntimeError> {
         )
         .map_err(|err| err.into_dispatch().into_inner());
     server.finish("t3_launch_metadata_token_cleanup_failed");
-    config?["environment"]["environmentId"]
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| super::refused("the server names no environment of its own"))
+    let environment = &config?["environment"];
+    let text = |field: &str| {
+        environment[field]
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    Ok(RuntimeEnvironment {
+        id: text("environmentId")
+            .ok_or_else(|| super::refused("the server names no environment of its own"))?,
+        label: text("label"),
+    })
 }
 
 /// Checks a selection for a live thread as a launch with it is checked.

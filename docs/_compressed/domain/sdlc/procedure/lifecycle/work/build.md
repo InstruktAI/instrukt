@@ -1,6 +1,6 @@
 ---
-source_sha256: 11142730ab3a07b37ac7fa6c220dcaa4b49566681216e0369a6ee257793e1558
-model: gemini-4-neon
+source_sha256: 4f7e395575efe655dc9350762566ccf6523ac441a61672b6114107e51d9e6a73
+model: claude-opus-5-6
 ---
 - goal = deliver approved intent cleanly inside `<slug>/work` (by continuing engineering owner under `sdlc/procedure/lifecycle/overview` or delegated `builder`), producing economical, well-tested, review-ready commits.
 - preconditions = readable `input` all kinds; features carry approved `prd`; bug `diagnosis` sharpens symptom without replacing `input`; optional `implementation-plan`, `architecture` or `log` are working hypotheses/context, not mandatory prerequisites.
@@ -26,3 +26,4 @@ model: gemini-4-neon
 ## Outputs & Recovery
 - outputs = cohesive verified commits in `<slug>/work` + pending contract updates + concise `log` decisions/evidence and optional `deferrals`.
 - MUST if stuck after two attempts on same mechanism stop patching and reconsider design against smaller working extension (peer challenge when consequential, or report blocker to `todo-owner` if delegated); resolve upstream merge conflicts, failed checks or dirty tree in `<slug>/work` before review; surface missing unreconstructable facts explicitly rather than guessing.
+- MUST when work fails because of the computer it runs on (missing | wrong tool), not because of the change, run `instrukt fleet check` there with the reason -> an agent finds out again what that computer can do (`sdlc/procedure/build-readiness`).

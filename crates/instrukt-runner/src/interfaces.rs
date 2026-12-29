@@ -1183,9 +1183,32 @@ pub enum PeerMessage {
     Offer {
         project: ProjectSlug,
         role: RoleName,
+        /// The project's repository on its code host, for a computer that
+        /// does not have the code yet.
+        repository: Option<String>,
     },
     /// That a todo runs there from now on.
     Host(HostedTodo),
+    /// Whether it is a build computer, and what it can do the work of.
+    Introduce,
+}
+
+/// The answer to [`PeerMessage::Introduce`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Introduction {
+    /// The name its developer gave it.
+    pub name: Option<String>,
+    pub build_computer: bool,
+    /// Empty unless it is a build computer.
+    pub projects: Vec<ProjectReadiness>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectReadiness {
+    pub project: ProjectSlug,
+    pub ready: bool,
+    /// Why it is not.
+    pub reason: Option<String>,
 }
 
 /// A todo that runs on a computer which does not hold its record.

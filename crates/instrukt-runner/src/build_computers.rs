@@ -12,11 +12,14 @@ use instrukt_core::config::Configuration;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName};
 use instrukt_core::machine::{self, MachineId};
+use instrukt_core::publication::PublishedRecord;
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 
 use crate::computer_fleet::{self, LastSeen, Unopened};
-use crate::interfaces::{HostReply, HostedTodo, Offer, OpenOffer, PeerMessage, TodoPlacement};
+use crate::interfaces::{
+    HostReply, HostedTodo, Introduction, Offer, OpenOffer, PeerMessage, TodoPlacement,
+};
 use crate::runtime::RuntimeAdapter;
 use crate::sessions::SessionsError;
 use crate::transport::peers::Peers;
@@ -29,6 +32,23 @@ const HOST_WAIT: Duration = Duration::from_secs(30);
 /// A computer not seen for this long is away, and is not waited for. A
 /// present one writes its entry far more often.
 const PRESENT: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
+
+/// How long a computer may take to introduce itself.
+const INTRODUCTION_WAIT: Duration = Duration::from_secs(10);
+
+/// The developer's other computers seen lately, each with what it says of
+/// itself; `None` for one that does not answer.
+pub fn introductions(home: &Home, now: Timestamp) -> Vec<(MachineId, Option<Introduction>)> {
+    let computers = BuildComputers::new(home, true, now);
+    let others = computers.fleet().map_or(&[][..], |(_, others)| others);
+    others
+        .iter()
+        .map(|computer| {
+            let said = computers.ask(computer, &PeerMessage::Introduce, INTRODUCTION_WAIT);
+            (computer.clone(), said)
+        })
+        .collect()
+}
 
 /// A computer and what it offers.
 #[derive(Clone)]
@@ -167,9 +187,15 @@ impl<'a> BuildComputers<'a> {
         project: &ProjectSlug,
         role: &RoleName,
     ) -> Option<Offer> {
+        let repository = PublishedRecord::load(self.home, project)
+            .ok()
+            .flatten()
+            .and_then(|record| Configuration::load(self.home, Some(&record.checkout)).ok())
+            .and_then(|config| config.github_repository().ok().flatten().map(str::to_owned));
         let message = PeerMessage::Offer {
             project: project.clone(),
             role: role.clone(),
+            repository,
         };
         self.ask(computer, &message, OFFER_WAIT)
     }

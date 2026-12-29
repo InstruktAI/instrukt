@@ -15,8 +15,8 @@ use instrukt_runtime::{
     Capability, DeliveryRealization, DispatchError, ExecutionRootCause, ExecutionRootMode,
     ExecutionRootStatus, HostRoom, InputObservation, NativeActivity, NativeCause, NativeDiagnostic,
     ObservedSnapshot, Presence, ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, Readiness,
-    RuntimeAdapter, RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, SessionPlace,
-    SessionPlaces, SessionState, Thread, WorktreeActivity, diagnose,
+    RuntimeAdapter, RuntimeEnvironment, RuntimeError, RuntimeStart, SelectionOperation,
+    SendEvidence, SessionPlace, SessionPlaces, SessionState, Thread, WorktreeActivity, diagnose,
 };
 use serde::Deserialize;
 
@@ -440,7 +440,7 @@ impl RuntimeAdapter for T3 {
         crate::_t3_readiness::snapshot(home, &self.env, self.read_lease())
     }
 
-    fn environment(&self, home: &Home) -> Result<String, RuntimeError> {
+    fn environment(&self, home: &Home) -> Result<RuntimeEnvironment, RuntimeError> {
         crate::_t3_readiness::environment(self.access(home, None))
     }
 

@@ -14,8 +14,8 @@ use crate::cold_text::ColdTextSource;
 use crate::{
     Capability, CapacityOutcome, DeliveryRealization, DispatchError, ExecutionRootMode,
     ExecutionRootStatus, HostRoom, InputObservation, NativeDiagnostic, ObservedSnapshot,
-    ProviderSnapshot, RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, SessionPlace,
-    Thread, TurnFile, WorktreeActivity, diagnose,
+    ProviderSnapshot, RuntimeEnvironment, RuntimeError, RuntimeStart, SelectionOperation,
+    SendEvidence, SessionPlace, Thread, TurnFile, WorktreeActivity, diagnose,
 };
 
 /// A runtime's readiness kept by the runner: refreshed on the runner's own wake,
@@ -119,9 +119,9 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
     /// that reads readiness once, never for a start.
     fn provider_snapshot(&self, home: &Home) -> Result<ProviderSnapshot, RuntimeError>;
 
-    /// The name the runtimes of other computers know this one's by, for a
+    /// How the runtimes of other computers know this one, for a
     /// [`SessionPlace`].
-    fn environment(&self, _home: &Home) -> Result<String, RuntimeError> {
+    fn environment(&self, _home: &Home) -> Result<RuntimeEnvironment, RuntimeError> {
         Err(RuntimeError::MissingCapability {
             runtime: self.runtime_name().into(),
             capability: Capability::LinkedComputers,
