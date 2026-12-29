@@ -1,6 +1,6 @@
 ---
-source_sha256: 85c6a50433688a1d9fd09d1d2eaca405c8a325a62dd8454f931d0c103ad082d2
-model: gpt-6.2-astra
+source_sha256: 22ab349d5123586a572d07e9787dc3de79bc822f13aba9a7b192d9065477bb52
+model: claude-opus-5-6
 ---
 - scope = shipping repository runs binaries opening outbound connections; identity half = `sdlc/procedure/macos-stable-code-signing`. MUST detect installed prompting per-connection outbound filter before authoring: macOS Little Snitch | Linux OpenSnitch; neither -> end, nothing to declare/apply.
 ### 1. Author at convention path
@@ -10,11 +10,15 @@ model: gpt-6.2-astra
 ### 3. Honor addressing constraint
 - absolute paths = both filters match without expansion. Little Snitch full path (no tilde, environment variable, relative path or pattern) | `identifier.DEV_TEAM_ID/IDENTIFIER`; self-signed local authority lacks team ID, requires path.
 - OpenSnitch = `process.path` operator `simple` | `regexp`; pattern spans accounts. Little Snitch home-directory path = single-account machine-local rule; MUST install at account-neutral path for committed macOS fleet rule.
+- `*` in path | symlink to binary = no match (both tried on Little Snitch 6 from a subscribed group, connection held); MUST name resolved path of the running binary.
+- connection belongs to the program that started the connecting one (agent's command -> agent's application; service's command -> service); rule for application without `via` covers everything it starts -> MUST declare applications starting the binary too.
 ### 4. Accept on host
-- MUST subscribe once per machine via Little Snitch GUI -- no additive CLI, `rulegroup` only toggles existing groups, `restore-model` replaces whole model.
+- MUST subscribe once per machine via Little Snitch GUI, + -> Remote Rule Group, HTTPS address -- no additive CLI, `rulegroup` only toggles existing groups, `restore-model` replaces whole model.
+- HTTPS address = only way in: `file://` refused, rule file on the computer itself is no rule group; registered `.lsrules` file type only looks like an import. NEVER hand a person a file to open; MUST give the address to subscribe to, after a fetch from that computer returned the file.
 - MUST apply OpenSnitch by file drop into daemon rules directory via project's Linux install flow.
 ### 5. Publish for subscription
-- MUST schedule repository job to build served file from reviewed committed rules, deploy to repo's own GitHub Pages over HTTPS with publicly trusted certificate, commit nothing. Host subscribes to `https://<owner>.github.io/<repository>/<file>`; before publication committed rules inert.
+- MUST schedule repository job to build served file from reviewed committed rules, deploy to repo's own GitHub Pages over HTTPS with publicly trusted certificate, commit nothing. Host subscribes to `https://<owner>.github.io/<repository>/<file>`; before publication committed rules inert. Repository turns private | archived -> MUST check address still answers -- Pages site can end with it.
+- rule naming a path in a person's home directory = NEVER in repository or published file; serve to that one computer from operator's own HTTPS server as second subscription.
 - versioned package path = filter sees executing version folder (Homebrew Cellar under `/opt/homebrew` and `/usr/local`). MUST commit formula + binary path within formula folder, never version. Job emits one rule per version and prefix: fetch current version from package manager API, retain every previously published version, add any version named by hand.
 - MUST name stable team-signed Little Snitch identity `identifier.TEAM_ID/IDENTIFIER` instead of path where kept across upgrades (e.g. Developer ID).
 - MUST subscribe once to published file as remote rule group, turn off "Disable new allow rules" -- newly published versions must arrive enabled.
