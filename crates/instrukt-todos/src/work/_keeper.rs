@@ -5,7 +5,7 @@
 //! asks the others once and remembers what it learned, so a computer that
 //! cannot be reached never leads to a second list.
 
-use instrukt_core::config::{Configuration, Module, module_enabled};
+use instrukt_core::config::{self, Configuration, Module, module_enabled};
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::machine::MachineId;
 use instrukt_core::publication::PublishedRecord;
@@ -92,16 +92,40 @@ impl Work {
         let answers = build_computers::lists(self.home(), self.now(), project)
             .inspect_err(|error| tracing::warn!(event = "list_keeper_unasked", %project, %error))
             .map_err(|_| unreachable(project))?;
-        let keeper = judge(
-            project,
-            &answers,
-            todo_lists::has_todos(self.home(), project)?,
-        )?;
-        // A project neither has is not started by asking for it.
-        if keeper != Keeper::Here || self.has_project(project)? {
+        let own = todo_lists::has_todos(self.home(), project)?;
+        let keeper = judge(project, &answers, own)?;
+        // Without a todo here nothing holds the list on this computer yet.
+        if keeper != Keeper::Here || own {
             todo_lists::remember(self.home(), project, &keeper)?;
         }
         Ok(keeper)
+    }
+
+    /// Refuses a todo of `project` while this computer lacks what keeping its
+    /// list takes, which for a build computer starts with the first todo.
+    pub(super) fn admit_new_list(&self, project: &ProjectSlug) -> Result<(), WorkError> {
+        if !self.is_build_computer()? || todo_lists::has_todos(self.home(), project)? {
+            return Ok(());
+        }
+        match config::unmet_todos_screening(self.home())? {
+            Some(reason) => Err(WorkError::TodosScreeningNotReady { reason }),
+            None => Ok(()),
+        }
+    }
+
+    /// Remembers that `project`'s list is on this build computer, once its
+    /// first todo is.
+    pub(super) fn keep_list_here(&self, project: &ProjectSlug) {
+        let kept = self.is_build_computer().and_then(|build_computer| {
+            if build_computer {
+                todo_lists::remember(self.home(), project, &Keeper::Here)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = kept {
+            // The todo itself says so when the others are asked again.
+            tracing::warn!(event = "list_keeper_unkept", %project, %error);
+        }
     }
 
     /// `slug` as a project whose todos another computer keeps while this one

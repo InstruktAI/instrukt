@@ -61,8 +61,9 @@ pub(super) fn hosted_here(
 /// What home made of an operation.
 pub(super) enum Answer<T> {
     Done(T),
-    /// It was applied, and the answer that said how was lost.
-    Applied,
+    /// It was applied, and the answer that said how was lost. The todo as it
+    /// is now, unless home could not say.
+    Applied(Option<Box<TodoView>>),
 }
 
 /// Another computer's record, and what of it an operation is about.
@@ -378,8 +379,8 @@ impl Elsewhere<'_> {
         };
         let unreachable = |why: String| {
             WorkError::refused(format!(
-                "{} is recorded on your home computer, which cannot be reached: {why}; nothing was recorded",
-                self.subject()
+                "your home computer keeps the todos of `{}` and cannot be reached: {why}; nothing was recorded",
+                self.project
             ))
         };
         let config = Configuration::load_global(self.work.home())?;
@@ -408,7 +409,9 @@ impl Elsewhere<'_> {
                 .map_err(|error| {
                     WorkError::refused(format!("home's answer cannot be read here: {error}"))
                 }),
-            RemoteReply::AlreadyApplied { .. } => Ok(Answer::Applied),
+            RemoteReply::AlreadyApplied { todo, .. } => Ok(Answer::Applied(
+                todo.and_then(|todo| serde_json::from_value(todo).ok()),
+            )),
             RemoteReply::Refused { reason } => Err(WorkError::refused(reason)),
             RemoteReply::Failed => Err(WorkError::refused(
                 "your home computer could not carry this out; its log holds the reason",
@@ -435,7 +438,7 @@ impl Elsewhere<'_> {
     pub fn read<T: DeserializeOwned>(&self, operation: RemoteOperation) -> Result<T, WorkError> {
         match self.ask(operation)? {
             Answer::Done(value) => Ok(value),
-            Answer::Applied => Err(self.unreadable()),
+            Answer::Applied(_) => Err(self.unreadable()),
         }
     }
 
@@ -446,8 +449,8 @@ impl Elsewhere<'_> {
         })?;
         match written {
             Answer::Done(outcome) => Ok(outcome),
-            Answer::Applied => {
-                let view = self.view()?;
+            Answer::Applied(now) => {
+                let view = self.as_it_is(now)?;
                 let mut written = None;
                 for version in view.record.artifact(name).iter().flat_map(|a| &a.versions) {
                     if self.wrote(&version.writer)? {
@@ -468,8 +471,8 @@ impl Elsewhere<'_> {
         }
         match stamped {
             Answer::Done(outcome) => Ok(outcome),
-            Answer::Applied => {
-                let view = self.view()?;
+            Answer::Applied(now) => {
+                let view = self.as_it_is(now)?;
                 let mut stamped = None;
                 for stamp in &view.record.stamps {
                     if self.wrote(&stamp.actor)? {
@@ -521,13 +524,13 @@ impl Elsewhere<'_> {
             Answer::Done(reserved) => Ok(reserved),
             // This call reserved it and nothing was started for it yet. Asked
             // anew, home names the reservation and admits no start of its own.
-            Answer::Applied => match self.ask_with_checkout(reserving)? {
+            Answer::Applied(_) => match self.ask_with_checkout(reserving)? {
                 Answer::Done(mut reserved) => {
                     let ReservedAttempt { assignment, .. } = &mut reserved;
                     assignment.dispatch_allowed = true;
                     Ok(reserved)
                 }
-                Answer::Applied => Err(self.unreadable()),
+                Answer::Applied(_) => Err(self.unreadable()),
             },
         }
     }
@@ -542,7 +545,7 @@ impl Elsewhere<'_> {
             base: request.base.cloned(),
         })?;
         match bound {
-            Answer::Done(()) | Answer::Applied => Ok(()),
+            Answer::Done(()) | Answer::Applied(_) => Ok(()),
         }
     }
 
@@ -558,8 +561,8 @@ impl Elsewhere<'_> {
         })?;
         match resolved {
             Answer::Done(outcome) => Ok(outcome),
-            Answer::Applied => {
-                let view = self.view()?;
+            Answer::Applied(now) => {
+                let view = self.as_it_is(now)?;
                 let mut bindings = view.record.bindings.iter();
                 let binding = bindings.find(|binding| {
                     &binding.role == request.role && binding.attempt.number == request.attempt
@@ -581,9 +584,9 @@ impl Elsewhere<'_> {
         match self.ask_with_checkout(entering.clone())? {
             Answer::Done(entry) => Ok(entry),
             // Entered already: asked anew, home names the entry it recorded.
-            Answer::Applied => match self.ask_with_checkout(entering)? {
+            Answer::Applied(_) => match self.ask_with_checkout(entering)? {
                 Answer::Done(entry) => Ok(entry),
-                Answer::Applied => Err(self.unreadable()),
+                Answer::Applied(_) => Err(self.unreadable()),
             },
         }
     }
@@ -591,15 +594,15 @@ impl Elsewhere<'_> {
     pub fn claim(&self) -> Result<ClaimOutcome, WorkError> {
         match self.ask(RemoteOperation::Claim)? {
             Answer::Done(outcome) => Ok(outcome),
-            Answer::Applied => Ok(ClaimOutcome::Claimed),
+            Answer::Applied(_) => Ok(ClaimOutcome::Claimed),
         }
     }
 
     pub fn update(&self, request: UpdateRequest) -> Result<Outcome<UpdateReport>, WorkError> {
         match self.ask(RemoteOperation::Update { request })? {
             Answer::Done(outcome) => Ok(outcome),
-            Answer::Applied => {
-                let view = self.view()?;
+            Answer::Applied(now) => {
+                let view = self.as_it_is(now)?;
                 let report = UpdateReport {
                     record: view.record,
                     warnings: Vec::new(),
@@ -619,27 +622,16 @@ impl Elsewhere<'_> {
     }
 
     /// Asks home to restore withdrawn work.
-    pub fn reactivate(mut self, key: &str) -> Result<Outcome<TodoRecord>, WorkError> {
-        let asked = self.ask(RemoteOperation::Reactivate { key: key.into() })?;
-        // Restored under the name it had, or addressed by its identity.
-        self.todo = key.parse().ok();
-        self.changed(asked)
+    pub fn reactivate(&self, key: &str) -> Result<Outcome<TodoRecord>, WorkError> {
+        self.change(RemoteOperation::Reactivate { key: key.into() })
     }
 
     /// Asks home for a change of the todo as a whole.
     pub fn change(&self, operation: RemoteOperation) -> Result<Outcome<TodoRecord>, WorkError> {
-        let asked = self.ask(operation)?;
-        self.changed(asked)
-    }
-
-    fn changed(
-        &self,
-        answer: Answer<Outcome<TodoRecord>>,
-    ) -> Result<Outcome<TodoRecord>, WorkError> {
-        match answer {
+        match self.ask(operation)? {
             Answer::Done(outcome) => Ok(outcome),
-            Answer::Applied => {
-                let view = self.view()?;
+            Answer::Applied(now) => {
+                let view = self.as_it_is(now)?;
                 self.outcome(Some(view.record), view.reflection)
             }
         }
@@ -665,8 +657,8 @@ impl Elsewhere<'_> {
         })?;
         match decided {
             Answer::Done(outcome) => Ok(outcome),
-            Answer::Applied => {
-                let view = self.view()?;
+            Answer::Applied(now) => {
+                let view = self.as_it_is(now)?;
                 let comment = Some(request.comment_key.as_str());
                 let mut stamps = view.record.stamps.iter().rev();
                 let stamp = stamps.find(|stamp| stamp.source_comment_key.as_deref() == comment);
@@ -680,6 +672,14 @@ impl Elsewhere<'_> {
             comment: comment.into(),
             body: body.into(),
         })
+    }
+
+    /// The todo a repeated command changed: as home sent it, else asked for.
+    fn as_it_is(&self, sent: Option<Box<TodoView>>) -> Result<TodoView, WorkError> {
+        match sent {
+            Some(view) => Ok(*view),
+            None => self.view(),
+        }
     }
 
     fn view(&self) -> Result<TodoView, WorkError> {

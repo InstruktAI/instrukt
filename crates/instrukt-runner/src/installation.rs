@@ -671,6 +671,11 @@ fn admission_findings(request: &Request<'_>, report: &mut Report) {
         .projects()
         .iter()
         .filter(|project| project.review)
+        .filter(|project| {
+            let build = project.config.runner_build_computer().unwrap_or(false);
+            !instrukt_core::todo_lists::kept_elsewhere(request.home, build, &project.slug)
+                .unwrap_or(false)
+        })
     {
         let repository: Result<String, String> = project
             .config

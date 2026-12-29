@@ -109,6 +109,16 @@ pub fn served_here(
     })
 }
 
+/// Whether another computer is known to keep `project`'s list, so that what
+/// goes with it, integration and review included, is that computer's.
+pub fn kept_elsewhere(
+    home: &Home,
+    build_computer: bool,
+    project: &ProjectSlug,
+) -> Result<bool, TodoListError> {
+    Ok(build_computer && matches!(known(home, project)?, Some(Keeper::At(_))))
+}
+
 /// The open todos this computer still holds of projects whose list another
 /// one keeps: each project with their names.
 pub fn left_behind(home: &Home) -> Result<Vec<(String, Vec<String>)>, TodoListError> {

@@ -261,7 +261,10 @@ impl RemoteOperation {
 
     /// Whether it acts outside the record, where a repeat would act twice.
     pub(super) fn acts_outside(&self) -> bool {
-        matches!(self, Self::Reply { .. } | Self::Raise { .. })
+        matches!(
+            self,
+            Self::Reply { .. } | Self::Raise { .. } | Self::ForgetKnownIssue { .. }
+        )
     }
 }
 
@@ -306,6 +309,9 @@ pub enum RemoteReply {
     /// The command was applied when it first arrived.
     AlreadyApplied {
         revision: u64,
+        /// The todo it changed, as it is now under whatever name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        todo: Option<serde_json::Value>,
     },
     Refused {
         reason: String,
@@ -364,15 +370,22 @@ impl Work {
         project: &ProjectRef,
         question: &Question,
     ) -> Result<Vec<u8>, serde_json::Error> {
-        let (home, now) = (self.home().clone(), self.now());
+        let here = self.as_itself();
         let reply = match serde_json::from_slice::<RemoteRequest>(&question.body) {
             Ok(request) => {
                 let reads = request.operation.reads();
-                let reply = self.carry_out(project, question, request);
-                if !reads && matches!(reply, RemoteReply::Done { .. }) {
+                let command = request.command.clone();
+                let mut reply = self.carry_out(project, question, request);
+                match &mut reply {
                     // What it recorded is announced at once, as after a
                     // command here.
-                    instrukt_runner::transport::announce(&home, now);
+                    RemoteReply::Done { .. } if !reads => {
+                        instrukt_runner::transport::announce(here.home(), here.now());
+                    }
+                    RemoteReply::AlreadyApplied { todo, .. } => {
+                        *todo = here.changed_by(project, &command);
+                    }
+                    _ => {}
                 }
                 reply
             }
@@ -381,6 +394,23 @@ impl Work {
             },
         };
         serde_json::to_vec(&reply)
+    }
+
+    /// The todo the command named `operation` changed, as it travels.
+    fn changed_by(&self, project: &ProjectRef, operation: &str) -> Option<serde_json::Value> {
+        let store = Store::new(self.home(), &project.slug);
+        let found = _placement::applied_to(&store, operation).and_then(|id| {
+            Ok(id
+                .map(|id| self.show_by_id(project, &id))
+                .transpose()?
+                .flatten())
+        });
+        let mut view = found
+            .inspect_err(|error| tracing::warn!(event = "applied_command_unread", %error))
+            .ok()
+            .flatten()?;
+        drop_contents(&mut view.record);
+        serde_json::to_value(&view).ok()
     }
 
     fn carry_out(
@@ -929,7 +959,10 @@ fn keep_summary(record: &mut TodoRecord) {
 
 fn refusal(error: WorkError) -> RemoteReply {
     match error {
-        WorkError::AlreadyApplied { revision } => RemoteReply::AlreadyApplied { revision },
+        WorkError::AlreadyApplied { revision } => RemoteReply::AlreadyApplied {
+            revision,
+            todo: None,
+        },
         WorkError::Refused(reason) => RemoteReply::Refused { reason },
         // What went wrong names this computer's folders and stays here.
         other => {

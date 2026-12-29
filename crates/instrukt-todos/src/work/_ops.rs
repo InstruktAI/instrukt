@@ -225,6 +225,7 @@ impl Work {
             return home.create(request);
         }
         self.admit_first_todo(&project.slug)?;
+        self.admit_new_list(&project.slug)?;
         let mut s = Session::open(self, project)?;
         if request.content.trim().is_empty() {
             return Err(WorkError::refused(
@@ -331,6 +332,7 @@ impl Work {
             check_prerequisites(s, index)?;
             Ok(index)
         })?;
+        self.keep_list_here(&project.slug);
         Ok(Outcome {
             value: s.items[index].record.clone(),
             reflection: s.status(index),
@@ -349,6 +351,16 @@ impl Work {
         let s = Session::open_read(self, project)?;
         let index = s.locate(address)?;
         Ok(view(&s, index))
+    }
+
+    /// The todo `id` whatever became of it.
+    pub(super) fn show_by_id(
+        &self,
+        project: &ProjectRef,
+        id: &TodoId,
+    ) -> Result<Option<TodoView>, WorkError> {
+        let s = Session::open_read(self, project)?;
+        Ok(s.find_id(id).map(|index| view(&s, index)))
     }
 
     /// [`Work::show`] with the todo's ledger, as the computer that records it
@@ -595,6 +607,7 @@ impl Work {
             s.now,
             prepared.branch.clone(),
             prepared.worktrees,
+            self.remote(),
         )? {
             Ok(row) => row,
             Err(refusal) => return Err(s.refusal(index, refusal)),

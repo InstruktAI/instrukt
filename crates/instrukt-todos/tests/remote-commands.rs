@@ -25,11 +25,11 @@ use instrukt_runner::transport::peers::{PeerError, Peers, Question, rights};
 use instrukt_runtime::RuntimeRegistry;
 use instrukt_test_support::nats::{Grant, NatsServer};
 use instrukt_test_support::repo;
-use instrukt_todos::evidence::{Actor, StampFact};
+use instrukt_todos::evidence::{Actor, StampFact, TodoStatus};
 use instrukt_todos::work::{
     Checkout, CreateRequest, RemoteCommand, RemoteError, RemoteOperation, RemoteReply,
     RemoteRequest, ReservedAttempt, Selection, StampRequest, Stay, TodoAddress, TodoId, TodoRecord,
-    Work, WorkError, publish, send,
+    UpdateRequest, Work, WorkError, publish, send,
 };
 use jiff::Timestamp;
 use nkeys::KeyPair;
@@ -401,6 +401,17 @@ fn is_done(reply: &RemoteReply) -> bool {
     matches!(reply, RemoteReply::Done { .. })
 }
 
+/// The todo a repeat brings back, without what its artifacts say.
+fn applied(reply: &RemoteReply) -> TestResult<TodoRecord> {
+    let RemoteReply::AlreadyApplied {
+        todo: Some(todo), ..
+    } = reply
+    else {
+        return Err(format!("not recognised as a repeat: {reply:?}").into());
+    };
+    Ok(serde_json::from_value(todo["record"].clone())?)
+}
+
 fn is_refused(reply: &RemoteReply) -> bool {
     matches!(reply, RemoteReply::Refused { .. })
 }
@@ -632,8 +643,7 @@ fn a_command_whose_answer_is_lost_on_the_way_is_recorded_once() -> TestResult {
         Ok(asking.join().map_err(|_| "the asker panicked")??)
     })?;
 
-    let revision = home.record("placed")?.revision;
-    assert_eq!(reply, RemoteReply::AlreadyApplied { revision });
+    assert_eq!(applied(&reply)?.revision, home.record("placed")?.revision);
     assert_eq!(home.log_versions("placed")?, 1);
     Ok(())
 }
@@ -740,12 +750,43 @@ fn a_todo_created_from_elsewhere_is_there_once_when_the_answer_was_lost() -> Tes
 
     assert!(is_done(&created), "{created:?}");
     let child = home.record("child")?;
-    let revision = child.revision;
-    assert_eq!(again, RemoteReply::AlreadyApplied { revision });
+    assert_eq!(applied(&again)?.id, child.id);
     assert!(is_refused(&reused), "{reused:?}");
     assert_eq!(child.created_by, Actor::Session(SessionRef::parse(HERE)?));
     assert_eq!(child.group.map(|parent| parent.slug), Some(slug("other")?));
     assert!(home.record("second").is_err());
+    Ok(())
+}
+
+#[test]
+fn a_withdrawal_or_rename_from_elsewhere_is_known_when_repeated() -> TestResult {
+    let home = HomeComputer::new()?;
+    let withdraw = || home.list_command("one", HERE, Some("other"), RemoteOperation::Remove);
+    let rename = || {
+        let request = UpdateRequest {
+            slug: Some(slug("renamed")?),
+            ..UpdateRequest::default()
+        };
+        let update = RemoteOperation::Update { request };
+        home.list_command("two", HERE, Some("placed"), update)
+    };
+
+    let withdrawn = withdraw()?;
+    let renamed = rename()?;
+    // The name is given to another todo before the answer is asked for again.
+    let taken = home.list_command("three", HERE, None, creating("other", None)?)?;
+    let withdrawn_again = withdraw()?;
+    let renamed_again = rename()?;
+
+    assert!(is_done(&withdrawn), "{withdrawn:?}");
+    assert!(is_done(&renamed), "{renamed:?}");
+    assert!(is_done(&taken), "{taken:?}");
+    let first = applied(&withdrawn_again)?;
+    assert_eq!(first.status, TodoStatus::Removed);
+    let second = home.record("other")?;
+    assert_ne!(first.id, second.id);
+    assert_eq!(second.status, TodoStatus::Active);
+    assert_eq!(applied(&renamed_again)?.slug, slug("renamed")?);
     Ok(())
 }
 

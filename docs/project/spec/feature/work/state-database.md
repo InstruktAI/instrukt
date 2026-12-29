@@ -649,7 +649,8 @@ holds nothing else of the todo.
 loss cost: a build computer asks the others again, and until one answers it
 serves no list it has no todos of) — which computer keeps a project's todos
 (`project/instrukt/spec/feature/runner/build-computers`). Written on a build
-computer once it found out, and never changed. Key: `project`. Column:
+computer when it learns of another keeper, or with the first todo of a project
+it keeps itself, and never changed. Key: `project`. Column:
 `computer`, a machine id, this computer's own where the project was started
 here.
 

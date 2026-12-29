@@ -54,7 +54,19 @@ pub(super) fn take(root: &Path, commit: &CommitSha) -> Result<(), WorkError> {
     let remote = remote(root)?;
     if !git::succeeds(root, ["show-ref", "--verify", "--quiet", &kept])? {
         let refspec = format!("{kept}:{kept}");
-        let fetch = ["fetch", "--quiet", "--no-tags", "--", &remote, &refspec];
+        // With the canonical branch as it is now: a review is judged against
+        // it, and the sender can have started from a newer one.
+        let base = github::default_branch(root)?;
+        let canonical = format!("+refs/heads/{base}:refs/remotes/{remote}/{base}");
+        let fetch = [
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--",
+            &remote,
+            &refspec,
+            &canonical,
+        ];
         git::run_remote(root, fetch)?;
     }
     // The name says which commit it is; what it holds is the sender's word.
@@ -274,7 +286,7 @@ impl Work {
             submission: submission.clone(),
         })?;
         match handed {
-            Answer::Done(()) | Answer::Applied => {}
+            Answer::Done(()) | Answer::Applied(_) => {}
         }
         // The hand-in stands. What is left is freeing the worktree here once
         // the canonical branch has it.

@@ -301,7 +301,7 @@ pub(super) fn tick_phase(
         cx.wiring.company.as_deref(),
         now,
     );
-    let considered = considered(&admitted);
+    let considered = with_their_keeper(cx.home, considered(&admitted));
     let host_admission =
         crate::host_resources::evaluate_wake(crate::host_resources::WakeAdmissionContext {
             home: cx.home,
@@ -712,7 +712,7 @@ fn run(
         history.refresh(cx.home, cx.env, &current, cx.wiring, Arc::clone(&clock));
         evaluation.refresh(cx.home, cx.env, &current, cx.wiring, &clock);
         peer_commands.refresh(cx.home, cx.env, &current, cx.wiring);
-        let considered = considered(&admitted);
+        let considered = with_their_keeper(cx.home, considered(&admitted));
         let (deferred_reclamation_busy, next_deferred) =
             match deferred.settled("worktree_reclamation_thread_ended") {
                 Ok(reported) => (false, DeferredPass::Idle(reported)),
@@ -1544,7 +1544,6 @@ fn wake(
                         if let sources::MainSyncOutcome::Advanced { previous, head } = sync
                             && considered.events
                             && considered.todos
-                            && serves_list(cx.home, considered)
                             && let Some(work) = &cx.wiring.work
                             && let Err(error) = crate::fleet_attention::main_advanced(
                                 cx.home,
@@ -1661,10 +1660,7 @@ fn wake(
         });
         for considered in considered {
             let project = &considered.project;
-            if considered.todos
-                && serves_list(cx.home, considered)
-                && code_on_github(cx.home, considered)
-            {
+            if considered.todos && code_on_github(cx.home, considered) {
                 // Dispatching one project can take many minutes. What waits
                 // for a session is handed over before each, so no pass of
                 // new work holds it back.
@@ -1988,19 +1984,26 @@ impl EventWake<'_, '_> {
     }
 }
 
-/// Whether the considered project's todos are kept on this computer. A build
-/// computer leaves those of another one to it.
-fn serves_list(home: &Home, considered: &Considered) -> bool {
-    let project = &considered.project.slug;
-    let served = considered
-        .config
-        .runner_build_computer()
-        .map_err(Into::into)
-        .and_then(|build| instrukt_core::todo_lists::served_here(home, build, project));
-    served.unwrap_or_else(|error: instrukt_core::todo_lists::TodoListError| {
-        tracing::warn!(event = "todo_list_keeper_unread", %project, %error);
-        false
-    })
+/// `considered` without the todos and the automatic review of a project whose
+/// list another computer keeps: that one hands them out and integrates.
+fn with_their_keeper(home: &Home, mut considered: Vec<Considered>) -> Vec<Considered> {
+    for project in &mut considered {
+        let slug = &project.project.slug;
+        let elsewhere = project
+            .config
+            .runner_build_computer()
+            .map_err(Into::into)
+            .and_then(|build| instrukt_core::todo_lists::kept_elsewhere(home, build, slug));
+        let elsewhere =
+            elsewhere.unwrap_or_else(|error: instrukt_core::todo_lists::TodoListError| {
+                tracing::warn!(event = "todo_list_keeper_unread", project = %slug, %error);
+                true
+            });
+        project.todos &= !elsewhere;
+        project.review &= !elsewhere;
+        project.contributor_intake &= !elsewhere;
+    }
+    considered
 }
 
 /// Whether the considered project's code is on GitHub: todos need it

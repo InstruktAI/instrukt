@@ -257,6 +257,21 @@ pub(super) fn admit(
     }
 }
 
+/// The todo the command named `operation` changed when it was applied.
+pub(super) fn applied_to(store: &Store, operation: &str) -> Result<Option<TodoId>, WorkError> {
+    store.read(None, |conn, path, _| {
+        let todo: Option<String> = conn
+            .query_row(
+                "SELECT todo_id FROM todo_remote_commands WHERE operation = ?1",
+                params![operation],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StateDbError::sqlite(path))?;
+        Ok(todo.as_deref().and_then(TodoId::parse))
+    })
+}
+
 /// Runs `act` while `command`'s stay lasts and cannot end.
 pub(super) fn while_placed<T>(
     store: &Store,
@@ -436,6 +451,20 @@ pub struct ChosenPlace {
 }
 
 impl Work {
+    /// This record as this computer itself uses it, and no command from
+    /// elsewhere.
+    pub(super) fn as_itself(&self) -> Self {
+        Self {
+            remote: None,
+            github: self.github_access(),
+            screening_gate: self.screening_gate.clone(),
+            home: self.home().clone(),
+            env: self.env().clone(),
+            clock: self.clock.clone(),
+            runtimes: self.runtimes().clone(),
+        }
+    }
+
     /// Has `todo` run on the computer `named`, or with `home` on the one that
     /// records it, as a person chose.
     pub fn run_on(
@@ -451,16 +480,7 @@ impl Work {
         }
         // Who asks is admitted to the todo; the choice itself is home's act.
         Session::open_read(self, project)?.enter(todo)?;
-        let here = Work {
-            remote: None,
-            github: self.github_access(),
-            screening_gate: self.screening_gate.clone(),
-            home: self.home().clone(),
-            env: self.env().clone(),
-            clock: self.clock.clone(),
-            runtimes: self.runtimes().clone(),
-        };
-        let here = Arc::new(here);
+        let here = Arc::new(self.as_itself());
         let refused = |error: String| WorkError::refused(error);
         let config = Configuration::load(self.home(), Some(&project.root))?;
         let adapter = self

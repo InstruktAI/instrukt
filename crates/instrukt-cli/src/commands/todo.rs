@@ -1320,7 +1320,6 @@ fn reflection_word(status: &ReflectionStatus) -> String {
     }
 }
 
-/// The name of the other computer `todo` runs on, if it runs on one.
 fn list_line(entry: &ListEntry) -> String {
     let record = &entry.record;
     let mut parts = vec![

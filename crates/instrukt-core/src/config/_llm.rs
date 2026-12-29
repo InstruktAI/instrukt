@@ -709,6 +709,17 @@ pub fn validate_todos_screening(
     Ok(Some(finding.into_finding(document)))
 }
 
+/// Why this computer cannot screen what reaches a todo list it keeps, if it
+/// cannot.
+pub fn unmet_todos_screening(home: &Home) -> Result<Option<String>, ConfigError> {
+    let global = match super::_admitted::served(home) {
+        Some(admitted) => admitted.global_layer().cloned(),
+        None => read_usable(home, &Layer::Global)?,
+    };
+    Ok(todos_screening_finding(home, global.as_ref())
+        .map(|finding| finding.into_finding(home.global_config()).message))
+}
+
 /// Whether global document `global` already triggers `TodosNeedScreening`
 /// (via any published project whose effective `modules.todos` is `true`).
 pub(super) fn global_todos_need_screening(
