@@ -1,5 +1,5 @@
 ---
-source_sha256: cd0cba1f7078694f0f58994928f151ffe78abac8d06b0869e297bada400c7b02
+source_sha256: 582ced68d08604cdb6ab735d5227bc15ce2fe8ff5cd0036a132f6483c589b69e
 model: claude-opus-5-6
 ---
 - MUST verify ALL gates before calling ANY work complete; done = production-ready, not merely code written.
@@ -26,7 +26,7 @@ model: claude-opus-5-6
 ## Security
 - MUST keep secrets out of commits, sensitive data out of logs, validate inputs at boundaries, no injection vulnerabilities, authorization checks present, no info leakage in errors.
 - MUST preserve intended audience and legitimate operation at changed boundaries (`sdlc/policy/security-awareness`); evidence covers delivery's relied-on security checks (`sdlc/policy/ci-pipeline-conventions`).
-- MUST put new program reaching the network | new destination of existing one in committed outbound rules (`sdlc/procedure/network-access-rules`).
+- MUST commit rule of a new program that runs on its own and uses the network (`sdlc/procedure/network-access-rules`).
 
 ## Documentation
 - MUST keep comments accurate, explain complex logic, document API contracts, note breaking changes, remove commented-out code, update README/docs to current behavior, update user-facing interface docs for changed/new commands, update relevant docs/tooling for new config surface, update affected spec/principle/policy/concept/ADR snippets or record no-doc-impact justification.
