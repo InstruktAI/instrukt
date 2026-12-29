@@ -13,14 +13,29 @@ one checkout. Its record, its reflection to GitHub and its integration stay
 where they were, so the developer follows and approves work in one place
 wherever it runs.
 
+<!-- planned-change:work-from-any-computer -->
+
 - A todo's **home computer** is the one whose work record holds it. Being home
   is a property of each todo, not a kind of computer.
 - A **build computer** is a computer its developer designated to run todos of
   other home computers.
 
+<!-- change:work-from-any-computer -->
+
+- A project's **home computer** is the one of a developer's computers that keeps
+  the project's todos.
+- A **build computer** is another computer its developer designated to work for
+  the home computer. It runs todos, and an agent there works with the home
+  computer's list as one on the home computer does
+  (`project/instrukt/spec/feature/work/todos`).
+
+<!-- /planned-change:work-from-any-computer -->
+
 ## Canonical fields
 
 ### Taking part
+
+<!-- planned-change:work-from-any-computer -->
 
 - A developer designates a build computer with one setting on that computer. It
   is off by default. Linking a computer in the runtime, or joining it to the
@@ -46,6 +61,42 @@ wherever it runs.
   a key speak under another computer's name, and says so
   (`project/instrukt/spec/domain/runner`). Which keys hold a grant at all is the
   endpoint's own configuration, reviewed with its deployment.
+
+<!-- change:work-from-any-computer -->
+
+- A developer designates a build computer with one setting on that computer. It
+  is off by default. Linking a computer in the runtime, or joining it to the
+  computer fleet (`project/instrukt/spec/domain/runner`), designates nothing.
+- The home computer always takes part and needs no designation. Without a build
+  computer, todos run on the home computer.
+- Projects carry no setting of their own. A build computer takes any project it
+  is ready for.
+- A build computer runs its own runner. That runner announces the computer and
+  starts readiness checks there. On both sides installation keeps that runner
+  running (`project/instrukt/spec/feature/runner/module-installation`). It
+  hands out no todos, since a build computer keeps none.
+- Withdrawing the designation ends new starts there. Todos already running
+  there continue to their end.
+- A company environment, virtual or a computer of its own, is never a build
+  computer and never uses one: it joins no shared fleet
+  (`project/instrukt/spec/domain/runner`). The setting is refused there, and it
+  announces nothing. An environment that cannot tell whether it is a company's
+  counts as one.
+- The shared messaging endpoint refuses a company environment's key on
+  everything build computers use, so the separation does not depend on that
+  environment. The home computer uses no build computer while the endpoint lets
+  a key speak under another computer's name, and says so
+  (`project/instrukt/spec/domain/runner`). Which keys hold a grant at all is the
+  endpoint's own configuration, reviewed with its deployment.
+- A build computer finds a project's home computer by itself: the one of the
+  developer's computers that keeps the project's todos and is no build
+  computer. When none answers that it does, or more than one does, a command on
+  the list is refused with that reason.
+- Installing on a build computer asks for nothing that only keeping todos
+  needs. It names the open todos the computer recorded for itself before it was
+  designated. They stay in that record and are in no project's list.
+
+<!-- /planned-change:work-from-any-computer -->
 
 ### Choosing where a todo runs
 
@@ -217,6 +268,8 @@ Then the waiting todo can start there
 
 ## Known caveats
 
+<!-- planned-change:work-from-any-computer -->
+
 - A conversation held on a build computer opens only while that computer is
   reachable. The record carries the todo's decisions and evidence to a
   continuation, not the conversation.
@@ -226,6 +279,22 @@ Then the waiting todo can start there
   have power, and keeping it powered is its developer's responsibility.
 - A home computer that is off hands out no work, and a todo running elsewhere
   cannot record until it returns.
+
+<!-- change:work-from-any-computer -->
+
+- A conversation held on a build computer opens only while that computer is
+  reachable. The record carries the todo's decisions and evidence to a
+  continuation, not the conversation.
+- The home computer asks for no confirmation of a build computer. A compromised
+  computer that was admitted to the fleet can present itself as one. It can then
+  change every todo and give the evidence and approvals a todo needs, and so set
+  agents to work on the home computer.
+- The runtime reports no power source. A computer that takes part is assumed to
+  have power, and keeping it powered is its developer's responsibility.
+- A home computer that is off hands out no work, and the list can be neither
+  read nor changed until it returns.
+
+<!-- /planned-change:work-from-any-computer -->
 
 ## See Also
 

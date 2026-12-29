@@ -93,10 +93,21 @@ The output ends with the approved form:
 The command verifies that the questions were faced, never that the answers
 are true: judging the answers stays with the filer and with preparation.
 
+<!-- planned-change:work-from-any-computer -->
+
 `instrukt bugs list [--project <slug>] [--json]` lists the open bug-kind todos
 of the project the caller stands in, or of the named project: every bug that
 is neither delivered nor removed, with its slug, status and phase. Like
 `instrukt todo list` it reads only this computer's state database.
+
+<!-- change:work-from-any-computer -->
+
+`instrukt bugs list [--project <slug>] [--json]` lists the open bug-kind todos
+of the project the caller stands in, or of the named project: every bug that
+is neither delivered nor removed, with its slug, status and phase. Like
+`instrukt todo list` it reads only the work record.
+
+<!-- /planned-change:work-from-any-computer -->
 
 ### Task schedule
 
@@ -132,6 +143,8 @@ is evidence of that assignment. New selections follow
 
 ### Reads and changes
 
+<!-- planned-change:work-from-any-computer -->
+
 `instrukt todo list [--project <slug>]` reads the work of the caller's
 project, or of the named project resolved as for a bug report (Bug reports,
 above). Active work is the
@@ -147,6 +160,25 @@ the execution claim remains held. `instrukt todo list` and
 contact GitHub; they show the todos as this computer's record holds them. When
 and what is read from GitHub is the contract in
 `project/instrukt/spec/feature/work/github-record`.
+
+<!-- change:work-from-any-computer -->
+
+`instrukt todo list [--project <slug>]` reads the work of the caller's
+project, or of the named project resolved as for a bug report (Bug reports,
+above). Active work is the
+default view; iceboxed, removed and delivered work are available through the
+corresponding listing selections. Ordering is derived from readiness and
+dependencies. `instrukt todo show <slug>` exposes the record, current evidence,
+holds, prerequisites, group context, execution claim and per-role session
+attempt bindings (runtime, id, key, attempt, branch, base, returned worktree
+path and release evidence), including released attempts. These bindings form the
+assignment child set exposed as `sessions.bound`; `claim.held` exposes whether
+the execution claim remains held. `instrukt todo list` and
+`instrukt todo show <slug>` read only the work record and never contact GitHub;
+they show the todos as that record holds them. When and what is read from GitHub is the contract in
+`project/instrukt/spec/feature/work/github-record`.
+
+<!-- /planned-change:work-from-any-computer -->
 
 The active listing separates the selected project's GitHub sorting
 reference (`project/instrukt/spec/feature/work/github-record`) from its
@@ -169,12 +201,27 @@ sessions; release changes the claim, not their lifecycle.
 
 ### The computer a todo runs on
 
+<!-- planned-change:work-from-any-computer -->
+
 `instrukt todo update <slug> --computer <name>` has the todo run on that
 computer, `home` being this one, with the consequences
 `project/instrukt/spec/feature/runner/build-computers` states. It is accepted
 until something of the todo was started. The runner starts the todo next, also
 where pickup is off. `instrukt todo list` and `instrukt todo show` name the
 computer of a todo that runs elsewhere.
+
+<!-- change:work-from-any-computer -->
+
+`instrukt todo update <slug> --computer <name>` has the todo run on that
+computer, `home` being the project's home computer, with the consequences
+`project/instrukt/spec/feature/runner/build-computers` states. It is accepted
+until something of the todo was started. The runner starts the todo next, also
+where pickup is off. `instrukt todo list` and `instrukt todo show` name the
+computer of a todo that runs elsewhere.
+
+<!-- /planned-change:work-from-any-computer -->
+
+<!-- planned-change:work-from-any-computer -->
 
 ### Commands from the computer a todo runs on
 
@@ -215,6 +262,54 @@ home computer reflects the record to GitHub.
   only while the todo runs there, so a push from before a continuation changes
   nothing. At a finalize-ready handoff it publishes that branch first, so the
   handoff does not wait for the runner's next round.
+
+<!-- change:work-from-any-computer -->
+
+### One list for all of a developer's computers
+
+A project's todos are one list, on its home computer. On a build computer
+(`project/instrukt/spec/feature/runner/build-computers`) every command on that
+list reads or changes it there and answers as it does on the home computer,
+under the calling session's own identity, role and claim. That holds for each
+todo of the list, wherever it runs, and for the open bugs, the known issues
+(`project/instrukt/spec/feature/work/known-issue-suppression`) and a raised
+condition. The build computer keeps no list and no copy, and only the home
+computer reflects the record to GitHub.
+
+- A command is confirmed only once the home record holds it. When the home
+  computer cannot be reached the command fails, says so, records nothing, and
+  leaves nothing behind on the build computer to apply later. When only the
+  answer was lost it says that the command may have been recorded.
+- A command repeated because its answer was lost takes effect once. A reply on
+  GitHub and a raised condition are therefore sent once: without an answer the
+  command says that they may have been posted.
+- A todo created or a bug reported there is in the list once the command
+  succeeds. The home computer screens it and hands it out as any other todo.
+- A project named with `--project` is one the home computer records.
+- A person's approval is recorded from a conversation on the build computer as
+  from one on the home computer, under the same conditions, which the home
+  computer checks.
+- `instrukt repo commit` in a todo's checkout asks the home computer who the
+  session's commits are by, and commits nothing without that answer. The home
+  computer sends the public name of the role's bot, never its key.
+- Recording a delivery belongs to integration and happens on the home computer.
+  Such a command is refused elsewhere, naming the home computer.
+- The documentation checks on the build computer do not report a pending todo as
+  unknown, since only the home computer knows which todos exist.
+- A command from a computer that is not a build computer, and one whose origin
+  cannot be established, is refused and learns nothing about the list.
+- Once the home computer has continued a todo elsewhere, commands of the
+  earlier session on that todo are refused, naming that.
+- A command that names commits is judged only once those commits have reached
+  the home computer. For a todo that runs there, a build computer publishes them
+  to a Git ref of its own placement,
+  `refs/instrukt/placed/<todo id>/<generation>`, and never to the todo's work
+  branch. The home computer alone moves that branch, forward and
+  only while the todo runs there, so a push from before a continuation changes
+  nothing. At a finalize-ready handoff it publishes that branch first, so the
+  handoff does not wait for the runner's next round.
+
+<!-- /planned-change:work-from-any-computer -->
 
 
 ### Native role-attempt recording
@@ -483,6 +578,22 @@ Then the binding is refused, naming the attempt that session holds and that the 
 And the reserved attempt stays outstanding and unbound
 And that worker's instrukt commands still run in the role it holds
 ```
+
+<!-- planned:work-from-any-computer -->
+
+### UC-TD15: Start work from another of your computers
+
+```gherkin
+Given a developer has designated a second computer as a build computer
+And the project's todos are kept on their home computer
+When the developer's agent on the second computer creates a todo
+Then the todo is in the project's one list, beside those created on the home computer
+And it is worked on also when the second computer is closed right after
+But when the home computer cannot be reached
+Then the agent is told so, and no todo is recorded on either computer
+```
+
+<!-- /planned:work-from-any-computer -->
 
 ## Known caveats
 
