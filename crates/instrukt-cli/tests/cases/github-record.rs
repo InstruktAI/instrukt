@@ -147,6 +147,64 @@ fn commits_landed_on_a_todos_branch_reach_its_pull_request_on_github() {
     );
 }
 
+// spec: project/instrukt/spec/feature/work/github-record UC-GR24
+#[test]
+fn a_todo_started_on_the_integration_candidate_opens_its_pull_request_with_its_first_commit() {
+    let crew = workflow::Crew::new();
+    crew.project
+        .github
+        .serve_branches_from(REPOSITORY, &crew.origin.clone())
+        .unwrap();
+    // The runner ticks for the published project.
+    crate::fixtures::documented::sync(&crew.project.env, &crew.project.repo);
+    let workspace = worked_todo(&crew, "nested-lists");
+    let env = &crew.project.env;
+    let tick = || env.run(crew.root(), ["tick"]).success();
+
+    // The integrator's candidate is on GitHub, and the todo's branch moves
+    // onto it without a commit of its own.
+    let candidate = env.git(
+        crew.root(),
+        [
+            "commit-tree",
+            "-p",
+            "HEAD",
+            "-m",
+            "the integration candidate",
+            "HEAD^{tree}",
+        ],
+    );
+    env.git(
+        crew.root(),
+        [
+            "push",
+            "--quiet",
+            "origin",
+            &format!("{candidate}:refs/heads/integrate"),
+        ],
+    );
+    env.git(&workspace, ["merge", "--quiet", "--ff-only", &candidate]);
+    tick();
+    assert_eq!(remote_head(&crew, "nested-lists/work"), candidate);
+    assert!(crew.project.github.pulls(REPOSITORY).unwrap().is_empty());
+    let shown = redact(&crew.project.ok(["show", "nested-lists"]));
+    insta::assert_snapshot!(
+        "pull-request-waits-at-the-integration-candidate",
+        shown
+            .lines()
+            .find(|line| line.starts_with("reflection:"))
+            .unwrap_or_default()
+    );
+
+    // The todo's first commit opens the pull request on it.
+    let built = land(&crew, &workspace, "parser.rs", "fn parse() {}\n");
+    tick();
+    let pulls = crew.project.github.pulls(REPOSITORY).unwrap();
+    assert_eq!(pulls.len(), 1);
+    assert_eq!(pulls[0]["state"], "open");
+    assert_eq!(pulls[0]["head"]["sha"], built.as_str());
+}
+
 // spec: project/instrukt/spec/feature/work/github-record UC-GR14
 #[test]
 fn a_build_review_on_the_todos_pull_request_states_its_verdict_and_findings_and_links_the_findings_artifact()

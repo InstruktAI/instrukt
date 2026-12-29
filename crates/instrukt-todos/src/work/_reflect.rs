@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use instrukt_core::config::BoardRef;
+use instrukt_runner::sources::{CANONICAL_REMOTE, INTEGRATE_BRANCH};
 
 use super::_envelope::{self, TODO_LABEL};
 use super::_github::{Fetched, GitHub, GitHubError};
@@ -821,6 +822,12 @@ fn reflect_pull_request(
         .map(|binding| binding.role.as_str());
     let author = gh.for_role(role, instrukt_core::github::Operation::Author);
     if item.reflection.pull.is_none() {
+        if at_foreign_candidate(item, root) {
+            item.reflection.pull_outstanding = Some(format!(
+                "the pull request waits for the todo's first commit: branch `{branch}` is at the commit of `{INTEGRATE_BRANCH}`"
+            ));
+            return Ok(());
+        }
         let owner = gh.repository().split('/').next().unwrap_or_default();
         let head = encode(&format!("{owner}:{branch}"));
         let existing = gh.list(&format!("/pulls?state=all&head={head}"))?;
@@ -992,6 +999,26 @@ fn reflect_pull_request(
     }
     item.reflection.pull_outstanding = waiting;
     Ok(())
+}
+
+/// Whether the published work branch is at the integration candidate and that
+/// commit is not the todo's own work. GitHub's required checks read only the
+/// newest run of each workflow on a commit, so a pull request opened there
+/// takes the place of the candidate's checks. A candidate that is the todo's
+/// own work was build-reviewed at that commit, and its pull request is where
+/// people review it. Read from the checkout at `root`, whose tracking ref
+/// each tick's observation of the remote keeps current, so that waiting makes
+/// no GitHub call.
+fn at_foreign_candidate(item: &LocalItem, root: &std::path::Path) -> bool {
+    let Some(head) = &item.reflection.published_head else {
+        return false;
+    };
+    let candidate = format!("refs/remotes/{CANONICAL_REMOTE}/{INTEGRATE_BRANCH}");
+    instrukt_core::git::run(root, ["rev-parse", "--verify", "--quiet", &candidate])
+        .is_ok_and(|commit| commit.trim() == head.as_str())
+        && !build_verdicts(&item.record)
+            .iter()
+            .any(|verdict| verdict.commit == head.as_str())
 }
 
 /// Whether `commit` is the pull request's head `head` or an ancestor of it

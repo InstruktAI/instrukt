@@ -417,7 +417,15 @@ and a push of a head the remote already holds changes nothing.
 
 Repository implementation has a linked pull request during its build and
 review path, opened as soon as the todo's branch is on GitHub; while the
-branch is not available on GitHub, creation remains pending. The pull request
+branch is not available on GitHub, creation remains pending. It also remains
+pending while the branch on GitHub is at the commit of the `integrate` branch
+and the todo holds no build review of that commit, as when a todo's build
+starts on work that is still being integrated: that commit is the integrator's
+candidate (`project/instrukt/spec/feature/workflow/integration-gate`), and the
+checks of a second pull request on it would take the place of the candidate's
+own. The todo states what its pull request waits for. This wait is decided
+from the project's checkout and costs no GitHub call: none per tick, none per
+change, however many todos wait. The pull request
 carries the commits under review and each recorded build-review verdict as a
 native review of the exact reviewed commit, written by the reviewing role's
 App (`project/instrukt/spec/feature/work/github-apps`). A verdict is
@@ -1007,6 +1015,18 @@ Given a developer still sees an open group issue and an active board card for a 
 When ordinary reflection runs without another edit
 Then the group issue closes as completed and its card shows delivered
 And the developer can still follow the group's links to its children
+```
+
+### UC-GR24: Start a todo on work that is still being integrated
+
+```gherkin
+Given a developer's integration candidate is on GitHub
+And a repository todo's build starts on that candidate's commit
+When the todo's branch reaches GitHub
+Then no pull request opens for the todo on the candidate's commit
+And the developer can read what the todo's pull request waits for
+When a builder lands the todo's first commit
+Then the todo's pull request is open and shows it
 ```
 
 ## Known caveats
