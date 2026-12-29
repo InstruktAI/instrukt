@@ -68,6 +68,14 @@ still record local event rows in `state/instrukt.db` without creating a NATS
 dependency or event activation. Blueprint's hook behavior adds no
 wake-up/NATS/receiver demand.
 
+
+A build computer that does not keep a project's todos
+(`project/instrukt/spec/feature/runner/build-computers`) needs what running and
+building them takes, and nothing that only keeping them takes: no screening and
+no access for reflecting them to GitHub. Open todos it still holds of such a
+project are named in a notice, which leaves the installation complete.
+
+
 Empty `webhooks: {}` creates no endpoint or receiver demand, and `webhooks:` on
 a non-runner CLI machine without `runner.runtime` (and not acting as a
 receive-only ingress) creates no NATS or receiver demand.

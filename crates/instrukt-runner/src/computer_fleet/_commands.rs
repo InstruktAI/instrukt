@@ -150,6 +150,10 @@ fn answer(commands: &dyn PeerCommands, hosting: &Hosting, question: Question) ->
             let offer = hosting.offer(&project, &role, repository.as_deref(), chosen);
             serde_json::to_vec(&offer).ok()
         }
+        PeerMessage::Reach => serde_json::to_vec(&()).ok(),
+        PeerMessage::Lists { project } => {
+            serde_json::to_vec(&hosting.lists(commands.lists(&project)?)).ok()
+        }
         PeerMessage::Introduce => serde_json::to_vec(&hosting.introduce()).ok(),
         PeerMessage::Prove => serde_json::to_vec(&hosting.prove(&question.from)).ok(),
         PeerMessage::Host(hosted) => {
@@ -202,13 +206,16 @@ mod tests {
     use instrukt_core::ids::ProjectSlug;
 
     use super::CommandHost;
-    use crate::interfaces::{HistoryScope, PeerCommands, RunnerWiring};
+    use crate::interfaces::{HistoryScope, ListPresence, PeerCommands, RunnerWiring};
     use crate::test_doubles::FakeCompanyPorts;
     use crate::transport::peers::Question;
 
     struct Silent;
     impl PeerCommands for Silent {
         fn answer(&self, _question: &Question) -> Option<Vec<u8>> {
+            None
+        }
+        fn lists(&self, _project: &ProjectSlug) -> Option<ListPresence> {
             None
         }
     }

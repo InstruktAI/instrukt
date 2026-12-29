@@ -2684,6 +2684,11 @@ impl ServiceManager {
             std::time::Duration::from_secs(5),
             || socket.exists(),
         );
+        // Without one on its path, installation downloads it.
+        let server = env.path("runtime-bin/nats-server");
+        if !server.exists() {
+            std::os::unix::fs::symlink(common::tool_executable("nats-server"), server).unwrap();
+        }
         for command in commands {
             let wrapper = env.path("runtime-bin").join(command);
             std::fs::write(
@@ -2926,7 +2931,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
   "configuration [GLOBAL]: schema_version 17 is older than this build's 19; run `instrukt install` to back it up and migrate it",
-  "the state database ([DB]): schema version 62 is older than this build's 77; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 62 is older than this build's 78; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
   "runner service: no live service process; run instrukt install"
 ]
@@ -3021,7 +3026,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     "#);
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
     [
-      "migrated the state database ([DB]) from schema version 62 to 77"
+      "migrated the state database ([DB]) from schema version 62 to 78"
     ]
     "#);
     assert!(!older_plain.exists(), "superseded snapshot must be retired");

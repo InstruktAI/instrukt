@@ -1,0 +1,13 @@
+{
+  "name": "instrukt",
+  "description": "instrukt runs on its own as a service and connects to the servers its owner configures.",
+  "rules": [
+    {
+      "action": "allow",
+      "process": "{home}/.local/bin/instrukt",
+      "direction": "outgoing",
+      "remote": "any",
+      "notes": "instrukt and what it starts, such as cargo when it builds its own next version."
+    }
+  ]
+}

@@ -35,10 +35,12 @@ mod _graph;
 pub(crate) mod _grounding;
 mod _handover;
 mod _hosted;
+mod _keeper;
 mod _mentions;
 mod _mentions_db;
 mod _model;
 mod _native_issue;
+mod _offered;
 mod _ops;
 mod _placement;
 pub(crate) mod _ports;
@@ -90,9 +92,9 @@ pub use _model::{
 };
 pub use _ops::{
     CreateRequest, ListEntry, ListPhase, Listing, ManualHold, Outcome, PrerequisiteView,
-    RecordedWork, Selection, StampOptions, TodoView, UpdateReport, UpdateRequest,
+    RecordedWork, Selection, ShownTodo, StampOptions, TodoView, UpdateReport, UpdateRequest,
 };
-pub use _placement::{Placement, RemoteCommand};
+pub use _placement::{ChosenPlace, Placement, RemoteCommand, Stay};
 pub use _ports::WorkExistence;
 pub(crate) use _ports::waits_on_person;
 pub use _remote::{
@@ -185,7 +187,7 @@ impl Work {
     /// the caller here.
     pub(crate) fn acting(&self, config: &Configuration) -> Result<Option<SessionRef>, WorkError> {
         match &self.remote {
-            Some(command) => Ok(Some(command.session.clone())),
+            Some(command) => Ok(command.session.clone()),
             None => Ok(config.caller(&self.env)?),
         }
     }

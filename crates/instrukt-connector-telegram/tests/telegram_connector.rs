@@ -892,7 +892,10 @@ async fn multi_bot_rate_limits_and_unsupported_workspace_ops_are_isolated() {
     assert!(support.list_channels().await.is_err());
     assert!(
         support
-            .resolve_target(&TargetSpec::Channel("general".into()))
+            .resolve_target(
+                &TargetSpec::Channel("general".into()),
+                instrukt_connector::RequestContext::default(),
+            )
             .await
             .is_err()
     );
@@ -914,11 +917,12 @@ async fn multi_bot_rate_limits_and_unsupported_workspace_ops_are_isolated() {
     assert!(
         support
             .react(
-                MessageAddress::InConversation {
-                    conversation: "50",
-                    message: "1",
+                &MessageAddress {
+                    conversation: "50".into(),
+                    message: "1".into(),
                 },
                 None,
+                RequestContext::default(),
             )
             .await
             .is_err()

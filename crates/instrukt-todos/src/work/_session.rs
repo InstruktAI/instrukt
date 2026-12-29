@@ -247,7 +247,7 @@ impl<'w> Session<'w> {
     pub fn enter(&mut self, slug: &TodoSlug) -> Result<usize, WorkError> {
         let found = self.find(slug, false);
         if let Some(remote) = self.work.remote() {
-            _placement::admit_todo(
+            _placement::admit(
                 &self.store,
                 remote,
                 found.map(|index| &self.items[index].record.id),
@@ -521,7 +521,8 @@ impl<'w> Session<'w> {
                     .map(|&index| &self.items[index].record)
                     .map(|record| (&record.id, record.revision))
                     .collect();
-                _placement::apply(tx, path, remote, &written, self.refusing)?;
+                let target = self.target.as_ref();
+                _placement::apply(tx, path, remote, target, &written, self.refusing)?;
             }
             // Check membership admission and reactivation detachment against
             // live transaction state before saving new members so a stale
@@ -911,7 +912,7 @@ impl<'w> Session<'w> {
         let found = self.locate_here(address);
         if let Some(remote) = self.work.remote() {
             let entered = found.as_ref().ok();
-            _placement::admit_todo(
+            _placement::admit(
                 &self.store,
                 remote,
                 entered.map(|&index| &self.items[index].record.id),

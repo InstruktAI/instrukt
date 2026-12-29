@@ -1125,7 +1125,10 @@ async fn permissions_typing_markdown_capture_and_unsupported_workspace_ops() {
     assert!(connector.list_channels().await.is_err());
     assert!(
         connector
-            .resolve_target(&TargetSpec::Channel("general".into()))
+            .resolve_target(
+                &TargetSpec::Channel("general".into()),
+                instrukt_connector::RequestContext::default(),
+            )
             .await
             .is_err()
     );
@@ -1156,11 +1159,12 @@ async fn permissions_typing_markdown_capture_and_unsupported_workspace_ops() {
     assert!(
         connector
             .react(
-                MessageAddress::InConversation {
-                    conversation: "31612345678",
-                    message: "id",
+                &MessageAddress {
+                    conversation: "31612345678".into(),
+                    message: "id".into(),
                 },
                 None,
+                RequestContext::default(),
             )
             .await
             .is_err()

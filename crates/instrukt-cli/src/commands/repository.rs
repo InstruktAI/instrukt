@@ -655,15 +655,9 @@ pub fn run_repo(args: RepoArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
 /// `instrukt repo submit`: neutral ad-hoc worktree submission to the standing
 /// integrator (`project/instrukt/spec/feature/runner/worktree-submission`).
 fn submit(ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    let env = crate::wiring::environment(ctx)?;
     let ownership = crate::wiring::todo_ownership(ctx)?;
-    let submitted = instrukt_runner::worktree_submission::submit(
-        &ctx.home,
-        &ctx.cwd,
-        &env,
-        ownership.as_ref(),
-        ctx.clock.now(),
-    )?;
+    let submitted =
+        crate::wiring::work_instance(ctx)?.submit_worktree(&ctx.cwd, ownership.as_ref())?;
     ctx.activity_ref = Some(submitted.submission_id.to_string());
     instrukt_runner::transport::announce(&ctx.home, ctx.clock.now());
     ctx.out.line(&format!(

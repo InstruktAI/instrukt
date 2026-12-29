@@ -658,6 +658,8 @@ no separate messaging queue or local outbox
   Lists on demand the joined channels reachable by the resolved
   `(company, connector)`, with canonical `#channel` addresses, privacy, and
   provider identifiers.
+
+
 - **Direct outreach (`instrukt company message [--company <company> --connector <connector>] --to <email | #channel | conversation-id> --text <text>`):**
   Sends a verbatim outreach message (with `--text -` reading from stdin) within
   the resolved `(company, connector)` to a workspace member addressed by
@@ -667,7 +669,12 @@ no separate messaging queue or local outbox
   `--company` and `--connector`, when the text is empty, when a target email
   does not match a full workspace member of that connector, or when a `#channel`
   or conversation target is not reachable by that connector; a refused call
-  posts nothing and names the unresolved target.
+  posts nothing and names the unresolved target. When a message goes out in
+  several parts and one is refused, the command fails and says how many were
+  posted.
+
+
+
 - **Asking a person something (`instrukt company message --to <target> --text <text> --reply-to-me`):**
   The message also carries the address of the calling session. The person sees
   an ordinary message and answers it like any other, in their own conversation.
@@ -677,8 +684,11 @@ no separate messaging queue or local outbox
   authorship marker was made for that same session. instrukt forwards nothing;
   what the agent there does with the mark is `company/procedure/assistance`.
   All of this lives in the conversation core and is the same on every
-  connector: whoever can be messaged can be asked. Refused before anything is
-  posted when there is no calling session or together with `--at`.
+  connector: whoever can be messaged can be asked, as long as the connector can
+  read the question back when they answer. Refused before anything is posted
+  when it cannot, when there is no calling session, or together with `--at`.
+
+
 - **Only as the first message (`instrukt company message --to <target> --text <text> --first`):**
   The message is posted only when the direct conversation with that member holds
   nothing yet, whoever would have written it. The connector reads that from the
@@ -709,6 +719,8 @@ no separate messaging queue or local outbox
   when given, or locating the pending entry's conversation from the connector's
   scheduled list when omitted). All three commands follow the same
   `company-reply` target resolution rules above.
+
+
 - **Reaction on a message (`instrukt company react [--company <company> --connector <connector>] (--message <message-id> [--conversation <conversation>] | --link <message-link>) [--reaction <name>]`):**
   Places one reaction on one existing message, as the connector's own account,
   because someone asked for it.
@@ -721,20 +733,26 @@ no separate messaging queue or local outbox
     in or the message that thread started from. An address the connector cannot
     read as one message is refused before any provider call.
   - **Where.** The company, connector and reachability rules above hold for the
-    message's conversation. An unreachable conversation is refused.
+    message's conversation, however the message was named. An unreachable
+    conversation is refused, and so is one that belongs to another registration
+    of a push connector.
   - **Which reaction.** The connector's check mark, or the provider's reaction
     named with `--reaction`.
   - **What it answers.** The command succeeds only once the provider confirms
     the reaction, and also when the connector's account had already placed that
-    same reaction on that message, which it reports as already present. A
+    same reaction on that message. It says whether the reaction was already
+    present, or that the provider does not tell. A
     message that does not exist, a missing permission, a provider that cannot
     be reached and every other refusal fail the command with the reason, and no
-    reaction is claimed.
+    reaction is claimed. When the provider's answer leaves open whether the
+    reaction was placed, the reason says so.
   - **What it leaves alone.** An addressed message still needs its reply: a
     reaction settles no turn. Nothing is stored, repeated or read back. The
     command removes no reaction, and instrukt places none of its own accord.
 
   A connector without reactions refuses the command before any provider call.
+
+
 - **Ordinary conversation continuity.** When a member addresses the agent
   in response to outreach from another session, the normal turn carries the
   outreach as context. The same selection rules apply when a single session
@@ -1235,18 +1253,20 @@ And nothing reaches the agent
 
 ### UC-CV40: Have one particular message checked off
 
+
 ```gherkin
 Given a company's agent serves a conversation in which several messages follow one another in one thread
 When a member asks the agent to check off one particular reply and the agent reacts to it
 Then the agent's check mark stands on exactly that reply and on no other message
 And the agent can do the same for a message the member points to with its link
 When the agent checks off the same message again
-Then it learns that the check mark is already there and nothing changes
+Then it learns that the check mark is there and nothing changes
 But when the message does not exist, the agent cannot reach its conversation, or the workspace has not granted the permission
 Then the agent learns why, and no message is reported as checked off
 And when the company's connector has no reactions
 Then the agent learns that at once and the provider is not contacted
 ```
+
 
 ### UC-CV37: Learn that a correction needs a new message
 

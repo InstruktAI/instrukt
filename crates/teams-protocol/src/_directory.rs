@@ -136,16 +136,67 @@ impl GraphClient {
         else {
             return Ok(None);
         };
-        let id = raw.id.ok_or(ProtocolError::Decode {
+        parse_user(raw).map(Some).ok_or(ProtocolError::Decode {
             operation: RequestKind::GraphDirectoryUser.as_str(),
-        })?;
-        Ok(Some(DirectoryUser {
-            id,
-            user_type: raw.user_type,
-            account_enabled: raw.account_enabled,
-            display_name: raw.display_name,
-            mail: raw.mail,
-        }))
+        })
+    }
+
+    /// List one page of the tenant's enabled member accounts
+    /// (`GET /v1.0/users`).
+    pub async fn list_member_users_page(
+        &self,
+        creds: &BotCredentials,
+        next_link: Option<&str>,
+    ) -> Result<GraphPage<DirectoryUser>, ProtocolError> {
+        self.list_users_page(
+            creds,
+            "accountEnabled eq true and userType eq 'Member'",
+            next_link,
+        )
+        .await
+    }
+
+    /// The accounts whose primary mail address is `mail`, guests and disabled
+    /// accounts included.
+    pub async fn find_users_by_mail(
+        &self,
+        creds: &BotCredentials,
+        mail: &str,
+    ) -> Result<Vec<DirectoryUser>, ProtocolError> {
+        let filter = format!("mail eq '{}'", mail.replace('\'', "''"));
+        Ok(self.list_users_page(creds, &filter, None).await?.items)
+    }
+
+    async fn list_users_page(
+        &self,
+        creds: &BotCredentials,
+        filter: &str,
+        next_link: Option<&str>,
+    ) -> Result<GraphPage<DirectoryUser>, ProtocolError> {
+        let expected_prefix = "/v1.0/users";
+        let url = match next_link {
+            Some(link) => validate_graph_next_link(link, expected_prefix)?,
+            None => {
+                let mut url = Url::parse(&format!("{GRAPH_BASE_URL}/users"))
+                    .map_err(|_| ProtocolError::InvalidInput("users URL"))?;
+                url.query_pairs_mut()
+                    .append_pair("$filter", filter)
+                    .append_pair("$select", "id,userType,accountEnabled,displayName,mail")
+                    .append_pair("$top", "999");
+                url
+            }
+        };
+        let raw: RawGraphList<RawUser> = self
+            .get_json(creds, RequestKind::GraphDirectoryUsers, url)
+            .await?;
+        let next_link = raw
+            .next_link
+            .map(|link| validate_graph_next_link(&link, expected_prefix).map(|u| u.into()))
+            .transpose()?;
+        Ok(GraphPage {
+            items: raw.value.into_iter().filter_map(parse_user).collect(),
+            next_link,
+        })
     }
 
     /// Look up one Entra group by exact object ID (`Ok(None)` on HTTP 404).
@@ -267,36 +318,32 @@ impl GraphClient {
         group_id: &str,
         next_link: Option<&str>,
     ) -> Result<GraphPage<DirectoryMemberRef>, ProtocolError> {
-        let gid = encode_segment(validate_id(group_id, "group id")?)?;
-        let expected_prefix = format!("/v1.0/groups/{gid}/members");
-        let url = match next_link {
-            Some(link) => validate_graph_next_link(link, &expected_prefix)?,
-            None => Url::parse(&format!(
-                "{GRAPH_BASE_URL}/groups/{gid}/members?$select=id,userType"
-            ))
-            .map_err(|_| ProtocolError::InvalidInput("group members URL"))?,
-        };
-        let raw: RawGraphList<RawMemberRef> = self
-            .get_json(creds, RequestKind::GraphGroupMembers, url)
-            .await?;
-        let next = raw
-            .next_link
-            .map(|link| validate_graph_next_link(&link, &expected_prefix).map(|u| u.into()))
-            .transpose()?;
-        Ok(GraphPage {
-            items: raw
-                .value
-                .into_iter()
-                .filter_map(|m| {
-                    Some(DirectoryMemberRef {
-                        id: m.id?,
-                        object_type: m.odata_type.map(DirectoryObjectType::from_wire),
-                        user_type: m.user_type,
-                    })
-                })
-                .collect(),
-            next_link: next,
-        })
+        self.list_group_refs_page(
+            creds,
+            RequestKind::GraphGroupMembers,
+            group_id,
+            "members",
+            next_link,
+        )
+        .await
+    }
+
+    /// List one page of everyone in an Entra group, members of nested groups
+    /// included (`GET /v1.0/groups/{id}/transitiveMembers`).
+    pub async fn list_group_transitive_members_page(
+        &self,
+        creds: &BotCredentials,
+        group_id: &str,
+        next_link: Option<&str>,
+    ) -> Result<GraphPage<DirectoryMemberRef>, ProtocolError> {
+        self.list_group_refs_page(
+            creds,
+            RequestKind::GraphGroupMembers,
+            group_id,
+            "transitiveMembers",
+            next_link,
+        )
+        .await
     }
 
     /// List one page of Entra group owners (`GET /v1.0/groups/{id}/owners`).
@@ -306,18 +353,34 @@ impl GraphClient {
         group_id: &str,
         next_link: Option<&str>,
     ) -> Result<GraphPage<DirectoryMemberRef>, ProtocolError> {
+        self.list_group_refs_page(
+            creds,
+            RequestKind::GraphGroupOwners,
+            group_id,
+            "owners",
+            next_link,
+        )
+        .await
+    }
+
+    async fn list_group_refs_page(
+        &self,
+        creds: &BotCredentials,
+        kind: RequestKind,
+        group_id: &str,
+        relation: &str,
+        next_link: Option<&str>,
+    ) -> Result<GraphPage<DirectoryMemberRef>, ProtocolError> {
         let gid = encode_segment(validate_id(group_id, "group id")?)?;
-        let expected_prefix = format!("/v1.0/groups/{gid}/owners");
+        let expected_prefix = format!("/v1.0/groups/{gid}/{relation}");
         let url = match next_link {
             Some(link) => validate_graph_next_link(link, &expected_prefix)?,
             None => Url::parse(&format!(
-                "{GRAPH_BASE_URL}/groups/{gid}/owners?$select=id,userType"
+                "{GRAPH_BASE_URL}/groups/{gid}/{relation}?$select=id,userType"
             ))
-            .map_err(|_| ProtocolError::InvalidInput("group owners URL"))?,
+            .map_err(|_| ProtocolError::InvalidInput("group members URL"))?,
         };
-        let raw: RawGraphList<RawMemberRef> = self
-            .get_json(creds, RequestKind::GraphGroupOwners, url)
-            .await?;
+        let raw: RawGraphList<RawMemberRef> = self.get_json(creds, kind, url).await?;
         let next = raw
             .next_link
             .map(|link| validate_graph_next_link(&link, &expected_prefix).map(|u| u.into()))
@@ -337,6 +400,16 @@ impl GraphClient {
             next_link: next,
         })
     }
+}
+
+fn parse_user(raw: RawUser) -> Option<DirectoryUser> {
+    Some(DirectoryUser {
+        id: raw.id?,
+        user_type: raw.user_type,
+        account_enabled: raw.account_enabled,
+        display_name: raw.display_name,
+        mail: raw.mail,
+    })
 }
 
 fn validate_directory_scope(scope: &str) -> Result<&str, ProtocolError> {

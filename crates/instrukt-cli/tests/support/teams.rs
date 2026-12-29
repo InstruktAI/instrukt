@@ -74,9 +74,30 @@ pub struct HostedFile {
     pub permitted_user_ids: Vec<String>,
 }
 
+/// One channel of a team that installed the app.
+#[derive(Debug, Clone)]
+pub struct TeamChannel {
+    pub team_id: &'static str,
+    pub team_name: &'static str,
+    pub channel_id: &'static str,
+    pub name: &'static str,
+}
+
 #[derive(Debug, Default)]
 struct FakeTeamsState {
+    /// Who the app is installed for, with the Bot Connector id of their
+    /// personal chat.
+    personal_chats: HashMap<String, String>,
+    /// Whether the tenant granted `Chat.Read.WhereInstalled`.
+    personal_history_granted: bool,
+    channels: Vec<TeamChannel>,
+    /// Teams of the tenant without the app.
+    other_teams: Vec<(&'static str, &'static str)>,
     posts: Vec<TeamsPost>,
+    /// `(conversation id, message id)` of the messages a reaction can go on.
+    messages: Vec<(String, String)>,
+    /// `(conversation id, message id, reaction)` of the bot's reactions.
+    reactions: Vec<(String, String, String)>,
     post_seq: usize,
     total_wire_requests: usize,
     fail_once_paths: Vec<String>,
@@ -217,6 +238,51 @@ impl FakeTeams {
         st.chat_messages.insert(chat_id.to_owned(), messages);
     }
 
+    /// Install the app for `user_id`; `chat_id` is the Bot Connector's id of
+    /// their personal chat. Graph knows that chat under [`graph_personal_chat`].
+    pub fn install_for(&self, user_id: &str, chat_id: &str) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.personal_chats
+            .insert(user_id.to_owned(), chat_id.to_owned());
+        st.chat_messages
+            .entry(graph_personal_chat(user_id))
+            .or_default();
+    }
+
+    pub fn grant_personal_history(&self, granted: bool) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.personal_history_granted = granted;
+    }
+
+    pub fn add_channel(&self, channel: TeamChannel) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.channels.push(channel);
+    }
+
+    pub fn add_team_without_app(&self, id: &'static str, name: &'static str) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.other_teams.push((id, name));
+    }
+
+    /// Put what `activity`'s sender wrote to the bot into Graph's record of
+    /// their personal chat, under an id of Graph's own.
+    pub fn record_personal_message(&self, user_id: &str, activity: &Value) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = format!("graph-{}", activity["id"].as_str().unwrap_or_default());
+        let message = json!({
+            "id": id,
+            "messageType": "message",
+            "createdDateTime": activity["timestamp"],
+            "from": { "user": { "id": user_id, "displayName": activity["from"]["name"] } },
+            "body": { "contentType": "html", "content": activity["text"] },
+            "attachments": [],
+        });
+        st.chat_messages
+            .entry(graph_personal_chat(user_id))
+            .or_default()
+            .insert(0, message);
+    }
+
     pub fn set_chat_members(&self, chat_id: &str, member_ids: Vec<&str>) {
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         st.chat_members.insert(
@@ -244,6 +310,22 @@ impl FakeTeams {
             .clone()
     }
 
+    /// Let `message` stand in `conversation`, as the Bot Connector names both.
+    pub fn add_message(&self, conversation: &str, message: &str) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.messages
+            .push((conversation.to_owned(), message.to_owned()));
+    }
+
+    /// The bot's reactions, as `<conversation> <message> <reaction>`.
+    pub fn reactions(&self) -> Vec<String> {
+        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.reactions
+            .iter()
+            .map(|(conversation, message, reaction)| format!("{conversation} {message} {reaction}"))
+            .collect()
+    }
+
     pub fn total_wire_requests(&self) -> usize {
         self.state
             .lock()
@@ -259,6 +341,28 @@ impl Drop for FakeTeams {
             let _ = handle.join();
         }
     }
+}
+
+/// Graph's id of the personal chat between `user_id` and the bot.
+pub fn graph_personal_chat(user_id: &str) -> String {
+    format!("19:{user_id}_{APP_ID}@unq.gbl.spaces")
+}
+
+/// Graph's record of a bot post, which leaves its `channelData` out.
+fn graph_bot_message(seq: usize, activity: &Value) -> Value {
+    let card = activity.pointer("/attachments/0/content");
+    json!({
+        "id": format!("graph-bot-{seq}"),
+        "messageType": "message",
+        "createdDateTime": format!("2026-12-10T11:00:{:02}Z", seq % 60),
+        "from": { "application": { "id": APP_ID, "displayName": "office", "applicationIdentityType": "bot" } },
+        "body": { "contentType": "html", "content": activity.get("text").cloned().unwrap_or(json!("")) },
+        "attachments": card.map_or(json!([]), |card| json!([{
+            "id": "card",
+            "contentType": "application/vnd.microsoft.card.adaptive",
+            "content": card.to_string(),
+        }])),
+    })
 }
 
 fn respond_json(req: Request, status: u16, value: &Value) {
@@ -410,8 +514,29 @@ fn handle_mock_request(
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or("message");
-        let trimmed = path.trim_start_matches("/emea/v3/conversations/");
-        let conv_id = trimmed
+        // Outreach without a held conversation uses the global service URL.
+        let (_, rest) = path.split_once("/v3/conversations").unwrap_or_default();
+        if rest.is_empty() {
+            let member = parsed
+                .pointer("/members/0/id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let opened = {
+                let st = state.lock().unwrap_or_else(PoisonError::into_inner);
+                st.personal_chats.get(member).cloned()
+            };
+            match opened {
+                Some(chat_id) => respond_json(req, 201, &json!({ "id": chat_id })),
+                None => respond_json(
+                    req,
+                    403,
+                    &json!({ "error": { "code": "ForbiddenOperationException" } }),
+                ),
+            }
+            return;
+        }
+        let conv_id = rest
+            .trim_start_matches('/')
             .split('/')
             .next()
             .map(url_decode_segment)
@@ -433,6 +558,15 @@ fn handle_mock_request(
             st.post_seq += 1;
             let seq = st.post_seq;
             if activity_type != "typing" {
+                let owner = st
+                    .personal_chats
+                    .iter()
+                    .find(|(_, chat)| **chat == conv_id)
+                    .map(|(user, _)| graph_personal_chat(user));
+                if let Some(chat) = owner {
+                    let message = graph_bot_message(seq, &parsed);
+                    st.chat_messages.entry(chat).or_default().insert(0, message);
+                }
                 st.posts.push(TeamsPost {
                     conversation_id: conv_id,
                     text,
@@ -446,9 +580,33 @@ fn handle_mock_request(
         return;
     }
 
+    // Reactions of the bot: `PUT …/v3/conversations/{c}/activities/{m}/reactions/{r}`
+    if host == "smba.trafficmanager.net" && method == Method::Put {
+        let (_, rest) = path.split_once("/v3/conversations/").unwrap_or_default();
+        let segments: Vec<String> = rest.split('/').map(url_decode_segment).collect();
+        let [conversation, activities, message, reactions, reaction] = segments.as_slice() else {
+            respond_json(req, 404, &json!({"error": "no such call"}));
+            return;
+        };
+        let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let standing = st
+            .messages
+            .contains(&(conversation.clone(), message.clone()));
+        if activities != "activities" || reactions != "reactions" || !standing {
+            respond_json(req, 404, &json!({"error": "no such message"}));
+            return;
+        }
+        let placed = (conversation.clone(), message.clone(), reaction.clone());
+        if !st.reactions.contains(&placed) {
+            st.reactions.push(placed);
+        }
+        let _ = req.respond(Response::empty(200));
+        return;
+    }
+
     // 5. Microsoft Graph endpoints on graph.microsoft.com
     if host == "graph.microsoft.com" {
-        handle_graph_request(req, method, &path, state);
+        handle_graph_request(req, method, &path, &raw_url, state);
         return;
     }
 
@@ -459,12 +617,116 @@ fn handle_mock_request(
     );
 }
 
+/// The tenant's accounts.
+fn directory() -> Vec<Value> {
+    let user = |id, kind, name, mail| {
+        json!({
+            "id": id,
+            "userType": kind,
+            "accountEnabled": true,
+            "displayName": name,
+            "mail": mail,
+        })
+    };
+    vec![
+        user(USER_ADA_ID, "Member", "Ada Example", "ada@example.com"),
+        user(USER_BOB_ID, "Member", "Bob Example", "bob@example.com"),
+        user(
+            USER_GUEST_ID,
+            "Guest",
+            "Guest Example",
+            "guest@outside.example",
+        ),
+    ]
+}
+
 fn handle_graph_request(
     mut req: Request,
     method: Method,
     path: &str,
+    raw_url: &str,
     state: &Arc<Mutex<FakeTeamsState>>,
 ) {
+    let forbidden = json!({ "error": { "code": "Forbidden" } });
+
+    // Teams of the tenant, and the channels of those that installed the app
+    if method == Method::Get && path == "/v1.0/groups" {
+        let st = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let teams: BTreeMap<&str, &str> = st
+            .channels
+            .iter()
+            .map(|channel| (channel.team_id, channel.team_name))
+            .chain(st.other_teams.iter().copied())
+            .collect();
+        drop(st);
+        let value: Vec<Value> = teams
+            .into_iter()
+            .map(|(id, name)| json!({ "id": id, "displayName": name }))
+            .collect();
+        respond_json(req, 200, &json!({ "value": value }));
+        return;
+    }
+    if method == Method::Get
+        && let Some(team) = path
+            .strip_prefix("/v1.0/teams/")
+            .and_then(|rest| rest.strip_suffix("/channels"))
+    {
+        let st = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let value: Vec<Value> = st
+            .channels
+            .iter()
+            .filter(|channel| channel.team_id == team)
+            .map(|channel| {
+                json!({ "id": channel.channel_id, "displayName": channel.name, "membershipType": "standard" })
+            })
+            .collect();
+        drop(st);
+        if value.is_empty() {
+            respond_json(req, 403, &forbidden);
+        } else {
+            respond_json(req, 200, &json!({ "value": value }));
+        }
+        return;
+    }
+
+    // Everyone in the administrator group
+    if method == Method::Get && path == format!("/v1.0/groups/{ADMIN_GROUP_ID}/transitiveMembers") {
+        let st = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let value: Vec<Value> = st
+            .user_groups
+            .iter()
+            .filter(|(_, groups)| groups.iter().any(|group| group == ADMIN_GROUP_ID))
+            .map(|(user, _)| json!({ "id": user }))
+            .collect();
+        drop(st);
+        respond_json(req, 200, &json!({ "value": value }));
+        return;
+    }
+
+    // Member listing, or the accounts with one mail address
+    if method == Method::Get && path == "/v1.0/users" {
+        let filter = raw_url
+            .split_once('?')
+            .and_then(|(_, query)| {
+                url::form_urlencoded::parse(query.as_bytes())
+                    .find(|(name, _)| name == "$filter")
+                    .map(|(_, value)| value.into_owned())
+            })
+            .unwrap_or_default();
+        let mail = filter
+            .strip_prefix("mail eq '")
+            .map(|rest| rest.trim_end_matches('\''));
+        let value: Vec<Value> = directory()
+            .into_iter()
+            .filter(|user| match mail {
+                Some(mail) => user["mail"].as_str() == Some(mail),
+                None => user["userType"] == "Member",
+            })
+            .collect();
+        respond_json(req, 200, &json!({ "value": value }));
+        return;
+    }
+
     // Groups lookup (startup check_permissions)
     if method == Method::Get && path == format!("/v1.0/groups/{ADMIN_GROUP_ID}") {
         respond_json(
@@ -476,46 +738,14 @@ fn handle_graph_request(
     }
 
     // User lookups
-    if method == Method::Get && path == format!("/v1.0/users/{USER_ADA_ID}") {
-        respond_json(
-            req,
-            200,
-            &json!({
-                "id": USER_ADA_ID,
-                "userType": "Member",
-                "accountEnabled": true,
-                "displayName": "Ada Example",
-                "mail": "ada@example.com",
-            }),
-        );
-        return;
-    }
-    if method == Method::Get && path == format!("/v1.0/users/{USER_BOB_ID}") {
-        respond_json(
-            req,
-            200,
-            &json!({
-                "id": USER_BOB_ID,
-                "userType": "Member",
-                "accountEnabled": true,
-                "displayName": "Bob Example",
-                "mail": "bob@example.com",
-            }),
-        );
-        return;
-    }
-    if method == Method::Get && path == format!("/v1.0/users/{USER_GUEST_ID}") {
-        respond_json(
-            req,
-            200,
-            &json!({
-                "id": USER_GUEST_ID,
-                "userType": "Guest",
-                "accountEnabled": true,
-                "displayName": "Guest Example",
-                "mail": "guest@outside.example",
-            }),
-        );
+    if method == Method::Get
+        && let Some(user) = directory().into_iter().find(|user| {
+            user["id"]
+                .as_str()
+                .is_some_and(|id| path == format!("/v1.0/users/{id}"))
+        })
+    {
+        respond_json(req, 200, &user);
         return;
     }
 
@@ -633,7 +863,13 @@ fn handle_graph_request(
             if segs[1] == "messages" {
                 let msgs = {
                     let st = state.lock().unwrap_or_else(PoisonError::into_inner);
-                    st.chat_messages.get(&chat_id).cloned().unwrap_or_default()
+                    let personal = chat_id.ends_with("@unq.gbl.spaces");
+                    (!personal || st.personal_history_granted)
+                        .then(|| st.chat_messages.get(&chat_id).cloned().unwrap_or_default())
+                };
+                let Some(msgs) = msgs else {
+                    respond_json(req, 403, &forbidden);
+                    return;
                 };
                 if segs.len() == 2 {
                     respond_json(req, 200, &json!({"value": msgs}));
@@ -1052,6 +1288,54 @@ impl TeamsCompany {
             .success();
         self.runtime.set_status(&native, "idle");
         Ok(())
+    }
+
+    /// `instrukt company <args>`, from `session` when there is one and as the
+    /// operator with explicit selectors otherwise. The output, or what it was
+    /// refused with.
+    pub fn company(
+        &self,
+        session: Option<&str>,
+        args: &[&str],
+    ) -> anyhow::Result<Result<String, String>> {
+        let here = self.env.path("");
+        let mut cmd = match session {
+            Some(session) => self.cli_for_session(session),
+            None => self.env.instrukt(&here),
+        };
+        cmd.arg("company").args(args);
+        if session.is_none() {
+            cmd.args(["--company", COMPANY, "--connector", "teams"]);
+        }
+        let out = cmd.output()?;
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_owned();
+        Ok(if out.status.success() {
+            Ok(text(&out.stdout))
+        } else {
+            // The test clock announces itself first.
+            let stderr = text(&out.stderr);
+            Err(stderr
+                .lines()
+                .filter(|line| !line.contains("clock overridden"))
+                .collect::<Vec<_>>()
+                .join("\n"))
+        })
+    }
+
+    /// Send the operator's alerts to `target` through this connector.
+    pub fn alert_through(&mut self, target: &str) -> anyhow::Result<()> {
+        let path = self.home().global_config();
+        let config = std::fs::read_to_string(&path)?;
+        std::fs::write(
+            &path,
+            config.replace(
+                "runner: {runtime: t3}",
+                &format!(
+                    "runner: {{runtime: t3, notify: {{company: {COMPANY}, connector: teams, target: '{target}'}}}}"
+                ),
+            ),
+        )?;
+        self.restart_processes()
     }
 
     pub fn wait_for_posts(&self, expected: usize) -> anyhow::Result<Vec<TeamsPost>> {

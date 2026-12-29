@@ -51,7 +51,7 @@ use crate::evidence::ContentDigest;
 const REMOTE: &str = "origin";
 
 /// A review's outcome.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Verdict {
     Approve,
     NeedsWork,
@@ -75,7 +75,7 @@ impl Verdict {
 }
 
 /// Where a head verdict is on this computer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Standing {
     /// It is the commit's verdict here.
     Stands,
@@ -105,7 +105,7 @@ impl Standing {
 }
 
 /// One version of a head verdict.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Version {
     pub number: u64,
     pub verdict: Verdict,
@@ -129,7 +129,7 @@ pub struct Version {
 }
 
 /// One head verdict of a commit with its versions, oldest first.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Settlement {
     pub standing: Standing,
     /// What handed it off or set it aside.
@@ -139,7 +139,7 @@ pub struct Settlement {
 }
 
 /// A commit's exemption.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Exemption {
     pub commit: CommitSha,
     pub basis: String,
@@ -151,7 +151,7 @@ pub struct Exemption {
 }
 
 /// Everything this computer holds of a commit's review evidence.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CommitEvidence {
     pub settlements: Vec<Settlement>,
     pub exemption: Option<Exemption>,
@@ -270,6 +270,8 @@ impl ReviewProject {
                 commit.as_str(),
                 "refs/heads",
                 remote.as_str(),
+                // What another computer handed in waits under a ref of its own.
+                super::_offered::OFFERED,
             ],
         )?
         .trim()
@@ -332,7 +334,7 @@ pub(crate) fn commit_sessions(
 }
 
 /// A head verdict offered for recording.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RecordRequest {
     pub head: String,
     pub base: String,
@@ -343,7 +345,7 @@ pub struct RecordRequest {
 }
 
 /// What a recording admitted.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Recorded {
     pub head: CommitSha,
     pub version: u64,
@@ -559,7 +561,7 @@ fn aged_history(
 }
 
 /// An exemption offered for recording.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExemptRequest {
     pub commit: String,
     pub basis: String,

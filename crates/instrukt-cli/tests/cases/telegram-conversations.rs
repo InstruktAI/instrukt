@@ -113,7 +113,12 @@ impl Drop for FakeTelegramStandIn {
     }
 }
 
-fn telegram_company_home(env: &TestEnv, name: &str, secrets: &[(&str, &str)], settings: &str) {
+pub(crate) fn telegram_company_home(
+    env: &TestEnv,
+    name: &str,
+    secrets: &[(&str, &str)],
+    settings: &str,
+) {
     let here = env.path("");
     env.run(&here, ["config", "init", "--company", name])
         .success();

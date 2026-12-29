@@ -1,24 +1,25 @@
 ---
-source_sha256: 85c6a50433688a1d9fd09d1d2eaca405c8a325a62dd8454f931d0c103ad082d2
-model: gpt-6.2-astra
+source_sha256: 475f03650f6b9b1f9b2bbb518da41509a4b9d2170febb502801cec3850910fb9
+model: claude-opus-5-6
 ---
-- scope = shipping repository runs binaries opening outbound connections; identity half = `sdlc/procedure/macos-stable-code-signing`. MUST detect installed prompting per-connection outbound filter before authoring: macOS Little Snitch | Linux OpenSnitch; neither -> end, nothing to declare/apply.
-### 1. Author at convention path
-- MUST extend committed rules in shipping repository alongside connecting code: macOS `docs/specs/rules/networking/little-snitch/`, Linux `docs/specs/rules/networking/open-snitch/`. NEVER ephemeral or re-derived per run.
-### 2. Declare binaries and destinations
-- MUST name shipped binaries and every tool code needs to run (install flow installs | expects preinstalled), each with required destinations. NEVER match any process -- removes filter. Read vendor's own format docs for syntax.
-### 3. Honor addressing constraint
-- absolute paths = both filters match without expansion. Little Snitch full path (no tilde, environment variable, relative path or pattern) | `identifier.DEV_TEAM_ID/IDENTIFIER`; self-signed local authority lacks team ID, requires path.
-- OpenSnitch = `process.path` operator `simple` | `regexp`; pattern spans accounts. Little Snitch home-directory path = single-account machine-local rule; MUST install at account-neutral path for committed macOS fleet rule.
-### 4. Accept on host
-- MUST subscribe once per machine via Little Snitch GUI -- no additive CLI, `rulegroup` only toggles existing groups, `restore-model` replaces whole model.
-- MUST apply OpenSnitch by file drop into daemon rules directory via project's Linux install flow.
-### 5. Publish for subscription
-- MUST schedule repository job to build served file from reviewed committed rules, deploy to repo's own GitHub Pages over HTTPS with publicly trusted certificate, commit nothing. Host subscribes to `https://<owner>.github.io/<repository>/<file>`; before publication committed rules inert.
-- versioned package path = filter sees executing version folder (Homebrew Cellar under `/opt/homebrew` and `/usr/local`). MUST commit formula + binary path within formula folder, never version. Job emits one rule per version and prefix: fetch current version from package manager API, retain every previously published version, add any version named by hand.
-- MUST name stable team-signed Little Snitch identity `identifier.TEAM_ID/IDENTIFIER` instead of path where kept across upgrades (e.g. Developer ID).
-- MUST subscribe once to published file as remote rule group, turn off "Disable new allow rules" -- newly published versions must arrive enabled.
-- trust boundary = subscriber applies served rules without content signature verification hook; integrity depends on TLS channel integrity/server authentication, repository's Pages as only origin, reviewed and committed source before publication.
-### 6. Reflect delivery
-- MUST update committed rules in same delivery as new outbound binary | new destination for existing binary; committed rules are source of truth, never hand-enter host fixes.
-- MUST on rebuild prompt verify unchanged binary path and stable signed identity per `macos-stable-code-signing` -- unsigned/ad-hoc identities change. Declared rule ignored -> restart filter daemon then retry. Missing version -> run publishing job, name formula/version to add if older than current; plain run adds only current.
+- goal = agents and programs a project installs reach the network without a firewall asking a person; firewall stays on; identity half = `sdlc/procedure/macos-stable-code-signing`.
+- MUST check computer for firewall first: Little Snitch (macOS) | OpenSnitch (Linux) ask about outgoing; macOS built-in = incoming only, never holds outgoing back; none -> no-op, nothing to declare/apply.
+### 1. Whose connection
+- connection belongs to the program that started the one making it: what an agent runs in any project (git, package manager, test, build) = application the agent runs in; rule for it without `via` covers all of it.
+- project declares nothing for what agents run; declares a program that runs on its own (service | anything the system starts).
+### 2. Computer's rule file
+- one rule file per computer allows applications agents run in to connect to any server; team-signed application named by code identity `identifier.TEAM_ID/IDENTIFIER` (same across updates); one application can hold several programs with own identity, e.g. background server.
+- rule names programs; rule matching any process removes the firewall.
+### 3. Program that runs on its own
+- MUST commit its rule, outgoing and incoming, in the repository that ships it with the change bringing the connection: `docs/specs/rules/networking/little-snitch/`, `docs/specs/rules/networking/open-snitch/`; write `{home}` for a person's home directory -- repository holds no path of one computer; on a computer running it the rule goes into that computer's file with path filled in.
+- Little Snitch = full resolved path | code identity; `~`, environment variable, `*`, symlink do not match; install at path that stays the same across versions. OpenSnitch = `process.path` operator `simple` | `regexp`, one rule covers varying path. Syntax -> vendor's format documentation.
+### 4. Deliver
+- Little Snitch takes a file of rules only from an HTTPS address via + -> Remote Rule Group with "Disable new allow rules" off; person does this once per computer; address stays the same, agents change only the file, computer fetches on its schedule. `file://` refused, rule file on the computer itself is no rule group, registered `.lsrules` type only looks like an import -> NEVER hand a person a file to open; its command line replaces whole set of rules or none.
+- operator's own HTTPS server serves the file; its source is private -- names home directories.
+- OpenSnitch = file in daemon's rules directory via project's Linux install flow; macOS built-in = `socketfilterfw` command.
+### 5. Confirm
+- MUST fetch address from the computer and compare with the file, then have the held-back program connect again started as in use -- service and agent are different programs to the firewall.
+### Recovery
+- connection neither completes nor fails while another program on same computer reaches same server = firewall waiting for an answer -> find which program started it, add that one.
+- asked again after rebuild -> path | signed identity changed, restore per `sdlc/procedure/macos-stable-code-signing` -- ad-hoc/unsigned identity changes every build. New rule no effect -> file not fetched yet | arrived disabled; OpenSnitch -> restart daemon.
+- committed file = source, firewall follows; agent meeting a prompt changes the file, NEVER hand-entered rule -- lives on one computer. What a person installs for themselves they answer themselves.

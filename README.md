@@ -517,6 +517,23 @@ npx skills add InstruktAI/instrukt@v0.1.0 --skill instrukt -g -y
 
 `instrukt -h` lists every command, and every command explains itself with `-h`.
 
+### A second computer
+
+A second computer can work through your todos next to the first, with one list for both.
+
+1. **Choose the home computer.** It keeps the todo list, hands out the work and brings finished work to `main`. Take the one that is always on. It needs no setting.
+2. **Connect the two.** Link them in the agent runtime and let both use the same messaging endpoint, the [computer fleet](docs/project/spec/domain/runner.md). Ask your agent to set this up.
+3. **Set `runner.build_computer: true` on the other one** and run `instrukt install` there. It finds the home computer of each project by itself. Leave the setting off on the home computer.
+
+From then on you create, read and change todos from either computer. `instrukt fleet computers`, on the home computer, shows which build computers take part.
+
+- **The second computer is off.** Todos run on the home computer. A todo that was running on the second computer goes on there when it returns within 90 minutes. After that the home computer continues it from the last pushed code.
+- **The home computer is off.** No new todo starts, and the list can be neither read nor changed until it is back. Such a command says so and records nothing.
+- **The setting is on nowhere.** Each computer works for itself. Keep a project's todos on one of them: with todos of it on two, a build computer you add later cannot tell which list is meant and refuses.
+- **The setting is on everywhere.** No computer is left to keep the lists: commands on them are refused and record nothing, and no todo is handed out. Turn it off on the home computer. Only a list that a build computer had already started itself stays usable, on that computer alone.
+
+A company's own computer never takes part. [Build computers →](docs/project/spec/feature/runner/build-computers.md)
+
 ### Upgrading
 
 After the first install, a computer [updates itself](#it-keeps-itself-running). [`UPGRADING.md`](UPGRADING.md) covers changes that need your attention.
@@ -553,7 +570,7 @@ make ratchet        # lower the suppression baseline after removing a suppressio
 make check          # lint, the whole test suite, coverage and the audit by hand
 ```
 
-- Commit checks use the `pre-commit` framework at the version pinned in [`scripts/test-tools.env`](scripts/test-tools.env) (`uv tool install pre-commit==<version>`). [`.pre-commit-config.yaml`](.pre-commit-config.yaml) maps each check to its files, and in CI a pull request runs the checks and Rust packages its changed files reach, while a push to `main` reuses matching pull-request verification or runs the full checks without it.
+- Commit checks use the `pre-commit` framework at the version pinned in [`scripts/test-tools.env`](scripts/test-tools.env) (`uv tool install pre-commit==<version>`). [`.pre-commit-config.yaml`](.pre-commit-config.yaml) maps each check to its files, and in CI a pull request runs the checks and Rust packages its changed files reach, a todo's own pull request (`<slug>/work`) runs the fast ones and leaves the test shards to integration, while a push to `main` reuses matching pull-request verification or runs the full checks without it.
 - `make hooks` installs the pinned `ruff` and `mypy` hooks into `~/.cache/pre-commit` and needs network access. A commit made before that, or after a pinned tool changes, installs what it needs itself.
 - Command-line integration tests run the compiled binary against temporary application roots and temporary git repositories ([`crates/instrukt-cli/tests/common`](crates/instrukt-cli/tests/common)). A write fence over your live home fails any test in which instrukt would write there.
 

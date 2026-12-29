@@ -14,7 +14,11 @@ if [ -z "${CARGO_TARGET_DIR:-}" ]; then
     export CARGO_TARGET_DIR
 fi
 scripts/check-test-tool.sh pre-commit
+# A commit's checks may leave out what a clean merge already had checked on both
+# parents (--not-on-clean-merge in scripts/commit-check.py).
+unset COMMIT_CHECKS_STAGED
 if [ "${1:-}" != "--all-files" ]; then
+    export COMMIT_CHECKS_STAGED=1
     exec pre-commit run --hook-stage pre-commit "$@"
 fi
 # Every file is validated with an instrukt built from this revision: built and

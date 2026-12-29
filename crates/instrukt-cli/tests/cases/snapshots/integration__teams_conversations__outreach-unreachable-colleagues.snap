@@ -1,0 +1,6 @@
+---
+source: crates/instrukt-cli/tests/cases/teams-conversations.rs
+expression: "refused.join(\"\\n\")"
+---
+instrukt: conversation: Teams opens no personal chat with ada@example.com: the app is not installed for them. They add it in Teams, or a Teams administrator installs it for them
+instrukt: conversation: `guest@outside.example` is not the address of an active full member of this tenant

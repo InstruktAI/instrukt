@@ -81,6 +81,8 @@ project's ruling.
 - [ ] Changed boundaries preserve the intended audience and legitimate
       operation under `sdlc/policy/security-awareness`. Evidence covers the
       security checks the delivery relies on (`sdlc/policy/ci-pipeline-conventions`).
+- [ ] A new program that runs on its own and uses the network has its rule
+      committed (`sdlc/procedure/network-access-rules`)
 
 ### 6. Documentation
 

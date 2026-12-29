@@ -263,6 +263,7 @@ pending messages, reply destinations or session authority to its replacement
 (`sdlc/policy/security-awareness`). Runner owns the handoff
 (`project/instrukt/spec/domain/runner`).
 
+
 The Teams adapter binds the tenant and bot to the admitted route. It carries
 the verified conversation reference with the message, including the service
 destination and the containing chat or channel and thread as applicable.
@@ -274,9 +275,15 @@ of the selected conversation. A missing or ambiguous required reference
 precludes posting. The reference retires with its turn
 (`project/instrukt/spec/feature/work/state-database`).
 Reply operations use only the verified destination under the matching declaration.
+Outreach has no turn to take a destination from. The adapter confirms one with
+the provider when it resolves the target and returns it in the same form, bound
+to the current registration. The company passes it on to the post that follows
+and keeps nothing. For a raw conversation id it first hands the adapter the
+reference it holds, if any.
 It translates directory evidence, message history and file references into
 the shared connector vocabulary under
 `project/instrukt/spec/feature/company/teams-conversations`.
+
 
 The adapter verifies a channel file's effective grants against the current
 audience. For a site-local group it resolves membership only on the verified
@@ -650,14 +657,20 @@ knowledge and never published.
     persisting local outbox rows, without settling the calling session's active
     addressed turn, and without creating phantom `connected_conversations`
     bindings.
+
+
   - The reaction operation (`instrukt company react`), admitted under
     `company-reply`, which resolves its company and connector as direct
     outreach does and places one reaction on one named message through
     `Connector::react`, without changing conversation state or settling a turn.
     The message is named by its id within a conversation or by the provider's
-    link; reading that address, choosing the check mark and checking that the
-    conversation is reachable belong to the connector. A connector that does
-    not implement it refuses.
+    link. The connector reads a link as the conversation and message it names.
+    The core then adds the current registration and the verified reference it
+    holds for that conversation, as for outreach. Choosing the check mark and
+    checking that the conversation is reachable belong to the connector. A
+    connector that does not implement it refuses.
+
+
   - The customer channel operations (`instrukt company customer-channel`),
     admitted under `company-reply`, which resolve their company and connector as
     direct outreach does and create, adopt, show and fill the one internal

@@ -8,8 +8,11 @@
 //!   `reply_to_channel_thread` and NEVER fall back to a top-level channel post.
 //! - Single attempt per piece: post-send uncertainty surfaces as `AnswerError`
 //!   without internal retries.
-//! - Private direct messages require a verified personal `TeamsDestination`
-//!   matching the exact recipient and active registration.
+//! - Outreach goes to the destination target resolution confirmed. It is an
+//!   Adaptive Card in personal chats too, because a marker in `channelData`
+//!   cannot be read back there.
+//! - Private direct messages go to the exact recipient's personal chat, named
+//!   by a verified reference or opened for them, and never to a shared one.
 //! - Status updates emit best-effort typing indicators only (never persistent
 //!   progress posts).
 
@@ -19,16 +22,20 @@ use instrukt_connector::{
 };
 use serde_json::json;
 use teams_protocol::{
-    BotCredentials, Clock, ConnectorClient, OutboundPayload, ProtocolError, outbound_body_json_len,
+    ActivityReceipt, BotCredentials, Clock, ConnectorClient, GraphClient, OutboundPayload,
+    ProtocolError, outbound_body_json_len,
 };
 use url::Url;
 
 use crate::_context::{VOICE_TRANSCRIPT_ELEMENT_ID, encode_post_origin_id};
 use crate::_declaration::TEAMS_MESSAGE_LIMIT;
 use crate::_intake::{
-    TeamsDestination, TeamsTarget, parse_verified_destination, parse_verified_envelope,
+    TeamsDestination, TeamsTarget, check_registration, parse_verified_destination,
+    parse_verified_envelope, verified_envelope,
 };
 use crate::_outside::{connector_error, with_wait_scope};
+use crate::_personal;
+use crate::_targets::{OutreachTarget, TargetInputs, outreach_destination, personal_chat_of};
 
 /// Conservative serialized JSON byte ceiling for one Teams voice transcript
 /// Adaptive Card activity (well below Bot Connector's 28 KB Adaptive Card limit).
@@ -42,6 +49,10 @@ const REFUSAL_TEXT_BLOCK_ID: &str = "instrukt:refusal";
 /// terminal error replies so capture never mistakes them for a session origin.
 const NOTICE_TEXT_BLOCK_ID: &str = "instrukt:notice";
 
+/// Non-origin `TextBlock.id` of outreach sent outside any session, so a
+/// personal chat read back tells it from private notices.
+pub(crate) const OUTREACH_TEXT_BLOCK_ID: &str = "instrukt:outreach";
+
 /// Inputs for outbound Teams connector calls.
 pub(crate) struct OutboundInputs<'a> {
     pub registration: &'a str,
@@ -49,6 +60,7 @@ pub(crate) struct OutboundInputs<'a> {
     pub bot_app_id: &'a str,
     pub creds: &'a BotCredentials,
     pub connector: &'a ConnectorClient,
+    pub graph: &'a GraphClient,
     pub clock: &'a Clock,
 }
 
@@ -61,6 +73,16 @@ pub(crate) async fn post_answer(
     context: RequestContext<'_>,
 ) -> Result<AnswerReceipt, AnswerError> {
     with_wait_scope(async move {
+        let refused = |err: ConnectorError| AnswerError::new(err.cause);
+        let envelope =
+            verified_envelope(inputs.registration, Some(conversation), context).map_err(refused)?;
+        if let Some((target, service_url)) =
+            outreach_destination(&envelope, inputs.tenant_id, inputs.bot_app_id).map_err(refused)?
+        {
+            return post_outreach(inputs, &target, &service_url, part, origin)
+                .await
+                .map_err(refused);
+        }
         let (_env, dest, service_url) = parse_verified_destination(
             inputs.registration,
             inputs.tenant_id,
@@ -68,7 +90,7 @@ pub(crate) async fn post_answer(
             conversation,
             context,
         )
-        .map_err(|err| AnswerError::new(err.cause))?;
+        .map_err(refused)?;
 
         let payload = match &dest.target {
             TeamsTarget::Personal { .. } => OutboundPayload::PersonalText {
@@ -89,12 +111,77 @@ pub(crate) async fn post_answer(
             .await
             .map_err(|err| AnswerError::new(connector_error(err).cause))?;
 
-        Ok(AnswerReceipt {
-            message_id: (!receipt.id.is_empty()).then_some(receipt.id),
-            posted_at: Some((inputs.clock)()),
-        })
+        Ok(answer_receipt(inputs, receipt))
     })
     .await
+}
+
+fn answer_receipt(inputs: &OutboundInputs<'_>, receipt: ActivityReceipt) -> AnswerReceipt {
+    AnswerReceipt {
+        message_id: (!receipt.id.is_empty()).then_some(receipt.id),
+        posted_at: Some((inputs.clock)()),
+    }
+}
+
+/// Post one outreach piece to a resolved destination.
+async fn post_outreach(
+    inputs: &OutboundInputs<'_>,
+    target: &OutreachTarget,
+    service_url: &Url,
+    part: &str,
+    origin: Option<&PostOrigin>,
+) -> Result<AnswerReceipt, ConnectorError> {
+    if let OutreachTarget::Personal { recipient, .. } = target
+        && origin.is_some_and(|origin| origin.answer_to.is_some())
+    {
+        _personal::require_readable(inputs.graph, inputs.creds, recipient)
+            .await
+            .map_err(|err| ConnectorError {
+                cause: format!(
+                    "nothing was posted: the answer could not be brought back: {}",
+                    err.cause
+                ),
+                wait: err.wait,
+            })?;
+    }
+    let payload = OutboundPayload::SharedCard {
+        text: part.to_owned(),
+        text_block_id: origin
+            .map_or_else(|| OUTREACH_TEXT_BLOCK_ID.to_owned(), encode_post_origin_id),
+    };
+    let sent = match target {
+        OutreachTarget::Personal { chat_id, .. } | OutreachTarget::GroupChat { chat_id } => {
+            inputs
+                .connector
+                .send_chat_message(inputs.creds, service_url, chat_id, &payload)
+                .await
+        }
+        // Addressing the channel itself starts a new post at its top.
+        OutreachTarget::Channel { channel_id } => {
+            inputs
+                .connector
+                .send_chat_message(inputs.creds, service_url, channel_id, &payload)
+                .await
+        }
+        OutreachTarget::Thread {
+            channel_id,
+            root_id,
+        } => {
+            inputs
+                .connector
+                .reply_to_channel_thread(inputs.creds, service_url, channel_id, root_id, &payload)
+                .await
+        }
+    };
+    match sent {
+        Ok(receipt) => Ok(answer_receipt(inputs, receipt)),
+        Err(ProtocolError::Forbidden { status: 403, .. } | ProtocolError::NotFound { .. }) => {
+            Err(ConnectorError::new(
+                "Teams did not accept the message there: the app was removed from that conversation, or writing in it is blocked",
+            ))
+        }
+        Err(error) => Err(connector_error(error)),
+    }
 }
 
 /// Post a fixed refusal message through the verified audience destination.
@@ -172,35 +259,27 @@ pub(crate) async fn post_unavailable_notice(
 }
 
 /// Send a private direct message (such as a personal MCP sign-in link or
-/// outcome notice) strictly to a verified personal destination belonging to
-/// `recipient` under the active registration. Refuses shared destinations,
-/// mismatched recipients, or missing/stale references before any provider call.
+/// outcome notice) strictly to the personal chat with `recipient` under the
+/// active registration: the one a verified reference names, or without a
+/// reference the one Teams opens for that full member. Refuses shared
+/// destinations and mismatched recipients before any provider call.
 pub(crate) async fn post_direct_message(
     inputs: &OutboundInputs<'_>,
+    targets: &TargetInputs<'_>,
     recipient: &str,
     text: &str,
     context: RequestContext<'_>,
 ) -> Result<DirectMessageReceipt, DirectMessageError> {
     with_wait_scope(async move {
-        let (_envelope, dest, service_url) = parse_verified_envelope(
-            inputs.registration,
-            inputs.tenant_id,
-            inputs.bot_app_id,
-            None,
-            context,
-        )
-        .map_err(|err| DirectMessageError::Final(err.cause))?;
-
-        let TeamsTarget::Personal { chat_id } = &dest.target else {
-            return Err(DirectMessageError::Final(
-                "refusing to deliver private direct message to a shared Teams conversation".into(),
-            ));
+        let (chat_id, service_url) = if context.reply_reference.is_some() {
+            referenced_personal_chat(inputs, recipient, context)?
+        } else {
+            check_registration(inputs.registration, context)
+                .map_err(|err| DirectMessageError::Final(err.cause))?;
+            personal_chat_of(targets, recipient)
+                .await
+                .map_err(|err| DirectMessageError::Final(err.to_string()))?
         };
-        if !dest.sender_aad_id.eq_ignore_ascii_case(recipient) {
-            return Err(DirectMessageError::Final(
-                "Teams personal destination does not match the intended recipient".into(),
-            ));
-        }
 
         let payload = OutboundPayload::PersonalText {
             text: text.to_owned(),
@@ -208,7 +287,7 @@ pub(crate) async fn post_direct_message(
         };
         let receipt = inputs
             .connector
-            .send_chat_message(inputs.creds, &service_url, chat_id, &payload)
+            .send_chat_message(inputs.creds, &service_url, &chat_id, &payload)
             .await
             .map_err(|err| {
                 let transient = err.is_transient();
@@ -221,11 +300,55 @@ pub(crate) async fn post_direct_message(
             })?;
 
         Ok(DirectMessageReceipt {
-            channel: Some(chat_id.clone()),
+            channel: Some(chat_id),
             message_id: (!receipt.id.is_empty()).then_some(receipt.id),
         })
     })
     .await
+}
+
+/// The personal chat a verified reference names, when it is `recipient`'s.
+fn referenced_personal_chat(
+    inputs: &OutboundInputs<'_>,
+    recipient: &str,
+    context: RequestContext<'_>,
+) -> Result<(String, Url), DirectMessageError> {
+    let refused = |err: ConnectorError| DirectMessageError::Final(err.cause);
+    let envelope = verified_envelope(inputs.registration, None, context).map_err(refused)?;
+    let outreach =
+        outreach_destination(&envelope, inputs.tenant_id, inputs.bot_app_id).map_err(refused)?;
+    let (chat_id, owner, service_url) = match outreach {
+        Some((OutreachTarget::Personal { chat_id, recipient }, service_url)) => {
+            (Some(chat_id), recipient, service_url)
+        }
+        Some((_, service_url)) => (None, String::new(), service_url),
+        None => {
+            let (_envelope, dest, service_url) = parse_verified_envelope(
+                inputs.registration,
+                inputs.tenant_id,
+                inputs.bot_app_id,
+                None,
+                context,
+            )
+            .map_err(refused)?;
+            let chat_id = match dest.target {
+                TeamsTarget::Personal { chat_id } => Some(chat_id),
+                TeamsTarget::GroupChat { .. } | TeamsTarget::Channel { .. } => None,
+            };
+            (chat_id, dest.sender_aad_id, service_url)
+        }
+    };
+    let Some(chat_id) = chat_id else {
+        return Err(DirectMessageError::Final(
+            "refusing to deliver private direct message to a shared Teams conversation".into(),
+        ));
+    };
+    if !owner.eq_ignore_ascii_case(recipient) {
+        return Err(DirectMessageError::Final(
+            "Teams personal destination does not match the intended recipient".into(),
+        ));
+    }
+    Ok((chat_id, service_url))
 }
 
 /// Emit a best-effort Teams typing indicator when `text.is_some()`. Clearing
@@ -397,7 +520,7 @@ async fn send_to_destination(
     dest: &TeamsDestination,
     service_url: &Url,
     payload: &OutboundPayload,
-) -> Result<teams_protocol::ActivityReceipt, ProtocolError> {
+) -> Result<ActivityReceipt, ProtocolError> {
     match &dest.target {
         TeamsTarget::Personal { chat_id } | TeamsTarget::GroupChat { chat_id } => {
             inputs

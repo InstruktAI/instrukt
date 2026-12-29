@@ -216,7 +216,14 @@ or promote whatever commit now occupies the integration branch.
 7. Push the resulting exact commit to `origin/integrate`. Keep main unchanged
    while verification is pending. A rejected candidate push is a failed
    publication, never verification evidence.
-8. Inspect the project's configured CI triggers. Where candidate CI requires
+8. When the candidate is one finalized or submitted commit that is already a
+   fast-forward of remote main and needed no fold or merge commit, read its
+   required checks on GitHub first. When every one of them succeeded on that
+   exact commit, open no pull request: that evidence is the candidate's
+   verification, and Step 3 admits it. A missing, skipped, unfinished or failed
+   required check leaves the candidate unverified, and it continues below.
+
+   Inspect the project's configured CI triggers. Where candidate CI requires
    a pull request, open or reuse one from this runtime-attached working branch
    to canonical main using the operation below. Supply its repository, branch,
    frozen head, target, title and delivery description. Confirm the PR head is

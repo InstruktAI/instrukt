@@ -4615,7 +4615,7 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
     }
   ],
   "conversations": null,
-  "state_database": "the state database at [DB] is at schema version 76, older than the 77 this instrukt requires; migrate it with `instrukt install`"
+  "state_database": "the state database at [DB] is at schema version 77, older than the 78 this instrukt requires; migrate it with `instrukt install`"
 }
 "#);
 }
@@ -5723,9 +5723,6 @@ fn company_scheduled_messages_schedule_list_cancel_validate_and_refuse_unsupport
 // spec: project/instrukt/spec/feature/company/conversations UC-CV40
 #[test]
 fn a_requested_check_mark_lands_on_exactly_the_named_message_or_is_reported_as_failed() {
-    use crate::fixtures::teams::{
-        APP_ID, TeamsCompany, USER_ADA_ID, next_activity_id, personal_activity,
-    };
     use instrukt_company::conversations::envelopes::{Span, context_body, segment};
 
     let mut c = Company::new("");
@@ -5821,32 +5818,32 @@ fn a_requested_check_mark_lands_on_exactly_the_named_message_or_is_reported_as_f
     );
     assert_eq!(c.slack.reactions(), both);
 
-    // Microsoft Teams has no reactions: refused without contacting it.
-    let tc = TeamsCompany::start(false).expect("start teams company");
-    let jwt = tc.teams.sign_bot_jwt(APP_ID).expect("sign teams jwt");
-    let before_threads = tc.runtime.threads();
-    let activity_id = next_activity_id("pm");
-    let activity = personal_activity(
-        &activity_id,
-        "a:1personal-ada-uc-cv39",
-        USER_ADA_ID,
-        "Ada Example",
-        "Check this off, please.",
+    // Telegram has no reactions here: refused without contacting it.
+    let telegram = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    telegram.set_nonblocking(true).unwrap();
+    crate::telegram_conversations::telegram_company_home(
+        &c.env,
+        "bakery",
+        &[("TG_TOKEN", "1001:synthetic")],
+        "{connectors: {telegram: {handle: '@bakery', bot_token: '${TG_TOKEN}'}}}",
     );
-    assert_eq!(tc.deliver_activity(&activity, Some(&jwt)).unwrap(), 200);
-    let teams_session = tc.wait_for_session(&before_threads).expect("teams session");
-    let wire_before = tc.teams.total_wire_requests();
-    let unsupported = tc
-        .cli_for_session(&teams_session)
-        .env("INSTRUKT_NOW", "2026-12-10T12:00:00Z")
-        .args(["company", "react", "--message", &activity_id])
+    let unsupported = c
+        .env
+        .instrukt(&c.env.path(""))
+        .env(
+            instrukt_connector_telegram::API_URL_SETTING,
+            format!("http://{}", telegram.local_addr().unwrap()),
+        )
+        .args(["company", "react", "--company", "bakery"])
+        .args(["--connector", "telegram"])
+        .args(["--conversation", "50", "--message", "1"])
         .assert()
         .failure();
-    insta::assert_snapshot!(common::stderr(&unsupported), @"
-    instrukt: clock overridden to 2026-12-10T12:00:00Z
-    instrukt: this connector does not support reactions
-    ");
-    assert_eq!(tc.teams.total_wire_requests(), wire_before);
+    insta::assert_snapshot!(common::stderr(&unsupported), @"instrukt: this connector does not support reactions");
+    assert_eq!(
+        telegram.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 // spec: project/instrukt/spec/feature/company/conversations UC-CV32

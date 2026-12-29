@@ -42,8 +42,9 @@ use crate::RegisteredKind;
 use crate::connector_host::declared_values;
 
 use super::_binding::{
-    current_push_registration_from_home, provider_conversation, resolve_persisted_reply_reference,
-    resolve_personal_reply_reference, verify_binding_registration,
+    current_push_registration_from_home, held_reply_reference, provider_conversation,
+    resolve_persisted_reply_reference, resolve_personal_reply_reference,
+    verify_binding_registration,
 };
 use super::_delivery_identity::create_post_origin;
 use super::_speaker::{
@@ -264,7 +265,102 @@ pub struct OutreachContext<'a> {
 pub(super) struct ResolvedConnector {
     pub company: ProjectSlug,
     pub connector: String,
+    /// The current registration of a push connector.
+    pub registration: Option<String>,
     pub client: Box<dyn Connector>,
+}
+
+impl ResolvedConnector {
+    /// Resolve `spec` to a destination this connector can post to now.
+    pub(super) fn resolve(
+        &self,
+        home: &Home,
+        spec: &TargetSpec,
+    ) -> Result<ResolvedTarget, ConversationError> {
+        instrukt_outside::runtime::block_on(resolve_target(
+            self.client.as_ref(),
+            home,
+            &self.company,
+            &self.connector,
+            self.registration.as_deref(),
+            spec,
+        ))
+        .map_err(|err| ConversationError::Refused(err.to_string()))?
+    }
+}
+
+/// The provider's id of the conversation `raw` names and, on a push connector,
+/// the verified reference held for it. One of another registration is refused.
+pub(super) fn known_conversation(
+    home: &Home,
+    company: &ProjectSlug,
+    connector: &str,
+    registration: Option<&str>,
+    raw: &str,
+) -> Result<(String, Option<String>), ConversationError> {
+    let Some(registration) = registration else {
+        return Ok((raw.to_owned(), None));
+    };
+    Ok((
+        provider_conversation(raw).to_owned(),
+        held_reply_reference(home, company, connector, raw, registration)?,
+    ))
+}
+
+/// Resolve `spec` through `client`, the company's connector `name`, under its
+/// current `registration`. A raw conversation id goes with the verified
+/// reference held for it, and one of another registration is refused.
+pub(crate) async fn resolve_target(
+    client: &dyn Connector,
+    home: &Home,
+    company: &ProjectSlug,
+    name: &str,
+    registration: Option<&str>,
+    spec: &TargetSpec,
+) -> Result<ResolvedTarget, ConversationError> {
+    let (spec, held) = match spec {
+        TargetSpec::Conversation(raw) => {
+            let (conversation, held) = known_conversation(home, company, name, registration, raw)?;
+            (TargetSpec::Conversation(conversation), held)
+        }
+        _ => (spec.clone(), None),
+    };
+    client
+        .resolve_target(&spec, RequestContext::new(registration, held.as_deref()))
+        .await
+        .map_err(|err| ConversationError::Refused(err.to_string()))
+}
+
+/// Post `text`, which no session wrote, to the configured `target` of the
+/// company's connector `name`: privately to a member, openly to a channel.
+pub(crate) async fn notify_target(
+    client: &dyn Connector,
+    home: &Home,
+    company: &ProjectSlug,
+    name: &str,
+    registration: Option<&str>,
+    target: &str,
+    text: &str,
+) -> Result<(), String> {
+    let spec = TargetSpec::parse(target).map_err(|err| err.to_string())?;
+    let resolved = resolve_target(client, home, company, name, registration, &spec)
+        .await
+        .map_err(|err| err.to_string())?;
+    let context = resolved.request_context(registration);
+    if let TargetKind::Direct { recipient } = &resolved.kind {
+        return client
+            .direct_message(recipient, text, context)
+            .await
+            .map(|_| ())
+            .map_err(|err| err.to_string());
+    }
+    for part in &split(text, client.limits().message_chars) {
+        client
+            .answer(&resolved.conversation, part, None, context)
+            .await
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
 }
 
 pub(super) fn open_outreach_connector(
@@ -314,6 +410,7 @@ pub(super) fn open_outreach_connector(
         return Ok(ResolvedConnector {
             company: binding.company,
             connector: binding.connector,
+            registration: current_reg,
             client,
         });
     }
@@ -322,6 +419,7 @@ pub(super) fn open_outreach_connector(
             "this session is not bound to an active company conversation; pass both `--company` and `--connector` to target a company connector explicitly".into(),
         ));
     };
+    let registration = current_push_registration_from_home(ctx.home, company, connector_name)?;
     let now = ctx.now;
     let gate = Gate::new(
         Arc::new(move || now),
@@ -343,6 +441,7 @@ pub(super) fn open_outreach_connector(
     Ok(ResolvedConnector {
         company: company.clone(),
         connector: connector_name.to_owned(),
+        registration,
         client,
     })
 }
@@ -480,7 +579,7 @@ fn post_direct_pieces_with_check(
     mut before_piece: impl FnMut(usize) -> Result<(), ConversationError>,
 ) -> Result<Vec<AnswerReceipt>, ConversationError> {
     let mut receipts = Vec::with_capacity(parts.len());
-    for (index, part) in parts.iter().enumerate() {
+    let mut post = |index: usize, part: &str| {
         before_piece(index)?;
         let origin = origin_scope.map(PostOriginScope::mint).transpose()?;
         let mut receipt = instrukt_outside::runtime::block_on(connector.answer(
@@ -492,9 +591,41 @@ fn post_direct_pieces_with_check(
         .map_err(|err| ConversationError::Refused(err.to_string()))?
         .map_err(|err| ConversationError::Refused(err.cause))?;
         receipt.posted_at.get_or_insert(now);
-        receipts.push(receipt);
+        Ok(receipt)
+    };
+    for (index, part) in parts.iter().enumerate() {
+        match post(index, part) {
+            Ok(receipt) => receipts.push(receipt),
+            Err(ConversationError::Refused(cause)) if index > 0 => {
+                return Err(ConversationError::Refused(format!(
+                    "{index} of {} parts posted, then it stopped: {cause}",
+                    parts.len()
+                )));
+            }
+            Err(error) => return Err(error),
+        }
     }
     Ok(receipts)
+}
+
+/// Refuse to post the pieces after the first once the connector's registration
+/// is no longer the one they were prepared under.
+fn unchanged_registration(
+    home: &Home,
+    company: &ProjectSlug,
+    connector: &str,
+    registration: Option<&str>,
+    index: usize,
+) -> Result<(), ConversationError> {
+    if index > 0
+        && registration.is_some()
+        && current_push_registration_from_home(home, company, connector)?.as_deref() != registration
+    {
+        return Err(ConversationError::Refused(
+            "provider registration changed while posting the message's pieces".into(),
+        ));
+    }
+    Ok(())
 }
 
 struct PostedSettlement<'a> {
@@ -556,7 +687,7 @@ struct PrivateThreadLink {
 
 /// Settle everything the private link message needs before anything is posted:
 /// an administrator speaking in the running turn, the runtime's link, and the
-/// verified personal destination a push connector requires.
+/// verified personal destination held for them.
 fn prepare_thread_link(
     home: &Home,
     caller: &SessionRef,
@@ -600,8 +731,9 @@ fn undelivered_link(cause: String) -> ConversationError {
     ))
 }
 
-/// The verified personal destination of `recipient` that a push connector's
-/// `registration` requires; none for a connector without a registration.
+/// The verified personal destination held for `recipient` under a push
+/// connector's `registration`. Without one the connector finds the recipient's
+/// personal conversation itself.
 fn personal_reply_reference(
     home: &Home,
     company: &ProjectSlug,
@@ -613,12 +745,7 @@ fn personal_reply_reference(
         return Ok(None);
     };
     resolve_personal_reply_reference(home, company, connector, recipient, registration)
-        .map_err(|err| err.to_string())?
-        .map(Some)
-        .ok_or_else(|| {
-            "no verified personal conversation exists for this recipient under the current registration"
-                .to_owned()
-        })
+        .map_err(|err| err.to_string())
 }
 
 /// Send `recipient` a private message, which never accompanies a later
@@ -735,19 +862,13 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
         context,
         now,
         |index| {
-            if index > 0 && current_reg.is_some() {
-                let live_reg = current_push_registration_from_home(
-                    home,
-                    &binding.company,
-                    &binding.connector,
-                )?;
-                if live_reg != current_reg {
-                    return Err(ConversationError::Refused(
-                        "provider registration changed while posting reply pieces".into(),
-                    ));
-                }
-            }
-            Ok(())
+            unchanged_registration(
+                home,
+                &binding.company,
+                &binding.connector,
+                current_reg.as_deref(),
+                index,
+            )
         },
     )?;
     record_posted_reply(PostedSettlement {
@@ -788,9 +909,7 @@ pub fn sign_in_recipient(
         .filter(|spec| matches!(spec, TargetSpec::Email(_)))
         .ok_or_else(|| ConversationError::Refused(format!("`{email}` is not an email address")))?;
     let resolved = open_outreach_connector(ctx, "mcp.sign-in")?;
-    let member = instrukt_outside::runtime::block_on(resolved.client.resolve_target(&spec))
-        .map_err(|err| ConversationError::Refused(err.to_string()))?
-        .map_err(|err| ConversationError::Refused(err.to_string()))?;
+    let member = resolved.resolve(ctx.home, &spec)?;
     let TargetKind::Direct { recipient } = member.kind else {
         return Err(ConversationError::Refused(format!(
             "`{email}` does not resolve to a member of company `{}`",
@@ -856,9 +975,7 @@ pub fn send_outreach(
         ));
     }
     let resolved_conn = open_outreach_connector(ctx, "company.message")?;
-    let resolved = instrukt_outside::runtime::block_on(resolved_conn.client.resolve_target(&spec))
-        .map_err(|err| ConversationError::Refused(err.to_string()))?
-        .map_err(|err| ConversationError::Refused(err.to_string()))?;
+    let resolved = resolved_conn.resolve(ctx.home, &spec)?;
     if request.first {
         refuse_begun_conversation(resolved_conn.client.as_ref(), &resolved)?;
     }
@@ -875,13 +992,23 @@ pub fn send_outreach(
         session,
         answer_back: request.reply_to_me,
     });
-    let _receipts = post_direct_pieces(
+    let registration = resolved_conn.registration.as_deref();
+    let _receipts = post_direct_pieces_with_check(
         resolved_conn.client.as_ref(),
         &resolved.conversation,
         &parts,
         origin_scope,
-        RequestContext::default(),
+        resolved.request_context(registration),
         ctx.now,
+        |index| {
+            unchanged_registration(
+                ctx.home,
+                &resolved_conn.company,
+                &resolved_conn.connector,
+                registration,
+                index,
+            )
+        },
     )?;
     let is_direct = resolved.is_direct();
     Ok(PostedOutreach {
@@ -942,8 +1069,8 @@ pub struct SignInDirectMessageRequest<'a> {
 /// Deliver a private MCP sign-in link or outcome message directly through the
 /// company's declared connector outside any SQLite lock (replacing the retired
 /// 250ms DB-polled sign-in worker). For push connectors (Teams), verifies the
-/// current registration and resolves a verified personal reply reference,
-/// failing closed otherwise.
+/// current registration and passes the verified personal reply reference held
+/// for the recipient, if any.
 pub fn send_sign_in_direct_message(request: SignInDirectMessageRequest<'_>) -> Result<(), String> {
     let SignInDirectMessageRequest {
         home,

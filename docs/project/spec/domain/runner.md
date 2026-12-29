@@ -1620,6 +1620,21 @@ again without a second effect.
   todo's record.
 
 
+
+A build computer asks its developer's other computers what they have of a
+project's todos: some, only the project, or nothing. The answer also says
+whether that computer keeps lists for the others, which a build computer and
+one that only receives events do not. Only such an answer can establish that no
+list exists.
+
+Work's commands on a list carry that their sender is a build computer, and the
+home computer does not ask back: the answer would be the same computer's word.
+A computer answers one question at a time, so it asks nothing of the asker
+while it answers. Before a command on the list is sent, the sender asks whether
+the home computer is there. Without an answer the command was never sent, and
+nothing was recorded.
+
+
 ### Home backup and guarded restore
 
 `instrukt backup run`, `instrukt backup list`, and `instrukt backup restore`

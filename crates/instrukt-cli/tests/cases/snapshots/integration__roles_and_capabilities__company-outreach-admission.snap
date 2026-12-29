@@ -23,6 +23,6 @@ instrukt: conversation: this session is not bound to an active company conversat
 [scheduled-cancel:builder]
 instrukt: role `builder` (focused) cannot perform company-reply on company scheduled cancel with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact
 [react:company-agent]
-instrukt: conversation: this session is not bound to one conversation; name the message's conversation with `--conversation`, or the message with `--link`
+instrukt: conversation: this session is not bound to an active company conversation; pass both `--company` and `--connector` to target a company connector explicitly
 [react:builder]
 instrukt: role `builder` (focused) cannot perform company-reply on company react with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact

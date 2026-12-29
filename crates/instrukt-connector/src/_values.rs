@@ -838,14 +838,35 @@ pub enum TargetKind {
 /// ready for [`crate::Connector::answer`], and `kind` distinguishes direct
 /// targets (with their provider `recipient` identity for
 /// [`crate::Connector::direct_message`]) from channel targets.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedTarget {
     pub conversation: String,
     pub display: String,
     pub kind: TargetKind,
+    /// The verified destination a push connector posts to, as a
+    /// [`ReplyReferenceEnvelope`]; absent for connection kinds such as Slack.
+    #[serde(skip)]
+    pub reply_reference: Option<String>,
+}
+
+impl std::fmt::Debug for ResolvedTarget {
+    /// Leaves out the reference, so provider service URLs never enter diagnostics.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedTarget")
+            .field("conversation", &self.conversation)
+            .field("display", &self.display)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ResolvedTarget {
+    /// What a post to this target is sent under, for the `registration` it was
+    /// resolved under.
+    pub fn request_context<'a>(&'a self, registration: Option<&'a str>) -> RequestContext<'a> {
+        RequestContext::new(registration, self.reply_reference.as_deref())
+    }
+
     pub fn is_direct(&self) -> bool {
         matches!(self.kind, TargetKind::Direct { .. })
     }
@@ -884,16 +905,11 @@ pub struct ScheduledMessage {
     pub text: Option<String>,
 }
 
-/// How a caller names one existing message: exactly one of the two ways.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MessageAddress<'a> {
-    /// The connector's id of the message, within its conversation.
-    InConversation {
-        conversation: &'a str,
-        message: &'a str,
-    },
-    /// The provider's own link to the message.
-    Link(&'a str),
+/// One existing message: the connector's id of it, within its conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageAddress {
+    pub conversation: String,
+    pub message: String,
 }
 
 /// A reaction the provider confirmed via [`crate::Connector::react`].
@@ -903,8 +919,9 @@ pub struct ReactionReceipt {
     pub message: String,
     /// The provider's name of the reaction.
     pub reaction: String,
-    /// Whether this connector's account had placed the same reaction before.
-    pub already_present: bool,
+    /// Whether this connector's account had placed the same reaction before;
+    /// `None` when the provider does not tell.
+    pub already_present: Option<bool>,
 }
 
 #[cfg(test)]
