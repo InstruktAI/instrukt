@@ -265,8 +265,10 @@ simplification, subtraction, or superseded-code removal to a late-only pass:
    project, apply `sdlc/policy/ci-pipeline-conventions` across the delivery.
    From the diff and recorded evidence, check the project budget, the reason
    for each repeated heavy run and the protection retained by any move.
-   An introduced or worsened breach is **Important**. Judge the checks at
-   their assigned stage under the static review boundary in
+   A relaxation without the approval required by
+   `sdlc/policy/process-change-authority` is **Critical**. Other introduced
+   or worsened verification cost breaches are **Important**. Judge the
+   checks at their assigned stage under the static review boundary in
    `sdlc/procedure/lifecycle/review`.
 
 Paradigm violations with material architectural or maintenance consequence are
