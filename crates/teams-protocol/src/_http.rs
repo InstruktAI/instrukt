@@ -36,6 +36,7 @@ const PATH_SEGMENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
 pub enum HttpMethod {
     Get,
     Post,
+    Put,
 }
 
 impl HttpMethod {
@@ -43,6 +44,7 @@ impl HttpMethod {
         match self {
             Self::Get => "GET",
             Self::Post => "POST",
+            Self::Put => "PUT",
         }
     }
 }
@@ -58,6 +60,7 @@ pub enum RequestKind {
     TokenSharePoint,
     ConnectorSend,
     ConnectorTyping,
+    ConnectorReaction,
     ConnectorOpenPersonalChat,
     ConnectorTeamDetails,
     ConnectorAttachment,
@@ -96,6 +99,7 @@ impl RequestKind {
             Self::TokenSharePoint => "token.sharepoint",
             Self::ConnectorSend => "connector.send",
             Self::ConnectorTyping => "connector.typing",
+            Self::ConnectorReaction => "connector.reaction",
             Self::ConnectorOpenPersonalChat => "connector.open_personal_chat",
             Self::ConnectorTeamDetails => "connector.team_details",
             Self::ConnectorAttachment => "connector.attachment",
@@ -128,7 +132,7 @@ impl RequestKind {
     /// Whether the operation mutates remote state and cannot be replayed after
     /// an uncertain post-send transport failure.
     pub const fn is_write(self) -> bool {
-        matches!(self, Self::ConnectorSend)
+        matches!(self, Self::ConnectorSend | Self::ConnectorReaction)
     }
 }
 

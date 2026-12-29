@@ -223,6 +223,52 @@ impl ConnectorClient {
         .map(|_| ())
     }
 
+    /// Place the bot's own reaction `reaction_id` on message `message_id` of
+    /// `conversation_id`, which for a channel message names its thread. Teams
+    /// answers a repeated reaction like a new one. A failure on its side, like no
+    /// answer at all, leaves open whether the reaction was placed.
+    pub async fn add_reaction(
+        &self,
+        creds: &BotCredentials,
+        service_url: &Url,
+        conversation_id: &str,
+        message_id: &str,
+        reaction_id: &str,
+    ) -> Result<(), ProtocolError> {
+        let kind = RequestKind::ConnectorReaction;
+        let base = validate_service_url(service_url.as_str())?;
+        let conversation = encode_segment(conversation_id)?;
+        let message = encode_segment(message_id)?;
+        let reaction = encode_segment(reaction_id)?;
+        let url = join_connector_path(
+            &base,
+            &format!("/v3/conversations/{conversation}/activities/{message}/reactions/{reaction}"),
+        )?;
+        let token = self
+            .tokens
+            .bot_token(creds, TokenAudience::BotFramework)
+            .await?;
+        let resp = self
+            .transport
+            .send(HttpRequest {
+                kind,
+                method: HttpMethod::Put,
+                url,
+                headers: bearer_headers(&token)?,
+                body: None,
+                max_response_bytes: MAX_JSON_RESPONSE_BYTES,
+            })
+            .await
+            .map_err(|e| map_transport_error(kind, e))?;
+        match resp.status {
+            200..=299 => Ok(()),
+            408 | 500..=599 => Err(ProtocolError::UncertainWrite {
+                operation: kind.as_str(),
+            }),
+            status => Err(map_http_status(kind, status)),
+        }
+    }
+
     /// Resolve a Teams `team_id` (`19:...@thread.tacv2`) to its Entra group GUID
     /// (`aadGroupId`) via `GET /v3/teams/{teamId}`.
     pub async fn get_team_details(
