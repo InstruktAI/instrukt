@@ -24,6 +24,14 @@ per-connection outbound filter is installed and prompting:
 - **Neither present** — nothing to declare and nothing to apply. That is a no-op,
   not a skipped step.
 
+The firewall built into macOS filters incoming connections only and never holds
+an outgoing one back.
+
+A connection that neither completes nor fails, while another program on the same
+computer reaches the same server, is the sign of a filter waiting for an answer.
+The remedy is a rule in the file that computer subscribes to; the filter stays
+on.
+
 ## Preconditions
 
 - The repository's code runs binaries that open outbound connections.
@@ -75,9 +83,8 @@ installed under a user's home directory yields a rule correct on exactly one
 account — a machine-local artifact rather than a committed one. Install binaries
 at an account-neutral path where a committed macOS rule has to cover a fleet.
 
-A `*` in the path and a symlink to the binary do not match either. Both were
-tried on Little Snitch 6 from a subscribed rule group, and it held the
-connection. A rule names the resolved path of the binary that runs.
+A `*` in the path and a symlink to the binary do not match either. A rule names
+the resolved path of the binary that runs.
 
 A connection belongs to the program that started the one making it: a command
 run by an agent counts as that agent's application, and the same command run by
@@ -112,8 +119,11 @@ repository turns private or is archived, check that the address still answers:
 its Pages site can end with that, and the computers subscribed to it with it.
 
 A rule that names a path in a person's home directory stays out of the
-repository and out of this file. It is served to that one computer from an HTTPS
-server of the operator's own, as a second subscription.
+repository and out of this file. It goes into that computer's own rule file,
+which an HTTPS server of the operator's own serves at an address that stays the
+same. A person subscribes to it once, with "Disable new allow rules" turned off;
+from then on agents change only the file, and the computer fetches it on its own
+schedule.
 
 A package manager that installs each version at its own path gives every
 upgrade a new path. Homebrew keeps each installed version of a formula in its
@@ -163,7 +173,7 @@ fire on the next host or the next rebuild.
 
 - **A prompt returns after a rebuild.** The rule is bound to something the rebuild
   changed. Confirm the binary's path is unchanged and its signed identity is stable
-  per `macos-stable-code-signing`; an ad-hoc or unsigned artifact presents a new
+  per `sdlc/procedure/macos-stable-code-signing`; an ad-hoc or unsigned artifact presents a new
   identity on every build.
 - **A newly declared rule is not honored.** The filter has not reloaded. Restart its
   daemon, then retry.

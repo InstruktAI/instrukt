@@ -60,7 +60,9 @@ computers that hand out todos read the recorded result and choose by it.
    `instrukt config validate` accepts the configuration in the project's
    checkout. A finding that only todos recorded on this computer need, such as
    missing `llm.screening`, is no obstacle: the todos that run here are recorded
-   elsewhere.
+   elsewhere. `instrukt fleet members` answers from this conversation, which
+   shows that a session here reaches the todos' home. Where an outbound filter
+   holds a connection back, follow `sdlc/procedure/network-access-rules`.
 9. Record the result, from the worktree:
    - The computer can do the work: `instrukt fleet ready`, naming the files of
      step 4.
