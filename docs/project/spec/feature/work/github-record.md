@@ -415,6 +415,7 @@ delays the publication and never the work. Commits land on the branch as
 before: the builder's and the lifecycle's own pushes are unchanged,
 and a push of a head the remote already holds changes nothing.
 
+<!-- planned-change:fix-dev-lane-check-suite-shadowing -->
 Repository implementation has a linked pull request during its build and
 review path, opened as soon as the todo's branch is on GitHub; while the
 branch is not available on GitHub, creation remains pending. The pull request
@@ -424,6 +425,23 @@ App (`project/instrukt/spec/feature/work/github-apps`). A verdict is
 reflected once its commit and its report are on GitHub: the commit on the
 published branch and the report as a saved version of the `review-findings`
 artifact.
+<!-- change:fix-dev-lane-check-suite-shadowing -->
+Repository implementation has a linked pull request during its build and
+review path, opened as soon as the todo's branch is on GitHub; while the
+branch is not available on GitHub, creation remains pending. It also remains
+pending while the branch on GitHub is at the commit of the `integrate` branch,
+as when a todo's build starts on work that is still being integrated: that
+commit is the integrator's candidate
+(`project/instrukt/spec/feature/workflow/integration-gate`), and the checks of
+a second pull request on it would take the place of the candidate's own. The
+todo states what its pull request waits for. The pull request
+carries the commits under review and each recorded build-review verdict as a
+native review of the exact reviewed commit, written by the reviewing role's
+App (`project/instrukt/spec/feature/work/github-apps`). A verdict is
+reflected once its commit and its report are on GitHub: the commit on the
+published branch and the report as a saved version of the `review-findings`
+artifact.
+<!-- /planned-change:fix-dev-lane-check-suite-shadowing -->
 
 A review is written for a person. Its body states the verdict and what the
 reviewer found, readable in place, and links the todo's `review-findings`
@@ -1008,6 +1026,20 @@ When ordinary reflection runs without another edit
 Then the group issue closes as completed and its card shows delivered
 And the developer can still follow the group's links to its children
 ```
+
+<!-- planned:fix-dev-lane-check-suite-shadowing -->
+### UC-GR24: Start a todo on work that is still being integrated
+
+```gherkin
+Given a developer's integration candidate is on GitHub
+And a repository todo's build starts on that candidate's commit
+When the todo's branch reaches GitHub
+Then no pull request opens for the todo on the candidate's commit
+And the developer can read what the todo's pull request waits for
+When a builder lands the todo's first commit
+Then the todo's pull request is open and shows it
+```
+<!-- /planned:fix-dev-lane-check-suite-shadowing -->
 
 ## Known caveats
 

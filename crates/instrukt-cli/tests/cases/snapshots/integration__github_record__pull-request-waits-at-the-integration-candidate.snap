@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/github-record.rs
+expression: "shown.lines().find(|line| line.starts_with(\"reflection:\")).unwrap_or_default()"
+---
+reflection: pending: the pull request waits for a commit beyond the integration candidate: branch `nested-lists/work` is at the commit of `integrate`

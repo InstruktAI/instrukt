@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use instrukt_core::config::BoardRef;
+use instrukt_runner::sources::INTEGRATE_BRANCH;
 
 use super::_envelope::{self, TODO_LABEL};
 use super::_github::{Fetched, GitHub, GitHubError};
@@ -827,15 +828,20 @@ fn reflect_pull_request(
         if let Some(number) = existing.first().and_then(|p| p["number"].as_u64()) {
             item.reflection.pull = Some(number);
         } else {
-            match gh.read(&format!("/branches/{}", encode(&branch))) {
-                Ok(_) => {}
-                Err(GitHubError::NotFound { .. }) => {
-                    item.reflection.pull_outstanding = Some(format!(
-                        "the pull request waits for branch `{branch}` on GitHub"
-                    ));
-                    return Ok(());
-                }
-                Err(err) => return Err(err),
+            let Some(head) = branch_commit(gh, &branch)? else {
+                item.reflection.pull_outstanding = Some(format!(
+                    "the pull request waits for branch `{branch}` on GitHub"
+                ));
+                return Ok(());
+            };
+            // GitHub's required checks read only the newest run of each
+            // workflow on a commit, so a second pull request on the
+            // integration candidate takes the place of its checks.
+            if branch_commit(gh, INTEGRATE_BRANCH)?.as_ref() == Some(&head) {
+                item.reflection.pull_outstanding = Some(format!(
+                    "the pull request waits for a commit beyond the integration candidate: branch `{branch}` is at the commit of `{INTEGRATE_BRANCH}`"
+                ));
+                return Ok(());
             }
             let body = json!({
                 "title": item.record.slug.as_str(),
@@ -992,6 +998,23 @@ fn reflect_pull_request(
     }
     item.reflection.pull_outstanding = waiting;
     Ok(())
+}
+
+/// The commit `branch` is at on GitHub; `None` when GitHub holds no such
+/// branch.
+fn branch_commit(gh: &GitHub, branch: &str) -> Result<Option<String>, GitHubError> {
+    let path = format!("/branches/{}", encode(branch));
+    match gh.read(&path) {
+        Ok(read) => match read["commit"]["sha"].as_str() {
+            Some(sha) => Ok(Some(sha.to_owned())),
+            None => Err(GitHubError::Decode {
+                path,
+                message: "a branch without a commit".to_owned(),
+            }),
+        },
+        Err(GitHubError::NotFound { .. }) => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
 /// Whether `commit` is the pull request's head `head` or an ancestor of it
