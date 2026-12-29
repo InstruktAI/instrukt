@@ -860,8 +860,20 @@ fallback label. Missing optional scope permits normal delivery.
 - A message written while the connection is down is read back after it returns,
   as far as Slack still serves it; one older than the answering bound is named to the operator,
   not answered.
+
+<!-- planned-change:one-agent-per-channel -->
+
 - The agent reads no more of a conversation than what accompanies an addressed
   message.
+
+<!-- change:one-agent-per-channel -->
+
+- The agent reads no more of a conversation than what accompanies an addressed
+  message, except in a channel with one agent
+  (`project/instrukt/spec/feature/company/channel-agent`).
+
+<!-- /planned-change:one-agent-per-channel -->
+
 - Reactions people place do not reach the agent. A message's audio files are transcribed and its
   other files reach the agent readable
   (`project/instrukt/spec/feature/company/message-attachments`).

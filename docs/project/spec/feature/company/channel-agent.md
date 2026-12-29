@@ -92,6 +92,15 @@ to the same number once something changes in it or the agent is called there. An
 agent called in a channel for the first time is given the top level and the
 thread it is called in.
 
+**What was left out.** `instrukt company read --thread <message-id>` gives the
+present messages of one thread, and without `--thread` the channel's top level,
+newest page first, with the way to the page before it. It changes nothing about
+what counts as given. Called by a channel's agent it reads that channel. An
+unbound session or a person names the company, the connector and the channel, as
+for direct outreach (`project/instrukt/spec/feature/company/conversations`). When
+the agent uses it is direction in its procedure
+(`company/procedure/assistance`).
+
 ### Where the agent answers
 
 - An answer is a reply to the message that asked, made with the provider's own
@@ -143,6 +152,8 @@ When a member calls the agent for the first time in weeks
 Then it is given the most recent messages of each of the two, the same number of each
 And it is told for each that earlier ones were left out
 And the third is not mentioned
+When what it was given refers to something it was not given
+Then it can open that thread and read what came before
 ```
 
 ### UC-CA4: Try it in one channel
