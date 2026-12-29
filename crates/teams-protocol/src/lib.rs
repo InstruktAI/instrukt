@@ -26,8 +26,8 @@ pub use _auth::{
     TokenProvider, VerifiedBotToken,
 };
 pub use _connector::{
-    ActivityReceipt, ConnectorClient, DownloadedMedia, OutboundPayload, TeamDetails,
-    outbound_body_json_len,
+    ActivityReceipt, ConnectorClient, DownloadedMedia, OutboundPayload, PROACTIVE_SERVICE_URL,
+    TeamDetails, outbound_body_json_len,
 };
 pub use _directory::{
     DirectoryGroup, DirectoryMemberRef, DirectoryObjectType, DirectoryUser,
@@ -36,8 +36,8 @@ pub use _directory::{
 pub use _files::{DrivePermission, GraphDrive, GraphDriveItem, PermissionPrincipal, SharingLink};
 pub use _graph::{
     ChannelHostedContentTarget, GRAPH_BASE_URL, GraphAppIdentityType, GraphAttachment,
-    GraphChatMessage, GraphClient, GraphHostedContentRef, GraphMention, GraphMessageAuthor,
-    GraphMessageType, GraphPage, GraphRosterMember,
+    GraphChannel, GraphChannelMembership, GraphChatMessage, GraphClient, GraphHostedContentRef,
+    GraphMention, GraphMessageAuthor, GraphMessageType, GraphPage, GraphRosterMember, GraphTeam,
 };
 pub use _http::{
     APPROVED_SHAREPOINT_HOST_SUFFIXES, Clock, HttpMethod, HttpRequest, HttpResponse, HttpTransport,

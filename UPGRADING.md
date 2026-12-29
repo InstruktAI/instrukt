@@ -54,6 +54,32 @@ already exists:
 4. **Verify.** The finding clears by itself once Slack reports the scope. Then
    have the agent check off a test message and look at that message in Slack.
    A check mark in the agent's reply does not show that it worked.
+### The company's agent can write first in Teams
+
+The agent now finds members and channels in Microsoft Teams and writes to them
+on its own account: a greeting, an alert, a question whose answer comes back.
+An existing connector keeps answering without any change. What needs a new
+consent is refused and names it until the consent is there. For each Teams
+connector that already exists:
+
+1. **Prepare the change.** `instrukt config schema --company <name>
+   connectors.teams` shows the current app package and setup.
+2. **Have a tenant administrator grant `Chat.Read.WhereInstalled`** as a
+   Microsoft Graph application permission on the bot's Entra application. It
+   lets the app read the chats it is installed in, its own personal chats
+   included. A first message (`--first`) and a question whose answer comes back
+   (`--reply-to-me`) need it.
+3. **Publish the new app package and renew it in each team.** It adds the
+   `ChannelSettings.Read.Group` consent, which a team owner gives. Channels are
+   found only in teams that have renewed it. Private and shared channels stay
+   out of the agent's reach.
+4. **Install the app for the people the agent is to reach.** A Teams
+   administrator can install it for everyone. Without it the agent cannot write
+   to someone first.
+5. **Verify.** `instrukt company channels --company <name> --connector
+   <connector>` lists the channels. Have the agent send a test question with
+   `--reply-to-me` to a colleague who agreed to it, and check that their answer
+   comes back.
 
 ### The company's agent can set up a channel per customer
 

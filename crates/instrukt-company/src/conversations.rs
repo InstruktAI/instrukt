@@ -50,7 +50,9 @@ pub use _availability::{
     INTAKE_INTERVAL, NOTICE_AFTER, Notice, NoticeStep, Unfinished, effective_since, notice_step,
     notices, unfinished,
 };
-pub(crate) use _binding::{current_push_registration, provider_conversation};
+pub(crate) use _binding::{
+    current_push_registration, current_push_registration_from_home, provider_conversation,
+};
 pub use _customer_channel_store::{CustomerRef, InvalidCustomerRef, RecordedChannel};
 pub use _customer_channels::{
     ChannelRequest, ChannelSource, Colleague, CustomerChannelReport, InviteOutcome, InviteRequest,

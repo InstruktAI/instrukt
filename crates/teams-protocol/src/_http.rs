@@ -8,7 +8,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use http::HeaderMap;
 use jiff::Timestamp;
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use url::{Host, Url};
 
 /// Injected wall-clock source for token expiry, key cache freshness, and
@@ -58,8 +58,11 @@ pub enum RequestKind {
     TokenSharePoint,
     ConnectorSend,
     ConnectorTyping,
+    ConnectorOpenPersonalChat,
     ConnectorTeamDetails,
     ConnectorAttachment,
+    GraphTeams,
+    GraphChannels,
     GraphChatMessages,
     GraphChannelMessage,
     GraphChannelMessages,
@@ -69,6 +72,7 @@ pub enum RequestKind {
     GraphChannelFilesFolder,
     GraphHostedContent,
     GraphDirectoryUser,
+    GraphDirectoryUsers,
     GraphDirectoryGroup,
     GraphCheckMemberGroups,
     GraphRoleAssignments,
@@ -92,8 +96,11 @@ impl RequestKind {
             Self::TokenSharePoint => "token.sharepoint",
             Self::ConnectorSend => "connector.send",
             Self::ConnectorTyping => "connector.typing",
+            Self::ConnectorOpenPersonalChat => "connector.open_personal_chat",
             Self::ConnectorTeamDetails => "connector.team_details",
             Self::ConnectorAttachment => "connector.attachment",
+            Self::GraphTeams => "graph.teams",
+            Self::GraphChannels => "graph.channels",
             Self::GraphChatMessages => "graph.chat_messages",
             Self::GraphChannelMessage => "graph.channel_message",
             Self::GraphChannelMessages => "graph.channel_messages",
@@ -103,6 +110,7 @@ impl RequestKind {
             Self::GraphChannelFilesFolder => "graph.channel_files_folder",
             Self::GraphHostedContent => "graph.hosted_content",
             Self::GraphDirectoryUser => "graph.directory_user",
+            Self::GraphDirectoryUsers => "graph.directory_users",
             Self::GraphDirectoryGroup => "graph.directory_group",
             Self::GraphCheckMemberGroups => "graph.check_member_groups",
             Self::GraphRoleAssignments => "graph.role_assignments",
@@ -392,6 +400,8 @@ pub fn validate_jwks_uri(raw: &str) -> Result<Url, ProtocolError> {
 
 /// Validate a Microsoft Graph `odata.nextLink` continuation URL so paging
 /// cannot escape `https://graph.microsoft.com` or its expected resource path.
+/// Graph writes chat and channel ids in these links without percent-encoding
+/// (`/chats/19:…@thread.v2/messages`), so segments are compared decoded.
 pub fn validate_graph_next_link(
     raw: &str,
     expected_path_prefix: &str,
@@ -402,12 +412,22 @@ pub fn validate_graph_next_link(
             "Graph continuation outside graph.microsoft.com",
         ));
     }
-    if !url.path().starts_with(expected_path_prefix) {
+    if !path_starts_with(url.path(), expected_path_prefix) {
         return Err(ProtocolError::UntrustedOrigin(
             "Graph continuation escaped expected resource path",
         ));
     }
     Ok(url)
+}
+
+/// Whether `path` begins with every segment of `prefix`, however either writes
+/// the characters inside a segment.
+fn path_starts_with(path: &str, prefix: &str) -> bool {
+    let mut segments = path.split('/').map(percent_decode_str);
+    prefix
+        .split('/')
+        .map(percent_decode_str)
+        .all(|expected| segments.next().is_some_and(|found| found.eq(expected)))
 }
 
 /// Validate a SharePoint tenant site URL (`https://<tenant>.sharepoint.com/...`)

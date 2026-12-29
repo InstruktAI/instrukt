@@ -558,24 +558,30 @@ pub(crate) async fn resolve_team_aad_group_id(
     Ok(details.aad_group_id)
 }
 
-/// Parse and validate a [`ReplyReferenceEnvelope`] and its inner
-/// [`TeamsDestination`] against expected registration, tenant, app, and
-/// optional expected provider conversation ID before any provider call.
-pub(crate) fn parse_verified_envelope(
+/// The registration a request must be made under.
+pub(crate) fn check_registration(
     expected_registration: &str,
-    expected_tenant_id: &str,
-    expected_app_id: &str,
-    expected_provider_conversation: Option<&str>,
     context: RequestContext<'_>,
-) -> Result<(ReplyReferenceEnvelope, TeamsDestination, Url), ConnectorError> {
-    let reg = context.registration.ok_or_else(|| {
+) -> Result<(), ConnectorError> {
+    let registration = context.registration.ok_or_else(|| {
         ConnectorError::new("Teams request is missing verified registration binding")
     })?;
-    if reg != expected_registration {
+    if registration != expected_registration {
         return Err(ConnectorError::new(
             "Teams request registration does not match open connector registration",
         ));
     }
+    Ok(())
+}
+
+/// Parse a [`ReplyReferenceEnvelope`] and validate everything about it that
+/// does not depend on its inner destination.
+pub(crate) fn verified_envelope(
+    expected_registration: &str,
+    expected_provider_conversation: Option<&str>,
+    context: RequestContext<'_>,
+) -> Result<ReplyReferenceEnvelope, ConnectorError> {
+    check_registration(expected_registration, context)?;
     let raw_ref = context.reply_reference.ok_or_else(|| {
         ConnectorError::new("Teams request is missing verified reply reference destination")
     })?;
@@ -590,25 +596,71 @@ pub(crate) fn parse_verified_envelope(
     envelope
         .validate(expected_registration, expected_conv)
         .map_err(ConnectorError::new)?;
-    let dest: TeamsDestination = serde_json::from_str(&envelope.destination)
-        .map_err(|_| ConnectorError::new("malformed Teams destination payload"))?;
-    if !dest.tenant_id.eq_ignore_ascii_case(expected_tenant_id) {
+    Ok(envelope)
+}
+
+/// What a destination inside an envelope says about itself.
+pub(crate) struct DestinationClaims<'a> {
+    pub tenant_id: &'a str,
+    pub bot_app_id: &'a str,
+    pub conversation: &'a str,
+    pub service_url: &'a str,
+}
+
+/// Check a destination's claims against the open connector and its envelope,
+/// returning the validated service URL.
+pub(crate) fn check_destination(
+    envelope: &ReplyReferenceEnvelope,
+    expected_tenant_id: &str,
+    expected_app_id: &str,
+    claims: DestinationClaims<'_>,
+) -> Result<Url, ConnectorError> {
+    if !claims.tenant_id.eq_ignore_ascii_case(expected_tenant_id) {
         return Err(ConnectorError::new(
             "Teams destination tenant does not match open connector tenant",
         ));
     }
-    if !teams_protocol::matches_bot_id(&dest.bot_app_id, expected_app_id) {
+    if !teams_protocol::matches_bot_id(claims.bot_app_id, expected_app_id) {
         return Err(ConnectorError::new(
             "Teams destination bot identity does not match open connector app",
         ));
     }
-    if dest.target.conversation_id() != envelope.conversation {
+    if claims.conversation != envelope.conversation {
         return Err(ConnectorError::new(
             "Teams destination conversation does not match envelope conversation",
         ));
     }
-    let service_url = validate_service_url(&dest.service_url)
-        .map_err(|err| ConnectorError::new(err.to_string()))?;
+    validate_service_url(claims.service_url).map_err(|err| ConnectorError::new(err.to_string()))
+}
+
+/// Parse and validate a [`ReplyReferenceEnvelope`] and its inner
+/// [`TeamsDestination`] against expected registration, tenant, app, and
+/// optional expected provider conversation ID before any provider call.
+pub(crate) fn parse_verified_envelope(
+    expected_registration: &str,
+    expected_tenant_id: &str,
+    expected_app_id: &str,
+    expected_provider_conversation: Option<&str>,
+    context: RequestContext<'_>,
+) -> Result<(ReplyReferenceEnvelope, TeamsDestination, Url), ConnectorError> {
+    let envelope = verified_envelope(
+        expected_registration,
+        expected_provider_conversation,
+        context,
+    )?;
+    let dest: TeamsDestination = serde_json::from_str(&envelope.destination)
+        .map_err(|_| ConnectorError::new("malformed Teams destination payload"))?;
+    let service_url = check_destination(
+        &envelope,
+        expected_tenant_id,
+        expected_app_id,
+        DestinationClaims {
+            tenant_id: &dest.tenant_id,
+            bot_app_id: &dest.bot_app_id,
+            conversation: &dest.target.conversation_id(),
+            service_url: &dest.service_url,
+        },
+    )?;
     Ok((envelope, dest, service_url))
 }
 

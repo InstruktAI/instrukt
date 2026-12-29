@@ -1,4 +1,4 @@
-//! End-to-end Microsoft Teams conversation journeys (`UC-TM1..UC-TM5`),
+//! End-to-end Microsoft Teams conversation journeys (`UC-TM1..UC-TM7`),
 //! runtime-input snapshots, receiver refusal boundaries, and Microsoft call
 //! cost verification through the real `instrukt` binary (`webhooks serve`,
 //! `run`, `company reply`, and `status`) against the loopback `FakeTeams`
@@ -11,9 +11,9 @@ use instrukt_company::conversations::EDIT_AFTER_ACCEPTANCE;
 use serde_json::json;
 
 use crate::fixtures::teams::{
-    APP_ID, BOT_ID, ChannelThread, DRIVE_ADA_ID, HostedFile, SHAREPOINT_ORIGIN, TeamsCompany,
-    USER_ADA_ID, USER_BOB_ID, channel_activity, edited, group_chat_activity, next_activity_id,
-    personal_activity, wait_condition,
+    APP_ID, BOT_ID, ChannelThread, DRIVE_ADA_ID, HostedFile, SHAREPOINT_ORIGIN, TeamChannel,
+    TeamsCompany, USER_ADA_ID, USER_BOB_ID, channel_activity, edited, group_chat_activity,
+    next_activity_id, personal_activity, wait_condition,
 };
 
 fn parse_logfmt_fields(line: &str) -> BTreeMap<String, String> {
@@ -856,5 +856,216 @@ fn a_mention_added_to_the_last_reply_of_a_thread_reaches_the_agent_once() -> any
         ]
     );
     assert_eq!(c.runtime.threads().len(), 1);
+    Ok(())
+}
+
+/// Where each post went, with what its card says.
+fn posted(c: &TeamsCompany) -> String {
+    let lines: Vec<String> = c
+        .teams
+        .posts()
+        .iter()
+        .map(|post| {
+            let text = post.card_body_text.as_deref().or(post.text.as_deref());
+            format!("{}: {}", post.conversation_id, text.unwrap_or_default())
+        })
+        .collect();
+    lines.join("\n")
+}
+
+/// What a command that had to be refused said.
+fn refusal(outcome: Result<String, String>) -> anyhow::Result<String> {
+    match outcome {
+        Err(cause) => Ok(cause),
+        Ok(output) => anyhow::bail!("expected a refusal, got: {output}"),
+    }
+}
+
+// spec: project/instrukt/spec/feature/company/teams-conversations UC-TM6
+#[test]
+fn a_colleague_who_never_wrote_is_reached_in_their_personal_chat_only() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let chat = "a:1personal-bob";
+    c.teams.install_for(USER_BOB_ID, chat);
+    c.teams.grant_personal_history(true);
+
+    let send = |to: &str| c.company(None, &["message", "--to", to, "--text", "Van is ready."]);
+    let refused = [
+        refusal(send("ada@example.com")?)?,
+        refusal(send("guest@outside.example")?)?,
+    ];
+    insta::assert_snapshot!("outreach-unreachable-colleagues", refused.join("\n"));
+    assert!(c.teams.posts().is_empty());
+
+    send("Bob@Example.com")?.map_err(anyhow::Error::msg)?;
+    insta::assert_snapshot!(posted(&c), @"a:1personal-bob: Van is ready.");
+
+    let before = c.runtime.threads();
+    let answer = personal_activity("bob-1", chat, USER_BOB_ID, "Bob Example", "Which one?");
+    c.teams.record_personal_message(USER_BOB_ID, &answer);
+    assert_eq!(c.deliver_activity(&answer, Some(&jwt))?, 200);
+    let session = c.wait_for_session(&before)?;
+    insta::assert_snapshot!("outreach-answered-input", c.input(&session, 0)?);
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/company/teams-conversations UC-TM7
+#[test]
+fn a_message_goes_to_the_one_channel_or_thread_it_names() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let sales = "88888888-8888-4888-8888-888888888801";
+    let workshop = "88888888-8888-4888-8888-888888888802";
+    for (team_id, team_name, channel_id) in [
+        (sales, "Sales", "19:sales@thread.tacv2"),
+        (workshop, "Workshop", "19:workshop@thread.tacv2"),
+    ] {
+        c.teams.add_channel(TeamChannel {
+            team_id,
+            team_name,
+            channel_id,
+            name: "General",
+        });
+    }
+    c.teams
+        .add_team_without_app("88888888-8888-4888-8888-888888888803", "Board");
+    c.teams.set_channel_thread(
+        workshop,
+        "19:workshop@thread.tacv2",
+        "1700",
+        json!({ "id": "1700", "messageType": "message", "createdDateTime": "2026-12-10T12:01:00Z" }),
+        vec![],
+    );
+
+    insta::assert_snapshot!(
+        c.company(None, &["channels"])?.map_err(anyhow::Error::msg)?,
+        @r"
+    #Sales/General (public, 19:sales@thread.tacv2)
+    #Workshop/General (public, 19:workshop@thread.tacv2)
+    "
+    );
+    let send = |to: &str| c.company(None, &["message", "--to", to, "--text", "Stock is in."]);
+    let mut refused = Vec::new();
+    for to in [
+        "#General",
+        "#Board/General",
+        "19:workshop@thread.tacv2;messageid=1699",
+    ] {
+        refused.push(refusal(send(to)?)?);
+    }
+    insta::assert_snapshot!("outreach-unreachable-channels", refused.join("\n"));
+    assert!(c.teams.posts().is_empty());
+
+    send("#workshop/general")?.map_err(anyhow::Error::msg)?;
+    send("19:workshop@thread.tacv2;messageid=1700")?.map_err(anyhow::Error::msg)?;
+    insta::assert_snapshot!(posted(&c), @r"
+    19:workshop@thread.tacv2: Stock is in.
+    19:workshop@thread.tacv2;messageid=1700: Stock is in.
+    ");
+    Ok(())
+}
+
+/// The shared question-and-answer contract holds on Teams across processes: one
+/// asks, another learns who waits, and a first message is sent once.
+#[test]
+fn a_question_comes_back_and_a_greeting_is_sent_once() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let (ada, bob) = ("a:1personal-ada", "a:1personal-bob");
+    c.teams.install_for(USER_ADA_ID, ada);
+    c.teams.install_for(USER_BOB_ID, bob);
+
+    let before = c.runtime.threads();
+    let ask = personal_activity(
+        "ada-1",
+        ada,
+        USER_ADA_ID,
+        "Ada Example",
+        "Ask Bob who is off.",
+    );
+    c.teams.record_personal_message(USER_ADA_ID, &ask);
+    assert_eq!(c.deliver_activity(&ask, Some(&jwt))?, 200);
+    let asking = c.wait_for_session(&before)?;
+
+    let question = [
+        "message",
+        "--to",
+        "bob@example.com",
+        "--text",
+        "Who is off?",
+        "--reply-to-me",
+    ];
+    let greeting = [
+        "message",
+        "--to",
+        "bob@example.com",
+        "--text",
+        "Hello Bob.",
+        "--first",
+    ];
+    let mut refused = vec![
+        refusal(c.company(Some(&asking), &question)?)?,
+        refusal(c.company(Some(&asking), &greeting)?)?,
+    ];
+    assert!(c.teams.posts().is_empty());
+
+    c.teams.grant_personal_history(true);
+    c.company(Some(&asking), &greeting)?
+        .map_err(anyhow::Error::msg)?;
+    refused.push(refusal(c.company(Some(&asking), &greeting)?)?);
+    c.company(Some(&asking), &question)?
+        .map_err(anyhow::Error::msg)?;
+    insta::assert_snapshot!("outreach-personal-refusals", refused.join("\n"));
+    insta::assert_snapshot!(posted(&c), @r"
+    a:1personal-bob: Hello Bob.
+    a:1personal-bob: Who is off?
+    ");
+
+    let before = c.runtime.threads();
+    let answer = personal_activity("bob-1", bob, USER_BOB_ID, "Bob Example", "Only Kim.");
+    c.teams.record_personal_message(USER_BOB_ID, &answer);
+    assert_eq!(c.deliver_activity(&answer, Some(&jwt))?, 200);
+    let answering = c.wait_for_session(&before)?;
+    insta::assert_snapshot!(
+        "outreach-question-answered-input",
+        c.input(&answering, 0)?.replace(&asking, "[ASKING]")
+    );
+
+    // Members are listed with their addresses, the guest left out.
+    insta::assert_snapshot!(
+        c.company(Some(&asking), &["members"])?.map_err(anyhow::Error::msg)?,
+        @r"
+    Ada Example <ada@example.com> (admin)
+    Bob Example <bob@example.com>
+    "
+    );
+    Ok(())
+}
+
+/// An operator who never wrote to the bot is alerted in their personal chat.
+#[test]
+fn an_operator_alert_reaches_an_administrator_who_never_wrote() -> anyhow::Result<()> {
+    let mut c = TeamsCompany::start(false)?;
+    c.teams.install_for(USER_ADA_ID, "a:1personal-ada");
+    c.alert_through("ada@example.com")?;
+    let here = c.env.path("");
+    c.env
+        .instrukt(&here)
+        .args([
+            "events",
+            "alert",
+            "--episode",
+            "disk",
+            "--summary",
+            "Disk is almost full",
+        ])
+        .assert()
+        .success();
+    let posts = c.wait_for_posts(1)?;
+    assert_eq!(posts[0].conversation_id, "a:1personal-ada");
+    insta::assert_snapshot!(
+        "outreach-operator-alert",
+        posts[0].text.as_deref().unwrap_or_default()
+    );
     Ok(())
 }

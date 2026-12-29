@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-cli/tests/cases/teams-conversations.rs
+expression: "refused.join(\"\\n\")"
+---
+instrukt: conversation: `#General` names more than one channel: #Sales/General (19:sales@thread.tacv2), #Workshop/General (19:workshop@thread.tacv2)
+instrukt: conversation: Teams does not show this app the channels of `Board`: it is not installed there, or its installation lacks the `ChannelSettings.Read.Group` consent and has to be renewed with the current app package
+instrukt: conversation: the thread `19:workshop@thread.tacv2;messageid=1699` no longer exists or is closed to this app

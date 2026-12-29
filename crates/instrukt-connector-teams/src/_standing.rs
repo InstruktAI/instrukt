@@ -21,12 +21,13 @@ use std::collections::HashSet;
 
 use instrukt_connector::{Admission, ConnectorError, DeliveryAdmission, PermissionCheck, Sender};
 use teams_protocol::{
-    BotCredentials, GraphClient, MAX_CHECK_MEMBER_GROUPS_BATCH, MAX_CONTINUATION_PAGES,
-    ProtocolError, SiteReaderCredentials, TokenAudience, TokenProvider, is_guid,
+    BotCredentials, DirectoryUser, GraphClient, MAX_CHECK_MEMBER_GROUPS_BATCH, ProtocolError,
+    SiteReaderCredentials, TokenAudience, TokenProvider, is_guid,
 };
 
 use crate::_outside::{
-    PageLoopError, collect_bounded_pages, connector_error, take_call_wait, with_wait_scope,
+    PageLoopError, collect_bounded_pages, connector_error, page_loop_error, take_call_wait,
+    with_wait_scope,
 };
 
 /// Validated configuration needed for Teams startup probes and Entra standing.
@@ -157,40 +158,18 @@ pub(crate) async fn admit_sender_for_delivery(
             }
         };
 
-        if !user.id.eq_ignore_ascii_case(sender_oid) || user.account_enabled != Some(true) {
+        let Some(FullMember {
+            name,
+            email,
+            display_name: raw_display_name,
+            ..
+        }) = full_member(user).filter(|member| member.id.eq_ignore_ascii_case(sender_oid))
+        else {
             return DeliveryAdmission {
                 admission: Admission::NotOwn,
                 speaker_display_name: None,
             };
-        }
-        let is_member = user
-            .user_type
-            .as_deref()
-            .is_some_and(|kind| kind.eq_ignore_ascii_case("Member"));
-        if !is_member {
-            return DeliveryAdmission {
-                admission: Admission::NotOwn,
-                speaker_display_name: None,
-            };
-        }
-
-        let email = user
-            .mail
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(str::to_owned);
-        let raw_display_name = user
-            .display_name
-            .as_deref()
-            .filter(|n| !n.trim().is_empty())
-            .map(str::to_owned);
-        let name = raw_display_name
-            .as_deref()
-            .map(str::trim)
-            .map(str::to_owned)
-            .or_else(|| email.clone())
-            .unwrap_or_else(|| user.id.clone());
+        };
 
         if cfg.admin_group_ids.is_empty() && cfg.admin_role_ids.is_empty() {
             return DeliveryAdmission {
@@ -262,6 +241,123 @@ pub(crate) async fn admit_sender_for_delivery(
     .await
 }
 
+/// One of the company's own: an enabled `Member` account of the tenant.
+pub(crate) struct FullMember {
+    pub id: String,
+    pub name: String,
+    pub email: Option<String>,
+    /// The unaltered Entra `displayName`.
+    pub display_name: Option<String>,
+}
+
+/// `user` as a full member; `None` for a guest or a disabled account.
+pub(crate) fn full_member(user: DirectoryUser) -> Option<FullMember> {
+    let is_member = user
+        .user_type
+        .as_deref()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("Member"));
+    if !is_member || user.account_enabled != Some(true) {
+        return None;
+    }
+    let email = user
+        .mail
+        .as_deref()
+        .map(str::trim)
+        .filter(|mail| !mail.is_empty())
+        .map(str::to_owned);
+    let display_name = user.display_name.filter(|name| !name.trim().is_empty());
+    let name = display_name
+        .as_deref()
+        .map(|name| name.trim().to_owned())
+        .or_else(|| email.clone())
+        .unwrap_or_else(|| user.id.clone());
+    Some(FullMember {
+        id: user.id,
+        name,
+        email,
+        display_name,
+    })
+}
+
+/// The lowercase object ids of everyone the configured mappings make a company
+/// administrator. Reads each mapping once, however many members the tenant
+/// has, and fails when any of them cannot be read to its end.
+pub(crate) async fn administrator_ids(
+    cfg: &StandingConfig,
+    graph: &GraphClient,
+) -> Result<HashSet<String>, ConnectorError> {
+    let mut ids = HashSet::new();
+    let mut groups = Vec::new();
+    for group_id in &cfg.admin_group_ids {
+        let group = graph
+            .get_directory_group(&cfg.bot_credentials, group_id)
+            .await
+            .map_err(connector_error)?
+            .ok_or_else(|| {
+                ConnectorError::new(format!(
+                    "configured admin group `{group_id}` was not found in Entra"
+                ))
+            })?;
+        if group.security_enabled == Some(true) {
+            groups.push(group.id);
+        }
+    }
+    for role_id in &cfg.admin_role_ids {
+        // An assignment does not say whether it is to a person or a group.
+        for principal in role_principals(cfg, graph, role_id).await? {
+            ids.insert(principal.to_ascii_lowercase());
+            groups.push(principal);
+        }
+    }
+    for group_id in &groups {
+        let members = collect_bounded_pages(|next| async move {
+            let page = graph
+                .list_group_transitive_members_page(&cfg.bot_credentials, group_id, next.as_deref())
+                .await?;
+            Ok::<_, ProtocolError>((page.items, page.next_link))
+        })
+        .await;
+        match members {
+            Ok(members) => ids.extend(members.into_iter().map(|m| m.id.to_ascii_lowercase())),
+            // A person assigned a role directly is no group.
+            Err(PageLoopError::Inner(ProtocolError::NotFound { .. })) => {}
+            Err(error) => return Err(page_loop_error("administrator group members", error)),
+        }
+    }
+    Ok(ids)
+}
+
+/// The principals with an active assignment of `role_id` at the configured
+/// scope.
+async fn role_principals(
+    cfg: &StandingConfig,
+    graph: &GraphClient,
+    role_id: &str,
+) -> Result<Vec<String>, ConnectorError> {
+    let assignments = collect_bounded_pages(|next| async move {
+        let page = graph
+            .list_role_assignments_page(
+                &cfg.bot_credentials,
+                role_id,
+                &cfg.admin_role_scope,
+                next.as_deref(),
+            )
+            .await?;
+        Ok::<_, ProtocolError>((page.items, page.next_link))
+    })
+    .await
+    .map_err(|error| page_loop_error(&format!("assignments of role `{role_id}`"), error))?;
+    Ok(assignments
+        .into_iter()
+        .filter(|assignment| {
+            assignment.role_definition_id.eq_ignore_ascii_case(role_id)
+                && assignment.directory_scope_id == cfg.admin_role_scope
+                && is_guid(&assignment.principal_id)
+        })
+        .map(|assignment| assignment.principal_id)
+        .collect())
+}
+
 enum MappingOutcome {
     Admin,
     NotAdmin,
@@ -323,56 +419,18 @@ async fn check_admin_roles(
     let mut seen_principals = HashSet::new();
 
     for role_id in &cfg.admin_role_ids {
-        let assignments = match collect_bounded_pages(|next| async move {
-            let page = graph
-                .list_role_assignments_page(
-                    &cfg.bot_credentials,
-                    role_id,
-                    &cfg.admin_role_scope,
-                    next.as_deref(),
-                )
-                .await?;
-            Ok::<_, ProtocolError>((page.items, page.next_link))
-        })
-        .await
-        {
-            Ok(items) => items,
-            Err(PageLoopError::BudgetExceeded) => {
-                return MappingOutcome::Unavailable {
-                    cause: format!(
-                        "active role assignment pagination exceeded {MAX_CONTINUATION_PAGES} pages for role `{role_id}`"
-                    ),
-                    wait: take_call_wait(),
-                };
-            }
-            Err(PageLoopError::Cycle) => {
-                return MappingOutcome::Unavailable {
-                    cause: format!(
-                        "role assignment continuation cycle detected for role `{role_id}`"
-                    ),
-                    wait: take_call_wait(),
-                };
-            }
-            Err(PageLoopError::Inner(err)) => {
-                return MappingOutcome::Unavailable {
-                    cause: err.to_string(),
-                    wait: take_call_wait(),
-                };
+        let principals = match role_principals(cfg, graph, role_id).await {
+            Ok(principals) => principals,
+            Err(ConnectorError { cause, wait }) => {
+                return MappingOutcome::Unavailable { cause, wait };
             }
         };
-
-        for assignment in assignments {
-            if !assignment.role_definition_id.eq_ignore_ascii_case(role_id)
-                || assignment.directory_scope_id != cfg.admin_role_scope
-            {
-                continue;
-            }
-            if assignment.principal_id.eq_ignore_ascii_case(sender_oid) {
+        for principal in principals {
+            if principal.eq_ignore_ascii_case(sender_oid) {
                 return MappingOutcome::Admin;
             }
-            let lower = assignment.principal_id.to_ascii_lowercase();
-            if is_guid(&assignment.principal_id) && seen_principals.insert(lower) {
-                assigned_non_self_principals.push(assignment.principal_id);
+            if seen_principals.insert(principal.to_ascii_lowercase()) {
+                assigned_non_self_principals.push(principal);
             }
         }
     }

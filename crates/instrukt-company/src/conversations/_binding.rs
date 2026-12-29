@@ -363,23 +363,14 @@ pub(crate) fn current_push_registration(
 /// Resolve a push connector's current admitted registration from disk via
 /// configuration admission (`Admitted::load`), honoring route withholding.
 /// Returns `Ok(None)` for connection kinds.
-pub(super) fn current_push_registration_from_home(
+pub(crate) fn current_push_registration_from_home(
     home: &Home,
     company: &ProjectSlug,
     connector: &str,
 ) -> Result<Option<String>, ConversationError> {
-    let admitted = Admitted::load(home)
-        .map_err(|err| ConversationError::Refused(err.to_string()))?
-        .generation;
-    if admitted
-        .company(company)
-        .is_some_and(|c| c.connectors.iter().any(|entry| entry.key == connector))
-    {
-        return current_push_registration(&admitted, company, connector);
-    }
-    // Connection connectors remain reachable by one-shot CLI commands even when
-    // host admission withholds the connector (e.g. standalone homes without NATS);
-    // push connectors always require an admitted route.
+    // A connection connector needs nothing from the computer's other companies,
+    // and stays reachable by one-shot commands when host admission withholds it
+    // (e.g. standalone homes without NATS).
     let company_cfg = Configuration::load_company(home, company)?;
     let declared = company_cfg
         .connectors()?
@@ -390,9 +381,17 @@ pub(super) fn current_push_registration_from_home(
                 "connector `{connector}` is not declared for company `{company}`"
             ))
         })?;
-    let is_push = connector_declaration(&declared.kind).is_some_and(|d| d.transport.is_push());
-    if !is_push {
+    if !connector_declaration(&declared.kind).is_some_and(|d| d.transport.is_push()) {
         return Ok(None);
+    }
+    let admitted = Admitted::load(home)
+        .map_err(|err| ConversationError::Refused(err.to_string()))?
+        .generation;
+    if admitted
+        .company(company)
+        .is_some_and(|c| c.connectors.iter().any(|entry| entry.key == connector))
+    {
+        return current_push_registration(&admitted, company, connector);
     }
     Err(ConversationError::Refused(format!(
         "push connector `{connector}` for company `{company}` has no admitted route"
@@ -516,6 +515,44 @@ pub(super) fn resolve_persisted_reply_reference(
         return Ok(raw);
     }
 
+    latest_reply_reference(
+        &db,
+        company,
+        connector,
+        storage_conversation,
+        expected_registration,
+    )?
+    .ok_or_else(|| {
+        ConversationError::Refused(
+            "no verified reply destination recorded for target conversation".into(),
+        )
+    })
+}
+
+/// The verified reference of the latest admitted dispatched turn of
+/// `conversation`, a provider or storage id, when one is recorded.
+pub(super) fn held_reply_reference(
+    home: &Home,
+    company: &ProjectSlug,
+    connector: &str,
+    conversation: &str,
+    registration: &str,
+) -> Result<Option<String>, ConversationError> {
+    let storage = storage_conversation(conversation, Some(registration))?;
+    let Some(db) = StateRead::open(home).map_err(StateError::from)? else {
+        return Ok(None);
+    };
+    latest_reply_reference(&db, company, connector, &storage, registration)
+}
+
+fn latest_reply_reference(
+    db: &StateRead,
+    company: &ProjectSlug,
+    connector: &str,
+    storage_conversation: &str,
+    expected_registration: &str,
+) -> Result<Option<String>, ConversationError> {
+    let provider_conv = provider_conversation(storage_conversation);
     let mut stmt = db
         .conn()
         .prepare(
@@ -547,12 +584,7 @@ pub(super) fn resolve_persisted_reply_reference(
     select_newest_verified_reference(
         validated,
         "ambiguous reply destination: multiple dispatches tie on verified activity time with distinct destinations",
-    )?
-    .ok_or_else(|| {
-        ConversationError::Refused(
-            "no verified reply destination recorded for target conversation".into(),
-        )
-    })
+    )
 }
 
 /// Resolve the latest verified personal (`is_direct = 1`) `reply_reference`

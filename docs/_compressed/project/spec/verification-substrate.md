@@ -1,5 +1,5 @@
 ---
-source_sha256: fe15b6458bfcd6be7a99fc68963a94bcf00f722a19379f99035cec18fb8d66b5
+source_sha256: c56dbd26c668ce385e6d91bf468b74a6df432e1030b9c2906cad9cb2c61d802c
 model: claude-opus-5-6
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
@@ -24,6 +24,7 @@ model: claude-opus-5-6
 ### Teams conversation intake
 - MUST use local webhook and daemon slots, synthetic company declarations, temporary credentials, isolated NATS and loopback receiver. Split placement -> separate roots, TLS-first cluster endpoint and distinct local stores. Observe destination stream acceptance and runtime delivery, separate reply process on same destination home. Keep private keys and message bodies in slot (`sdlc/policy/security-awareness`).
 - MUST exercise client boundary with signed exchanges against controlled Microsoft service double, preserve production trust and endpoint checks, record where candidate cannot reach double. No declared Teams sandbox. Local blind spots = public routing, real consent, file sharing, preservation of bot identity and card content in history.
+- MUST exercise outreach by separate command processes against same double, which keeps what they posted; double keeps apart what Microsoft keeps apart: two names of a personal chat, bot metadata omitted from history, missing consent vs empty chat. Blind spots = that real services behave so, where app is installed.
 ### Product feedback
 - MUST use local CLI/webhook/daemon slots for `project/instrukt/spec/feature/runner/product-feedback`, separate isolated sender/ingress/reacting roots and local stores, loopback HTTPS collector, ephemeral TLS-first cluster NATS with machine credentials, controlled screening endpoint, disposable runtime, local notification command, trust checks on, synthetic text/credentials only -- observe handoff and link without real submissions (`sdlc/policy/security-awareness`).
 - blind spots = public routing, edge abuse limits, hosted collector readiness, model judgment, hosted client private access, external admin receipt. No live collector or paid model account assumed.

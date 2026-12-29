@@ -8,7 +8,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use instrukt_connector::{RequestContext, TargetKind, TargetSpec};
 use instrukt_core::config::{
     AdmittedCompany, ConnectorAdmit, EmailAdmission, EmailResponderAlertConfig,
     EmailResponderConfig, Env, HelpdeskHandoverConfig, INTERNAL_HANDOVER_CONNECTOR_KINDS,
@@ -19,7 +18,8 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::RegisteredKind;
-use crate::conversations::_outbound::{ConnectorKinds, open_company_connector, split};
+use crate::conversations::_outbound::{ConnectorKinds, notify_target, open_company_connector};
+use crate::conversations::current_push_registration_from_home;
 use crate::mail::{MailBody, MailContext, MailRequest};
 
 /// Closed metadata-only staff alert categories.
@@ -208,35 +208,18 @@ impl StaffAlertSink for CompanyStaffAlertSink {
                     gate,
                 )
                 .map_err(|e| e.to_string())?;
-                let spec = TargetSpec::parse(&target).map_err(|e| e.to_string())?;
-                instrukt_outside::runtime::block_on(async move {
-                    let resolved = client
-                        .resolve_target(&spec)
-                        .await
+                let registration =
+                    current_push_registration_from_home(home, &company.name, connector.as_str())
                         .map_err(|e| e.to_string())?;
-                    match &resolved.kind {
-                        TargetKind::Direct { recipient } => client
-                            .direct_message(recipient, &text, RequestContext::default())
-                            .await
-                            .map(|_| ())
-                            .map_err(|e| e.to_string()),
-                        TargetKind::Channel => {
-                            let parts = split(&text, client.limits().message_chars);
-                            for part in &parts {
-                                client
-                                    .answer(
-                                        &resolved.conversation,
-                                        part,
-                                        None,
-                                        RequestContext::default(),
-                                    )
-                                    .await
-                                    .map_err(|e| e.to_string())?;
-                            }
-                            Ok(())
-                        }
-                    }
-                })
+                instrukt_outside::runtime::block_on(notify_target(
+                    client.as_ref(),
+                    home,
+                    &company.name,
+                    connector.as_str(),
+                    registration.as_deref(),
+                    &target,
+                    &text,
+                ))
                 .map_err(|e| e.to_string())?
             }
             EmailResponderAlertConfig::Email(addr) => {
