@@ -688,6 +688,27 @@ fn a_build_computer_is_made_ready_for_a_project_without_anyone_waiting() -> anyh
     home.tick();
     assert_eq!(running(), (1, 0), "nobody waits for the laptop");
     assert_eq!(owed()?, 1, "one check, however often it is asked");
+
+    // The project's documentation is ahead of a todo only its home knows of.
+    let planned = "---\ndescription: Lists.\n---\n\n# Lists — Spec\n\n\
+        ## What it is\n\nThe current lists.\n\n## Canonical fields\n\nNone.\n\n\
+        <!-- planned:first -->\nDepth everywhere.\n<!-- /planned:first -->\n";
+    home.repo
+        .write("docs/project/spec/lists.md", planned)
+        .write(
+            "docs/project/index.yaml",
+            "listed: [project/demo/spec/lists]\n",
+        );
+    home.repo.commit("docs: write ahead");
+    home.repo.git(["push", "--quiet", "origin", "main"]);
+    laptop.repo.git(["pull", "-q", "origin", "main"]);
+    laptop
+        .env
+        .instrukt(laptop.repo.path())
+        .arg("sync")
+        .assert()
+        .success();
+
     insta::assert_snapshot!(computers(&home, ["computers"])?, @r#"
     Test computer · build computer
       demo · not ready: it is being made ready

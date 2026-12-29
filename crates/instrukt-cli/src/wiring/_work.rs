@@ -46,9 +46,12 @@ pub(super) fn available_todo_existence(
         return Ok(None);
     };
     let work = Arc::new(work(ctx)?);
-    // A checkout that runs here for another computer: which todos exist is
-    // known there, so here none is called unknown.
-    if work.runs_for_another(&root)? {
+    // On a build computer, and in a checkout that runs here for another one,
+    // which todos exist is known on their home computers, so here none is
+    // called unknown.
+    if config::Configuration::load_global(&ctx.home)?.runner_build_computer()?
+        || work.runs_for_another(&root)?
+    {
         return Ok(None);
     }
     let project = match work.project_at(&root) {

@@ -59,7 +59,9 @@ classification or legacy validation exemption.
 A todo slug is checked for form only. Whether it names an existing todo is
 checked as well when the `todos` module is on, by asking that module without
 creating state files or taking the state writer lock
-(`project/instrukt/spec/feature/work/state-database`). Passing
+(`project/instrukt/spec/feature/work/state-database`). A build computer
+(`project/instrukt/spec/feature/runner/build-computers`) omits that check, since
+todos of the project may be recorded on another computer. Passing
 `--no-todo-lookup` omits that existence check while keeping slug-form,
 pending-marker, workflow-role and all other structural checks
 (`project/instrukt/policy/testing`).
