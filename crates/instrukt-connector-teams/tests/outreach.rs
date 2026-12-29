@@ -46,8 +46,6 @@ struct Channel {
     id: &'static str,
     name: &'static str,
     membership: &'static str,
-    /// Whether someone added the app to this private or shared channel.
-    app_added: bool,
 }
 
 #[derive(Default)]
@@ -187,17 +185,6 @@ fn answer(tenant: &mut Tenant, host: &str, url: &str, body: &[u8]) -> (u16, Valu
                     .collect();
                 (200, json!({ "value": listed }))
             })
-        }
-        ("graph.microsoft.com", ["v1.0", "teams", team, "channels", channel, "members"]) => {
-            let added = tenant
-                .channels
-                .get(team)
-                .is_some_and(|all| all.iter().any(|c| c.id == *channel && c.app_added));
-            if added {
-                (200, json!({ "value": [] }))
-            } else {
-                forbidden
-            }
         }
         ("graph.microsoft.com", ["v1.0", "teams", _, "channels", channel, "messages", root]) => {
             if tenant
@@ -610,27 +597,26 @@ async fn members_are_listed_with_their_address_and_administrator_status() -> Tes
 }
 
 fn two_teams() -> Tenant {
-    let channel = |id, name, membership, app_added| Channel {
+    let channel = |id, name, membership| Channel {
         id,
         name,
         membership,
-        app_added,
     };
     Tenant {
         channels: BTreeMap::from([
             (
                 SALES,
                 vec![
-                    channel("19:sales@thread.tacv2", "General", "standard", false),
-                    channel("19:quotes@thread.tacv2", "Quotes", "standard", false),
-                    channel("19:secret@thread.tacv2", "Margins", "private", false),
+                    channel("19:sales@thread.tacv2", "General", "standard"),
+                    channel("19:quotes@thread.tacv2", "Quotes", "standard"),
+                    channel("19:secret@thread.tacv2", "Margins", "private"),
                 ],
             ),
             (
                 WORKSHOP,
                 vec![
-                    channel("19:workshop@thread.tacv2", "General", "standard", false),
-                    channel("19:planning@thread.tacv2", "Planning", "private", true),
+                    channel("19:workshop@thread.tacv2", "General", "standard"),
+                    channel("19:partners@thread.tacv2", "Partners", "unknownFutureValue"),
                 ],
             ),
         ]),
@@ -641,7 +627,7 @@ fn two_teams() -> Tenant {
 }
 
 #[tokio::test]
-async fn a_channel_is_listed_and_found_only_where_the_app_was_added() -> TestResult {
+async fn only_standard_channels_of_teams_with_the_app_are_listed_and_found() -> TestResult {
     let microsoft = Microsoft::start(two_teams())?;
     let listed: Vec<String> = microsoft
         .connector()?
@@ -654,7 +640,6 @@ async fn a_channel_is_listed_and_found_only_where_the_app_was_added() -> TestRes
     #Sales/General private=false 19:sales@thread.tacv2
     #Sales/Quotes private=false 19:quotes@thread.tacv2
     #Workshop/General private=false 19:workshop@thread.tacv2
-    #Workshop/Planning private=true 19:planning@thread.tacv2
     ");
 
     for target in [
@@ -677,6 +662,7 @@ async fn a_channel_is_listed_and_found_only_where_the_app_was_added() -> TestRes
     for target in [
         "#General",
         "#Sales/Margins",
+        "19:partners@thread.tacv2",
         "#Board/General",
         "19:quotes@thread.tacv2;messageid=1699",
         "19:unknown@thread.v2",
@@ -686,6 +672,7 @@ async fn a_channel_is_listed_and_found_only_where_the_app_was_added() -> TestRes
     insta::assert_snapshot!(refused.join("\n"), @r"
     `#General` names more than one channel: #Sales/General (19:sales@thread.tacv2), #Workshop/General (19:workshop@thread.tacv2)
     no channel `#Sales/Margins` is open to this app
+    `19:partners@thread.tacv2` is neither a conversation this connector knows nor a channel open to this app; address a member by email
     Teams does not show this app the channels of `Board`: it is not installed there, or its installation lacks the `ChannelSettings.Read.Group` consent and has to be renewed with the current app package
     the thread `19:quotes@thread.tacv2;messageid=1699` no longer exists or is closed to this app
     `19:unknown@thread.v2` is neither a conversation this connector knows nor a channel open to this app; address a member by email

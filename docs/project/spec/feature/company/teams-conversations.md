@@ -174,10 +174,8 @@ not confirmed is refused, and no other takes its place.
   The connector opens their personal chat, which posts nothing. A member who
   never wrote to the bot is reached the same way. When the app is not installed
   for them, Teams opens no chat and the call is refused saying so.
-- **Channels** are those of the teams that installed the app. A private or
-  shared channel counts only when the app was added to that channel. Both are
-  listed as private, because their readers are not the team's members. An
-  archived channel is left out. When no team shows its channels, the listing is
+- **Channels** are the standard channels of the teams that installed the app,
+  without the archived ones. When no team shows its channels, the listing is
   refused with what is missing, and is not empty.
 - **A channel by name** is `#<team>/<channel>`, or `#<channel>` when only one
   team has a channel of that name. With more, the call is refused and names
@@ -263,9 +261,9 @@ or installed conversations. Schema inspection and validation are local.
   group, one per page of a role's assignments, and one per page of the members
   of each group so designated. It does not grow per member.
 - **Channels.** Listing costs one read per page of the tenant's teams, one per
-  page of each team's channels, whether or not the app is installed there, and
-  one per private or shared channel. A code-owned bound on the number of teams
-  refuses the listing in a larger tenant. A channel's name alone costs the same
+  page of each team's channels, whether or not the app is installed there. A
+  code-owned bound on the number of teams refuses the listing in a larger
+  tenant. A channel's name alone costs the same
   reads, and its id those up to the team it is found in. An address that names
   its team reads that team alone.
 - **Outreach.** An email costs one member lookup and one opening of the chat. A
@@ -325,8 +323,9 @@ Writing to members and channels has these limits:
 - Graph and the Bot Connector name a personal chat differently. The connector
   derives Graph's name from the member and the bot. If Graph does not know it,
   `--first` answers that it cannot tell.
-- Microsoft offers no way to ask whether an app is in a private or shared
-  channel. The connector takes a readable roster as evidence.
+- Private and shared channels are out of reach. Microsoft lets a bot into both
+  kinds or neither, and a shared channel can have readers from other
+  organizations, so the app package does not ask for them.
 - Teams puts each part of a long message to a channel in a post of its own.
 - Outreach goes through Microsoft's public-cloud endpoint, unless the
   conversation has brought its own. Tenants in the government clouds are not

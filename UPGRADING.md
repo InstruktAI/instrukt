@@ -71,8 +71,8 @@ connector that already exists:
    (`--reply-to-me`) need it.
 3. **Publish the new app package and renew it in each team.** It adds the
    `ChannelSettings.Read.Group` consent, which a team owner gives. Channels are
-   found only in teams that have renewed it. Add the app to each private or
-   shared channel the agent is to write in.
+   found only in teams that have renewed it. Private and shared channels stay
+   out of the agent's reach.
 4. **Install the app for the people the agent is to reach.** A Teams
    administrator can install it for everyone. Without it the agent cannot write
    to someone first.

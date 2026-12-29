@@ -1,6 +1,6 @@
 //! Whom and where a Teams connector can write on its own account: the
-//! company's members, the channels the app was added to, and the destination a
-//! post goes to.
+//! company's members, the standard channels of the teams that installed the
+//! app, and the destination a post goes to.
 //!
 //! - A resolved destination travels in the same [`ReplyReferenceEnvelope`] as a
 //!   reply destination, so posting checks registration, tenant, bot,
@@ -163,7 +163,7 @@ pub(crate) async fn list_channels(
                 reachable.extend(channels.into_iter().map(|found| ReachableChannel {
                     address: found.address(),
                     group: Some(found.team.display_name),
-                    is_private: found.channel.membership != GraphChannelMembership::Standard,
+                    is_private: false,
                     id: found.channel.id,
                     name: found.channel.display_name,
                 }));
@@ -215,7 +215,8 @@ fn scannable(teams: Vec<GraphTeam>) -> Result<Vec<GraphTeam>, ConnectorError> {
 }
 
 /// The channels of `team` the app can post to; `None` when Microsoft does not
-/// let it read that team's channels.
+/// let it read that team's channels. A team's installation reaches its standard
+/// channels alone. The app package does not ask for private and shared ones.
 async fn channels_of(
     inputs: &TargetInputs<'_>,
     team: &GraphTeam,
@@ -234,30 +235,18 @@ async fn channels_of(
         Err(crate::_outside::PageLoopError::Inner(error)) if withheld(&error) => return Ok(None),
         Err(error) => return Err(page_loop_error("a team's channels", error)),
     };
-    let mut channels = Vec::new();
-    for channel in listed {
-        if channel.archived {
-            continue;
-        }
-        // A team installation does not reach private and shared channels. Their
-        // roster opens only where someone added the app to the channel.
-        if channel.membership == GraphChannelMembership::Restricted {
-            match inputs
-                .graph
-                .list_channel_members_page(creds, &team.id, &channel.id, None)
-                .await
-            {
-                Ok(_) => {}
-                Err(error) if withheld(&error) => continue,
-                Err(error) => return Err(connector_error(error)),
-            }
-        }
-        channels.push(FoundChannel {
-            team: team.clone(),
-            channel,
-        });
-    }
-    Ok(Some(channels))
+    Ok(Some(
+        listed
+            .into_iter()
+            .filter(|channel| {
+                channel.membership == GraphChannelMembership::Standard && !channel.archived
+            })
+            .map(|channel| FoundChannel {
+                team: team.clone(),
+                channel,
+            })
+            .collect(),
+    ))
 }
 
 /// Whether Microsoft answered that this app has no access, as opposed to
