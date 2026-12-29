@@ -1072,7 +1072,33 @@ fn a_build_computer_is_made_ready_for_a_project_without_anyone_waiting() -> anyh
     let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
     let (home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&home.env, "max_active_todos", 9.into())?;
+    let unmet = || -> anyhow::Result<Vec<String>> {
+        let check = laptop
+            .env
+            .instrukt(laptop.repo.path())
+            .args(["install", "--check", "--json"])
+            .output()?;
+        let report: serde_json::Value = serde_json::from_slice(&check.stdout)?;
+        let findings = report["findings"].as_array().context("findings")?;
+        Ok(findings
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(|finding| laptop.env.normalized_text(finding))
+            .collect())
+    };
+    let undesignated = unmet()?;
     set_runner(&laptop.env, "build_computer", true.into())?;
+    // Its todos are screened at home, so installing asks for nothing of that here.
+    let designated = unmet()?;
+    let dropped: Vec<_> = undesignated
+        .iter()
+        .filter(|finding| !designated.contains(finding))
+        .map(String::as_str)
+        .collect();
+    insta::assert_snapshot!(dropped.join("\n"), @r"
+    [TMP]/home/.instrukt/instrukt.yaml `modules.todos`: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)
+    [TMP]/demo/instrukt.yaml `modules.todos`: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)
+    ");
     _links::link(&home.env, &laptop.env);
     _room::load(&laptop.env, 32, 0.0);
     let _runner = answering(&cluster, &laptop, LAPTOP)?;
