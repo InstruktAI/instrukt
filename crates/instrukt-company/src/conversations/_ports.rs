@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use instrukt_connector::{
     CallMode, Declaration, IngressHttpRequest, IngressOutcome, IngressRoute, IngressSecrets,
-    IngressVerifyError, Kind, RequestContext, Rule, TargetKind, TargetSpec,
+    IngressVerifyError, Kind, Rule,
 };
 use instrukt_core::config::{
     Admitted, ConnectorNotify, ConversationRouteIdentity, Env, SecretSource, resolve_secret_from,
@@ -464,36 +464,23 @@ fn send_operator_alert_with(
         gate,
     )
     .map_err(company_error)?;
-    let spec = TargetSpec::parse(&target.target).map_err(company_error)?;
-    instrukt_outside::runtime::block_on(async {
-        let resolved = connector
-            .resolve_target(&spec)
-            .await
-            .map_err(company_error)?;
-        match &resolved.kind {
-            TargetKind::Direct { recipient } => connector
-                .direct_message(recipient, text, RequestContext::default())
-                .await
-                .map(|_| ())
-                .map_err(company_error),
-            TargetKind::Channel => {
-                let parts = super::_outbound::split(text, connector.limits().message_chars);
-                for part in &parts {
-                    connector
-                        .answer(
-                            &resolved.conversation,
-                            part,
-                            None,
-                            RequestContext::default(),
-                        )
-                        .await
-                        .map_err(company_error)?;
-                }
-                Ok(())
-            }
-        }
-    })
+    let registration = super::_binding::current_push_registration_from_home(
+        home,
+        &target.company,
+        target.connector.as_str(),
+    )
+    .map_err(company_error)?;
+    instrukt_outside::runtime::block_on(super::_outbound::notify_target(
+        connector.as_ref(),
+        home,
+        &target.company,
+        target.connector.as_str(),
+        registration.as_deref(),
+        &target.target,
+        text,
+    ))
     .map_err(company_error)?
+    .map_err(CompanyError)
 }
 
 /// Lightweight [`CompanyPorts`] handle shared with hosted connector workers

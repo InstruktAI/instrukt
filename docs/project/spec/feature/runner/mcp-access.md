@@ -381,6 +381,8 @@ older than ten minutes is replaced, because the person may have lost its link:
 unless its return has already arrived, the call closes it as `expired` and
 starts a new one.
 
+<!-- planned-change:teams-outreach-parity -->
+
 The call delivers the link directly to the speaker as a private direct message
 through the connector the turn came from
 (`Connector::direct_message`, outside any database lock or local outbox table;
@@ -391,6 +393,21 @@ fails (including when a push connector such as Teams has no verified personal
 conversation under the current registration), the call immediately closes the
 sign-in as `undelivered` (clearing verifier and nonce) and fails naming the
 cause.
+
+<!-- change:teams-outreach-parity -->
+
+The call delivers the link directly to the speaker as a private direct message
+through the connector the turn came from
+(`Connector::direct_message`, outside any database lock or local outbox table;
+`project/instrukt/spec/feature/company/conversations`,
+`sdlc/policy/state-storage`); the link is never posted in a channel, never
+persisted in SQLite, and never passes through the agent. If direct delivery
+fails (including when a push connector such as Teams can open no personal
+conversation with the recipient under the current registration), the call
+immediately closes the sign-in as `undelivered` (clearing verifier and nonce)
+and fails naming the cause.
+
+<!-- /planned-change:teams-outreach-parity -->
 
 `instrukt mcp sign-in <server>` sends a link before any call needs it: to the
 speaker, or with `--to <email>` to the member with that address, found through

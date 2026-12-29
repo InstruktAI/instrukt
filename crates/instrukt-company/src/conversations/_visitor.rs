@@ -13,9 +13,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use instrukt_connector::{
-    AnswerDisposition, Attachment, Incoming, RequestContext, TargetKind, TargetSpec,
-};
+use instrukt_connector::{AnswerDisposition, Attachment, Incoming, RequestContext};
 use instrukt_core::config::{
     Admitted, AdmittedCompany, Configuration, ConnectorAdmit, DEFAULT_PUBLIC_HELPDESK_PROCEDURE,
     EmailAdmission, Env, HelpdeskConfig, HelpdeskCustomerLookupConfig, HelpdeskHandoverConfig,
@@ -44,10 +42,10 @@ use crate::connector_host::Connectors;
 use crate::mail::{MailBody, MailContext, MailRequest};
 
 use super::_attachments::{compose_member_body, prepare_attachments};
-use super::_binding::{ValidatedIncoming, provider_conversation};
+use super::_binding::{ValidatedIncoming, current_push_registration, provider_conversation};
 use super::_intake::VisitorTrigger;
 use super::_outbound::{
-    ConnectorKinds, open_company_connector, post_direct_pieces_detailed, split,
+    ConnectorKinds, notify_target, open_company_connector, post_direct_pieces_detailed, split,
 };
 use super::_store::TurnKey;
 use super::_transcribe::Transcriber;
@@ -1118,33 +1116,19 @@ async fn notify_company_owner(
                 .connectors
                 .open(ctx.admitted, &ctx.company.name, connector.as_str())
                 .map_err(|e| e.to_string())?;
-            let spec = TargetSpec::parse(target).map_err(|e| e.to_string())?;
-            let resolved = client
-                .resolve_target(&spec)
-                .await
-                .map_err(|e| e.to_string())?;
-            match &resolved.kind {
-                TargetKind::Direct { recipient } => client
-                    .direct_message(recipient, summary, RequestContext::default())
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| e.to_string()),
-                TargetKind::Channel => {
-                    let parts = split(summary, client.limits().message_chars);
-                    for part in &parts {
-                        client
-                            .answer(
-                                &resolved.conversation,
-                                part,
-                                None,
-                                RequestContext::default(),
-                            )
-                            .await
-                            .map_err(|e| e.to_string())?;
-                    }
-                    Ok(())
-                }
-            }
+            let registration =
+                current_push_registration(ctx.admitted, &ctx.company.name, connector.as_str())
+                    .map_err(|e| e.to_string())?;
+            notify_target(
+                client.as_ref(),
+                ctx.home,
+                &ctx.company.name,
+                connector.as_str(),
+                registration.as_deref(),
+                target,
+                summary,
+            )
+            .await
         }
         Some(HelpdeskHandoverConfig::Email(addr)) => {
             send_owner_email(ctx.company, addr, summary, ctx.deps).await

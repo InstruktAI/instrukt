@@ -10,7 +10,7 @@ use crate::_intake::{
     TeamsTarget, message_time, parse_verified_destination, resolve_team_aad_group_id,
 };
 use crate::_outside::{
-    BoundedPager, PageLoopError, collect_bounded_pages, connector_error, with_wait_scope,
+    BoundedPager, collect_bounded_pages, connector_error, page_loop_error, with_wait_scope,
 };
 
 pub(crate) async fn latest_when_edited(
@@ -34,7 +34,8 @@ pub(crate) async fn latest_when_edited(
         }
         let edited = Edited { message, edited_at };
         match &dest.target {
-            // No consent covers reading a personal chat.
+            // Not established for a personal chat, which reading needs an
+            // optional consent for.
             TeamsTarget::Personal { .. } => Ok(false),
             TeamsTarget::GroupChat { chat_id } => in_group_chat(inputs, chat_id, edited).await,
             TeamsTarget::Channel {
@@ -112,7 +113,7 @@ async fn in_group_chat(
                 Ok::<_, ProtocolError>((page.items, page.next_link))
             })
             .await
-            .map_err(unread)?;
+            .map_err(|error| page_loop_error("the discussion", error))?;
         let page = page.ok_or_else(not_listed)?;
         let found = page.iter().position(|item| item.id == edited.message);
         if edited.overtaken_by(page.iter().take(found.unwrap_or(page.len()))) {
@@ -168,7 +169,7 @@ async fn in_channel(
         Ok::<_, ProtocolError>((page.items, page.next_link))
     })
     .await
-    .map_err(unread)?;
+    .map_err(|error| page_loop_error("the discussion", error))?;
     if is_root {
         Ok(!edited.overtaken_by(replies.iter()))
     } else {
@@ -178,14 +179,4 @@ async fn in_channel(
 
 fn not_listed() -> ConnectorError {
     ConnectorError::new("the edited message is not among the messages read")
-}
-
-fn unread(error: PageLoopError<ProtocolError>) -> ConnectorError {
-    match error {
-        PageLoopError::BudgetExceeded => {
-            ConnectorError::new("discussion pagination exceeded maximum page budget")
-        }
-        PageLoopError::Cycle => ConnectorError::new("discussion continuation cycle detected"),
-        PageLoopError::Inner(error) => connector_error(error),
-    }
 }

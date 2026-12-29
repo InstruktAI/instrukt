@@ -14,7 +14,9 @@ mod _intake;
 mod _latest;
 mod _outbound;
 mod _outside;
+mod _personal;
 mod _standing;
+mod _targets;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,7 +27,8 @@ use instrukt_connector::{
     CapturedSource, Connector, ConnectorError, ContextSelector, Declaration, Declared,
     DeliveryAdmission, DirectMessageError, DirectMessageReceipt, FetchedAttachment, Inbox,
     IngressHttpRequest, IngressOutcome, IngressRoute, IngressSecrets, IngressVerifyError, Kind,
-    Limits, PermissionCheck, Place, PostOrigin, RequestContext, SecretResolver, VoiceTranscript,
+    Limits, PermissionCheck, Place, PostOrigin, ReachableChannel, ReachableMember, RequestContext,
+    ResolvedTarget, SecretResolver, TargetError, TargetSpec, VoiceTranscript,
 };
 use instrukt_outside::{CallMeter, Gate};
 use jiff::Timestamp;
@@ -166,8 +169,8 @@ impl Kind for TeamsKind {
 
     fn open(
         &self,
-        _company: &str,
-        _connector: &str,
+        company: &str,
+        connector: &str,
         declared: &Declared,
         secrets: &dyn SecretResolver,
     ) -> Result<Box<dyn Connector>, ConnectorError> {
@@ -217,6 +220,8 @@ impl Kind for TeamsKind {
         let cache = self.cache_for(&registration, cred_gen)?;
 
         Ok(Box::new(TeamsConnector {
+            company: company.to_owned(),
+            name: connector.to_owned(),
             registration,
             app_id,
             context_messages,
@@ -438,6 +443,8 @@ fn combined_credential_generation(bot_gen: u64, reader_gen: Option<u64>) -> [u8;
 
 /// Company-scoped Microsoft Teams push connector.
 pub struct TeamsConnector {
+    company: String,
+    name: String,
     registration: String,
     app_id: String,
     context_messages: usize,
@@ -453,12 +460,25 @@ impl TeamsConnector {
             bot_app_id: &self.app_id,
             creds: &self.standing.bot_credentials,
             connector: &self.cache.connector,
+            graph: &self.cache.graph,
+            clock: &self.cache.clock,
+        }
+    }
+
+    fn target_inputs(&self) -> _targets::TargetInputs<'_> {
+        _targets::TargetInputs {
+            registration: &self.registration,
+            standing: &self.standing,
+            graph: &self.cache.graph,
+            connector: &self.cache.connector,
             clock: &self.cache.clock,
         }
     }
 
     fn capture_inputs(&self) -> _context::CaptureInputs<'_> {
         _context::CaptureInputs {
+            company: &self.company,
+            connector_name: &self.name,
             registration: &self.registration,
             tenant_id: &self.standing.tenant_id,
             bot_app_id: &self.app_id,
@@ -618,7 +638,14 @@ impl Connector for TeamsConnector {
         text: &str,
         context: RequestContext<'_>,
     ) -> Result<DirectMessageReceipt, DirectMessageError> {
-        _outbound::post_direct_message(&self.outbound_inputs(), recipient, text, context).await
+        _outbound::post_direct_message(
+            &self.outbound_inputs(),
+            &self.target_inputs(),
+            recipient,
+            text,
+            context,
+        )
+        .await
     }
 
     fn place(&self, conversation: &str, message: &str) -> Place {
@@ -632,5 +659,31 @@ impl Connector for TeamsConnector {
         context: RequestContext<'_>,
     ) -> Result<(), ConnectorError> {
         _outbound::post_status(&self.outbound_inputs(), place, text, context).await
+    }
+
+    async fn list_members(&self) -> Result<Vec<ReachableMember>, ConnectorError> {
+        _targets::list_members(&self.target_inputs()).await
+    }
+
+    async fn list_channels(&self) -> Result<Vec<ReachableChannel>, ConnectorError> {
+        _targets::list_channels(&self.target_inputs()).await
+    }
+
+    async fn resolve_target(
+        &self,
+        spec: &TargetSpec,
+        context: RequestContext<'_>,
+    ) -> Result<ResolvedTarget, TargetError> {
+        _targets::resolve(&self.target_inputs(), spec, context).await
+    }
+
+    async fn direct_conversation_begun(&self, recipient: &str) -> Result<bool, ConnectorError> {
+        _outside::with_wait_scope(async move {
+            Ok(
+                _personal::begun(&self.cache.graph, &self.standing.bot_credentials, recipient)
+                    .await?,
+            )
+        })
+        .await
     }
 }

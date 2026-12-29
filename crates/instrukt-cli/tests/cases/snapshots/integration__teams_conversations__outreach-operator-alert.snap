@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-cli/tests/cases/teams-conversations.rs
+expression: "posts[0].text.as_deref().unwrap_or_default()"
+---
+Instrukt operator attention needed
+Disk is almost full
+Ref: computer:aaaaaaaaaaaaaaaa

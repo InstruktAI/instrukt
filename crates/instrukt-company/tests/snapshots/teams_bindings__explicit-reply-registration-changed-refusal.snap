@@ -2,4 +2,4 @@
 source: crates/instrukt-company/tests/teams-bindings.rs
 expression: err.to_string()
 ---
-conversation: provider registration changed while posting reply pieces
+conversation: 1 of 3 parts posted, then it stopped: provider registration changed while posting the message's pieces

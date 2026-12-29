@@ -1,5 +1,5 @@
 ---
-source_sha256: fe15b6458bfcd6be7a99fc68963a94bcf00f722a19379f99035cec18fb8d66b5
+source_sha256: 323a34ce4775100eec45060a45a2908d6ce5d72d08c9f494c5b27507e2ec0165
 model: claude-opus-5-6
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.

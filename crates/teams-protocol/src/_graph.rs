@@ -149,6 +149,32 @@ pub struct GraphRosterMember {
     pub roles: Vec<String>,
 }
 
+/// One team of the tenant, named by its Entra group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphTeam {
+    pub id: String,
+    pub display_name: String,
+}
+
+/// Who a channel is open to by its `membershipType`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphChannelMembership {
+    /// Every member of the team.
+    Standard,
+    /// Its own members: a private or shared channel, or a type Graph does not
+    /// name to this client.
+    Restricted,
+}
+
+/// One channel of a team.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphChannel {
+    pub id: String,
+    pub display_name: String,
+    pub membership: GraphChannelMembership,
+    pub archived: bool,
+}
+
 /// Target address of a message-bound channel hosted content item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChannelHostedContentTarget<'a> {
@@ -170,7 +196,93 @@ impl GraphClient {
         Self { transport, tokens }
     }
 
-    /// Fetch one page of group chat messages ordered newest-first
+    /// List one page of the tenant's teams (`GET /v1.0/groups` filtered to the
+    /// groups that have one). It says nothing about where this app is installed.
+    pub async fn list_teams_page(
+        &self,
+        creds: &BotCredentials,
+        next_link: Option<&str>,
+    ) -> Result<GraphPage<GraphTeam>, ProtocolError> {
+        let expected_prefix = "/v1.0/groups";
+        let url = match next_link {
+            Some(link) => validate_graph_next_link(link, expected_prefix)?,
+            None => {
+                let mut url = Url::parse(&format!("{GRAPH_BASE_URL}/groups"))
+                    .map_err(|_| ProtocolError::InvalidInput("teams URL"))?;
+                url.query_pairs_mut()
+                    .append_pair("$filter", "resourceProvisioningOptions/Any(x:x eq 'Team')")
+                    .append_pair("$select", "id,displayName")
+                    .append_pair("$top", "999");
+                url
+            }
+        };
+        let raw: RawGraphList<RawNamed> =
+            self.get_json(creds, RequestKind::GraphTeams, url).await?;
+        let next_link = raw
+            .next_link
+            .map(|link| validate_graph_next_link(&link, expected_prefix).map(|u| u.into()))
+            .transpose()?;
+        Ok(GraphPage {
+            items: raw
+                .value
+                .into_iter()
+                .filter_map(|team| {
+                    Some(GraphTeam {
+                        id: team.id?,
+                        display_name: team.display_name?,
+                    })
+                })
+                .collect(),
+            next_link,
+        })
+    }
+
+    /// List one page of a team's channels
+    /// (`GET /v1.0/teams/{team_id}/channels`). Forbidden where this app is not
+    /// installed with the consent to read them.
+    pub async fn list_channels_page(
+        &self,
+        creds: &BotCredentials,
+        team_aad_group_id: &str,
+        next_link: Option<&str>,
+    ) -> Result<GraphPage<GraphChannel>, ProtocolError> {
+        let team_seg = encode_segment(validate_id(team_aad_group_id, "team aadGroupId")?)?;
+        let expected_prefix = format!("/v1.0/teams/{team_seg}/channels");
+        let url = match next_link {
+            Some(link) => validate_graph_next_link(link, &expected_prefix)?,
+            None => Url::parse(&format!(
+                "{GRAPH_BASE_URL}/teams/{team_seg}/channels?$select=id,displayName,membershipType,isArchived"
+            ))
+            .map_err(|_| ProtocolError::InvalidInput("channels URL"))?,
+        };
+        let raw: RawGraphList<RawNamed> = self
+            .get_json(creds, RequestKind::GraphChannels, url)
+            .await?;
+        let next_link = raw
+            .next_link
+            .map(|link| validate_graph_next_link(&link, &expected_prefix).map(|u| u.into()))
+            .transpose()?;
+        Ok(GraphPage {
+            items: raw
+                .value
+                .into_iter()
+                .filter_map(|channel| {
+                    Some(GraphChannel {
+                        id: channel.id?,
+                        display_name: channel.display_name?,
+                        membership: match channel.membership_type.as_deref() {
+                            Some("standard") => GraphChannelMembership::Standard,
+                            _ => GraphChannelMembership::Restricted,
+                        },
+                        archived: channel.is_archived.unwrap_or(false),
+                    })
+                })
+                .collect(),
+            next_link,
+        })
+    }
+
+    /// Fetch one page of chat messages ordered newest-first
     /// (`GET /v1.0/chats/{chat_id}/messages?$top={top}&$orderby=createdDateTime desc`).
     pub async fn list_chat_messages_page(
         &self,
@@ -477,10 +589,22 @@ impl GraphClient {
 
 #[derive(Deserialize)]
 pub(crate) struct RawGraphList<T> {
-    #[serde(default = "Vec::new")]
+    /// Always present in a Graph collection. An answer without it is not an
+    /// empty collection.
     pub(crate) value: Vec<T>,
     #[serde(rename = "@odata.nextLink")]
     pub(crate) next_link: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawNamed {
+    id: Option<String>,
+    #[serde(rename = "displayName")]
+    display_name: Option<String>,
+    #[serde(rename = "membershipType")]
+    membership_type: Option<String>,
+    #[serde(rename = "isArchived")]
+    is_archived: Option<bool>,
 }
 
 #[derive(Deserialize)]
