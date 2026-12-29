@@ -1063,7 +1063,9 @@ fn an_operator_alert_reaches_an_administrator_who_never_wrote() -> anyhow::Resul
         .success();
     let posts = c.wait_for_posts(1)?;
     assert_eq!(posts[0].conversation_id, "a:1personal-ada");
-    let text = posts[0].text.as_deref().unwrap_or_default();
-    assert!(text.contains("Disk is almost full"), "{text}");
+    insta::assert_snapshot!(
+        "outreach-operator-alert",
+        posts[0].text.as_deref().unwrap_or_default()
+    );
     Ok(())
 }

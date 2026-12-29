@@ -153,6 +153,9 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
     administrator under Step 4: their operator has the steps to grant it. When
     the company's messaging has no reactions, say so and offer to confirm in
     words.
+- When a person asks for a customer's channel, or who is missing from one, read
+  `company/procedure/customer-channels` and follow it. It uses `instrukt company
+  customer-channel`, which is yours to run for that.
 - When an administrator says that someone joins the company, asks how adding a
   person works or wants people welcomed, when a person writes to you directly and that conversation holds
   nothing you sent before it, or when a person answers their welcome, read

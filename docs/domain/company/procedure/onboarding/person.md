@@ -133,7 +133,9 @@ An example, for someone who starts at a company that has automatic hours:
    through the agent. Where Google Workspace is connected, use the authenticated
    proof in `company/procedure/onboarding/services/google-workspace` before
    reporting success because its tool list is public.
-6. **Close it.** Show where the team talks about the day and where to find a customer's
+6. **Close it.** When `instrukt company customer-channel show` lists customers' channels,
+   bring the person into them first with `instrukt company customer-channel invite` and
+   their email address. Show where the team talks about the day and where to find a customer's
    jobs, following `company/principle/working-in-the-open`. Use a real example the person
    can see when available. Explain how to address you there and that they can always
    message you directly. Include the company's expectations in a sentence or two where
@@ -161,8 +163,9 @@ An example, for someone who starts at a company that has automatic hours:
 - **A message cannot be delivered to someone.** Name them in the report with the reason and
   go on with the others.
 - **The work channel is not there.** `instrukt company channels` shows the channels you are
-  in. Tell the administrator that everyone needs it and that you need to be invited, and
-  leave that sentence out until then.
+  in. Tell the administrator that everyone needs it and that you need to be invited. On
+  Slack someone in the channel does that by typing `/invite` and your handle there. When
+  they say it is done, look again, and leave the sentence about it out until it shows.
 - **A customer channel is missing or inaccessible.** Help the person in the current
   conversation. Tell the administrator privately which access is missing. Point the
   person to the channel once it is available to them and to you.

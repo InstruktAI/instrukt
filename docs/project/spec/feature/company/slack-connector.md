@@ -36,6 +36,7 @@ Multiple named Slack apps may be declared in one company home with `kind: slack`
 | `app_token` | Reference to the Slack app's connection token in the home's secrets file. Required. |
 | `bot_token` | Reference to the Slack app's bot token in the home's secrets file, used to read a conversation and to post. Required. |
 | `context_messages` | Positive whole number capping how many earlier messages accompany an addressed message. |
+| `customer_channels` | Optional list that turns customer channels on and names who is invited (`project/instrukt/spec/feature/company/customer-channels`). |
 
 A literal token, a missing token, an unsupported `kind`, an invalid common
 setting and an unknown field are validation findings naming the company and the
@@ -55,16 +56,20 @@ in it replaced by that connector's handle without the `@`.
 
 The Slack declaration supplies the full app manifest, explains the read
 scopes for public channels, private channels and direct messages, and names
-`reactions:write` as the scope that places a requested reaction. After a
+`reactions:write` as the scope that places a requested reaction and
+`channels:manage` and `channels:join` as the scopes that serve customer channels
+alone. After a
 scope change, a person who may manage the workspace's Slack apps updates the
 app to the manifest and reinstalls it. When Slack then shows another bot token
 than the stored one, its holder enters it through private entry. This includes
-upgrading an app that lacks access to shared files or to reactions
+upgrading an app that lacks access to shared files, to reactions
+or to customer channels
 (`sdlc/policy/security-awareness`).
 
 The app token is generated in the app's settings as an app-level token with
 the scope `connections:write`. The bot token is issued when the app is
-installed. The agent hears a channel only once it has been invited to it.
+installed. The agent hears a channel only once it is in it: a person
+invites it, or it enters a customer's channel it sets up.
 
 ### Connection
 
@@ -86,13 +91,16 @@ admitted configuration).
 
 At admission the connector reads the scopes Slack names
 for its bot token; one the manifest requires that is missing withholds the
-connector with a finding naming it, except `files:read` and
-`reactions:write`. A bot token without either or both of these still serves:
+connector with a finding naming it, except `files:read`,
+`reactions:write`, `channels:manage` and `channels:join`. The last two are
+checked only where `customer_channels` is declared. A bot token without any of
+these still serves:
 the connector names what is missing and how it is granted in a finding, until
 the app is reinstalled with the manifest's scopes. Without `files:read`, every
 file it is asked to fetch is one it is not permitted to fetch (Files a message
 carried, below). Without `reactions:write`, a requested reaction fails
-(Reactions, below). If Slack cannot provide the scope list,
+(Reactions, below). Without `channels:manage` or `channels:join`, what needs it
+for a customer channel fails (Customer channels, below). If Slack cannot provide the scope list,
 the connector retries the check before connecting. Scope findings appear
 in operator status and send no message to members
 (`project/instrukt/spec/feature/configuration/company-homes`). A token Slack
@@ -600,6 +608,39 @@ A direct message adds one `users.info` and one `auth.test` call. The cost
 grows only with the reactions people ask for; there are no idle calls, and a
 failed call is not repeated.
 
+### Customer channels
+
+The connector provides the channel operations of
+`project/instrukt/spec/feature/company/customer-channels` with the bot token.
+
+- **The channel** is read with `conversations.info` for its id. Its concerns come
+  from `is_archived`, `is_private` and `is_channel`, `is_general`,
+  `is_ext_shared`, `is_pending_ext_shared` with `pending_shared` and
+  `pending_connected_team_ids`, `is_org_shared` with `is_shared` and
+  `shared_team_ids`, and `context_team_id` against the workspace the app is
+  installed in. A flag Slack leaves out counts as undecided. A channel named by
+  `#name` is found in `conversations.list`, archived channels included, which
+  shows every public channel and the private ones the app is in.
+- **Creating** uses `conversations.create` under `channels:manage`. Only
+  `name_taken` means that a channel has the name. Slack does not say which, nor
+  whether it is archived or private.
+- **Joining** uses `conversations.join` under `channels:join`.
+- **Inviting** uses `conversations.invite` under `channels:manage`, at most 1,000
+  people a call, with `force`, so that one refused person holds back no other.
+  Slack documents no answer for a partly refused call with `force`. The members
+  read afterwards decide who is in. An answer whose `errors` name people refuses
+  those people, each for its own reason; any other error is a failure of the
+  call.
+- **People** are the records of `users.list`. A full member is who would be
+  answered (Who is answered, above). Bots, Slackbot and deactivated accounts are no
+  readers. Everyone else, and an id in `conversations.members` that `users.list`
+  does not hold, is from outside.
+- **`missing_scope`** names the reinstall that grants the scope, and
+  `restricted_action` says that the workspace keeps the app from doing it.
+
+Each listing is read in pages of 200, at most 25 of them. One that goes on after
+that fails the command.
+
 
 ## Use cases
 
@@ -791,3 +832,7 @@ fallback label. Missing optional scope permits normal delivery.
 - https://docs.slack.dev/reference/methods/chat.scheduledMessages.list/ — paginated pending scheduled message listing for the app's bot token.
 - https://docs.slack.dev/reference/methods/chat.deleteScheduledMessage/ — cancelling a pending scheduled message under `chat:write` (refused within 60 seconds of delivery).
 - https://docs.slack.dev/reference/methods/reactions.add/ — placing a reaction on a message by channel and `timestamp` under `reactions:write`, with its errors, among them `already_reacted`.
+- https://docs.slack.dev/reference/methods/conversations.create/ — creating a public channel, its name rules and `name_taken`.
+- https://docs.slack.dev/reference/methods/conversations.invite/ — inviting up to 1,000 people, and `force`.
+- https://docs.slack.dev/reference/methods/conversations.join/ — entering a public channel under `channels:join`.
+- https://docs.slack.dev/reference/objects/conversation-object/ — the flags that say who a channel is shared with.

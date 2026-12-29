@@ -6,6 +6,7 @@ pub mod agents;
 pub mod backup;
 pub mod blueprint;
 pub mod company;
+mod company_customer_channel;
 pub mod config;
 pub mod docs;
 pub mod eval;

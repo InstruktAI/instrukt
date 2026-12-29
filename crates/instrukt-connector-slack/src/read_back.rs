@@ -565,6 +565,7 @@ mod tests {
         let slack = Slack {
             api,
             context_messages: 20,
+            customer_channels: false,
             identities: Arc::new(Mutex::new(HashMap::new())),
             names: Arc::new(Mutex::new(HashMap::new())),
         };

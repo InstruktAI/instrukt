@@ -5,12 +5,13 @@ expression: "common::stdout(&schema(&[\"connectors\"]).success())"
 connectors (object, optional) — The connectors the company's people reach its agent through, one named entry each; an entry under a kind's own key, such as `slack`, is of that kind.
 connectors.slack (object, optional) — Each company's workspace has its own Slack app, named `office`: Slack shows that name as the sender of every answer and in front of the status line. Create the app from the manifest below and install it to the workspace.
     A further connector of this kind has an app of its own, created from the same manifest with both names in it replaced by that connector's handle without the `@`.
-    The manifest includes `channels:read`, `groups:read`, and `im:read` to read public channels, private channels, and direct messages alongside `files:read` and the history scopes, and `reactions:write` to place a reaction, such as a check mark, on a message when someone asks for it.
+    The manifest includes `channels:read`, `groups:read`, and `im:read` to read public channels, private channels, and direct messages alongside `files:read` and the history scopes, and `reactions:write` to place a reaction, such as a check mark, on a message when someone asks for it. `channels:manage` and `channels:join` serve customer channels alone: a company that does not turn on `customer_channels` can leave both out.
     The app token is generated in the app's settings as an app-level token with the scope `connections:write`; its reference goes into `app_token`.
     The bot token is issued when the app is installed to the workspace; its reference goes into `bot_token`.
-    After any scope change (including upgrading an existing app for `channels:read`, `groups:read`, `im:read`, `files:read`, or `reactions:write`), a person who may manage the workspace's Slack apps opens the app on `api.slack.com/apps`, adds the manifest's scopes under OAuth & Permissions and reinstalls the app to the workspace. If Slack then shows another bot token than the stored one, its holder enters it through private entry (`instrukt secrets set <NAME> --company <name>`); it never goes into a message.
+    After any scope change (including upgrading an existing app for `channels:read`, `groups:read`, `im:read`, `files:read`, `reactions:write`, `channels:manage`, or `channels:join`), a person who may manage the workspace's Slack apps opens the app on `api.slack.com/apps`, adds the manifest's scopes under OAuth & Permissions and reinstalls the app to the workspace. If Slack then shows another bot token than the stored one, its holder enters it through private entry (`instrukt secrets set <NAME> --company <name>`); it never goes into a message.
     An app without `files:read` or `reactions:write` keeps serving: `instrukt events status` names what is missing and stops naming it once Slack grants it. To verify reactions, have the agent check off a test message and look at that message in Slack.
-    The agent hears a channel only once it has been invited to it.
+    Where `customer_channels` is on, the same holds for `channels:manage` and `channels:join`.
+    The agent hears a channel only once it is in it: a person invites it, or it enters a customer's channel it sets up.
     Manifest:
     display_information:
       name: office
@@ -29,6 +30,8 @@ connectors.slack (object, optional) — Each company's workspace has its own Sla
           - app_mentions:read
           - chat:write
           - channels:history
+          - channels:join
+          - channels:manage
           - channels:read
           - files:read
           - groups:history
@@ -53,6 +56,7 @@ connectors.slack.admit (one of: members | admins_only | public_visitors, optiona
 connectors.slack.app_token (${NAME} secret reference, required) — the app-level token with the scope `connections:write`, generated in the Slack app's settings; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.slack.bot_token (${NAME} secret reference, required) — the bot token Slack issues when the app is installed to the workspace; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.slack.context_messages (integer, optional, default 30) — the largest number of earlier messages that accompany an addressed message: a positive whole number; 30 when omitted
+connectors.slack.customer_channels (list of string, optional) — turns on one public internal channel per customer, set up on request, and names who is invited: `[members]` for every full member, or a list of email addresses; off when omitted. It limits invitations, not visibility: every full member can find and read a public channel
 connectors.slack.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
 connectors.slack.kind (one of: slack, optional, default "slack") — registered connector kind; defaults to the map key when omitted
 connectors.slack.procedure (string, optional) — optional jailed procedure snippet id executed for verified visitors (valid only when `admit: public_visitors`)
@@ -67,21 +71,22 @@ connectors.teams (object, optional) — Each named Teams connector uses its own 
     - Company secrets (`instrukt secrets set <NAME> --company <name>`): store `app_secret` (the bot Entra client password used for `https://api.botframework.com/.default` and `https://graph.microsoft.com/.default` via the tenant token endpoint), `destination_private_key` (on the destination computer for paired remote routes), and optional `site_reader_private_key` (PEM RSA private key for PS256 client assertions of the dedicated SharePoint site-reader app).
     Dedicated SharePoint site-reader app (optional; required to resolve team site groups on standard channel uploads): register a separate single-tenant Entra app with certificate credentials only. Upload only its public certificate in Entra; set `site_reader_app_id`, `site_reader_cert_thumbprint` (base64url SHA-256 `x5t#S256`), `site_reader_private_key` (`${NAME}` in company `secrets.env`), `sharepoint_origin` (exact approved HTTPS tenant SharePoint origin), and `allowed_site_ids` (pinned team site GUIDs).
     Permissions (grant, exposure, approver, resource, and proof):
-    - `User.Read.All` (Microsoft Graph application permission): exposes tenant user profiles, enabled state, and member vs guest type; approved by an Entra tenant administrator in Entra; required for every speaker check; proved at startup and per question.
-    - `GroupMember.Read.All` (Microsoft Graph application permission): exposes tenant security and M365 group memberships; approved by an Entra tenant administrator in Entra; required for `admin_group_ids`, group-derived role assignments, and channel SharePoint team-group member expansion (even when administrator mapping does not use groups); proved at startup and on standing/file checks.
+    - `User.Read.All` (Microsoft Graph application permission): exposes tenant user profiles, enabled state, and member vs guest type; approved by an Entra tenant administrator in Entra; required for every speaker check, for listing members and for finding one by email; proved at startup and per question.
+    - `GroupMember.Read.All` (Microsoft Graph application permission): exposes tenant security and M365 group memberships; approved by an Entra tenant administrator in Entra; required for `admin_group_ids`, group-derived role assignments, and channel SharePoint team-group member expansion (even when administrator mapping does not use groups), and for finding the tenant's teams when channels are listed or addressed by name; proved at startup and on standing/file checks.
     - `RoleManagement.Read.Directory` (Microsoft Graph application permission): exposes active Entra directory role assignments; approved by an Entra tenant administrator in Entra; required when `admin_role_ids` is configured, constrained to `admin_role_scope` (default `/`).
     - `Member.Read.Hidden` (Microsoft Graph application permission): exposes hidden group memberships; approved by an Entra tenant administrator in Entra; grant only when a designated administrator group uses hidden membership.
     - `Files.Read.All` (Microsoft Graph application permission): exposes read access to tenant OneDrive/SharePoint drive item metadata, effective sharing permissions, and file content (the connector exposes no general URL or file browser to sessions); approved by an Entra tenant administrator in Entra; required for file delivery and audience verification. Note Microsoft's January 2027 manifest transition to read-only `File.ReadSelected.User` for personal bot downloads; it does not replace Graph `Files.Read.All`.
+    - `Chat.Read.WhereInstalled` (Microsoft Graph application permission, optional): exposes the messages of every chat this app is installed in, the bot's personal chats included; approved by an Entra tenant administrator in Entra; required to send a first message only when nothing was written before (`--first`) and to bring the answer to a question back (`--reply-to-me`). Without it both are refused and everything else keeps working; proved by asking a consenting colleague a question with `--reply-to-me` and seeing the answer arrive with it.
     - `Sites.Selected` on the SharePoint Online resource (application permission on the dedicated site-reader app only; never grant tenant-wide SharePoint read, write, role management, or `FullControl`): exposes read access to each explicitly granted site; approved by an Entra tenant administrator in Entra, and an authorized site administrator grants that reader app `Read` on each pinned team site outside the connector; proved with a normal channel upload and denial of a restricted upload.
-    - Resource-Specific Consent (RSC) in the app package: `ChannelMessage.Read.Group` and `ChannelMember.Read.Group` (team channels) and `ChatMessage.Read.Chat` and `ChatMember.Read.Chat` (group chats). Approved by the team owner or chat owner at app installation or reinstall under tenant policy. Installing RSC makes **unmentioned messages** in consented channels and group chats accessible to build conversation context. Inspect installed grants through the installing administrator's own surface; do not add permanent app-management permissions.
-    App package and installation: package `app-manifest.json` with `color.png` (192x192) and `outline.png` (32x32) after replacing `<teams-app-id>`, `<bot-app-id>`, and `<company-*>` placeholders. Keep `personal`, `groupChat`, and `team` scopes, `supportsFiles: true`, `webApplicationInfo`, and the RSC permissions intact. Upload and install into each target personal chat, group chat, or team; reinstall after any manifest or permission change.
+    - Resource-Specific Consent (RSC) in the app package: `ChannelMessage.Read.Group`, `ChannelMember.Read.Group` and `ChannelSettings.Read.Group` (team channels; the last to find a channel by name) and `ChatMessage.Read.Chat` and `ChatMember.Read.Chat` (group chats). Approved by the team owner or chat owner at app installation or reinstall under tenant policy. Installing RSC makes **unmentioned messages** in consented channels and group chats accessible to build conversation context. Inspect installed grants through the installing administrator's own surface; do not add permanent app-management permissions.
+    App package and installation: package `app-manifest.json` with `color.png` (192x192) and `outline.png` (32x32) after replacing `<teams-app-id>`, `<bot-app-id>`, and `<company-*>` placeholders. Keep `personal`, `groupChat`, and `team` scopes, `supportsFiles: true`, `webApplicationInfo`, and the RSC permissions intact. Upload and install into each target personal chat, group chat, or team; reinstall after any manifest or permission change. The agent can write first only to people the app is installed for: a Teams administrator can install it for everyone, or a colleague adds it themselves. A team installation covers the team's standard channels; add the app to each private or shared channel separately.
     Administrator designations: configure explicit Entra `admin_group_ids` and/or `admin_role_ids` (with `admin_role_scope`). Guest access, team ownership, and granting consent confer no administrator standing.
-    Completion checks (schema validity alone establishes none of these): before reporting setup complete, confirm startup readiness reports no missing grants, verify positive and negative checks in every installed scope, verify a normal upload succeeds while a restricted or cross-audience document is refused, verify role/group revocation takes effect on the next question, and verify shared-space Adaptive Card `TextBlock` origin-marker round trips succeed.
+    Completion checks (schema validity alone establishes none of these): before reporting setup complete, confirm startup readiness reports no missing grants, verify positive and negative checks in every installed scope, verify a normal upload succeeds while a restricted or cross-audience document is refused, verify role/group revocation takes effect on the next question, verify `instrukt company members` and `instrukt company channels` list what they should, verify a message to a consenting colleague who never wrote to the bot arrives in their personal chat only, and verify shared-space Adaptive Card `TextBlock` origin-marker round trips succeed.
     Manifest:
     {
       "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.19/MicrosoftTeams.schema.json",
       "manifestVersion": "1.19",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "id": "<teams-app-id>",
       "developer": {
         "name": "<company-name>",
@@ -128,6 +133,10 @@ connectors.teams (object, optional) — Each named Teams connector uses its own 
           "resourceSpecific": [
             {
               "name": "ChannelMessage.Read.Group",
+              "type": "Application"
+            },
+            {
+              "name": "ChannelSettings.Read.Group",
               "type": "Application"
             },
             {
@@ -222,6 +231,7 @@ connectors.<name>.admit (one of: members | admins_only | public_visitors, option
 connectors.<name>.app_token (${NAME} secret reference, required) — the app-level token with the scope `connections:write`, generated in the Slack app's settings; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.<name>.bot_token (${NAME} secret reference, required) — the bot token Slack issues when the app is installed to the workspace; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.<name>.context_messages (integer, optional, default 30) — the largest number of earlier messages that accompany an addressed message: a positive whole number; 30 when omitted
+connectors.<name>.customer_channels (list of string, optional) — turns on one public internal channel per customer, set up on request, and names who is invited: `[members]` for every full member, or a list of email addresses; off when omitted. It limits invitations, not visibility: every full member can find and read a public channel
 connectors.<name>.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
 connectors.<name>.kind (one of: slack, required, default "slack") — registered connector kind; defaults to the map key when omitted
 connectors.<name>.procedure (string, optional) — optional jailed procedure snippet id executed for verified visitors (valid only when `admit: public_visitors`)

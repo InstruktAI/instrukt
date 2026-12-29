@@ -14,6 +14,8 @@ mod _availability;
 mod _binding;
 mod _cold_history;
 mod _context;
+mod _customer_channel_store;
+mod _customer_channels;
 mod _delivery;
 mod _delivery_identity;
 mod _envelopes;
@@ -50,6 +52,12 @@ pub use _availability::{
 };
 pub(crate) use _binding::{
     current_push_registration, current_push_registration_from_home, provider_conversation,
+};
+pub use _customer_channel_store::{CustomerRef, InvalidCustomerRef, RecordedChannel};
+pub use _customer_channels::{
+    ChannelRequest, ChannelSource, Colleague, CustomerChannelReport, InviteOutcome, InviteRequest,
+    MissingColleague, ensure_customer_channel, forget_customer_channel,
+    invite_to_customer_channels, recorded_customer_channels, show_customer_channel,
 };
 pub use _delivery::{FAILED_RETRY_DELAY, FAILED_RETRY_LIMIT, FAILED_RETRY_MAX_ATTEMPTS};
 pub use _ephemeral::EphemeralTracker;

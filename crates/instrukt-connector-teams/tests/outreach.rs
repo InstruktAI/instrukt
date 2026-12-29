@@ -490,19 +490,19 @@ async fn without_the_chat_consent_only_what_needs_it_is_refused() -> TestResult 
     })?;
     let connector = microsoft.connector()?;
     let begun = connector.direct_conversation_begun(ADA).await;
-    assert!(
-        begun
-            .unwrap_err()
-            .cause
-            .contains("Chat.Read.WhereInstalled")
-    );
     let asked = origin("asked", Some("t3:asking"));
-    let refused = cause(
-        microsoft
-            .send("ada@acme.example", "Who is off?", Some(&asked))
-            .await,
-    );
-    assert!(refused.contains("Chat.Read.WhereInstalled"));
+    let refused = [
+        cause(begun.map_err(Into::into)),
+        cause(
+            microsoft
+                .send("ada@acme.example", "Who is off?", Some(&asked))
+                .await,
+        ),
+    ];
+    insta::assert_snapshot!(refused.join("\n"), @r"
+    Microsoft does not let this app read its personal chats; a tenant administrator grants `Chat.Read.WhereInstalled`
+    nothing was posted: the answer could not be brought back: Microsoft does not let this app read its personal chats; a tenant administrator grants `Chat.Read.WhereInstalled`
+    ");
     assert!(microsoft.posted_to().is_empty());
 
     // A message that needs no answer brought back goes out, and a message from
@@ -697,8 +697,8 @@ async fn a_channel_is_listed_and_found_only_where_the_app_was_added() -> TestRes
 #[tokio::test]
 async fn no_team_with_the_channel_consent_is_a_refusal_and_not_an_empty_list() -> TestResult {
     let microsoft = Microsoft::start(Tenant::default())?;
-    let error = microsoft.connector()?.list_channels().await.unwrap_err();
-    assert!(error.cause.contains("ChannelSettings.Read.Group"));
+    let listed = microsoft.connector()?.list_channels().await;
+    insta::assert_snapshot!(cause(listed.map_err(Into::into)), @"Teams shows this app the channels of no team: it is not installed there, or its installation lacks the `ChannelSettings.Read.Group` consent and has to be renewed with the current app package");
     Ok(())
 }
 

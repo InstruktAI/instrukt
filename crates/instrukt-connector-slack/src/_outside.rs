@@ -10,6 +10,7 @@ use slack_morphism::SlackEnvelopeMessage;
 use slack_morphism::errors::SlackClientError;
 use tokio::time::error::Elapsed;
 
+use crate::_channels::{INVITE, refused_people};
 use crate::_manifest::{GRANT_SCOPES, NON_WITHHOLDING_SCOPES};
 use crate::{SLACK, SlackError};
 
@@ -99,6 +100,15 @@ fn sdk_failure<T>(
     };
     match error {
         SlackClientError::ApiError(error) => {
+            let refused = error
+                .http_response_body
+                .as_deref()
+                .filter(|_| method == INVITE)
+                .map(refused_people)
+                .unwrap_or_default();
+            if !refused.is_empty() {
+                return Tried::Defect(SlackError::RefusedPeople(refused));
+            }
             let judgment = http::judge_response(
                 200,
                 &HeaderMap::new(),
