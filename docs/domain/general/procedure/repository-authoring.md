@@ -27,6 +27,7 @@ main.
 
 ## Steps
 
+
 1. **Check the live work first.** Before starting, look for an existing home
    for the change. Read `instrukt todo list`, which lists the todos the change
    could overlap with; for each plausible match read its `input`, and inspect
@@ -35,7 +36,10 @@ main.
    non-todo worktrees and branches, and the project's open pull requests.
    Where the active runtime lists and reads threads, find unsettled top-level
    threads in the project or home and read the opening and latest messages of
-   each plausible overlap:
+   each plausible overlap. Where the runtime is linked to other computers of the
+   same developer, include the project's threads there, and name any computer
+   you could not look at when you report what you found:
+
 
    <!-- @config: runtime.look_around -->
 

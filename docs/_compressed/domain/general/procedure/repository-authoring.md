@@ -1,11 +1,11 @@
 ---
-source_sha256: 5cb60e0220b794c18d17d8343ee23e8a9485a4fc14ad782adc92e21cd3770c0d
+source_sha256: 12e4462c65eecd09780ffb594a0a062affb8f83ddd37a9dc06b65d6aa7dcf120
 model: claude-opus-5-6
 ---
 - MUST read general/policy/commits; place, commit, hand off per `general/policy/commits`.
 - Preconditions = registered repo, canonical branch fetchable, change authority by explicit execution request | human conversation release (`general/policy/commits`).
 ## 1. Live work
-- MUST before starting look for existing home for change: read `instrukt todo list`, each plausible match's `input`, inspect current state if build start affects choice; read `git worktree list` for active non-todo worktrees/branches and project open PRs; if runtime lists/reads threads find unsettled top-level threads in project/home, read opening/latest messages of each plausible overlap:
+- MUST before starting look for existing home for change: read `instrukt todo list`, each plausible match's `input`, inspect current state if build start affects choice; read `git worktree list` for active non-todo worktrees/branches and project open PRs; if runtime lists/reads threads find unsettled top-level threads in project/home, read opening/latest messages of each plausible overlap; runtime linked to same developer's other computers -> include project's threads there, name any computer you could not look at when reporting findings:
 <!-- @config: runtime.look_around -->
 <!-- @config: runtime.inspect_thread -->
 <!-- @config: runtime.read_thread -->

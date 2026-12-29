@@ -612,13 +612,16 @@ row.
 held each earlier generation, so that one that was replaced is told so and any
 other is not. Key: `(todo_id, generation)`. Column: `computer`.
 
+
 **`todo_remote_commands`** (added in schema migration 75) — the commands from
-such a computer that changed the record
-(`project/instrukt/spec/feature/work/todos`, Commands from the computer a todo
-runs on), each written in the transaction of its change. Key:
-`(todo_id, operation)`, the command's own name. Columns: `request`, the digest
-of what it asked, and `revision`, the todo's revision after it. No answer is
+other computers that changed a todo
+(`project/instrukt/spec/feature/work/todos`, One list for all of a developer's
+computers), each written in the transaction of its change. Key:
+`(todo_id, operation)`, the command's own name, by which alone a repeat is
+looked up, also of one that created the todo. Columns: `request`, the digest of
+what it asked, and `revision`, the todo's revision after it. No answer is
 stored.
+
 
 The three tables are kept with the todo and deleted with it.
 
@@ -627,6 +630,17 @@ runs on, where its record is. Key: `todo_id`; `project` and `slug` are unique
 together. Columns: `project`, `slug`, `home`, the machine id of the home
 computer, and `generation`, the placement its commands are given under. It
 holds nothing else of the todo.
+
+
+**`todo_list_keepers`** (added in schema migration 78; nature: authoritative;
+loss cost: a build computer asks the others again, and until one answers it
+serves no list it has no todos of) — which computer keeps a project's todos
+(`project/instrukt/spec/feature/runner/build-computers`). Written on a build
+computer when it learns of another keeper, or with the first todo of a project
+it keeps itself, and never changed. Key: `project`. Column:
+`computer`, a machine id, this computer's own where the project was started
+here.
+
 
 `executions` gains `absence` with schema migration 76: how long the other
 computer a watched orchestrator runs on has been away

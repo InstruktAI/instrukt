@@ -57,7 +57,8 @@ pub(super) fn receive(
     }
     let root = &s.project.root;
     let head = &checkout.head;
-    let arrivals = arrivals(&command.todo, command.generation);
+    let stay = command.stay.as_ref().ok_or_else(_placement::outside)?;
+    let arrivals = arrivals(&stay.todo, stay.generation);
     let remote = remote(root, &s.base)?;
     let refspec = format!("{arrivals}:{arrivals}");
     git::run_remote(

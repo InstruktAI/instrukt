@@ -13,14 +13,20 @@ one checkout. Its record, its reflection to GitHub and its integration stay
 where they were, so the developer follows and approves work in one place
 wherever it runs.
 
-- A todo's **home computer** is the one whose work record holds it. Being home
-  is a property of each todo, not a kind of computer.
-- A **build computer** is a computer its developer designated to run todos of
-  other home computers.
+
+- A project's **home computer** is the one of a developer's computers that keeps
+  the project's todos.
+- A **build computer** is a computer its developer designated to work for their
+  other computers. It runs todos of their projects, and an agent there works
+  with a project's list on its home computer as an agent on that computer does
+  (`project/instrukt/spec/feature/work/todos`). It is itself the home computer
+  of a project that was started on it.
+
 
 ## Canonical fields
 
 ### Taking part
+
 
 - A developer designates a build computer with one setting on that computer. It
   is off by default. Linking a computer in the runtime, or joining it to the
@@ -31,8 +37,9 @@ wherever it runs.
   is ready for.
 - A build computer runs its own runner. That runner announces the computer and
   starts readiness checks there. On both sides installation keeps that runner
-  running (`project/instrukt/spec/feature/runner/module-installation`). It never hands out another home computer's
-  todos; todos in its own work record follow its own pickup settings.
+  running (`project/instrukt/spec/feature/runner/module-installation`). It
+  never hands out another home computer's todos; todos in its own work record
+  follow its own pickup settings.
 - Withdrawing the designation ends new starts there. Todos already running
   there continue to their end.
 - A company environment, virtual or a computer of its own, is never a build
@@ -46,6 +53,27 @@ wherever it runs.
   a key speak under another computer's name, and says so
   (`project/instrukt/spec/domain/runner`). Which keys hold a grant at all is the
   endpoint's own configuration, reviewed with its deployment.
+- A build computer finds a project's home computer by itself. It is the
+  developer's computer, other than a build computer, that has todos of the
+  project, or that has the project while no todos of it exist anywhere.
+  Otherwise the build computer the project was started on is its home. When more
+  than one other computer qualifies, a command on the list is refused with that
+  reason.
+- What goes with a project's list, handing out its todos, integration and
+  automatic review, is its home computer's. A build computer does none of it
+  for a project with todos switched on until it has that project's first todo.
+- Before a build computer keeps the first todo of a project it needs the answer
+  of the developer's other home computer. Without it the command is refused and
+  nothing is recorded. What was established is kept, so an unreachable computer
+  never leads to a second list, and a project whose home is the build computer
+  goes on without the others.
+- The list of a project whose home is a build computer is used there only. A
+  first todo on another computer that finds that list is refused, naming the
+  build computer.
+- Installing on a build computer asks for what keeping todos needs only when it
+  is a project's home. It names the open todos it holds for a project whose home
+  is another computer. They stay in that record and are in no project's list.
+
 
 ### Choosing where a todo runs
 
@@ -217,15 +245,19 @@ Then the waiting todo can start there
 
 ## Known caveats
 
+
 - A conversation held on a build computer opens only while that computer is
   reachable. The record carries the todo's decisions and evidence to a
   continuation, not the conversation.
 - The home computer asks for no confirmation of a build computer. A compromised
-  computer that was admitted to the fleet can present itself as one.
+  computer that was admitted to the fleet can present itself as one. It can then
+  change every todo and give the evidence and approvals a todo needs, and so set
+  agents to work on the home computer.
 - The runtime reports no power source. A computer that takes part is assumed to
   have power, and keeping it powered is its developer's responsibility.
-- A home computer that is off hands out no work, and a todo running elsewhere
-  cannot record until it returns.
+- A home computer that is off hands out no work, and the list can be neither
+  read nor changed until it returns.
+
 
 ## See Also
 

@@ -11,6 +11,7 @@ use anyhow::{Context as _, bail};
 use instrukt_core::config::Configuration;
 use instrukt_core::git;
 use instrukt_core::ids::CommitSha;
+use instrukt_runner::interfaces::ProjectRef;
 use instrukt_runner::review::RuntimePresence;
 use instrukt_runner::state::RunnerState;
 use instrukt_todos::work::review::{self, OwnerApproveMode, ReviewProject, Verdict};
@@ -409,6 +410,14 @@ fn standing_project(ctx: &Ctx) -> anyhow::Result<(ReviewProject, Configuration)>
     Ok((review::project(slug, &root), config))
 }
 
+/// `project` as the checkout the caller stands in has it.
+fn standing_in(ctx: &Ctx, project: &ReviewProject) -> anyhow::Result<ProjectRef> {
+    Ok(ProjectRef {
+        slug: project.slug.clone(),
+        root: git::worktree_root(&ctx.cwd)?.context("outside a git repository")?,
+    })
+}
+
 fn caller(
     ctx: &Ctx,
     config: &Configuration,
@@ -448,8 +457,7 @@ fn record(args: RecordArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         &project.slug,
         ctx.clock.now(),
     );
-    let clock = ctx.clock.clone();
-    let recorded = review::record(&ctx.home, &project, &request, &presence, &|| clock.now())?;
+    let recorded = work.record_review(&standing_in(ctx, &project)?, &request, &presence)?;
     ctx.activity_ref = Some(format!("{}@v{}", recorded.head, recorded.version));
     ctx.out.line(&format!(
         "recorded {} version {}: {} {} {}",
@@ -469,8 +477,8 @@ fn exempt(args: ExemptArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         basis: args.basis,
         caller: caller(ctx, &config)?,
     };
-    let clock = ctx.clock.clone();
-    let exemption = review::exempt(&ctx.home, &project, &request, &|| clock.now())?;
+    let work = crate::wiring::work_instance(ctx)?;
+    let exemption = work.exempt_from_review(&standing_in(ctx, &project)?, &request)?;
     ctx.activity_ref = Some(exemption.commit.as_str().to_owned());
     ctx.out.line(&format!(
         "exempted {}: {}",
@@ -483,7 +491,8 @@ fn show(args: &ShowArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let (project, _) = standing_project(ctx)?;
     let commit = CommitSha::parse(&args.sha)
         .map_err(|_| anyhow::anyhow!("`{}` is not a full commit id", args.sha))?;
-    let evidence = review::evidence(&ctx.home, &project.slug, &commit)?;
+    let work = crate::wiring::work_instance(ctx)?;
+    let evidence = work.review_evidence(&standing_in(ctx, &project)?, &commit)?;
     if evidence.settlements.is_empty() && evidence.exemption.is_none() && evidence.derived.is_none()
     {
         ctx.out.line(&format!(

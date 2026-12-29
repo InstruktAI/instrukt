@@ -5,9 +5,13 @@ use instrukt_core::{
     home::Home,
     ids::ProjectSlug,
 };
+use instrukt_runner::interfaces::ProjectRef;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Duration;
+
+use super::_error::WorkError;
+use super::_remote::RemoteOperation;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -126,5 +130,44 @@ impl KnownIssues {
             })?,
         )?;
         Ok(())
+    }
+}
+impl super::Work {
+    /// The known issues of `project`, from the computer that keeps its list.
+    pub fn known_issues(&self, project: &ProjectRef) -> Result<Vec<Suppression>, WorkError> {
+        match self.list_elsewhere(project)? {
+            Some(home) => home.read(RemoteOperation::KnownIssues),
+            None => KnownIssues::new(self.home(), &project.slug)
+                .list()
+                .map_err(|error| WorkError::refused(error.to_string())),
+        }
+    }
+
+    /// Keeps `signal` as a known issue of `project` for `reason`.
+    pub fn keep_known_issue(
+        &self,
+        project: &ProjectRef,
+        signal: &str,
+        reason: &str,
+    ) -> Result<Suppression, WorkError> {
+        match self.list_elsewhere(project)? {
+            Some(home) => home.read(RemoteOperation::KeepKnownIssue {
+                signal: signal.into(),
+                reason: reason.into(),
+            }),
+            None => KnownIssues::new(self.home(), &project.slug)
+                .retain(signal, reason)
+                .map_err(|error| WorkError::refused(error.to_string())),
+        }
+    }
+
+    /// Forgets the known issue `id` of `project`.
+    pub fn forget_known_issue(&self, project: &ProjectRef, id: &str) -> Result<(), WorkError> {
+        match self.list_elsewhere(project)? {
+            Some(home) => home.read(RemoteOperation::ForgetKnownIssue { id: id.into() }),
+            None => KnownIssues::new(self.home(), &project.slug)
+                .remove(id)
+                .map_err(|error| WorkError::refused(error.to_string())),
+        }
     }
 }

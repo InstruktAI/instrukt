@@ -19,8 +19,8 @@ use sha2::{Digest as _, Sha256};
 
 use crate::computer_fleet::{self, LastSeen, Unopened};
 use crate::interfaces::{
-    ChosenComputer, HostReply, HostedTodo, Introduction, Offer, OpenOffer, PeerMessage, Placements,
-    ProjectRef, TodoPlacement, WorkInterfaceError,
+    ChosenComputer, HostReply, HostedTodo, Introduction, ListStanding, Offer, OpenOffer,
+    PeerMessage, Placements, ProjectRef, TodoPlacement, WorkInterfaceError,
 };
 use crate::runtime::{RuntimeAdapter, SessionPlace};
 use crate::sessions::SessionsError;
@@ -48,6 +48,28 @@ pub fn introductions(
     home: &Home,
     now: Timestamp,
 ) -> Result<Vec<(MachineId, Option<Introduction>)>, String> {
+    ask_each(home, now, &PeerMessage::Introduce)
+}
+
+/// What each of the developer's other computers seen lately has of
+/// `project`'s todos; `None` for one that does not answer.
+/// Fails with the reason when none can be asked.
+pub fn lists(
+    home: &Home,
+    now: Timestamp,
+    project: &ProjectSlug,
+) -> Result<Vec<(MachineId, Option<ListStanding>)>, String> {
+    let message = PeerMessage::Lists {
+        project: project.clone(),
+    };
+    ask_each(home, now, &message)
+}
+
+fn ask_each<T: DeserializeOwned>(
+    home: &Home,
+    now: Timestamp,
+    message: &PeerMessage,
+) -> Result<Vec<(MachineId, Option<T>)>, String> {
     takes_part(home)?;
     let computers = BuildComputers::new(home, true, now);
     let Some((peers, others)) = computers.join()? else {
@@ -60,7 +82,7 @@ pub fn introductions(
     Ok(others
         .iter()
         .map(|computer| {
-            let said = computers.ask(computer, &PeerMessage::Introduce, INTRODUCTION_WAIT);
+            let said = computers.ask(computer, message, INTRODUCTION_WAIT);
             (computer.clone(), said)
         })
         .collect())
@@ -77,6 +99,17 @@ fn takes_part(home: &Home) -> Result<(), String> {
         HomeOwner::Operator if !guest => Ok(()),
         _ => Err("this is a company's environment".into()),
     }
+}
+
+/// Whether this is a build computer. It runs the todos it keeps itself and
+/// hands none out.
+fn keeps_its_own(home: &Home) -> bool {
+    let build_computer =
+        Configuration::load_global(home).and_then(|config| config.runner_build_computer());
+    build_computer.unwrap_or_else(|error| {
+        tracing::warn!(event = "build_computer_unread", %error);
+        true
+    })
 }
 
 /// What a computer answers to show that `sign_in` was made at its own
@@ -130,6 +163,10 @@ impl Assigning<'_> {
     pub fn on(&self, named: &str) -> Result<(String, Option<String>), NotAssigned> {
         self.unstarted()?;
         takes_part(self.home).map_err(NotAssigned::Alone)?;
+        if keeps_its_own(self.home) {
+            let own = "the todos a build computer keeps itself run on it";
+            return Err(NotAssigned::Alone(own.into()));
+        }
         let computers = BuildComputers::new(self.home, true, self.now);
         let others = computers.fleet().map_or(&[][..], |(_, others)| others);
         let computer = others
@@ -355,6 +392,9 @@ impl<'a> BuildComputers<'a> {
     /// The computers that take a todo of `project` now, the one with the
     /// most room first.
     pub(crate) fn candidates(&self, project: &ProjectSlug, role: &RoleName) -> Vec<Candidate> {
+        if keeps_its_own(self.home) {
+            return Vec::new();
+        }
         let kind = (project.clone(), role.clone());
         if let Some(known) = self.asked.borrow().get(&kind) {
             return known.clone();

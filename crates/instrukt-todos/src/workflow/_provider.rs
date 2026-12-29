@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use instrukt_core::config::AutostartPhase;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_runner::interfaces::{AssignmentKind, Lane, TodoKind};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::evidence::{
     Actor, ApprovalGate, ApprovedBy, ArtifactVersion, BuildVerdict, ContentDigest,
@@ -29,7 +29,7 @@ pub(crate) const DRIFT_ARTIFACTS: [&str; 3] = [
 ];
 
 /// Where one prerequisite stands, read from its own evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PrerequisiteStanding {
     Delivered,
@@ -92,7 +92,7 @@ pub(crate) struct Observations {
 }
 
 /// Drift classification for a tracked artifact.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DriftStatus {
     Fresh,
@@ -113,7 +113,7 @@ impl DriftStatus {
 }
 
 /// Exact-SHA binding status of the latest build review verdict.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BuildReviewBinding {
     ExactTarget,
@@ -137,7 +137,7 @@ impl BuildReviewBinding {
 
 /// Whether the latest verification disposition still binds the current
 /// worktree head and `verification-findings` report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerificationBinding {
     Current,
@@ -156,7 +156,7 @@ impl VerificationBinding {
 }
 
 /// Status of a human approval gate (the PRD's, the task plan's).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ApprovalStatus {
     NotRequired,
@@ -172,7 +172,7 @@ pub enum ApprovalStatus {
 }
 
 /// Status of the independent exact-SHA handoff gate for integration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum IntegrateGateStatus {
     Ready {
@@ -184,7 +184,7 @@ pub enum IntegrateGateStatus {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceFact {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
@@ -202,7 +202,7 @@ pub struct WorkspaceFact {
     pub pushed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptFact {
     pub role: RoleName,
     pub attempt: u64,
@@ -218,7 +218,7 @@ pub struct AttemptFact {
     pub active: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactFact {
     pub name: String,
     pub versions: usize,
@@ -227,7 +227,7 @@ pub struct ArtifactFact {
     pub drift: Option<DriftStatus>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewFact {
     pub phase: String,
     pub verdict: ReviewVerdict,
@@ -237,7 +237,7 @@ pub struct ReviewFact {
     pub open_findings: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildReviewFact {
     pub verdict: BuildVerdict,
     pub target_commit: CommitSha,
@@ -249,7 +249,7 @@ pub struct BuildReviewFact {
 }
 
 /// The latest verification disposition, as the ledger reports it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerificationFact {
     pub disposition: VerificationDisposition,
     pub commit: CommitSha,
@@ -264,13 +264,13 @@ pub struct VerificationFact {
     pub admits_handoff: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrerequisiteFact {
     pub slug: TodoSlug,
     pub standing: PrerequisiteStanding,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IrreversibilityFact {
     pub irreversible: bool,
     pub reason: String,
@@ -278,7 +278,7 @@ pub struct IrreversibilityFact {
     pub sequence: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatesFact {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_workspace_attempt: Option<String>,
@@ -290,7 +290,7 @@ pub struct GatesFact {
 
 /// Complete factual ledger for one todo: zero routing decisions, pure
 /// observable facts over the record, worktree, and three integrity gates.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TodoLedger {
     pub project: ProjectSlug,
     pub slug: TodoSlug,

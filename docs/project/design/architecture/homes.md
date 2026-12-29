@@ -113,6 +113,7 @@ without adding a generic execution engine, OAuth broker, or satellite SQLite
 store to `instrukt`.
 
 
+
 **A todo that runs on another computer.** Its home computer keeps deciding and
 recording: pickup chooses the computer, the work record holds which one it is,
 and the watch, the input log and recovery work as for a session here. The
@@ -121,10 +122,19 @@ in the recorded start which computer a session is on, so nothing above it tells
 the two apart, and a computer that cannot be reached is an unknown observation,
 never a session that is gone. Between the computers themselves goes only what
 the runtime cannot know: whether the other takes a todo, that a todo runs there
-now, and the commands of its sessions on the home record
+now, who keeps a project's list, and commands on that list
 (`project/instrukt/spec/feature/runner/build-computers`,
 `project/instrukt/spec/domain/runner`,
 `project/instrukt/spec/feature/runtime/adapter`).
+
+**A project's list.** One computer keeps it, and work alone decides which one,
+where a command on the list enters. On every other computer the same operation
+is asked of the keeper and carried out there. What an operation needs from the
+asking computer, a checkout's facts or commits, travels with it: commits over
+the project's own remote, under a ref instrukt clears again. Configuration,
+installation and the runner read the recorded keeper to know whether a list is
+this computer's to serve. No other part tells the two apart.
+
 
 
 ### No home yet

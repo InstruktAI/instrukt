@@ -95,6 +95,20 @@ gating (`general/principle/trust-and-guardrails`). It checks no review verdict,
 no review exemption, no CI status, no pull-request state, and no owner
 approval.
 
+
+### From a build computer
+
+On a build computer that is not the project's home computer
+(`project/instrukt/spec/feature/runner/build-computers`) the
+worktree and Git facts are verified where the worktree is. The commits go to
+the home computer, which records the submission as one for its integrator. The
+submission succeeds only once the home computer holds both; when it cannot be
+reached nothing is submitted. Review evidence of commits made there is kept and
+read on the home computer under the rules it has for its own. The build
+computer keeps the worktree as one that waits for its merge, and releases it
+there under `project/instrukt/spec/feature/runner/worktree-reclamation`.
+
+
 ## Use cases
 
 ### UC-WS1: Submit an ad-hoc worktree head for integration
@@ -143,6 +157,17 @@ When a developer's agent attempts to submit that worktree as an ad-hoc worktree
 Then the submission is refused naming the todo ownership boundary
 And no submission is recorded or published
 ```
+
+
+### UC-WS6: Hand in a small change and close the computer
+
+```gherkin
+Given a developer's agent on a build computer has a reviewed change in a clean ad-hoc worktree there
+When the agent submits the worktree for integration
+Then the change is submitted for integration on the home computer, with its review
+And it can be delivered while the build computer is closed
+```
+
 
 ## Known caveats
 
