@@ -256,6 +256,27 @@ fn optional_session(ctx: &Ctx) -> anyhow::Result<(Env, Option<SessionRef>)> {
     Ok((env, session))
 }
 
+/// Run `work` against the company connector the caller is bound to, or the one
+/// `company` and `connector` name.
+pub(super) fn with_outreach<T>(
+    ctx: &Ctx,
+    company: Option<&ProjectSlug>,
+    connector: Option<&str>,
+    work: impl FnOnce(&OutreachContext<'_>) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let (env, session) = optional_session(ctx)?;
+    let builders = crate::connectors::builders();
+    work(&OutreachContext {
+        home: &ctx.home,
+        caller: session.as_ref(),
+        target: OutreachTarget { company, connector },
+        builders: &builders,
+        env_lookup: &|key| env.get(key).map(str::to_owned),
+        meter: &ctx.meter,
+        now: ctx.clock.now(),
+    })
+}
+
 fn active_session(
     ctx: &Ctx,
     subcommand: &str,
@@ -370,22 +391,9 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             connector,
             json,
         } => {
-            let (env, session) = optional_session(ctx)?;
-            let builders = crate::connectors::builders();
-            let env_lookup = |key: &str| env.get(key).map(str::to_owned);
-            let outreach = OutreachContext {
-                home: &ctx.home,
-                caller: session.as_ref(),
-                target: OutreachTarget {
-                    company: company.as_ref(),
-                    connector: connector.as_deref(),
-                },
-                builders: &builders,
-                env_lookup: &env_lookup,
-                meter: &ctx.meter,
-                now: ctx.clock.now(),
-            };
-            let members = list_members(&outreach)?;
+            let members = with_outreach(ctx, company.as_ref(), connector.as_deref(), |outreach| {
+                Ok(list_members(outreach)?)
+            })?;
             if json {
                 ctx.out.json(&members)?;
             } else if members.is_empty() {
@@ -408,22 +416,10 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             connector,
             json,
         } => {
-            let (env, session) = optional_session(ctx)?;
-            let builders = crate::connectors::builders();
-            let env_lookup = |key: &str| env.get(key).map(str::to_owned);
-            let outreach = OutreachContext {
-                home: &ctx.home,
-                caller: session.as_ref(),
-                target: OutreachTarget {
-                    company: company.as_ref(),
-                    connector: connector.as_deref(),
-                },
-                builders: &builders,
-                env_lookup: &env_lookup,
-                meter: &ctx.meter,
-                now: ctx.clock.now(),
-            };
-            let channels = list_channels(&outreach)?;
+            let channels =
+                with_outreach(ctx, company.as_ref(), connector.as_deref(), |outreach| {
+                    Ok(list_channels(outreach)?)
+                })?;
             if json {
                 ctx.out.json(&channels)?;
             } else if channels.is_empty() {
@@ -447,31 +443,19 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             first,
             json,
         } => {
-            let (env, session) = optional_session(ctx)?;
             let body = read_text_arg(text)?;
-            let builders = crate::connectors::builders();
-            let env_lookup = |key: &str| env.get(key).map(str::to_owned);
-            let outreach = OutreachContext {
-                home: &ctx.home,
-                caller: session.as_ref(),
-                target: OutreachTarget {
-                    company: company.as_ref(),
-                    connector: connector.as_deref(),
-                },
-                builders: &builders,
-                env_lookup: &env_lookup,
-                meter: &ctx.meter,
-                now: ctx.clock.now(),
-            };
             if let Some(at) = at {
-                let scheduled = schedule_outreach(
-                    &outreach,
-                    ScheduleOutreachRequest {
-                        to: &to,
-                        text: &body,
-                        at: &at,
-                    },
-                )?;
+                let scheduled =
+                    with_outreach(ctx, company.as_ref(), connector.as_deref(), |outreach| {
+                        Ok(schedule_outreach(
+                            outreach,
+                            ScheduleOutreachRequest {
+                                to: &to,
+                                text: &body,
+                                at: &at,
+                            },
+                        )?)
+                    })?;
                 if json {
                     ctx.out.json(&scheduled)?;
                 } else {
@@ -485,15 +469,18 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                     ))?;
                 }
             } else {
-                let posted = send_outreach(
-                    &outreach,
-                    OutreachRequest {
-                        to: &to,
-                        text: &body,
-                        reply_to_me,
-                        first,
-                    },
-                )?;
+                let posted =
+                    with_outreach(ctx, company.as_ref(), connector.as_deref(), |outreach| {
+                        Ok(send_outreach(
+                            outreach,
+                            OutreachRequest {
+                                to: &to,
+                                text: &body,
+                                reply_to_me,
+                                first,
+                            },
+                        )?)
+                    })?;
                 if json {
                     ctx.out.json(&posted)?;
                 } else {
@@ -522,22 +509,9 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 (None, Some(link)) => ReactionRequest::Link(link),
                 _ => anyhow::bail!("name the message with either `--message` or `--link`"),
             };
-            let (env, session) = optional_session(ctx)?;
-            let builders = crate::connectors::builders();
-            let env_lookup = |key: &str| env.get(key).map(str::to_owned);
-            let outreach = OutreachContext {
-                home: &ctx.home,
-                caller: session.as_ref(),
-                target: OutreachTarget {
-                    company: company.as_ref(),
-                    connector: connector.as_deref(),
-                },
-                builders: &builders,
-                env_lookup: &env_lookup,
-                meter: &ctx.meter,
-                now: ctx.clock.now(),
-            };
-            let placed = place_reaction(&outreach, request, reaction.as_deref())?;
+            let placed = with_outreach(ctx, company.as_ref(), connector.as_deref(), |outreach| {
+                Ok(place_reaction(outreach, request, reaction.as_deref())?)
+            })?;
             if json {
                 ctx.out.json(&placed)?;
             } else {
@@ -563,22 +537,10 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 to,
                 json,
             } => {
-                let (env, session) = optional_session(ctx)?;
-                let builders = crate::connectors::builders();
-                let env_lookup = |key: &str| env.get(key).map(str::to_owned);
-                let outreach = OutreachContext {
-                    home: &ctx.home,
-                    caller: session.as_ref(),
-                    target: OutreachTarget {
-                        company: company.as_ref(),
-                        connector: connector.as_deref(),
-                    },
-                    builders: &builders,
-                    env_lookup: &env_lookup,
-                    meter: &ctx.meter,
-                    now: ctx.clock.now(),
-                };
-                let scheduled = list_scheduled_messages(&outreach, to.as_deref())?;
+                let scheduled =
+                    with_outreach(ctx, company.as_ref(), connector.as_deref(), |outreach| {
+                        Ok(list_scheduled_messages(outreach, to.as_deref())?)
+                    })?;
                 if json {
                     ctx.out.json(&scheduled)?;
                 } else if scheduled.is_empty() {
@@ -612,28 +574,16 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 conversation,
                 json,
             } => {
-                let (env, session) = optional_session(ctx)?;
-                let builders = crate::connectors::builders();
-                let env_lookup = |key: &str| env.get(key).map(str::to_owned);
-                let outreach = OutreachContext {
-                    home: &ctx.home,
-                    caller: session.as_ref(),
-                    target: OutreachTarget {
-                        company: company.as_ref(),
-                        connector: connector.as_deref(),
-                    },
-                    builders: &builders,
-                    env_lookup: &env_lookup,
-                    meter: &ctx.meter,
-                    now: ctx.clock.now(),
-                };
-                let cancelled = cancel_scheduled_message(
-                    &outreach,
-                    CancelScheduledRequest {
-                        id: &id,
-                        conversation: conversation.as_deref(),
-                    },
-                )?;
+                let cancelled =
+                    with_outreach(ctx, company.as_ref(), connector.as_deref(), |outreach| {
+                        Ok(cancel_scheduled_message(
+                            outreach,
+                            CancelScheduledRequest {
+                                id: &id,
+                                conversation: conversation.as_deref(),
+                            },
+                        )?)
+                    })?;
                 if json {
                     ctx.out.json(&cancelled)?;
                 } else {
