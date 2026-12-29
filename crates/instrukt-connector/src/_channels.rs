@@ -121,6 +121,7 @@ pub trait ChannelProvisioning: Send + Sync {
     /// The account ids in the channel `id`, read to the end.
     async fn readers(&self, id: &str) -> Result<Vec<String>, ConnectorError>;
     /// Invite `members` to the channel `id`, going on when some are refused.
+    /// An error is a failure of the invitation as a whole, never of one person.
     /// Who is in afterwards is what [`ChannelProvisioning::readers`] says.
     async fn invite(
         &self,

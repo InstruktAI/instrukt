@@ -69,9 +69,20 @@ pub struct CustomerChannelReport {
     pub usable: bool,
     /// Every reason it is not usable.
     pub concerns: Vec<String>,
+    /// Why inviting failed as a whole, when people are missing because of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
     pub already_in: usize,
     pub invited: Vec<Colleague>,
     pub missing: Vec<MissingColleague>,
+}
+
+impl CustomerChannelReport {
+    /// Whether the channel can be used and nothing asked for failed. People
+    /// can still be missing.
+    pub fn succeeded(&self) -> bool {
+        self.usable && self.failure.is_none()
+    }
 }
 
 /// Where a customer's channel comes from when none is recorded.
@@ -153,7 +164,7 @@ impl Workspace {
     fn audience(&self) -> Result<&Audience, ConversationError> {
         self.audience.as_ref().ok_or_else(|| {
             refused(format!(
-                "customer channels are off for company `{}`; a company administrator turns them on with `connectors.{}.{CUSTOMER_CHANNELS}`",
+                "customer channels are off for company `{}`; they are turned on with `connectors.{}.{CUSTOMER_CHANNELS}` in the company's settings",
                 self.target.company, self.target.connector
             ))
         })
@@ -337,6 +348,7 @@ impl Subject<'_> {
             source: self.source,
             usable: concerns.is_empty(),
             concerns,
+            failure: None,
             already_in: 0,
             invited: Vec::new(),
             missing: Vec::new(),
@@ -383,7 +395,16 @@ impl Subject<'_> {
                 self.customer, judged.facts.address
             ))
         })?;
-        settle(&mut report, &absent, &answer, &after.into_iter().collect());
+        let after: BTreeSet<String> = after.into_iter().collect();
+        let refusals = match answer {
+            Ok(refusals) => refusals,
+            Err(error) => {
+                let missing = absent.iter().any(|member| !after.contains(&member.id));
+                report.failure = missing.then(|| error.to_string());
+                Vec::new()
+            }
+        };
+        settle(&mut report, &absent, &refusals, &after);
         Ok(report)
     }
 }
@@ -393,7 +414,7 @@ impl Subject<'_> {
 fn settle(
     report: &mut CustomerChannelReport,
     absent: &[&ReachableMember],
-    answer: &Result<Vec<RefusedInvitation>, ConversationError>,
+    refusals: &[RefusedInvitation],
     after: &BTreeSet<String>,
 ) {
     for member in absent {
@@ -407,16 +428,10 @@ fn settle(
             report.missing.remove(at);
             report.invited.push(person);
         } else {
-            report.missing[at].cause = Some(match answer {
-                Ok(refusals) => refusals
-                    .iter()
-                    .find(|refusal| refusal.member == member.id)
-                    .map_or_else(
-                        || "invited, but not in the channel".to_owned(),
-                        |refusal| refusal.cause.clone(),
-                    ),
-                Err(error) => error.to_string(),
-            });
+            report.missing[at].cause = refusals
+                .iter()
+                .find(|refusal| refusal.member == member.id)
+                .map(|refusal| refusal.cause.clone());
         }
     }
 }
@@ -712,9 +727,9 @@ pub enum InviteOutcome {
 }
 
 impl InviteOutcome {
-    /// Whether the channel can be used.
-    pub fn usable(&self) -> bool {
-        matches!(self, Self::Read(report) if report.usable)
+    /// Whether the channel can be used and nothing asked for failed.
+    pub fn succeeded(&self) -> bool {
+        matches!(self, Self::Read(report) if report.succeeded())
     }
 }
 

@@ -165,6 +165,8 @@ struct Workspace {
     dm_channels: std::collections::BTreeMap<String, String>,
     /// Named channels for `users.conversations` and `conversations.info` target tests.
     channels: std::collections::BTreeMap<String, ChannelRecord>,
+    /// The error Slack answers a whole method with, by method.
+    denied_methods: std::collections::BTreeMap<String, String>,
     /// Why Slack refuses to invite a user, by user id.
     refused_invitations: std::collections::BTreeMap<String, String>,
     /// Every invitation received: channel and user.
@@ -663,6 +665,9 @@ impl FakeSlack {
                 }
             })
         };
+        if let Some(cause) = w.denied_methods.get(method) {
+            return json!({"ok": false, "error": cause});
+        }
         match method {
             "apps.connections.open" => json!({"ok": true, "url": eff_socket_url}),
             "auth.test" => {
@@ -1450,6 +1455,16 @@ impl FakeSlack {
         match cause {
             Some(cause) => refused.insert(user.into(), cause.into()),
             None => refused.remove(user),
+        };
+    }
+
+    /// Slack answers every call of `method` with the error `cause`; `None`
+    /// lifts it.
+    pub fn deny(&self, method: &str, cause: Option<&str>) {
+        let denied = &mut self.workspace.lock().unwrap().denied_methods;
+        match cause {
+            Some(cause) => denied.insert(method.into(), cause.into()),
+            None => denied.remove(method),
         };
     }
 

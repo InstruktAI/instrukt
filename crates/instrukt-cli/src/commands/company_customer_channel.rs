@@ -105,7 +105,7 @@ impl CustomerChannelCommand {
 
 pub fn run(command: &CustomerChannelCommand, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let target = command.target();
-    let (rendered, json, usable) = with_outreach(
+    let (rendered, json, succeeded) = with_outreach(
         ctx,
         target.company.as_ref(),
         target.connector.as_deref(),
@@ -116,15 +116,15 @@ pub fn run(command: &CustomerChannelCommand, ctx: &mut Ctx) -> anyhow::Result<Ex
     } else {
         ctx.out.line(&rendered)?;
     }
-    Ok(if usable {
+    Ok(if succeeded {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     })
 }
 
-/// The command's answer for a person, as data, and whether every channel it
-/// names can be used.
+/// The command's answer for a person, as data, and whether everything it was
+/// asked for succeeded on channels that can be used.
 fn answer(
     command: &CustomerChannelCommand,
     outreach: &OutreachContext<'_>,
@@ -179,8 +179,8 @@ fn answer(
                     .collect::<Vec<_>>()
                     .join("\n\n")
             };
-            let usable = outcomes.iter().all(InviteOutcome::usable);
-            (text, json!(outcomes), usable)
+            let succeeded = outcomes.iter().all(InviteOutcome::succeeded);
+            (text, json!(outcomes), succeeded)
         }
         CustomerChannelCommand::Forget { customer, .. } => {
             let forgotten = forget_customer_channel(outreach, customer)?;
@@ -198,7 +198,7 @@ fn answer(
 }
 
 fn one(report: &CustomerChannelReport) -> (String, serde_json::Value, bool) {
-    (report_text(report), json!(report), report.usable)
+    (report_text(report), json!(report), report.succeeded())
 }
 
 fn outcome_text(outcome: &InviteOutcome) -> String {
@@ -228,6 +228,9 @@ fn report_text(report: &CustomerChannelReport) -> String {
             .iter()
             .map(|concern| format!("Cannot be used: {concern}")),
     );
+    if let Some(failure) = &report.failure {
+        lines.push(format!("Inviting failed: {failure}"));
+    }
     if !report.invited.is_empty() {
         let invited: Vec<String> = report.invited.iter().map(person).collect();
         lines.push(format!("Invited: {}", invited.join(", ")));
@@ -242,7 +245,7 @@ fn report_text(report: &CustomerChannelReport) -> String {
                 None => format!("  {person}"),
             }
         }));
-        if report.usable {
+        if report.succeeded() {
             lines.push(format!(
                 "Bring them in with `instrukt company customer-channel invite --customer {}`, when they should be in it.",
                 report.customer.argument()

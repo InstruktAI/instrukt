@@ -13,14 +13,17 @@ use instrukt_connector::{
     Account, ChannelConcern, ChannelCreation, ChannelFacts, ChannelProvisioning, ChannelRef,
     ConnectorError, ReachableMember, RefusedInvitation,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::_manifest::GRANT_SCOPES;
 use crate::_targets::scan;
 use crate::{Me, SLACKBOT, Slack, SlackError, admission, name, slack_failed};
 
-/// The most people Slack takes in one `conversations.invite`.
+/// The method that invites people to a channel.
+pub(crate) const INVITE: &str = "conversations.invite";
+
+/// The most people Slack takes in one [`INVITE`].
 const MAX_INVITED_PER_CALL: usize = 1000;
 
 #[derive(Serialize)]
@@ -155,29 +158,36 @@ impl ChannelProvisioning for Slack {
                 users: batch.join(","),
                 force: true,
             };
-            let body = self
-                .api
-                .post_json::<_, Value>("conversations.invite", &request)
-                .await
-                .map_err(|error| provisioning_failed(error, "channels:manage"))?;
-            refused.extend(refusals(&body));
+            match self.api.post_json::<_, Value>(INVITE, &request).await {
+                // Slack does not document whether it accepts such a call too.
+                Ok(answer) => refused.extend(refused_people(&answer.to_string())),
+                Err(SlackError::RefusedPeople(people)) => refused.extend(people),
+                Err(error) => return Err(provisioning_failed(error, "channels:manage")),
+            }
         }
         Ok(refused)
     }
 }
 
-/// The people an accepted invitation names as refused. Slack documents this
-/// list for a refused call only.
-fn refusals(body: &Value) -> Vec<RefusedInvitation> {
-    body.get("errors")
-        .and_then(Value::as_array)
+/// The people a refused invitation names, each with Slack's reason. Empty when
+/// Slack refused the call itself, which names nobody.
+pub(crate) fn refused_people(answer: &str) -> Vec<RefusedInvitation> {
+    #[derive(Deserialize)]
+    struct Answer {
+        errors: Vec<Refusal>,
+    }
+    #[derive(Deserialize)]
+    struct Refusal {
+        user: String,
+        error: String,
+    }
+    serde_json::from_str::<Answer>(answer)
+        .map(|answer| answer.errors)
+        .unwrap_or_default()
         .into_iter()
-        .flatten()
-        .filter_map(|entry| {
-            Some(RefusedInvitation {
-                member: entry.get("user")?.as_str()?.to_owned(),
-                cause: entry.get("error")?.as_str()?.to_owned(),
-            })
+        .map(|refusal| RefusedInvitation {
+            member: refusal.user,
+            cause: refusal.error,
         })
         .collect()
 }
@@ -348,7 +358,7 @@ fn concerns(record: &Value, me: &Me) -> Vec<ChannelConcern> {
 
 #[cfg(test)]
 mod tests {
-    use super::{account, concerns};
+    use super::{account, concerns, refused_people};
     use crate::Me;
     use instrukt_connector::{Account, ChannelConcern};
     use serde_json::{Value, json};
@@ -410,6 +420,28 @@ mod tests {
                 "whether it is shared with another organization"
             )]
         );
+    }
+
+    #[test]
+    fn each_refused_person_keeps_its_own_reason_and_a_refused_call_names_nobody() {
+        let refused = |answer: &str| -> Vec<(String, String)> {
+            refused_people(answer)
+                .into_iter()
+                .map(|refusal| (refusal.member, refusal.cause))
+                .collect()
+        };
+        assert_eq!(
+            refused(
+                r#"{"ok":false,"error":"user_not_found","errors":[
+                    {"user":"U1","ok":false,"error":"user_not_found"},
+                    {"user":"U2","ok":false,"error":"cant_invite"}]}"#
+            ),
+            [
+                ("U1".into(), "user_not_found".into()),
+                ("U2".into(), "cant_invite".into())
+            ]
+        );
+        assert_eq!(refused(r#"{"ok":false,"error":"missing_scope"}"#), []);
     }
 
     #[test]

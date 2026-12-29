@@ -164,6 +164,10 @@ pub enum SlackError {
     /// A Slack response confirms the post was rejected.
     #[error("Slack {method}: {cause}")]
     RejectedPost { method: String, cause: String },
+    /// Slack refused some of the invited people, each with its own reason; the
+    /// call itself was accepted.
+    #[error("Slack conversations.invite refused {} people", .0.len())]
+    RefusedPeople(Vec<instrukt_connector::RefusedInvitation>),
     #[error(
         "`{API_URL_SETTING}` may only name a loopback address (http://127.0.0.1, http://localhost or http://[::1]); unset it to reach Slack"
     )]

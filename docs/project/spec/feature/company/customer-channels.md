@@ -124,9 +124,11 @@ gave one. After inviting, the connector reads the channel's readers again, and
 that reading decides who is in. When it cannot be read, the report says that the
 invitations are unconfirmed.
 
-An invitation that fails for one person does not hold back the others. The
-command succeeds when the channel can be used, also when someone is still
-missing. With several channels, a failure on one leaves the others to be done, is
+An invitation the provider refuses for one person does not hold back the others.
+The command succeeds when the channel can be used, also when someone is still
+missing for that reason. When inviting fails as a whole, such as for a missing
+permission or an unreachable provider, the report says so, still names who is
+not in it, and the command fails. With several channels, a failure on one leaves the others to be done, is
 reported on its own, and makes the command fail.
 
 ### Cost
@@ -200,6 +202,23 @@ Then the colleague is in every customer channel that can be used
 And the report names the archived one as not done
 But when the agent is asked to bring in a guest
 Then nobody is invited
+```
+
+### UC-CC6: Learn what stands in the way when the agent is denied access
+
+```gherkin
+Given a customer's channel that a colleague is not in
+And a messaging app that has lost the permission to invite people and make channels
+When the agent is asked to bring in the colleague who is missing
+Then the request fails, naming the missing permission and how it is granted
+When the agent is asked to set up another customer's channel
+Then nothing is created or recorded, and the same permission is named
+But when the app has the permission and the workspace keeps it from making channels
+Then the report says that a person can make the channel
+When the agent is asked to adopt a private channel
+Then it is refused, and nothing is recorded
+When the company turns customer channels off and the agent is asked to set one up
+Then the request is refused, naming the setting
 ```
 
 ## Known caveats

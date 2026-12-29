@@ -673,8 +673,9 @@ The connector provides the channel operations of
 - **Inviting** uses `conversations.invite` under `channels:manage`, at most 1,000
   people a call, with `force`, so that one refused person holds back no other.
   Slack documents no answer for a partly refused call with `force`. The members
-  read afterwards decide who is in, and Slack's error is the reason given for
-  whoever is not.
+  read afterwards decide who is in. An answer whose `errors` name people refuses
+  those people, each for its own reason; any other error is a failure of the
+  call.
 - **People** are the records of `users.list`. A full member is who would be
   answered (Who is answered, above). Bots, Slackbot and deactivated accounts are no
   readers. Everyone else, and an id in `conversations.members` that `users.list`

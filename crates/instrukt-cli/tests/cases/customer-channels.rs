@@ -1,6 +1,6 @@
 //! Customer channels through the real command, against a stand-in for Slack.
 use crate::common::{self, TestEnv};
-use crate::fixtures::conversing::{COMPANY, Company};
+use crate::fixtures::conversing::{COMPANY, Company, patch_company};
 use crate::fixtures::slack::{BOT_USER, Person};
 
 const CUSTOMER: &str = "erpnext:CUST-0001";
@@ -54,7 +54,7 @@ fn a_new_customer_channel_holds_every_full_member_and_names_who_is_missing() {
     Invited: Anna <anna@example.com>, Steven <steven@example.com>
     Already in it: 0
     Not in it:
-      UBRAM <bram@example.com>: Slack conversations.invite: cant_invite
+      UBRAM <bram@example.com>: cant_invite
     Bring them in with `instrukt company customer-channel invite --customer 'erpnext:CUST-0001'`, when they should be in it.
     "#);
     let channel = c.slack.channels()["CNEW1"].clone();
@@ -219,4 +219,60 @@ fn a_new_colleague_reaches_every_customer_channel_that_can_be_used() {
     let guest = customer_channel(&c, &["invite", "--member", "guest@other.example"]).failure();
     insta::assert_snapshot!(common::stderr(&guest), @r#"instrukt: conversation: nobody was invited: `guest@other.example` is not a full member of this workspace whom the company invites to customer channels"#);
     assert_eq!(c.slack.invitations(), invited);
+}
+
+// spec: project/instrukt/spec/feature/company/customer-channels UC-CC6
+#[test]
+fn denied_access_changes_nothing_and_says_what_stands_in_the_way() {
+    let c = company("[members]");
+    let ensure = |customer: &str, named: [&str; 2]| {
+        customer_channel(&c, &["ensure", "--customer", customer, named[0], named[1]])
+    };
+    ensure(CUSTOMER, ["--name", "zon-bakery"]).success();
+    c.slack.change_channel("CNEW1", |ch| {
+        ch.readers.remove("UANNA");
+    });
+    let invited = c.slack.invitations();
+    c.slack.add_channel("CPRIVATE", "molen", true, false, false);
+    let as_before = |c: &Company| {
+        assert_eq!(c.slack.invitations(), invited);
+        assert_eq!(people_in(c, "CNEW1"), ["UBRAM", "USTEVEN"]);
+        assert_eq!(c.slack.channels().len(), 2);
+        let recorded = common::stdout(&customer_channel(c, &["show"]).success());
+        assert_eq!(recorded.lines().count(), 1, "{recorded}");
+    };
+    const ANOTHER: &str = "erpnext:CUST-0002";
+
+    c.slack.deny("conversations.invite", Some("missing_scope"));
+    c.slack.deny("conversations.create", Some("missing_scope"));
+    let uninvited = customer_channel(&c, &["invite", "--customer", CUSTOMER]).failure();
+    insta::assert_snapshot!(common::stdout(&uninvited), @r#"
+    erpnext:CUST-0001: #zon-bakery (recorded, conversation CNEW1)
+    Inviting failed: Slack conversations.invite: missing_scope (the Slack app lacks `channels:manage`; a person who may manage the workspace's Slack apps reinstalls the app with the scopes `instrukt config schema --company <name> connectors.slack` shows)
+    Already in it: 2
+    Not in it:
+      Anna <anna@example.com>
+    "#);
+    let unmade = ensure(ANOTHER, ["--name", "de-molen"]).failure();
+    insta::assert_snapshot!(common::stderr(&unmade), @r#"instrukt: Slack conversations.create: missing_scope (the Slack app lacks `channels:manage`; a person who may manage the workspace's Slack apps reinstalls the app with the scopes `instrukt config schema --company <name> connectors.slack` shows)"#);
+    as_before(&c);
+
+    c.slack.deny("conversations.invite", None);
+    c.slack
+        .deny("conversations.create", Some("restricted_action"));
+    let restricted = ensure(ANOTHER, ["--name", "de-molen"]).failure();
+    insta::assert_snapshot!(common::stderr(&restricted), @r#"instrukt: Slack conversations.create: restricted_action (this workspace does not let the app do that; a person who may can do it in Slack)"#);
+    c.slack.deny("conversations.create", None);
+    let private = ensure(ANOTHER, ["--channel", "CPRIVATE"]).failure();
+    insta::assert_snapshot!(common::stderr(&private), @r#"instrukt: conversation: #molen cannot be a customer's channel: it is private"#);
+    as_before(&c);
+
+    patch_company(
+        &c.env,
+        COMPANY,
+        "{connectors: {slack: {customer_channels: null}}}",
+    );
+    let off = ensure(ANOTHER, ["--name", "de-molen"]).failure();
+    insta::assert_snapshot!(common::stderr(&off), @r#"instrukt: conversation: customer channels are off for company `acme`; they are turned on with `connectors.slack.customer_channels` in the company's settings"#);
+    as_before(&c);
 }
