@@ -17,6 +17,7 @@ use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
 use instrukt_runner::computer_fleet;
 use instrukt_runner::interfaces::{ClaimOutcome, ProjectRef};
 use instrukt_runner::transport::peers::Peers;
+use instrukt_runner::worktree_submission::{self, HandedOver};
 use serde::de::DeserializeOwned;
 
 use super::_error::WorkError;
@@ -345,6 +346,9 @@ impl Elsewhere<'_> {
         let stamped = self.ask_with_checkout(RemoteOperation::Stamp {
             request: request.clone(),
         })?;
+        if matches!(request, StampRequest::FinalizeReady) {
+            self.await_merge();
+        }
         match stamped {
             Answer::Done(outcome) => Ok(outcome),
             Answer::Applied => {
@@ -353,6 +357,28 @@ impl Elsewhere<'_> {
                 let stamp = stamps.find(|stamp| stamp.actor == actor);
                 self.outcome(stamp.cloned(), view.reflection)
             }
+        }
+    }
+
+    /// Leaves this checkout, whose work was handed over, to this computer's
+    /// runner, which frees it once that work is on the canonical branch. The
+    /// handoff stands without it.
+    fn await_merge(&self) {
+        let left = || -> Result<(), WorkError> {
+            let checkout = Checkout::containing(self.root)?
+                .ok_or_else(|| WorkError::refused("the checkout is gone"))?;
+            let handed = HandedOver {
+                project: &self.hosted.project,
+                worktree: &checkout.root,
+                branch: &checkout.branch,
+                head: &checkout.head,
+                session: Some(self.caller()?),
+            };
+            worktree_submission::await_merge(self.work.home(), handed, self.work.now())
+                .map_err(|error| WorkError::refused(error.to_string()))
+        };
+        if let Err(error) = left() {
+            tracing::warn!(event = "hosted_checkout_not_left", todo = %self.hosted.slug, %error);
         }
     }
 

@@ -536,6 +536,16 @@ impl Work {
         if let Some(ref branch) = prepared.branch {
             delete_released_branch(&checkout, branch);
         }
+        let id = &s.items[index].record.id;
+        let exchanged = github::tracked_remote(&checkout, &s.base)
+            .map_err(WorkError::from)
+            .and_then(|remote| match remote {
+                Some(remote) => super::_handover::forget(&checkout, &remote, id),
+                None => Ok(()),
+            });
+        if let Err(error) = exchanged {
+            tracing::warn!(event = "work_withdrawal_exchange_left", todo = %slug, %error);
+        }
         drop(releasing);
         Ok(Outcome {
             value: s.items[index].record.clone(),

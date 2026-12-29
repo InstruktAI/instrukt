@@ -116,6 +116,14 @@ current result the computer is not ready.
   whether each is ready and otherwise why. Computers go by the name they have in
   the runtime.
 
+- After a finalize-ready handoff the build computer's runner treats the todo's
+  checkout there as a submitted worktree
+  (`project/instrukt/spec/feature/runner/worktree-reclamation`): it reclaims its
+  regenerable output while the work waits and removes it once the work is on
+  the canonical branch. The checkout of a todo that was withdrawn, or continued
+  elsewhere, stays for the developer to remove.
+- Delivery and withdrawal delete the Git refs the todo's commits arrived on.
+
 ### When the computer goes away
 
 - A build computer is away while its home computer cannot reach it. A todo

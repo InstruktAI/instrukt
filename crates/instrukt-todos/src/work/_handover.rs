@@ -162,6 +162,37 @@ pub(super) fn release_branch(
     Ok(Some(head))
 }
 
+/// Deletes what the exchange of `todo`'s commits left, on `remote` and here,
+/// once its work is on the canonical branch or withdrawn. The refs here go
+/// last: while they are there, it is known that the rest is owed.
+pub(super) fn forget(root: &Path, remote: &str, todo: &TodoId) -> Result<(), WorkError> {
+    let placed = format!("refs/instrukt/placed/{}/", todo.as_str());
+    let continued = format!("refs/instrukt/continued/{}/", todo.as_str());
+    let listed = [
+        "for-each-ref",
+        "--format=%(refname)",
+        placed.as_str(),
+        continued.as_str(),
+    ];
+    let here = git::run(root, listed)?;
+    if here.trim().is_empty() {
+        return Ok(());
+    }
+    let there = git::run_remote(root, ["ls-remote", "--", remote, &format!("{placed}*")])?;
+    let there: Vec<&str> = there
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .collect();
+    if !there.is_empty() {
+        let delete = ["push", "--quiet", "--delete", "--", remote];
+        git::run_remote(root, delete.into_iter().chain(there))?;
+    }
+    for reference in here.lines() {
+        git::run(root, ["update-ref", "-d", reference])?;
+    }
+    Ok(())
+}
+
 fn tip(root: &Path, reference: &str) -> Result<Option<CommitSha>, WorkError> {
     if !git::succeeds(root, ["show-ref", "--verify", "--quiet", reference])? {
         return Ok(None);

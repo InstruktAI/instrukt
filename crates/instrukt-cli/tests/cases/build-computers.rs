@@ -299,13 +299,13 @@ fn an_orchestrator_on_a_build_computer_works_as_one_at_home() -> anyhow::Result<
     set_runner(&laptop.env, "build_computer", true.into())?;
     computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     _links::link(&home.env, &laptop.env);
-    let _laptop = answering(&cluster, &laptop, LAPTOP)?;
+    let laptop_service = answering(&cluster, &laptop, LAPTOP)?;
     change(&home, "there");
     change(&home, "here");
     assign(&home, "there", "test computer").success();
     home.tick();
     let session = laptop.rt.fake().threads().remove(0);
-    let _home = answering(&cluster, &home, HOME)?;
+    let home_service = answering(&cluster, &home, HOME)?;
     let checkout = laptop.rt.worktree(&session).context("its checkout")?;
     let instrukt = |args: &[&str]| {
         laptop
@@ -424,6 +424,22 @@ fn an_orchestrator_on_a_build_computer_works_as_one_at_home() -> anyhow::Result<
     let shown: serde_json::Value = serde_json::from_str(&home.todo(["show", "there", "--json"]))?;
     let gate = &shown["ledger"]["gates"]["integrate_review_gate"];
     assert_eq!(gate["finalize_stamped"], true, "{gate}");
+
+    // Once it is on the canonical branch, nothing of it is left behind.
+    home.repo
+        .git(["push", "-q", "origin", &format!("{}:main", built.trim())]);
+    let exchanged = || home.repo.git(["ls-remote", "origin", "refs/instrukt/*"]);
+    assert_eq!(exchanged().lines().count(), 1, "{}", exchanged());
+    instrukt(&["todo", "update", "there", "--unclaim"]).success();
+    drop((home_service, laptop_service));
+    laptop.rt.set_status(&session, "ended ok");
+    home.repo.git(["fetch", "-q", "origin"]);
+    home.todo(["deliver", "there", "--commit", built.trim()]);
+    home.tick();
+    assert_eq!(exchanged(), "");
+    laptop.repo.git(["fetch", "-q", "origin"]);
+    laptop.tick();
+    assert!(!checkout.exists());
     Ok(())
 }
 
