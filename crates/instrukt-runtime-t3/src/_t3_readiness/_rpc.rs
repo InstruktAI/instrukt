@@ -1,5 +1,6 @@
 //! T3 WebSocket RPC transport, token issuance/revocation, and command dispatch.
 use std::net::TcpStream;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -11,8 +12,10 @@ use instrukt_runtime::DispatchError::{self, AfterFrame, BeforeFrame, BeforeWrite
 use instrukt_runtime::{RuntimeError, TurnFile};
 use serde::Deserialize;
 use serde_json::json;
+use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, client::IntoClientRequest};
 
+use super::_links::Linked;
 use super::{
     Issuing, REVOKE_TIMEOUT, ReadTokenLease, TIMEOUT, TOKEN_LIFETIME, refused, server_endpoint,
 };
@@ -77,6 +80,25 @@ fn command_within(
     })
 }
 
+/// What a T3 token says of itself.
+#[derive(Deserialize)]
+struct Claims {
+    v: u64,
+    kind: String,
+    sid: String,
+}
+
+fn claims(payload: &str) -> Option<Claims> {
+    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// The identity of the sign-in `token` belongs to.
+pub(super) fn sign_in_of(token: &str) -> Option<String> {
+    let claims = claims(token.split_once('.')?.0)?;
+    (!claims.sid.is_empty()).then_some(claims.sid)
+}
+
 pub(crate) struct Token {
     pub(crate) secret: String,
     session: String,
@@ -106,30 +128,27 @@ impl Token {
         label: &str,
         timeout: Duration,
     ) -> Result<Self, RuntimeError> {
-        let operation = if scope == "orchestration:read" {
+        Self::issue_with_scopes(issuing, &[scope], label, timeout)
+    }
+
+    pub(super) fn issue_with_scopes(
+        issuing: &Issuing,
+        scopes: &[&str],
+        label: &str,
+        timeout: Duration,
+    ) -> Result<Self, RuntimeError> {
+        let operation = if scopes == ["orchestration:read"] {
             "cannot issue read-scoped token"
         } else {
             "cannot issue operate-scoped token"
         };
+        let mut args = vec!["auth", "session", "issue"];
+        for scope in scopes {
+            args.extend(["--scope", scope]);
+        }
+        args.extend(["--ttl", TOKEN_LIFETIME, "--token-only", "--label", label]);
         let secret = issuing
-            .attempt(operation, || {
-                command_within(
-                    &[
-                        "auth",
-                        "session",
-                        "issue",
-                        "--scope",
-                        scope,
-                        "--ttl",
-                        TOKEN_LIFETIME,
-                        "--token-only",
-                        "--label",
-                        label,
-                    ],
-                    operation,
-                    timeout,
-                )
-            })?
+            .attempt(operation, || command_within(&args, operation, timeout))?
             .trim()
             .to_owned();
         let (payload, signature) = secret
@@ -138,17 +157,7 @@ impl Token {
         if signature.is_empty() || signature.contains('.') {
             return Err(refused("unrecognized issued token envelope"));
         }
-        #[derive(Deserialize)]
-        struct Claims {
-            v: u64,
-            kind: String,
-            sid: String,
-        }
-        let claims: Claims = URL_SAFE_NO_PAD
-            .decode(payload)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .ok_or_else(|| {
+        let claims = claims(payload).ok_or_else(|| {
                 refused(
                     "unrecognized issued token payload; short-lived session may require manual revocation",
                 )
@@ -227,6 +236,15 @@ impl std::io::Write for FrameStream {
     }
 }
 
+/// The TCP side of `socket`, below its encryption if it has any.
+fn frames(socket: &mut Socket) -> Result<&mut FrameStream, RuntimeError> {
+    match socket.get_mut() {
+        MaybeTlsStream::Plain(stream) => Ok(stream),
+        MaybeTlsStream::Rustls(stream) => Ok(stream.get_mut()),
+        _ => Err(refused("unrecognized server transport")),
+    }
+}
+
 pub(crate) enum RpcFailure {
     Unauthorized(RuntimeError),
     /// T3 returned a complete non-`Success` `Exit` frame (answered refusal/error;
@@ -256,6 +274,91 @@ pub(crate) struct Access<'a> {
     pub(crate) home: &'a Home,
     pub(crate) env: &'a Env,
     pub(crate) issuing: &'a Issuing,
+    /// The linked computer the operation is for, if it is not for this one.
+    pub(crate) linked: Option<&'a Arc<Linked>>,
+}
+
+impl<'a> Access<'a> {
+    /// This computer's own server.
+    pub(crate) fn here(home: &'a Home, env: &'a Env, issuing: &'a Issuing) -> Self {
+        Self {
+            home,
+            env,
+            issuing,
+            linked: None,
+        }
+    }
+
+    /// The server, with a token for one operation there.
+    pub(crate) fn admit(self, scope: &str, label: &str) -> Result<Admission, RuntimeError> {
+        if let Some(linked) = self.linked {
+            return Ok(Admission {
+                endpoint: linked.endpoint.clone(),
+                token: AdmittedToken::Linked(Arc::clone(linked)),
+            });
+        }
+        Ok(Admission {
+            endpoint: server_endpoint(self.home, self.env)?,
+            token: AdmittedToken::Issued(Token::issue_scoped(self.issuing, scope, label)?),
+        })
+    }
+}
+
+/// A server, and the token one operation uses there.
+pub(crate) struct Admission {
+    pub(crate) endpoint: url::Url,
+    token: AdmittedToken,
+}
+
+enum AdmittedToken {
+    /// Issued for this operation alone.
+    Issued(Token),
+    /// The sign-in kept for a linked computer.
+    Linked(Arc<Linked>),
+}
+
+impl Admission {
+    pub(crate) fn secret(&self) -> &str {
+        match &self.token {
+            AdmittedToken::Issued(token) => &token.secret,
+            AdmittedToken::Linked(linked) => &linked.secret,
+        }
+    }
+
+    pub(crate) fn call(
+        &self,
+        tag: &str,
+        operation: &str,
+        payload: serde_json::Value,
+        timeout: Duration,
+        before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
+    ) -> Result<serde_json::Value, RpcFailure> {
+        let secret = self.secret();
+        let answer = rpc_within(
+            &self.endpoint,
+            secret,
+            tag,
+            operation,
+            payload,
+            timeout,
+            before_write,
+        );
+        if let (Err(RpcFailure::Unauthorized(_)), AdmittedToken::Linked(linked)) =
+            (&answer, &self.token)
+        {
+            linked.retire();
+        }
+        answer
+    }
+
+    /// Ends what was issued for this operation.
+    pub(crate) fn finish(self, cleanup_event: &'static str) {
+        if let AdmittedToken::Issued(token) = self.token
+            && let Err(error) = token.revoke_quick()
+        {
+            tracing::warn!(event = cleanup_event, %error);
+        }
+    }
 }
 
 pub(super) struct OperateRpc<'a> {
@@ -281,22 +384,14 @@ pub(super) fn operate_rpc_with_files(
     if let Err(error) = crate::_t3_attachments::validate_turn_files(files) {
         return OperateOutcome::PreRpc(error);
     }
-    let endpoint = match server_endpoint(spec.access.home, spec.access.env) {
-        Ok(endpoint) => endpoint,
-        Err(error) => return OperateOutcome::PreRpc(error),
-    };
-    let token = match Token::issue_scoped(
-        spec.access.issuing,
-        "orchestration:operate",
-        spec.token_label,
-    ) {
-        Ok(token) => token,
+    let admission = match spec.access.admit("orchestration:operate", spec.token_label) {
+        Ok(admission) => admission,
         Err(error) => return OperateOutcome::PreRpc(error),
     };
     let uploaded = if files.is_empty() {
         Vec::new()
     } else {
-        match crate::_t3_attachments::upload_all(&endpoint, &token.secret, files) {
+        match crate::_t3_attachments::upload_all(&admission.endpoint, admission.secret(), files) {
             Ok(uploaded) => {
                 let items = serde_json::Value::Array(
                     uploaded
@@ -313,29 +408,21 @@ pub(super) fn operate_rpc_with_files(
                 uploaded
             }
             Err(error) => {
-                if let Err(cleanup) = token.revoke_quick() {
-                    tracing::warn!(event = spec.cleanup_event, %cleanup);
-                }
+                admission.finish(spec.cleanup_event);
                 return OperateOutcome::PreRpc(error);
             }
         }
     };
     let timeout = crate::_t3_attachments::attachment_command_timeout(files.len());
-    let rpc_result = rpc_within(
-        &endpoint,
-        &token.secret,
-        spec.rpc_tag,
-        spec.operation,
-        payload,
-        timeout,
-        before_write,
-    );
+    let rpc_result = admission.call(spec.rpc_tag, spec.operation, payload, timeout, before_write);
     if !uploaded.is_empty() && crate::_t3_attachments::should_delete_uploads(&rpc_result) {
-        crate::_t3_attachments::delete_best_effort(&endpoint, &token.secret, &uploaded);
+        crate::_t3_attachments::delete_best_effort(
+            &admission.endpoint,
+            admission.secret(),
+            &uploaded,
+        );
     }
-    if let Err(error) = token.revoke_quick() {
-        tracing::warn!(event = spec.cleanup_event, %error);
-    }
+    admission.finish(spec.cleanup_event);
     OperateOutcome::Rpc(rpc_result)
 }
 
@@ -373,19 +460,17 @@ pub(crate) fn dispatch(
         })
 }
 
-/// Calls `orchestration.getThreadProjection` over a held `ReadTokenLease` (in long-lived mode)
-/// or a short-lived one-shot `orchestration:read` token, issue and read bounded to
-/// `timeout` and its revocation bounded apart.
+/// Calls `orchestration.getThreadProjection` over the sign-in at a linked computer, a held
+/// `ReadTokenLease` (in long-lived mode) or a short-lived one-shot `orchestration:read` token,
+/// issue and read bounded to `timeout` and its revocation bounded apart.
 pub(crate) fn get_thread_projection(
-    home: &Home,
-    env: &Env,
+    access: Access<'_>,
     lease: Option<&ReadTokenLease>,
     thread_id: &str,
     timeout: Duration,
 ) -> Result<serde_json::Value, RuntimeError> {
     read_rpc_with_lease(
-        home,
-        env,
+        access,
         lease,
         NativeRead {
             tag: "orchestration.getThreadProjection",
@@ -414,8 +499,7 @@ pub(crate) fn get_thread_family(
     timeout: Duration,
 ) -> Result<serde_json::Value, RuntimeError> {
     read_rpc_with_lease(
-        home,
-        env,
+        Access::here(home, env, &Issuing::default()),
         lease,
         NativeRead {
             tag: "orchestration.getThreadFamily",
@@ -429,6 +513,7 @@ pub(crate) fn get_thread_family(
 enum ReadSessionAuth<'a> {
     Lease(&'a ReadTokenLease),
     OneShot(Token),
+    Linked(Arc<Linked>),
 }
 
 /// A bounded read session that reuses one `ReadTokenLease` (in long-lived mode)
@@ -443,13 +528,19 @@ pub(crate) struct ReadSession<'a> {
 
 impl<'a> ReadSession<'a> {
     pub(crate) fn open(
-        home: &Home,
-        env: &Env,
+        access: Access<'_>,
         lease: Option<&'a ReadTokenLease>,
         timeout: Duration,
     ) -> Result<Self, RuntimeError> {
-        let endpoint = server_endpoint(home, env)?;
         let deadline = Instant::now() + timeout;
+        if let Some(linked) = access.linked {
+            return Ok(Self {
+                endpoint: linked.endpoint.clone(),
+                auth: ReadSessionAuth::Linked(Arc::clone(linked)),
+                deadline,
+            });
+        }
+        let endpoint = server_endpoint(access.home, access.env)?;
         let auth = match lease {
             Some(lease) => ReadSessionAuth::Lease(lease),
             None => ReadSessionAuth::OneShot(Token::issue_scoped_within(
@@ -530,6 +621,21 @@ impl<'a> ReadSession<'a> {
                 &mut || Ok(()),
             )
             .map_err(|err| err.into_dispatch().into_inner()),
+            ReadSessionAuth::Linked(linked) => rpc_within(
+                &self.endpoint,
+                &linked.secret,
+                tag,
+                operation,
+                payload,
+                remaining,
+                &mut || Ok(()),
+            )
+            .map_err(|err| {
+                if matches!(err, RpcFailure::Unauthorized(_)) {
+                    linked.retire();
+                }
+                err.into_dispatch().into_inner()
+            }),
         }
     }
 
@@ -567,12 +673,11 @@ impl Drop for ReadSession<'_> {
 }
 
 fn read_rpc_with_lease(
-    home: &Home,
-    env: &Env,
+    access: Access<'_>,
     lease: Option<&ReadTokenLease>,
     request: NativeRead,
 ) -> Result<serde_json::Value, RuntimeError> {
-    let session = ReadSession::open(home, env, lease, request.timeout)?;
+    let session = ReadSession::open(access, lease, request.timeout)?;
     session.call_rpc(request.tag, request.operation, request.payload)
 }
 
@@ -651,15 +756,25 @@ fn decode_rpc_exit_error(
     refused("unrecognized or refused snapshot response")
 }
 
+type Socket = tungstenite::WebSocket<MaybeTlsStream<FrameStream>>;
+
 /// Opens the server's WebSocket with `token`, bounded by `timeout`.
-fn open_socket(
-    endpoint: &url::Url,
-    token: &str,
-    timeout: Duration,
-) -> Result<tungstenite::WebSocket<FrameStream>, RpcFailure> {
-    let addresses = endpoint.socket_addrs(|| None).map_err(|_| {
-        RpcFailure::Dispatch(BeforeFrame(refused("cannot resolve local server address")))
-    })?;
+fn open_socket(endpoint: &url::Url, token: &str, timeout: Duration) -> Result<Socket, RpcFailure> {
+    // A linked computer's server is reached encrypted, this one's never.
+    let (unresolved, unreachable) = if endpoint.scheme() == "wss" {
+        (
+            "cannot resolve the linked computer's address",
+            "cannot connect to the linked computer",
+        )
+    } else {
+        (
+            "cannot resolve local server address",
+            "cannot connect to local server",
+        )
+    };
+    let addresses = endpoint
+        .socket_addrs(|| None)
+        .map_err(|_| RpcFailure::Dispatch(BeforeFrame(refused(unresolved))))?;
     let deadline = Instant::now() + timeout;
     let mut connected = None;
     for address in addresses {
@@ -672,9 +787,8 @@ fn open_socket(
             break;
         }
     }
-    let stream = connected.ok_or_else(|| {
-        RpcFailure::Dispatch(BeforeFrame(refused("cannot connect to local server")))
-    })?;
+    let stream =
+        connected.ok_or_else(|| RpcFailure::Dispatch(BeforeFrame(refused(unreachable))))?;
     stream
         .set_read_timeout(Some(timeout))
         .and_then(|()| stream.set_write_timeout(Some(timeout)))
@@ -690,7 +804,10 @@ fn open_socket(
             RpcFailure::Dispatch(BeforeFrame(refused("invalid issued bearer token")))
         })?,
     );
-    let (mut socket, _) = tungstenite::client(request, FrameStream { stream, written: 0 })
+    if endpoint.scheme() == "wss" {
+        instrukt_outside::http::ensure_crypto_provider();
+    }
+    let (mut socket, _) = tungstenite::client_tls(request, FrameStream { stream, written: 0 })
         .map_err(|err| {
             let unauthorized = matches!(
                 err,
@@ -731,18 +848,21 @@ pub(crate) fn rpc_within(
     })
     .to_string();
     before_write().map_err(|err| RpcFailure::Dispatch(BeforeWrite(err)))?;
-    socket.get_mut().written = 0;
+    let before = |error| RpcFailure::Dispatch(BeforeFrame(error));
+    let after = |error| RpcFailure::Dispatch(AfterFrame(error));
+    frames(&mut socket).map_err(before)?.written = 0;
     if socket.send(Message::Text(frame.into())).is_err() {
         let error = refused("RPC request write failed");
-        return Err(RpcFailure::Dispatch(if socket.get_mut().written != 0 {
+        let written = frames(&mut socket).map_err(after)?.written;
+        return Err(RpcFailure::Dispatch(if written != 0 {
             AfterFrame(error)
         } else {
             BeforeFrame(error)
         }));
     }
     for _ in 0..32 {
-        socket
-            .get_mut()
+        frames(&mut socket)
+            .map_err(after)?
             .stream
             .set_read_timeout(Some(
                 deadline
@@ -814,7 +934,7 @@ pub(crate) fn stream_while(
 ) -> Result<(), RpcFailure> {
     let broken = |cause: &'static str| RpcFailure::Dispatch(AfterFrame(refused(cause)));
     let mut socket = open_socket(endpoint, token, TIMEOUT)?;
-    let send = |socket: &mut tungstenite::WebSocket<FrameStream>, frame: serde_json::Value| {
+    let send = |socket: &mut Socket, frame: serde_json::Value| {
         socket
             .send(Message::Text(frame.to_string().into()))
             .map_err(|_| broken("RPC stream write failed"))
@@ -823,8 +943,8 @@ pub(crate) fn stream_while(
         &mut socket,
         json!({"_tag":"Request","id":RPC_REQUEST_ID,"tag":tag,"payload":payload,"headers":[]}),
     )?;
-    socket
-        .get_mut()
+    frames(&mut socket)
+        .map_err(|error| RpcFailure::Dispatch(AfterFrame(error)))?
         .stream
         .set_read_timeout(Some(STREAM_POLL))
         .map_err(|_| broken("cannot bound stream reads"))?;

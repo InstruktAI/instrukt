@@ -14,10 +14,10 @@ use instrukt_runner::{
 use serde::{Deserialize, Serialize};
 
 use super::_session::Session;
-use super::{Attempt, Binding, Outcome, TodoRecord, Work, WorkError};
+use super::{Attempt, Binding, Checkouts, Outcome, TodoRecord, Work, WorkError};
 use crate::evidence::TodoStatus;
 
-fn head(root: &Path, revision: &str) -> Result<CommitSha, WorkError> {
+pub(super) fn head(root: &Path, revision: &str) -> Result<CommitSha, WorkError> {
     CommitSha::parse(
         git::run(
             root,
@@ -112,7 +112,7 @@ pub(super) fn clean(root: &Path) -> Result<(), WorkError> {
     }
     Ok(())
 }
-fn canonical(root: &Path) -> Result<PathBuf, WorkError> {
+pub(super) fn canonical(root: &Path) -> Result<PathBuf, WorkError> {
     root.canonicalize().map_err(|source| WorkError::Io {
         path: root.into(),
         source,
@@ -230,29 +230,43 @@ fn native_selection(
     role: &RoleName,
     procedure: Option<&str>,
 ) -> Result<Option<instrukt_core::config::AgentSelection>, WorkError> {
+    if let Some(remote) = s.work.remote() {
+        return Ok(remote.selection.clone());
+    }
+    // The orchestrator reserving the check is the author of all of its
+    // todo's work, whoever it had write a part.
+    let makers: Vec<_> = s.caller_session()?.into_iter().collect();
+    selection_here(s.work, &s.config, role, procedure, &makers)
+}
+
+/// What a worker reserved by `makers` runs on with this computer's accounts.
+pub(super) fn selection_here(
+    work: &Work,
+    config: &instrukt_core::config::Configuration,
+    role: &RoleName,
+    procedure: Option<&str>,
+    makers: &[SessionRef],
+) -> Result<Option<instrukt_core::config::AgentSelection>, WorkError> {
     let dispatch = procedure
         .map(|id| id.parse::<instrukt_core::ids::SnippetId>())
         .transpose()
         .map_err(|e| WorkError::refused(e.to_string()))?
         .as_ref()
-        .map(|id| instrukt_runner::launch::procedure(s.home(), id))
+        .map(|id| instrukt_runner::launch::procedure(work.home(), id))
         .transpose()
         .map_err(|e| WorkError::refused(e.to_string()))?;
     let role = dispatch
         .as_ref()
         .and_then(|p| p.role.as_deref())
         .unwrap_or(role.as_str());
-    // The orchestrator reserving the check is the author of all of its
-    // todo's work, whoever it had write a part.
-    let makers: Vec<_> = s.caller_session()?.into_iter().collect();
     instrukt_runner::agents::select_native(
-        s.home(),
-        &s.config,
-        s.work.env(),
-        s.work.runtimes(),
+        work.home(),
+        config,
+        work.env(),
+        work.runtimes(),
         role,
-        &makers,
-        s.now,
+        makers,
+        work.now(),
     )
     .map(Some)
     .map_err(|e| WorkError::refused(e.to_string()))
@@ -286,7 +300,7 @@ pub struct NativeAssignment {
 /// latest attempt when later attempts never bound or bound on another runtime.
 /// Whether the session is still usable is native evidence, not part of this
 /// fact.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PriorSession {
     pub session: SessionRef,
     pub attempt: u64,
@@ -299,7 +313,7 @@ pub struct PriorSession {
 /// A reserved role attempt as its reservation replies: the retained native
 /// inputs and, derived from the record's bindings when the reply is made, the
 /// role's prior session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReservedAttempt {
     #[serde(flatten)]
     pub assignment: NativeAssignment,
@@ -416,6 +430,9 @@ impl Work {
         if brief.trim().is_empty() {
             return Err(WorkError::refused("an assignment needs a nonempty brief"));
         }
+        if let Some(home) = self.elsewhere(project, todo)? {
+            return home.prepare_attempt(request);
+        }
         let mut s = Session::open(self, project)?;
         let index = s.enter(todo)?;
         orchestrator(&s, index)?;
@@ -500,14 +517,15 @@ impl Work {
                 .branch
                 .clone()
                 .ok_or_else(|| WorkError::refused("todo branch missing"))?;
-            clean(&path)?;
-            if git::run(&path, ["branch", "--show-current"])? != branch {
+            let checkouts = self.checkouts();
+            checkouts.settled(&path)?;
+            if checkouts.branch(&path)? != branch {
                 return Err(WorkError::refused(
                     "shared workspace is not on the recorded branch",
                 ));
             }
-            let canon = canonical(&path)?;
-            let base = head(&path, "HEAD")?;
+            let canon = checkouts.root(&path)?;
+            let base = checkouts.head(&path)?;
             (
                 lane,
                 Some(canon),
@@ -590,6 +608,9 @@ impl Work {
             branch,
             base,
         } = *request;
+        if let Some(home) = self.elsewhere(project, todo)? {
+            return home.bind_attempt(request);
+        }
         let mut s = Session::open(self, project)?;
         let index = s.enter(todo)?;
         orchestrator(&s, index)?;
@@ -628,7 +649,8 @@ impl Work {
         }
         if let Some(expected_worktree) = &assignment.worktree {
             let path = worktree.unwrap_or(expected_worktree);
-            if canonical(path)? != *expected_worktree
+            let checkouts = self.checkouts();
+            if checkouts.root(path)? != *expected_worktree
                 || assignment.branch.as_deref() != branch
                 || assignment.base.as_ref() != base
             {
@@ -642,9 +664,9 @@ impl Work {
             if binding.attempt.released_at.is_some() {
                 return Err(WorkError::refused("attempt has been released"));
             }
-            clean(path)?;
-            if Some(head(path, "HEAD")?).as_ref() != base
-                || Some(git::run(path, ["branch", "--show-current"])?.as_str()) != branch
+            checkouts.settled(path)?;
+            if Some(checkouts.head(path)?).as_ref() != base
+                || Some(checkouts.branch(path)?.as_str()) != branch
             {
                 return Err(WorkError::refused(
                     "native child must bind before work at the captured clean head",
@@ -692,6 +714,9 @@ impl Work {
                 "attempt resolution needs a nonempty reason",
             ));
         }
+        if let Some(home) = self.elsewhere(project, todo)? {
+            return home.resolve_attempt(request);
+        }
         let mut s = Session::open(self, project)?;
         let index = s.enter(todo)?;
         orchestrator(&s, index)?;
@@ -723,7 +748,7 @@ impl Work {
                         let wt_ok = binding.attempt.released_at.is_some()
                             || e.worktree
                                 .as_ref()
-                                .map(|p| canonical(p))
+                                .map(|p| self.checkouts().root(p))
                                 .transpose()?
                                 .as_ref()
                                 == Some(expected_wt);
@@ -742,13 +767,16 @@ impl Work {
                 }
                 let encoded =
                     serde_json::to_string(e).map_err(|e| WorkError::refused(e.to_string()))?;
-                instrukt_runner::sessions::Sessions::new(
-                    self.home(),
-                    &s.config,
-                    self.env(),
-                    self.runtimes(),
-                )
-                .record_capacity(&e.session, s.now);
+                // This computer's runtime knows nothing of a child elsewhere.
+                if self.remote().is_none() {
+                    instrukt_runner::sessions::Sessions::new(
+                        self.home(),
+                        &s.config,
+                        self.env(),
+                        self.runtimes(),
+                    )
+                    .record_capacity(&e.session, s.now);
+                }
                 if binding.attempt.released_at.is_some() {
                     if binding.attempt.failure_workspace.as_deref() != Some(&encoded)
                         || binding.attempt.failure_reason.as_deref() != Some(reason)
@@ -764,9 +792,10 @@ impl Work {
                     });
                 }
                 if let Some(wt) = &e.worktree {
-                    clean(wt)?;
-                    if Some(head(wt, "HEAD")?) != e.head
-                        || Some(git::run(wt, ["branch", "--show-current"])?) != e.branch
+                    let checkouts = self.checkouts();
+                    checkouts.settled(wt)?;
+                    if Some(checkouts.head(wt)?) != e.head
+                        || Some(checkouts.branch(wt)?) != e.branch
                     {
                         return Err(WorkError::refused(
                             "failed child workspace evidence differs from current shared placement",
@@ -822,6 +851,7 @@ pub(super) fn completes_attempt(request: &super::StampRequest) -> bool {
 /// The head in the attempt's bound placement, if it has a workspace.
 pub(super) fn completion_head(
     binding: &Binding,
+    checkouts: Checkouts<'_>,
     cwd: &Path,
 ) -> Result<Option<CommitSha>, WorkError> {
     let Some(path) = binding.worktree.as_deref() else {
@@ -831,39 +861,48 @@ pub(super) fn completion_head(
             Err(WorkError::refused("shared placement missing"))
         };
     };
-    if !matches_placement(binding, cwd, path)? {
+    if !matches_placement(binding, checkouts, cwd, path)? {
         return Err(WorkError::refused(
             "completion requires the bound worktree and branch",
         ));
     }
-    clean(path)?;
-    Ok(Some(head(path, "HEAD")?))
+    checkouts.settled(path)?;
+    Ok(Some(checkouts.head(path)?))
 }
 
-pub(super) fn matches_completion(binding: &Binding, cwd: &Path) -> Result<bool, WorkError> {
+pub(super) fn matches_completion(
+    binding: &Binding,
+    checkouts: Checkouts<'_>,
+    cwd: &Path,
+) -> Result<bool, WorkError> {
     let Some(path) = binding.worktree.as_deref() else {
         return Ok(binding.attempt.assignment == AssignmentKind::Child);
     };
-    if !matches_placement(binding, cwd, path)?
-        || binding.attempt.completed_head.as_ref() != Some(&head(path, "HEAD")?)
+    if !matches_placement(binding, checkouts, cwd, path)?
+        || binding.attempt.completed_head.as_ref() != Some(&checkouts.head(path)?)
     {
         return Ok(false);
     }
-    clean(path)?;
+    checkouts.settled(path)?;
     Ok(true)
 }
 
-fn matches_placement(binding: &Binding, cwd: &Path, path: &Path) -> Result<bool, WorkError> {
-    let Some(root) = git::worktree_root(cwd)? else {
+fn matches_placement(
+    binding: &Binding,
+    checkouts: Checkouts<'_>,
+    cwd: &Path,
+    path: &Path,
+) -> Result<bool, WorkError> {
+    let Some(root) = checkouts.containing(cwd)? else {
         return Ok(false);
     };
-    Ok(canonical(&root)? == canonical(path)?
-        && binding.attempt.branch.as_deref()
-            == Some(git::run(path, ["branch", "--show-current"])?.as_str()))
+    Ok(root == checkouts.root(path)?
+        && binding.attempt.branch.as_deref() == Some(checkouts.branch(path)?.as_str()))
 }
 
 pub(super) fn readiness(
     record: &TodoRecord,
+    checkouts: Checkouts<'_>,
     cwd: &Path,
     root: &Path,
     irreversible_sign_off: bool,
@@ -892,9 +931,9 @@ pub(super) fn readiness(
         .branch
         .as_deref()
         .ok_or_else(|| WorkError::refused("todo branch missing"))?;
-    let candidate = head(path, "HEAD")?;
-    clean(path)?;
-    if !matches_placement(binding, cwd, path)?
+    let candidate = checkouts.head(path)?;
+    checkouts.settled(path)?;
+    if !matches_placement(binding, checkouts, cwd, path)?
         || head(root, branch)? != candidate
         || head(root, &format!("refs/remotes/origin/{branch}"))? != candidate
     {
@@ -906,10 +945,10 @@ pub(super) fn readiness(
     Ok(candidate)
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceEntry {
     pub title: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<instrukt_core::config::AgentSelection>,
     pub key: String,
     pub from: String,
@@ -939,6 +978,7 @@ fn recorded_driver<'a>(record: &'a TodoRecord, role: &RoleName) -> Option<&'a Bi
 /// registered worktree `path` (compared canonically, so a symlinked stored
 /// path matches) on `branch`.
 fn own_placement(
+    checkouts: Checkouts<'_>,
     b: &Binding,
     caller: Option<&SessionRef>,
     path: Option<&Path>,
@@ -949,8 +989,7 @@ fn own_placement(
     };
     Ok(b.session.as_ref() == Some(caller)
         && b.attempt.branch.as_deref() == Some(branch)
-        && tree.is_dir()
-        && canonical(tree)? == canonical(path)?)
+        && checkouts.same(tree, path)?)
 }
 
 /// What the record alone decides about an orchestrator's workspace entry,
@@ -1020,7 +1059,8 @@ fn driver_claim<'a>(
 
 /// Where the phase branch's registered linked worktree is, relative to the
 /// caller's worktree.
-struct Placement {
+struct Placement<'a> {
+    checkouts: Checkouts<'a>,
     branch: String,
     /// The branch's registered linked worktree, if any.
     path: Option<PathBuf>,
@@ -1031,8 +1071,29 @@ struct Placement {
 }
 
 /// Resolve `branch`'s registered linked worktree in `project_root` and
-/// whether `cwd` stands in it.
-fn placement(project_root: &Path, branch: String, cwd: &Path) -> Result<Placement, WorkError> {
+/// whether `cwd` stands in it. A caller elsewhere is taken up only from the
+/// todo's own checkout there.
+fn placement<'a>(
+    checkouts: Checkouts<'a>,
+    project_root: &Path,
+    branch: String,
+    cwd: &Path,
+) -> Result<Placement<'a>, WorkError> {
+    if let Checkouts::Sent(sent) = checkouts {
+        let root = sent
+            .filter(|checkout| checkout.branch == branch)
+            .map(|checkout| checkout.root.clone())
+            .ok_or_else(|| {
+                WorkError::refused(format!("run this in the todo's checkout of `{branch}`"))
+            })?;
+        return Ok(Placement {
+            checkouts,
+            branch,
+            path: Some(root.clone()),
+            root,
+            in_workspace: true,
+        });
+    }
     let listing = git::run(project_root, ["worktree", "list", "--porcelain"])?;
     let path = listing
         .split("\n\n")
@@ -1054,6 +1115,7 @@ fn placement(project_root: &Path, branch: String, cwd: &Path) -> Result<Placemen
         None => false,
     };
     Ok(Placement {
+        checkouts,
         branch,
         path,
         root,
@@ -1091,7 +1153,7 @@ struct EntryAdmission<'a> {
 /// runner claim; a caller outside it is described the phase to place.
 fn admit_driver<'a>(
     claim: DriverClaim<'a>,
-    placement: &Placement,
+    placement: &Placement<'_>,
     evidence: Option<&DriverPlacement>,
     runtime: &instrukt_core::ids::RuntimeName,
     project: &str,
@@ -1105,6 +1167,7 @@ fn admit_driver<'a>(
         recorded,
     } = claim;
     let Placement {
+        checkouts,
         branch,
         path,
         root,
@@ -1114,7 +1177,9 @@ fn admit_driver<'a>(
     // binding was bound from verified native placement, so the same
     // session in the same worktree, branch and runtime needs no new proof.
     let resumable = match recorded {
-        Some(b) if *in_workspace && own_placement(b, caller, path.as_deref(), branch)? => {
+        Some(b)
+            if *in_workspace && own_placement(*checkouts, b, caller, path.as_deref(), branch)? =>
+        {
             b.attempt.runtime.as_ref() == Some(runtime)
         }
         _ => false,
@@ -1153,7 +1218,7 @@ fn admit_driver<'a>(
         .unwrap_or_else(|| keyed::todo_key(project, record.id.as_str(), role.as_str(), number));
     let already_bound = *in_workspace
         && match driver {
-            Some(b) => own_placement(b, caller, path.as_deref(), branch)?,
+            Some(b) => own_placement(*checkouts, b, caller, path.as_deref(), branch)?,
             None => false,
         };
     let admission = if let Some(proof) = evidence {
@@ -1167,8 +1232,9 @@ fn admit_driver<'a>(
             || proof.key != key
             || proof.branch != *branch
             || proof.source.trim().is_empty()
-            || path.as_ref().map(|p| canonical(p)).transpose()? != Some(canonical(&proof.worktree)?)
-            || head(root, "HEAD")? != proof.head
+            || path.as_ref().map(|p| checkouts.root(p)).transpose()?
+                != Some(checkouts.root(&proof.worktree)?)
+            || checkouts.head(root)? != proof.head
         {
             return Err(WorkError::refused(
                 "native placement evidence differs from the recorded phase assignment",
@@ -1180,7 +1246,7 @@ fn admit_driver<'a>(
         {
             return Err(WorkError::refused("phase is bound to another orchestrator"));
         }
-        clean(root)?;
+        checkouts.settled(root)?;
         if already_bound {
             Admission::Bound { reopen }
         } else {
@@ -1219,6 +1285,9 @@ impl Work {
             cwd,
             evidence,
         } = *request;
+        if let Some(home) = self.elsewhere(project, todo)? {
+            return home.enter(role, evidence);
+        }
         let mut s = Session::open(self, project)?;
         let index = match s.find(todo, true) {
             Some(index) => index,
@@ -1241,7 +1310,7 @@ impl Work {
         let claim = driver_claim(record, role, &machine, caller.as_ref())?;
         let branch = claim.branch(todo);
         let default = instrukt_core::github::default_branch(&project.root)?;
-        let placement = placement(&project.root, branch, cwd)?;
+        let placement = placement(self.checkouts(), &project.root, branch, cwd)?;
         let entry = admit_driver(claim, &placement, evidence, &runtime, project.slug.as_str())?;
         let title = entry
             .driver
@@ -1556,12 +1625,12 @@ mod tests {
             None
         );
         assert_eq!(
-            completion_head(&record.bindings[0], repo.path()).unwrap(),
+            completion_head(&record.bindings[0], Checkouts::Here, repo.path()).unwrap(),
             Some(moved)
         );
         std::fs::write(repo.path().join("uncommitted"), "pending").unwrap();
         assert!(matches!(
-            completion_head(&record.bindings[0], repo.path()),
+            completion_head(&record.bindings[0], Checkouts::Here, repo.path()),
             Err(WorkError::Refused(_))
         ));
     }
@@ -1604,8 +1673,9 @@ mod tests {
     }
 
     /// The caller standing in `tree`, the registered worktree of `work`.
-    fn in_workspace(tree: &Path) -> Placement {
+    fn in_workspace(tree: &Path) -> Placement<'static> {
         Placement {
+            checkouts: Checkouts::Here,
             branch: "work".into(),
             path: Some(tree.to_path_buf()),
             root: tree.to_path_buf(),
@@ -1617,7 +1687,7 @@ mod tests {
         record: &'a TodoRecord,
         role: &'a RoleName,
         caller: Option<&'a SessionRef>,
-        placement: &Placement,
+        placement: &Placement<'_>,
         evidence: Option<&DriverPlacement>,
     ) -> Result<EntryAdmission<'a>, WorkError> {
         let claim = driver_claim(record, role, &this_machine(), caller)?;
@@ -1707,6 +1777,7 @@ mod tests {
         let role = orchestrator_role();
         let caller = session("driver-1");
         let outside = Placement {
+            checkouts: Checkouts::Here,
             branch: "bug-fix/work".into(),
             path: None,
             root: PathBuf::from("/nonexistent"),

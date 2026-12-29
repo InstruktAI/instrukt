@@ -229,6 +229,11 @@ pub fn run(args: EventsArgs, ctx: &mut Ctx, caller: SignalCaller<'_>) -> anyhow:
             }
         }
         EventsCommand::Raise { todos, obligation } => {
+            let work = crate::wiring::work(ctx)?;
+            if let Some(identity) = work.raise_elsewhere(&ctx.cwd, &todos, &obligation)? {
+                ctx.out.line(&format!("raised {identity}"))?;
+                return Ok(ExitCode::SUCCESS);
+            }
             let target = RaiseTarget::resolve(&ctx.home, &ctx.cwd, caller)?;
             ctx.activity_project = Some(target.project().clone());
             let identity = target.signal(

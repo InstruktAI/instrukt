@@ -164,6 +164,11 @@ pub fn layer_json_schema(layer: LayerKind) -> serde_json::Value {
             schema["properties"]["installation"]["properties"]["guest"]["description"] = json!(
                 "True on a bootstrapped company guest VM so domains declaring `publish: host` stay excluded across `instrukt install`, `instrukt sync`, and self-update; false by default on host installations."
             );
+            schema["properties"]["runner"]["properties"]["build_computer"]["default"] =
+                json!(false);
+            schema["properties"]["runner"]["properties"]["build_computer"]["description"] = json!(
+                "True on a computer that runs todos of its developer's other computers; refused in a company's environment."
+            );
         }
         LayerKind::Project => {
             schema["properties"]["modules"]["properties"]["todos"]["default"] = json!(true);

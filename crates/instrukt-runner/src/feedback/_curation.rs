@@ -251,6 +251,7 @@ pub fn run_curation_pass(
     let invocation = RuntimeInvocation::acquire(home, rem.min(NATIVE_ADMISSION_WAIT))?
         .with_attribution(wiring.session_attribution.clone());
     let request = RuntimeStart {
+        place: None,
         checkout: platform_dir,
         key: start_key,
         title: CURATOR_THREAD_TITLE.into(),

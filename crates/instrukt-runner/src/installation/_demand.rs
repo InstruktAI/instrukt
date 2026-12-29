@@ -108,6 +108,9 @@ pub(super) struct Demand {
     /// Company homes declaring a connector while conversations are on, as
     /// `company:<name>`: they demand the runner service.
     pub conversations: Vec<String>,
+    /// That this computer shares todos with the developer's others, which a
+    /// running runner answers: it demands the runner service.
+    pub shared_todos: Vec<String>,
     /// Company homes declaring an MCP server with sign-in, as
     /// `company:<name>`: they demand messaging.
     pub sign_in: Vec<String>,
@@ -121,6 +124,11 @@ pub(super) struct Demand {
     pub runtime_projects: Vec<RuntimeProjectDemand>,
 }
 impl Demand {
+    /// What demands the runner service.
+    pub fn runner_service(&self) -> Vec<String> {
+        [self.conversations.as_slice(), &self.shared_todos].concat()
+    }
+
     /// Whether `request` covers a demand for the messaging endpoints:
     /// operator history, which serves merged search; events (the ingress's
     /// included, which publishes whether or not a source is declared) or a
@@ -150,7 +158,7 @@ impl Demand {
         let written = global.nats_declaration()?.is_some();
         let dispatching = !self.todos.is_empty() || !self.events.is_empty();
         let wake_up = written && dispatching && global.ticks_enabled()?;
-        let service = !self.conversations.is_empty();
+        let service = !self.runner_service().is_empty();
         Ok(match scope {
             super::InstallScope::All => history || events || wake_up || service,
             super::InstallScope::History => history,
@@ -184,6 +192,7 @@ pub(super) fn read(
         history_search: vec![],
         sources: vec![],
         conversations: vec![],
+        shared_todos: vec![],
         sign_in: vec![],
         conversation_blockers: vec![],
         unreadable_homes: vec![],
@@ -321,9 +330,32 @@ pub(super) fn read(
     if operator {
         demand.history_search = demand.history.clone();
     }
+    if shares_todos(home, &global, !demand.todos.is_empty())? {
+        demand
+            .shared_todos
+            .push("todos on several computers".into());
+    }
     companies(home, &mut demand, report)?;
     platform(home, &mut demand, report)?;
     Ok(demand)
+}
+
+/// Whether this computer shares todos with the developer's others over the
+/// cluster endpoint: as a build computer, or as one that hands out its own
+/// `todos` (`project/instrukt/spec/feature/runner/build-computers`).
+fn shares_todos(home: &Home, global: &Configuration, todos: bool) -> anyhow::Result<bool> {
+    let clustered = global
+        .nats_declaration()?
+        .is_some_and(|declared| declared.cluster_url.is_some());
+    let own = matches!(
+        instrukt_core::config::home_owner(home),
+        Ok(instrukt_core::config::HomeOwner::Operator)
+    ) && !global.installation_guest()?;
+    let hands_out = todos
+        && global.ticks_enabled()?
+        && global.events_active(home)?
+        && !global.receives_only(home);
+    Ok(clustered && own && (global.runner_build_computer()? || hands_out))
 }
 
 /// Active event responses (`runner.runtime` configured or receive-only
@@ -576,6 +608,36 @@ mod tests {
         assert!(demand.runtime_projects.is_empty());
     }
 
+    /// Whether a computer with the global settings `settings`, and `company`
+    /// as whose it is, keeps the runner service for todos shared with others.
+    fn keeps_a_runner(settings: &str, company: Option<&str>, todos: bool) -> bool {
+        let (dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3{settings}\n"
+        ));
+        if let Some(name) = company {
+            std::fs::write(
+                dir.path().join("company.yaml"),
+                format!("company: {name}\n"),
+            )
+            .unwrap();
+        }
+        let global = Configuration::load_global(&home).unwrap();
+        shares_todos(&home, &global, todos).unwrap()
+    }
+
+    #[test]
+    fn a_runner_stays_up_on_the_developers_computers_that_share_todos_and_on_no_companys() {
+        let shared = "nats: {seed: '${SEED}', cluster: {url: 'nats://shared.test:4222'}}";
+        let build = format!(", build_computer: true}}\n{shared}");
+        let home = format!("}}\n{shared}");
+
+        assert!(keeps_a_runner(&build, None, false), "a build computer");
+        assert!(keeps_a_runner(&home, None, true), "one with its own todos");
+        assert!(!keeps_a_runner(&home, None, false), "one without todos");
+        assert!(!keeps_a_runner("}", None, true), "one that shares nothing");
+        assert!(!keeps_a_runner(&home, Some("acme"), true), "a company's");
+    }
+
     #[test]
     fn declared_company_connectors_demand_local_nats_even_before_nats_is_written() {
         let (_dir, home) = setup_home(&format!(
@@ -591,6 +653,7 @@ mod tests {
             history_search: vec![],
             sources: vec![],
             conversations: vec!["company:acme".into()],
+            shared_todos: vec![],
             sign_in: vec![],
             conversation_blockers: vec![],
             unreadable_homes: vec![],

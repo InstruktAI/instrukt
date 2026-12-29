@@ -13,6 +13,7 @@ form_urlencoded.workspace = true
 instrukt-core.workspace = true
 jiff.workspace = true
 jsonwebtoken.workspace = true
+nkeys.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
 tempfile.workspace = true

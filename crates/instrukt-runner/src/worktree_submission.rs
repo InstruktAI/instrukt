@@ -13,7 +13,7 @@ use instrukt_core::git;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef};
 use instrukt_core::publication::{self, PublishedRecord};
-use instrukt_core::state_db::rusqlite::params;
+use instrukt_core::state_db::rusqlite::{Transaction, params};
 use jiff::Timestamp;
 use ring::rand::{SecureRandom as _, SystemRandom};
 
@@ -186,32 +186,78 @@ pub fn submit(
     };
 
     RunnerState::new(home).write(|tx| -> Result<(), SubmissionError> {
-        let path = state::db_path(tx);
-        tx.execute(
-            "INSERT INTO worktree_submissions
-                 (project, worktree, submission_id, branch, head, session, submitted_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(project, worktree) DO UPDATE SET
-                 submission_id = excluded.submission_id,
-                 branch = excluded.branch,
-                 head = excluded.head,
-                 session = excluded.session,
-                 submitted_at = excluded.submitted_at",
-            params![
-                submission.project.as_str(),
-                worktree_text,
-                submission_id,
-                submission.branch,
-                submission.head.as_str(),
-                submission.session.as_ref().map(ToString::to_string),
-                submission.submitted_at.to_string(),
-            ],
-        )
-        .map_err(state::sql(&path))?;
+        record(tx, &submission, &worktree_text)?;
         event_log::append(tx, &event, &context)?;
         Ok(())
     })?;
     Ok(submission)
+}
+
+/// A checkout whose work went to integration on another computer.
+#[derive(Debug, Clone)]
+pub struct HandedOver<'a> {
+    pub project: &'a ProjectSlug,
+    pub worktree: &'a Path,
+    pub branch: &'a str,
+    pub head: &'a CommitSha,
+    pub session: Option<SessionRef>,
+}
+
+/// Keeps `checkout` as one that waits here until its head is on the
+/// canonical branch and is then released. Announces nothing, since the
+/// computer that integrates it already knows.
+pub fn await_merge(
+    home: &Home,
+    checkout: HandedOver<'_>,
+    now: Timestamp,
+) -> Result<(), SubmissionError> {
+    let worktree = git::canonical_path(checkout.worktree);
+    let text = worktree
+        .to_str()
+        .ok_or_else(|| SubmissionError::NonUtf8Worktree {
+            worktree: worktree.clone(),
+        })?
+        .to_owned();
+    let submission = WorktreeSubmission {
+        project: checkout.project.clone(),
+        worktree,
+        submission_id: generate_submission_id()?,
+        branch: checkout.branch.to_owned(),
+        head: checkout.head.clone(),
+        session: checkout.session,
+        submitted_at: now,
+    };
+    RunnerState::new(home).write(|tx| Ok(record(tx, &submission, &text)?))
+}
+
+fn record(
+    tx: &Transaction<'_>,
+    submission: &WorktreeSubmission,
+    worktree: &str,
+) -> Result<(), StateError> {
+    let path = state::db_path(tx);
+    tx.execute(
+        "INSERT INTO worktree_submissions
+             (project, worktree, submission_id, branch, head, session, submitted_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(project, worktree) DO UPDATE SET
+             submission_id = excluded.submission_id,
+             branch = excluded.branch,
+             head = excluded.head,
+             session = excluded.session,
+             submitted_at = excluded.submitted_at",
+        params![
+            submission.project.as_str(),
+            worktree,
+            submission.submission_id,
+            submission.branch,
+            submission.head.as_str(),
+            submission.session.as_ref().map(ToString::to_string),
+            submission.submitted_at.to_string(),
+        ],
+    )
+    .map_err(state::sql(&path))?;
+    Ok(())
 }
 
 /// Reads active ad-hoc worktree submissions for `project` lock-free and non-migrating.

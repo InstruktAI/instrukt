@@ -8,8 +8,11 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use instrukt_core::config::{self, Module};
 use instrukt_core::git;
+use instrukt_core::github::{AppError, Bot};
+use instrukt_core::ids::{RoleName, SessionRef};
 use instrukt_core::interfaces::{
-    CommitExemption, InterfaceError, TodoExistence, TodoTargetWorkspace,
+    CommitExemption, GitHubActors, InterfaceError, SessionRoleLookup, TodoExistence,
+    TodoTargetWorkspace,
 };
 use instrukt_runner::interfaces::WorkPorts;
 use instrukt_todos::evidence::WorkEvidence;
@@ -43,6 +46,11 @@ pub(super) fn available_todo_existence(
         return Ok(None);
     };
     let work = Arc::new(work(ctx)?);
+    // A checkout that runs here for another computer: which todos exist is
+    // known there, so here none is called unknown.
+    if work.runs_for_another(&root)? {
+        return Ok(None);
+    }
     let project = match work.project_at(&root) {
         Ok(project) => project,
         // No project slug to ask about: the core context's no-answer case.
@@ -50,6 +58,29 @@ pub(super) fn available_todo_existence(
         Err(err) => return Err(err.into()),
     };
     Ok(Some(Arc::new(WorkExistence::new(work, project))))
+}
+
+/// The author of the calling session's commits when the checkout runs here for
+/// another computer, which alone knows the session's role.
+pub(super) fn commit_author(ctx: &Ctx) -> anyhow::Result<Option<Arc<HomeAuthor>>> {
+    Ok(work(ctx)?
+        .author_elsewhere(&ctx.cwd)?
+        .map(|author| Arc::new(HomeAuthor(author))))
+}
+
+/// The author a todo's home computer named for one session.
+pub(super) struct HomeAuthor(instrukt_todos::work::CommitAuthor);
+
+impl SessionRoleLookup for HomeAuthor {
+    fn role(&self, _: &SessionRef) -> Result<Option<RoleName>, InterfaceError> {
+        Ok(Some(self.0.role.clone()))
+    }
+}
+
+impl GitHubActors for HomeAuthor {
+    fn actor(&self, _: &str) -> Result<Bot, AppError> {
+        Ok(self.0.bot.clone())
+    }
 }
 
 /// Work's admission of a commit's exemption, for the repository's commit
@@ -117,6 +148,7 @@ pub(super) fn ports(ctx: &Ctx) -> anyhow::Result<WorkPorts> {
         retention: work.clone(),
         reclamation: work.clone(),
         fleet: work.clone(),
+        placements: work.clone(),
         open_sessions: work,
     })
 }
@@ -178,6 +210,19 @@ pub(super) fn evaluation(
         super::environment(ctx)?,
         ctx.clock.shared(),
         ctx.runtimes.clone(),
+    )))
+}
+
+/// Work's answers to commands on its todos from the computers they run on.
+pub(super) fn peer_commands(
+    ctx: &Ctx,
+) -> anyhow::Result<Arc<dyn instrukt_runner::interfaces::PeerCommands>> {
+    Ok(Arc::new(instrukt_todos::work::RemoteCommands::new(
+        ctx.home.clone(),
+        super::environment(ctx)?,
+        ctx.clock.shared(),
+        ctx.runtimes.clone(),
+        ctx.github.clone(),
     )))
 }
 

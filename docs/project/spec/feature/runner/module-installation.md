@@ -439,6 +439,16 @@ Removing the last declared connector ends the demand; the next `instrukt install
 withdrawal and ownership rules below. A run started by hand is never the
 service and is never stopped by withdrawal.
 
+
+Todos on several computers of one developer
+(`project/instrukt/spec/feature/runner/build-computers`) demand the service as a
+connector does, since only a running `instrukt run` answers the others. The
+demand exists where `nats.cluster.url` names the shared server, on a build
+computer and on a computer that picks up todos of its own. A company
+environment never has it. The service is withdrawn once neither a connector nor
+this demand is left.
+
+
 ### Local NATS server
 
 While a runner-enabled host (`runner.runtime` configured), a receive-only

@@ -191,6 +191,33 @@ Linux containers) cannot exercise live PID-1 `systemd` `.timer` activation of
 `.service` units or live remote OAuth provider consent/revocation; those remain
 declared blind spots alongside bare-metal KVM and real private overlay networks.
 
+
+### Todos on several computers
+
+Give each computer an isolated root of its own with the candidate binary, a
+machine id and a local messaging server. Between them run one more server whose
+keys hold exactly the rights `project/instrukt/spec/domain/runner` describes. The
+clones share a disposable bare repository. On one host the roots stand for two
+computers. Whether each uses the other's files by mistake shows only on two.
+
+On two hosts of one owner the runtime is their real one, linked by its owner,
+and the server and repository are reached through a tunnel. The runtime starts
+agents with the host's own environment, so the practice project's instructions
+have to name the candidate binary; otherwise its agents use the installed one.
+Keep the practice project small, and remove its runtime projects, threads,
+checkouts and installed tools afterwards.
+
+Observe the home record, where the session runs, the commits that arrive, and
+what is left on both sides after delivery. Try the opposite as well: a key with
+a company's rights, a build computer that names another linked one, a cut
+connection. An absence of 90 minutes needs the real time, since the runner of
+the other side keeps its own clock.
+
+This surface cannot establish the owner's live server configuration, the
+installed service of a computer, or how the runtime behaves while a laptop
+sleeps.
+
+
 ### Execution host, isolation primitive, and concurrency
 
 - **Execution host:** `local` by default for local CLI, daemon, hook,

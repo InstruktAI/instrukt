@@ -24,17 +24,23 @@ use instrukt_core::state_db::rusqlite::{Transaction, params};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
+use crate::absence;
 use crate::active_todos::{self, Places};
 use crate::anomaly;
+use crate::build_computers::{BuildComputers, Candidate};
+use crate::computer_fleet::fleet_allowed;
 use crate::events::{Event, StalledCause};
-use crate::executions::{Execution, Executions};
+use crate::executions::{Execution, Executions, Round, continue_todo_here};
 use crate::fleet_attention;
 use crate::interfaces::{
-    ClaimOutcome, Claimant, FleetRecord, HoldCause, Lane, PickupCandidate, ProjectRef,
-    RunnerWiring, SessionBinding, TaskOutcome, TodoKind, WorkPorts, WorkflowAssignments,
+    ChosenComputer, ClaimOutcome, Claimant, FleetRecord, HoldCause, HostReply, Lane, Offer,
+    PickupCandidate, ProjectRef, RunnerWiring, SessionBinding, TaskOutcome, TodoKind, WorkPorts,
+    WorkflowAssignments,
 };
 use crate::launch;
-use crate::sessions::{Observation, SessionState, Sessions, SessionsError, StartRequest};
+use crate::sessions::{
+    Destination, Observation, SessionState, Sessions, SessionsError, StartRequest, Started,
+};
 use crate::state::{self, RunnerState, StateError};
 
 /// The role of the procedure that prepares and continues a task.
@@ -173,7 +179,8 @@ pub fn dispatch_project(
     // Pickup runs after inbound control reads and before outbound reflection:
     // freshly pulled holds and approvals take effect on this tick, and a claim
     // or hold pickup commits reflects on the same tick.
-    let dispatched = pickup(cx, config, work, workflow.as_ref(), project);
+    let computers = BuildComputers::new(cx.home, fleet_allowed(cx.home, wiring), cx.now);
+    let dispatched = pickup(cx, config, work, workflow.as_ref(), project, &computers);
     if !pending_mentions.is_empty() {
         let confirmed = crate::_mention_dispatch::hand_over_mentions(
             cx,
@@ -215,6 +222,7 @@ fn pickup(
     work: &WorkPorts,
     workflow: &dyn WorkflowAssignments,
     project: &ProjectRef,
+    computers: &BuildComputers<'_>,
 ) -> Vec<Dispatched> {
     let offered = match work.pickup.pickup_candidates(project, &TodoKind::ALL) {
         Ok(candidates) => candidates,
@@ -223,9 +231,15 @@ fn pickup(
             return Vec::new();
         }
     };
-    if let Err(err) =
-        Executions::new(cx.state).observe(cx, config, workflow, work, project, &offered)
-    {
+    let round = Round {
+        config,
+        workflow,
+        work,
+        project,
+        offered: &offered,
+        computers,
+    };
+    if let Err(err) = Executions::new(cx.state).observe(cx, &round) {
         tracing::warn!(event = "executions_unobservable", project = %project.slug, error = %err);
     }
     for candidate in &offered {
@@ -239,9 +253,6 @@ fn pickup(
             return Vec::new();
         }
     };
-    if !autostart.enabled {
-        return Vec::new();
-    }
     let index = match GlobalIndex::load_readable(cx.home) {
         Ok(index) => index.unwrap_or_default(),
         Err(err) => {
@@ -250,7 +261,7 @@ fn pickup(
         }
     };
     let places = match config.runner_max_active_todos() {
-        Ok(limit) => match active_todos::count(cx.state, work, workflow, project) {
+        Ok(limit) => match active_todos::count(cx.state, work, workflow, project, None) {
             Ok(running) => Places::beside(running, limit),
             Err(err) => {
                 tracing::warn!(event = "active_todos_unreadable", project = %project.slug, error = %err);
@@ -263,6 +274,7 @@ fn pickup(
         }
     };
     let env = PickupEnv {
+        computers,
         config,
         places: &places,
         autostart: &autostart,
@@ -278,6 +290,7 @@ fn pickup(
 }
 
 pub(crate) struct PickupEnv<'a> {
+    pub(crate) computers: &'a BuildComputers<'a>,
     pub(crate) config: &'a Configuration,
     pub(crate) places: &'a Places,
     pub(crate) autostart: &'a AutostartConfig,
@@ -293,6 +306,7 @@ fn dispatch_one(
     candidate: &PickupCandidate,
 ) -> Option<Dispatched> {
     let PickupEnv {
+        computers,
         config,
         places,
         autostart,
@@ -310,12 +324,30 @@ fn dispatch_one(
             return None;
         }
     };
-    if !autostart_admits(
-        autostart,
-        assignment.autostart_phase,
-        candidate.kind,
-        assignment.work_gate_released,
-    ) {
+    let mut placed = None;
+    let mut unstarted = false;
+    let mut by_person = false;
+    if assignment.lane != Lane::TaskRun {
+        let standing = match work.placements.standing(project, todo) {
+            Ok(standing) => standing,
+            Err(error) => {
+                tracing::warn!(event = "todo_placement_unreadable", project = %project.slug, todo = %todo, %error);
+                return None;
+            }
+        };
+        by_person = standing.unstarted && standing.by_person;
+        unstarted = standing.unstarted;
+        placed = standing.placed;
+    }
+    // Who names a computer for a todo starts it.
+    if !by_person
+        && !autostart_admits(
+            autostart,
+            assignment.autostart_phase,
+            candidate.kind,
+            assignment.work_gate_released,
+        )
+    {
         tracing::debug!(
             event = "todo_autostart_gated",
             project = %project.slug,
@@ -328,27 +360,44 @@ fn dispatch_one(
     if assignment.lane == Lane::TaskRun {
         return crate::_task_dispatch::dispatch_task(cx, env, candidate, &assignment);
     }
-    if assignment.autostart_phase == AutostartPhase::Work
-        && !candidate.claimed_here
-        && !cx
-            .host_admission
-            .admit_new_work(&project.slug, todo, assignment.autostart_phase)
-    {
-        return None;
-    }
     // A todo this runner already claimed has its place.
-    if !candidate.claimed_here && !places.free() {
+    let chosen_here = by_person && placed.is_none();
+    // One that runs on another computer takes no place here.
+    let mut here = placed.is_none()
+        && (candidate.claimed_here
+            || chosen_here
+            || assignment.autostart_phase != AutostartPhase::Work
+            || cx
+                .host_admission
+                .admit_new_work(&project.slug, todo, assignment.autostart_phase));
+    let limited = !candidate.claimed_here && !chosen_here;
+    if here && limited && !places.free() {
         tracing::debug!(event = "todo_active_limit_deferred", project = %project.slug, todo = %todo);
-        return None;
+        here = false;
+    }
+    let sessions = Sessions::new(cx.home, config, cx.env, cx.runtimes);
+    let mut idle_here = None;
+    if here && limited {
+        idle_here = computers.room_here(|| sessions.adapter());
+        here = idle_here.is_some();
     }
     let role = assignment.orchestrator?;
     let Some(procedure) = procedure_for_role(index, config, &role) else {
         tracing::warn!(event = "no_procedure_for_role", project = %project.slug, todo = %todo, role = %role, "no procedure of the selected flavor's domain declares this role");
         return None;
     };
+    let chosen = if limited && placed.is_none() && unstarted {
+        elsewhere(cx, env, &sessions, &role, idle_here)
+    } else {
+        None
+    };
+    here &= chosen.is_none();
+    if !here && placed.is_none() && chosen.is_none() {
+        return None;
+    }
     match work.claims.record_claim(project, todo, &Claimant::Runner) {
         Ok(ClaimOutcome::Claimed | ClaimOutcome::AlreadyHeld) => {
-            if !candidate.claimed_here {
+            if here && !candidate.claimed_here {
                 places.take();
             }
         }
@@ -368,12 +417,28 @@ fn dispatch_one(
             return None;
         }
     };
-    let sessions = Sessions::new(cx.home, config, cx.env, cx.runtimes);
     if let Err(error) = sessions.runner_runtime() {
         tracing::warn!(event = "runtime_not_chosen", error = %error);
         return None;
     }
     let bind_role = prepared.role.clone().unwrap_or(role);
+    if let Some(chosen) = &chosen {
+        placed = match work.placements.place(
+            project,
+            todo,
+            &ChosenComputer {
+                computer: chosen.computer.clone(),
+                name: chosen.offer.name.clone(),
+                by_person: false,
+            },
+        ) {
+            Ok(placed) => Some(placed),
+            Err(error) => {
+                tracing::warn!(event = "todo_unplaced", project = %project.slug, todo = %todo, %error);
+                return Some(Dispatched::StartUncertain { todo: todo.clone() });
+            }
+        };
+    }
     let reservation =
         match work
             .bindings
@@ -391,6 +456,24 @@ fn dispatch_one(
         }
         crate::interfaces::DispatchReservation::Start { key, worktree } => (key, None, worktree),
     };
+    let mut elsewhere = None;
+    if let (Some(placed), None) = (&placed, &existing) {
+        match destination(
+            cx,
+            env,
+            todo,
+            &bind_role,
+            &dispatch_key,
+            placed,
+            chosen.map(|chosen| chosen.offer),
+        ) {
+            Destined::Ready(destination) => elsewhere = destination,
+            Destined::Unknown => {
+                return Some(Dispatched::StartUncertain { todo: todo.clone() });
+            }
+            Destined::Declined => return None,
+        }
+    }
     let label = format!("{bind_role} · {todo}");
     let request = StartRequest {
         label: &label,
@@ -402,6 +485,7 @@ fn dispatch_one(
         key: Some(&dispatch_key),
         base: placement.as_ref().map(|p| p.base.as_str()),
         from: placement.as_ref().map(|p| p.from.as_str()),
+        elsewhere: elsewhere.as_ref(),
     };
     let started = match existing {
         Some(binding) => sessions.followup(
@@ -459,6 +543,20 @@ fn dispatch_one(
             tracing::warn!(event = "dispatch_start_failed", project = %project.slug, todo = %todo, error = %err);
             return None;
         }
+        Err(err)
+            if placed
+                .as_ref()
+                .is_some_and(|placed| cx.now.duration_since(placed.at) >= absence::LIMIT) =>
+        {
+            tracing::warn!(event="start_elsewhere_unsettled",project=%project.slug,todo=%todo,error=%err);
+            match unsettled(cx, env, todo, &bind_role, &dispatch_key) {
+                Ok(started) => started,
+                Err(error) => {
+                    tracing::warn!(event="todo_continuation_pending",project=%project.slug,todo=%todo,%error);
+                    return Some(Dispatched::StartUncertain { todo: todo.clone() });
+                }
+            }
+        }
         Err(err) => {
             tracing::warn!(event="dispatch_pending",project=%project.slug,todo=%todo,error=%err);
             return Some(Dispatched::StartUncertain { todo: todo.clone() });
@@ -507,11 +605,146 @@ fn dispatch_one(
         state: observed_state,
         recovery_sent: false,
         anomaly_raised: false,
+        absence: Default::default(),
     }) {
         tracing::warn!(event = "execution_unrecorded", project = %project.slug, todo = %todo, error = %err);
     }
     tracing::info!(event = "todo_dispatched", project = %project.slug, todo = %todo, session = %started.session);
     Some(Dispatched::Started { todo: todo.clone() })
+}
+
+/// The other computer a todo of the project starts on: the one with the most
+/// room, when that is more than `here`, this computer's, or this one takes
+/// no todo.
+fn elsewhere(
+    cx: &DispatchContext<'_>,
+    env: &PickupEnv<'_>,
+    sessions: &Sessions<'_>,
+    role: &RoleName,
+    here: Option<f64>,
+) -> Option<Candidate> {
+    let project = env.project;
+    env.computers
+        .candidates(&project.slug, role)
+        .into_iter()
+        .filter(|candidate| here.is_none_or(|here| candidate.offer.idle_cores > here))
+        .find(|candidate| {
+            let computer = &candidate.computer;
+            let placed_there =
+                active_todos::count(cx.state, env.work, env.workflow, project, Some(computer));
+            match placed_there {
+                Ok(running) if running < candidate.offer.places => {}
+                Ok(_) => return false,
+                Err(error) => {
+                    tracing::warn!(event = "active_todos_unreadable", project = %project.slug, %computer, %error);
+                    return false;
+                }
+            }
+            // Only now: this signs in at that computer.
+            let reached = sessions
+                .adapter()
+                .map_err(|error| error.to_string())
+                .and_then(|adapter| {
+                    env.computers
+                        .reach(adapter.as_ref(), computer, &candidate.offer.place)
+                });
+            reached
+                .inspect_err(|error| tracing::warn!(event = "build_computer_unlinked", project = %project.slug, %computer, %error))
+                .is_ok()
+        })
+}
+
+/// Where a placed todo's orchestrator starts.
+enum Destined {
+    /// Its computer keeps the todo. Without a destination the start was
+    /// already requested, and names its own.
+    Ready(Option<Destination>),
+    /// The computer did not settle it; the same start is tried again.
+    Unknown,
+    /// The computer does not take the todo, which is this one's again.
+    Declined,
+}
+
+/// Starts `todo` on this computer after all: whether it started on the one
+/// it is placed on cannot be learned, as that one is away.
+fn unsettled(
+    cx: &DispatchContext<'_>,
+    env: &PickupEnv<'_>,
+    todo: &TodoSlug,
+    role: &RoleName,
+    key: &str,
+) -> Result<Started, SessionsError> {
+    let runtime = env.config.runner_runtime()?.name();
+    let stopped = crate::keyed::recorded_session(cx.state, runtime, key)?
+        .ok_or_else(|| SessionsError::Refused("no start is on record".into()))?;
+    let crate::keyed::Launch { thread, selection } =
+        continue_todo_here(cx, env.config, env.work, env.project, todo, role, &stopped)?;
+    Ok(Started {
+        session: thread.session,
+        worktree: thread.worktree,
+        selection,
+        key: key.to_owned(),
+    })
+}
+
+/// Has the computer `todo` is placed on take it, before its start. One that
+/// does not is not waited for: nothing began there.
+fn destination(
+    cx: &DispatchContext<'_>,
+    env: &PickupEnv<'_>,
+    todo: &TodoSlug,
+    role: &RoleName,
+    key: &str,
+    placed: &crate::interfaces::TodoPlacement,
+    offer: Option<crate::interfaces::OpenOffer>,
+) -> Destined {
+    let (project, work) = (env.project, env.work);
+    let runtime = match env.config.runner_runtime() {
+        Ok(runtime) => runtime.name(),
+        Err(error) => {
+            tracing::warn!(event = "runtime_not_chosen", %error);
+            return Destined::Unknown;
+        }
+    };
+    match crate::keyed::start_command_id(cx.state, runtime, key) {
+        Ok(Some(_)) => return Destined::Ready(None),
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(event = "dispatch_state_unreadable", project = %project.slug, todo = %todo, %error);
+            return Destined::Unknown;
+        }
+    }
+    let computer = &placed.computer;
+    let offer = offer.map(|offer| Offer::Open(Box::new(offer)));
+    let asked = offer.or_else(|| {
+        env.computers
+            .offer(computer, &project.slug, role, placed.chosen)
+    });
+    let reason = match asked {
+        None => "it does not answer".to_owned(),
+        Some(Offer::Closed { reason }) => reason,
+        Some(Offer::Open(offer)) => match env.computers.host(&project.slug, todo, placed) {
+            HostReply::Hosted => {
+                return Destined::Ready(Some(Destination {
+                    place: offer.place,
+                    selection: offer.selection,
+                }));
+            }
+            HostReply::Pending => "it did not confirm the todo".to_owned(),
+            HostReply::Refused { reason } => reason,
+        },
+    };
+    tracing::info!(event = "build_computer_declined", project = %project.slug, todo = %todo, %computer, reason);
+    let returned = work
+        .bindings
+        .release_unstarted(project, todo, key)
+        .and_then(|()| work.placements.take_back(project, todo))
+        .and_then(|()| work.claims.release_claim(project, todo, &Claimant::Runner));
+    if let Err(error) = returned {
+        tracing::warn!(event = "todo_not_returned", project = %project.slug, todo = %todo, %error);
+        return Destined::Unknown;
+    }
+    Destined::Declined
 }
 
 /// Appends a start that found no model in the order, in a transaction of

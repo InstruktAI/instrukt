@@ -598,6 +598,49 @@ I/O inside transactions):
   writing), and retired once its commit or pull request leaves active
   eligibility.
 
+
+**`todo_placements`** (added in schema migration 75) — the other computer a
+todo's sessions run on
+(`project/instrukt/spec/feature/runner/build-computers`). Key: `todo_id`.
+Columns: `computer`, `NULL` once the todo is back on this computer, `name`, the
+one it has in the runtime, `chosen`, whether a person chose the computer, `at`,
+since when, and `generation`, which rises each time the todo is placed or taken
+back. A todo that never ran elsewhere and whose computer nobody chose has no
+row.
+
+**`todo_placement_history`** (added in schema migration 75) — which computer
+held each earlier generation, so that one that was replaced is told so and any
+other is not. Key: `(todo_id, generation)`. Column: `computer`.
+
+**`todo_remote_commands`** (added in schema migration 75) — the commands from
+such a computer that changed the record
+(`project/instrukt/spec/feature/work/todos`, Commands from the computer a todo
+runs on), each written in the transaction of its change. Key:
+`(todo_id, operation)`, the command's own name. Columns: `request`, the digest
+of what it asked, and `revision`, the todo's revision after it. No answer is
+stored.
+
+The three tables are kept with the todo and deleted with it.
+
+**`hosted_todos`** (added in schema migration 76) — on the computer a todo
+runs on, where its record is. Key: `todo_id`; `project` and `slug` are unique
+together. Columns: `project`, `slug`, `home`, the machine id of the home
+computer, and `generation`, the placement its commands are given under. It
+holds nothing else of the todo.
+
+`executions` gains `absence` with schema migration 76: how long the other
+computer a watched orchestrator runs on has been away
+(`project/instrukt/spec/feature/runner/session-continuity`), `NULL` while it is
+not.
+
+**`build_readiness`** (added in schema migration 76) — on a build computer,
+whether it can do a project's work
+(`project/instrukt/spec/feature/runner/build-computers`). Key: `project`.
+Columns: `verdict` (`ready`, `not_ready` or `checking`), `reason`, `at`,
+`session`, `checked_commit`, and `needs`, the files the result depends on with
+the Git object each held.
+
+
 ### Runner tables
 
 Owned by the runner and written through its interface, in the same

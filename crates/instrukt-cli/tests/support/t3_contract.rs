@@ -1019,6 +1019,7 @@ pub fn turn_files_contract(adapter: &T3, root: &Path, project: &str, id: &str) -
         bytes: Arc::from(launch_payload_bytes.as_slice()),
     }];
     let ok_launch_req = RuntimeStart {
+        place: None,
         key: "instrukt:contract:turn-files-launch".into(),
         checkout: root.join("project"),
         worktree: None,
@@ -1198,6 +1199,7 @@ pub fn turn_files_contract(adapter: &T3, root: &Path, project: &str, id: &str) -
 
     let launch_cmd = "contract-over-image-limit-launch-cmd";
     let launch_req = RuntimeStart {
+        place: None,
         key: "instrukt:contract:over-limit".into(),
         checkout: root.join("project"),
         worktree: None,
@@ -1903,6 +1905,7 @@ pub fn project_boundary(adapter: &T3, root: &Path, project: &Path) -> Result<Val
     let nested = project.join("nested-checkout");
     fs::create_dir_all(&nested)?;
     let request = RuntimeStart {
+        place: None,
         launch_modes: None,
         native_launch: Some(NativeLaunch {
             command_id: "contract-ancestor-launch".into(),

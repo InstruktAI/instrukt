@@ -31,10 +31,13 @@
     )
 )]
 
+mod absence;
 mod active_todos;
 pub mod agents;
 pub mod anomaly;
 pub mod backup;
+pub mod build_computers;
+pub mod build_readiness;
 pub mod capacity;
 pub mod ci;
 pub mod computer_fleet;

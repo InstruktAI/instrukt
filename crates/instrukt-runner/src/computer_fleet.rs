@@ -18,14 +18,17 @@
 //! the membership record, and a capability's retirement is decided from
 //! what every member advertises.
 
+mod _commands;
 mod _compatibility;
 mod _evaluation;
 mod _failure;
+mod _hosting;
 mod _members;
 mod _query;
 mod _responder;
 
-pub(crate) use _evaluation::{EvaluationHost, tick_step};
+pub(crate) use _commands::CommandHost;
+pub(crate) use _evaluation::{EvaluationHost, fleet_allowed, tick_step};
 pub(crate) use _failure::{FailureFile, status as failure_status};
 
 pub use _compatibility::{

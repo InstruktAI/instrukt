@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use instrukt_core::config::{self, Configuration, RootDocument};
+use instrukt_core::config::{self, Configuration, HomeOwner};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{InputId, ProjectSlug, RunId, SessionRef};
 use instrukt_runner::interfaces::{
@@ -132,53 +132,11 @@ pub(crate) fn packet_for(source: &str, expected: &str) -> Option<String> {
         })
 }
 
-fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, ConversationError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(ConversationError::Refused(
-            "company history scope document is a symbolic link".into(),
-        )),
-        Ok(_) => std::fs::read(path).map(Some).map_err(|error| {
-            ConversationError::Refused(format!("company history scope is unreadable: {error}"))
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(ConversationError::Refused(format!(
-            "company history scope is unavailable: {error}"
-        ))),
-    }
-}
-
-/// The company a home's settings document names: its `company` key, a
-/// valid name.
-fn company_identity(settings: &[u8]) -> Option<ProjectSlug> {
-    let document: serde_yaml_ng::Value = serde_yaml_ng::from_slice(settings).ok()?;
-    ProjectSlug::parse(document.get("company")?.as_str()?).ok()
-}
-
 pub(super) fn scope(home: &Home) -> Result<HistoryScope, ConversationError> {
-    let parent = home
-        .root()
-        .parent()
-        .ok_or_else(|| ConversationError::Refused("history home has no parent".into()))?;
-    let settings = read_optional(&parent.join(config::COMPANY_DOCUMENT))?;
-    if let Some(settings) = settings {
-        return company_identity(&settings)
-            .map(HistoryScope::Company)
-            .ok_or_else(|| {
-                ConversationError::Refused("company history settings have no valid identity".into())
-            });
-    }
-    let project = read_optional(&parent.join(config::CONFIG_FILE_NAME))?;
-    match config::classify_root(project.as_deref()) {
-        RootDocument::ProjectLayer {
-            company_repository: true,
-            ..
-        } => Err(ConversationError::Refused(
-            "company history settings are unavailable".into(),
-        )),
-        RootDocument::Unreadable(_) => Err(ConversationError::Refused(
-            "history home scope is unreadable".into(),
-        )),
-        _ => Ok(HistoryScope::Operator),
+    match config::home_owner(home) {
+        Ok(HomeOwner::Operator) => Ok(HistoryScope::Operator),
+        Ok(HomeOwner::Company(name)) => Ok(HistoryScope::Company(name)),
+        Err(reason) => Err(ConversationError::Refused(reason)),
     }
 }
 

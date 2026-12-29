@@ -28,6 +28,7 @@ runner:
   sweep: 30m
   disk_headroom_floor: 30
   max_active_todos: 5
+  build_computer: false
   runtime: t3
 workflow:
   irreversible_sign_off: false

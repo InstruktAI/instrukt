@@ -146,6 +146,31 @@ pub(crate) fn decide_disk_headroom(
     }
 }
 
+/// Whether this computer's disk admits new work now, by the same measure and
+/// standing as a wake, which alone cleans up and records a transition.
+pub(crate) fn disk_admits(
+    home: &Home,
+    state: &RunnerState,
+    config: &instrukt_core::config::Configuration,
+) -> bool {
+    let admitted = config
+        .runner_disk_headroom()
+        .map_err(|error| error.to_string())
+        .and_then(|thresholds| {
+            let standing = read_local_standing(home, state, UpkeepArea::DiskHeadroom, None)
+                .map_err(|error| error.to_string())?;
+            let sample = _measure::sample_volumes(home);
+            Ok(matches!(
+                decide_disk_headroom(&standing.standing, &sample, thresholds),
+                DiskHeadroomAction::PermitUnchanged | DiskHeadroomAction::CommitClearAndPermit
+            ))
+        });
+    admitted.unwrap_or_else(|error| {
+        tracing::warn!(event = "disk_headroom_unreadable", %error);
+        false
+    })
+}
+
 /// Evaluates host-resource admission synchronously once at the start of a wake
 /// (shared by both `instrukt tick` and `instrukt run`).
 ///

@@ -64,6 +64,13 @@ The standing breaking-release maintenance role is `installation-inspector`
 capability grants live in the shipped agents file and may be overridden in
 `~/.instrukt/agents.yaml` as any role is.
 
+
+The standing `build-preparer` finds out whether a build computer can do a
+project's work and makes it ready
+(`project/instrukt/spec/feature/runner/build-computers`). It is shipped and may
+be overridden in the same way.
+
+
 Every effective entry has a class and grants; model inputs inherit from
 `default` as agent-selection specifies. The shipped `default` and
 `event-handler` are unrestricted, awareness-only entries. A role absent from

@@ -207,6 +207,13 @@ the runner does not replace workflow facts with a second state machine. A
 project executes through either instrukt's workflow engine or another engine,
 never both.
 
+
+A todo that is picked up runs as a whole on one computer: this one, or a build
+computer the runner chooses under
+`project/instrukt/spec/feature/runner/build-computers`. The claim, the record and
+its reflection stay on this computer either way.
+
+
 Task execution uses the work phase of pickup. Workflow supplies the
 authorized plan and dependency standing. The runner applies
 `project/instrukt/spec/feature/runner/task-timing` and asks work to reserve
@@ -217,17 +224,22 @@ attention nor a GitHub mention authorizes a firing.
 
 ### Active todo limit
 
+
 `runner.max_active_todos`
 (`project/instrukt/spec/feature/configuration/layered-configuration`) is how
-many of a project's todos are worked on at once on this computer. The runner
-starts another only while fewer are, and the rest wait in pickup order,
-unclaimed and unheld, until one finishes, is held or comes to wait on a person.
+many of a project's todos are worked on at once on the computer that sets it.
+The runner starts another on a computer only while fewer run there, and the rest
+wait in pickup order, unclaimed and unheld, until one finishes, is held or comes
+to wait on a person.
 
-A todo counts while its orchestrator holds the claim on this computer, however
-that session was started, and while a claim of this computer has no recorded
-session yet. A held todo, one waiting on a person, one whose orchestrator was
-reported as stopped, and a task's run do not count. When the count cannot be
-established, the project's pickup starts nothing in that round.
+A todo counts on the computer it runs on
+(`project/instrukt/spec/feature/runner/build-computers`) while its orchestrator
+holds the claim, however that session was started, and while a claim has no
+recorded session yet. A held todo, one waiting on a person, one whose
+orchestrator was reported as stopped, and a task's run do not count. When the
+count of a computer cannot be established, the project's pickup starts nothing
+there in that round.
+
 
 The limit only decides whether the runner starts another todo. It stops no
 running session, and a deliberate start, a todo that goes on after its wait and

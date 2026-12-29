@@ -37,7 +37,9 @@ use instrukt_core::config::Configuration;
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
 use serde::{Deserialize, Serialize};
 
+use crate::absence::{Absence, Seen};
 use crate::anomaly;
+use crate::build_computers::BuildComputers;
 use crate::events::{EmissionContext, Event, EventLogError, StalledCause};
 use crate::fleet_attention;
 use crate::interfaces::{
@@ -63,6 +65,9 @@ pub struct Execution {
     pub recovery_sent: bool,
     #[serde(default)]
     pub anomaly_raised: bool,
+    /// How long the other computer it runs on has been away.
+    #[serde(default)]
+    pub absence: Absence,
 }
 
 /// What a tick does for an execution.
@@ -143,7 +148,7 @@ pub fn replace_session(
     successor: &instrukt_core::ids::SessionRef,
 ) -> Result<(), StateError> {
     tx.execute(
-        "UPDATE executions SET session=?5,recovery_sent=0,anomaly_raised=0
+        "UPDATE executions SET session=?5,recovery_sent=0,anomaly_raised=0,absence=NULL
          WHERE project=?1 AND todo_id=?2 AND role=?3 AND session=?4",
         instrukt_core::state_db::rusqlite::params![
             project.as_str(),
@@ -214,6 +219,54 @@ fn stalled_cause(observed: &Observation, gone_on_send: bool) -> StalledCause {
     }
 }
 
+/// Starts the orchestrator that goes on with `todo` on this computer, in
+/// place of `stopped` on one that is away.
+pub(crate) fn continue_todo_here(
+    cx: &crate::dispatch::DispatchContext<'_>,
+    config: &Configuration,
+    work: &crate::interfaces::WorkPorts,
+    project: &ProjectRef,
+    todo: &TodoSlug,
+    role: &RoleName,
+    stopped: &SessionRef,
+) -> Result<crate::keyed::Launch, SessionsError> {
+    let refused = |error: &dyn std::fmt::Display| SessionsError::Refused(error.to_string());
+    let sessions = Sessions::new(cx.home, config, cx.env, cx.runtimes);
+    let adapter = sessions.adapter()?;
+    // Without a runtime here nothing could take over.
+    adapter.environment(cx.home)?;
+    let continuation = work
+        .placements
+        .continue_here(project, todo, stopped)
+        .map_err(|error| refused(&error))?;
+    let mut request = crate::keyed::request(cx.home, adapter.as_ref(), &continuation.key)?;
+    request.candidates = Some(config.agents()?.select(Some(role.as_str()), None)?);
+    crate::keyed::continue_here(
+        adapter.as_ref(),
+        &crate::runtime::FollowupAssignment {
+            bindings: Some(work.bindings.as_ref()),
+            original_request: None,
+            invocation: cx.invocation,
+            request: &request,
+            session: stopped,
+            worktree_path: None,
+            project: Some(project.slug.as_str()),
+            now: cx.now,
+        },
+        &continuation.worktree,
+    )
+}
+
+/// What one look at a project's executions goes by.
+pub(crate) struct Round<'a> {
+    pub(crate) config: &'a Configuration,
+    pub(crate) workflow: &'a dyn WorkflowAssignments,
+    pub(crate) work: &'a crate::interfaces::WorkPorts,
+    pub(crate) project: &'a ProjectRef,
+    pub(crate) offered: &'a [PickupCandidate],
+    pub(crate) computers: &'a BuildComputers<'a>,
+}
+
 /// The runner's watched executions.
 pub struct Executions<'a> {
     state: &'a RunnerState,
@@ -231,7 +284,7 @@ impl<'a> Executions<'a> {
             let mut statement = conn
                 .prepare(
                     "SELECT e.project, t.slug, e.role, e.session, e.workflow_state,
-                        e.recovery_sent, e.anomaly_raised
+                        e.recovery_sent, e.anomaly_raised, e.absence
                      FROM executions e JOIN todos t ON t.id = e.todo_id
                      ORDER BY e.rowid",
                 )
@@ -246,6 +299,7 @@ impl<'a> Executions<'a> {
                         row.get::<_, String>(4)?,
                         row.get::<_, bool>(5)?,
                         row.get::<_, bool>(6)?,
+                        row.get::<_, Option<String>>(7)?,
                     ))
                 })
                 .map_err(&sql)?
@@ -261,6 +315,7 @@ impl<'a> Executions<'a> {
                         workflow_state,
                         recovery_sent,
                         anomaly_raised,
+                        absence,
                     )| {
                         Ok(Execution {
                             project: ProjectSlug::parse(&project)
@@ -272,6 +327,11 @@ impl<'a> Executions<'a> {
                             state: workflow_state,
                             recovery_sent,
                             anomaly_raised,
+                            absence: absence
+                                .map(|text| serde_json::from_str(&text))
+                                .transpose()
+                                .map_err(|e| state::invalid(path, e))?
+                                .unwrap_or_default(),
                         })
                     },
                 )
@@ -395,6 +455,60 @@ impl<'a> Executions<'a> {
         Ok(())
     }
 
+    /// Where `session` runs when that is another computer.
+    fn elsewhere(&self, session: &SessionRef) -> Option<crate::runtime::SessionPlace> {
+        use crate::runtime::SessionPlaces as _;
+        crate::keyed::RecordedPlaces
+            .place(self.state.home(), session)
+            .inspect_err(|error| tracing::warn!(event = "session_place_unreadable", %error))
+            .ok()
+            .flatten()
+    }
+
+    /// Goes on with the todo of `execution` on this computer, whose session
+    /// ran at `elsewhere`. First its commands and commits stop counting,
+    /// then a new session takes over from the record and the last commits
+    /// that arrived. Each step that is repeated finds what it did before.
+    fn continue_here(
+        &self,
+        cx: &crate::dispatch::DispatchContext<'_>,
+        config: &Configuration,
+        work: &crate::interfaces::WorkPorts,
+        project: &ProjectRef,
+        execution: &mut Execution,
+        elsewhere: &crate::runtime::SessionPlace,
+    ) {
+        match continue_todo_here(
+            cx,
+            config,
+            work,
+            project,
+            &execution.todo,
+            &execution.role,
+            &execution.session,
+        ) {
+            Ok(launch) => {
+                tracing::warn!(event = "todo_continued_here", project = %project.slug, todo = %execution.todo, away = %elsewhere.environment, session = %launch.thread.session);
+                crate::interfaces::record_session_attribution(
+                    cx.invocation.attribution(),
+                    self.state.home(),
+                    launch.thread.session.clone(),
+                    execution.role.clone(),
+                    launch.selection.as_ref(),
+                    crate::interfaces::AttributionScope::Project(project.slug.clone()),
+                    cx.now,
+                );
+                execution.session = launch.thread.session;
+                execution.recovery_sent = false;
+                execution.anomaly_raised = false;
+                execution.absence = Absence::default();
+            }
+            Err(error) => {
+                tracing::warn!(event = "todo_continuation_pending", project = %project.slug, todo = %execution.todo, %error);
+            }
+        }
+    }
+
     /// Starts watching an execution, replacing any for the same todo.
     pub fn record(&self, execution: Execution) -> Result<(), StateError> {
         self.state.write(|tx| {
@@ -432,15 +546,19 @@ impl<'a> Executions<'a> {
 
     /// Observes `project`'s executions. `offered` are the todos work offers
     /// for pickup: an execution whose todo is among them was released.
-    pub fn observe(
+    pub(crate) fn observe(
         &self,
         cx: &crate::dispatch::DispatchContext<'_>,
-        config: &Configuration,
-        workflow: &dyn WorkflowAssignments,
-        work: &crate::interfaces::WorkPorts,
-        project: &ProjectRef,
-        offered: &[PickupCandidate],
+        round: &Round<'_>,
     ) -> Result<(), ObserveError> {
+        let Round {
+            config,
+            workflow,
+            work,
+            project,
+            offered,
+            computers,
+        } = *round;
         let bindings = work.bindings.as_ref();
         let mut executions = self.load()?;
         // Reconstruct any missing watch for an active task run whose binding and
@@ -474,6 +592,7 @@ impl<'a> Executions<'a> {
                         state: assignment.state,
                         recovery_sent: false,
                         anomaly_raised: false,
+                        absence: Absence::default(),
                     });
                 }
                 Ok(_) => {}
@@ -529,6 +648,24 @@ impl<'a> Executions<'a> {
                     .observe(&execution.session, cx.now)
                     .unwrap_or_else(|err| (Observation::Unobservable(err.to_string()), false))
             };
+            if let Some(elsewhere) = self.elsewhere(&execution.session) {
+                let due = !assignment.held && !assignment.waits_on_person;
+                let seen = match &observed {
+                    Observation::Unobservable(_) if progressed => Seen::Reachable,
+                    Observation::State(_) => Seen::Reachable,
+                    // Whoever reaches nobody learns nothing of the others.
+                    Observation::Unobservable(_) if due && computers.connected() => Seen::Away,
+                    Observation::Unobservable(_) => Seen::Uncounted,
+                };
+                execution.absence = execution.absence.after(seen, cx.now);
+                let placed = work.placements.placement(project, &execution.todo)?;
+                // Taken back already, but its session was not replaced yet.
+                if placed.is_none() || execution.absence.is_over() {
+                    self.continue_here(cx, config, work, project, &mut execution, &elsewhere);
+                    kept.push(execution);
+                    continue;
+                }
+            }
             let active_binding =
                 match bindings.active_session_binding(project, &execution.todo, &execution.session)
                 {
@@ -840,10 +977,14 @@ fn insert(
     let Some(id) = state::todo_id(tx, execution.project.as_str(), execution.todo.as_str())? else {
         return Ok(());
     };
+    let absence = (execution.absence != Absence::default())
+        .then(|| serde_json::to_string(&execution.absence))
+        .transpose()
+        .map_err(|e| state::invalid(&path, e))?;
     tx.execute(
         "INSERT OR REPLACE INTO executions (project, todo_id, role, session, workflow_state,
-            recovery_sent, anomaly_raised)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            recovery_sent, anomaly_raised, absence)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             execution.project.as_str(),
             id,
@@ -852,6 +993,7 @@ fn insert(
             execution.state,
             execution.recovery_sent,
             execution.anomaly_raised,
+            absence,
         ],
     )
     .map_err(state::sql(&path))?;
@@ -861,6 +1003,8 @@ fn insert(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use instrukt_core::home::Home;
+    use instrukt_core::state_db::{StateDb, Store, StoreDb, rusqlite};
 
     fn execution(recovery_sent: bool, anomaly_raised: bool) -> Execution {
         Execution {
@@ -871,6 +1015,7 @@ mod tests {
             state: "running".into(),
             recovery_sent,
             anomaly_raised,
+            absence: Absence::default(),
         }
     }
 
@@ -886,6 +1031,43 @@ mod tests {
             unconfirmed: false,
             observed,
         }
+    }
+
+    /// The home's database as version 75 left it, with one watched execution.
+    fn version_75(home: &Home) {
+        drop(StateDb::open(home).unwrap());
+        let db = rusqlite::Connection::open(home.state_db_file()).unwrap();
+        db.execute_batch(
+            "DROP TABLE build_readiness;
+             DROP TABLE hosted_todos;
+             ALTER TABLE executions DROP COLUMN absence;
+             INSERT INTO todos(id,project,slug,kind,status,created_at,created_by,revision,catch_up,sequence)
+             VALUES ('t1','demo','weekly','change','active','2030-01-01T10:00:00Z','{}',1,'skip',1);
+             INSERT INTO executions(project,todo_id,role,session,workflow_state,recovery_sent,anomaly_raised)
+             VALUES ('demo','t1','todo-owner','rt:s1','running',1,0);
+             PRAGMA user_version = 75;",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn an_execution_watched_before_todos_ran_elsewhere_is_kept_and_was_never_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        version_75(&home);
+
+        drop(StoreDb::open_migrating(&Store::state(&home)).unwrap());
+
+        let kept = Executions::new(&RunnerState::new(&home)).load().unwrap();
+        let [kept] = kept.as_slice() else {
+            panic!("{kept:?}");
+        };
+        assert_eq!(kept.todo.as_str(), "weekly");
+        assert_eq!(kept.role.as_str(), "todo-owner");
+        assert_eq!(kept.session.to_string(), "rt:s1");
+        assert_eq!(kept.state, "running");
+        assert_eq!((kept.recovery_sent, kept.anomaly_raised), (true, false));
+        assert_eq!(kept.absence, Absence::default());
     }
 
     #[test]

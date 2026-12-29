@@ -16,6 +16,7 @@ use anyhow::{Context as _, bail};
 use instrukt_core::config::{self, Module};
 use instrukt_core::git;
 use instrukt_core::ids::{CommitSha, RoleName, SessionRef, SnippetId, TodoSlug};
+use instrukt_runner::build_computers::Assigning;
 use instrukt_runner::interfaces::{CatchUp, ProjectRef, TaskSchedule, TodoKind};
 use instrukt_todos::evidence::{
     Actor, ApprovalGate, ApprovedBy, ArtifactName, BuildVerdict, DriftClass, HoldSource,
@@ -24,8 +25,8 @@ use instrukt_todos::evidence::{
 };
 use instrukt_todos::work::{
     CreateRequest, DiffLine, GitHubCommentStampRequest, GitHubDecisionKind, ListEntry, ManualHold,
-    Outcome, ReflectionStatus, Selection, StampRequest, TodoAddress, TodoView, UpdateRequest, Work,
-    describe,
+    Outcome, Placement, ReflectionStatus, Selection, StampRequest, TodoAddress, TodoId, TodoView,
+    UpdateRequest, Work, describe,
 };
 use jiff::{SignedDuration, Timestamp};
 
@@ -279,6 +280,9 @@ struct UpdateArgs {
     /// Release the execution claim.
     #[arg(long)]
     unclaim: bool,
+    /// Run the todo on the computer of this name (`instrukt fleet computers`), or with `home` on this one: above its limit and room, chosen before the todo starts.
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["hold", "release", "unclaim", "force", "kind", "new_slug", "schedule", "group", "after"])]
+    computer: Option<String>,
     /// Permit orphaning artifacts in a kind change.
     #[arg(long)]
     force: bool,
@@ -530,8 +534,11 @@ pub fn run(args: TodoArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     if !enabled {
         bail!("the todos module is off; switch it on with `modules.todos: true` in instrukt.yaml");
     }
+    // What reaches a todo recorded elsewhere is screened there.
+    let recorded_here = !crate::wiring::work(ctx)?.runs_for_another(&ctx.cwd)?;
     if let Some(finding) = config::validate_todos_screening(&ctx.home, root.as_deref())
         .context("cannot validate screening configuration for todos")?
+        .filter(|_| recorded_here)
     {
         bail!("{}: {}", finding.key, finding.message);
     }
@@ -633,8 +640,13 @@ impl Session<'_> {
                 if listing.entries.is_empty() {
                     ctx.out.line("no todos")?;
                 }
+                let placed = work.placements()?;
                 for entry in &listing.entries {
-                    ctx.out.line(&list_line(entry))?;
+                    let mut line = list_line(entry);
+                    if let Some(computer) = runs_on(&placed, &entry.record.id) {
+                        line.push_str(&format!(" · on {computer}"));
+                    }
+                    ctx.out.line(&line)?;
                 }
                 // Conditional on recorded board presence so developers can still
                 // read the sorting reference after unattended setup.
@@ -650,6 +662,7 @@ impl Session<'_> {
             }
             TodoCommand::Show(args) => {
                 let view = work.show(project, &args.todo)?;
+                let runs_on = runs_on(&work.placements()?, &view.record.id);
                 let evidence = crate::wiring::work_evidence(ctx)?;
                 let env = crate::wiring::environment(ctx)?;
                 let ledger_result: anyhow::Result<instrukt_todos::workflow::TodoLedger> =
@@ -668,9 +681,13 @@ impl Session<'_> {
                             "issue": view.issue,
                             "pull": view.pull,
                         },
+                        "computer": runs_on,
                         "ledger": ledger,
                     }))?;
                 } else {
+                    if let Some(computer) = runs_on {
+                        ctx.out.line(&format!("runs on: {computer}"))?;
+                    }
                     match ledger_result {
                         Ok(ledger) => ctx.out.text(&render_view(&view, Ok(Some(&ledger))))?,
                         Err(err) => ctx.out.text(&render_view(&view, Err(&err)))?,
@@ -824,6 +841,12 @@ impl Session<'_> {
     }
 
     fn create(&self, args: CreateArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+        if self.work.runs_for_another(&self.cwd)? {
+            bail!(
+                "the todo of this checkout is recorded on its home computer, where the project's todos are kept; create `{}` there, or ask for it with `instrukt events raise`",
+                args.slug
+            );
+        }
         let request = CreateRequest {
             slug: args.slug.clone(),
             content: args.content,
@@ -882,7 +905,45 @@ impl Session<'_> {
         reflection(ctx, &outcome)
     }
 
+    /// Has `todo` run on the computer a person named.
+    fn assign(&self, todo: &TodoSlug, named: &str, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+        let env = crate::wiring::environment(ctx)?;
+        let root = Some(self.project.root.as_path());
+        let config = config::Configuration::load(&ctx.home, root)?;
+        let adapter = ctx
+            .runtimes
+            .adapter(config.runner_runtime()?.name(), &env)?;
+        let role = crate::wiring::assignments(ctx)?
+            .assignment(self.project, todo)?
+            .and_then(|assignment| assignment.orchestrator)
+            .ok_or_else(|| anyhow::anyhow!("`{todo}` has no work to start now"))?;
+        let assigning = Assigning {
+            home: &ctx.home,
+            adapter: adapter.as_ref(),
+            placements: self.work,
+            project: self.project,
+            todo,
+            role: &role,
+            now: ctx.clock.now(),
+        };
+        if named.eq_ignore_ascii_case("home") {
+            assigning.here()?;
+            ctx.out
+                .line(&format!("{todo} starts on this computer next"))?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        let (name, caution) = assigning.on(named)?;
+        ctx.out.line(&format!("{todo} starts on {name} next"))?;
+        if let Some(caution) = caution {
+            ctx.out.line(&format!("warning: {caution}"))?;
+        }
+        Ok(ExitCode::SUCCESS)
+    }
+
     fn update(&self, args: UpdateArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+        if let Some(named) = &args.computer {
+            return self.assign(&args.slug, named, ctx);
+        }
         let (hold, hold_needs_human) = if args.hold {
             let Some(needs_human) = args.needs_human else {
                 bail!("`--hold` requires `--needs-human <true|false>`");
@@ -1271,6 +1332,13 @@ fn reflection_word(status: &ReflectionStatus) -> String {
         ReflectionStatus::Reflected => "reflected to GitHub".to_owned(),
         ReflectionStatus::Pending(reason) => format!("pending: {}", describe(reason)),
     }
+}
+
+/// The name of the other computer `todo` runs on, if it runs on one.
+fn runs_on(placed: &[Placement], todo: &TodoId) -> Option<String> {
+    let placed = placed.iter().find(|placed| placed.todo == *todo)?;
+    let name = placed.name.clone();
+    Some(name.unwrap_or_else(|| placed.computer.to_string()))
 }
 
 fn list_line(entry: &ListEntry) -> String {

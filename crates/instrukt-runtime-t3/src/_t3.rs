@@ -13,16 +13,17 @@ use instrukt_runtime::DispatchError::BeforeFrame;
 use instrukt_runtime::cold_text::ColdTextSource;
 use instrukt_runtime::{
     Capability, DeliveryRealization, DispatchError, ExecutionRootCause, ExecutionRootMode,
-    ExecutionRootStatus, InputObservation, NativeActivity, NativeCause, NativeDiagnostic,
+    ExecutionRootStatus, HostRoom, InputObservation, NativeActivity, NativeCause, NativeDiagnostic,
     ObservedSnapshot, Presence, ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, Readiness,
-    RuntimeAdapter, RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, SessionState,
-    Thread, WorktreeActivity, diagnose,
+    RuntimeAdapter, RuntimeEnvironment, RuntimeError, RuntimeStart, SelectionOperation,
+    SendEvidence, SessionPlace, SessionPlaces, SessionState, Thread, WorktreeActivity, diagnose,
 };
 use serde::Deserialize;
 
 use crate::_projection::{self, ThreadStatus};
 use crate::_t3_readiness::{
-    Access, Issuing, ReadTokenLease, SharedSnapshot, new_shared_snapshot, read_shared_snapshot,
+    Access, Issuing, Linked, Links, ReadTokenLease, SharedSnapshot, new_shared_snapshot,
+    read_shared_snapshot,
 };
 
 const ONE_SHOT_READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -34,6 +35,25 @@ pub struct T3 {
     issuing: Issuing,
     read_lease: Option<Arc<ReadTokenLease>>,
     last_snapshot: SharedSnapshot,
+    elsewhere: Elsewhere,
+}
+
+/// How an adapter reaches sessions on linked computers: the record of which
+/// session is where, and the sign-ins there. Without a record every session
+/// is on this computer.
+#[derive(Clone, Default)]
+pub(crate) struct Elsewhere {
+    places: Option<Arc<dyn SessionPlaces>>,
+    links: Arc<Links>,
+}
+
+impl Elsewhere {
+    pub(crate) fn recorded_by(places: Arc<dyn SessionPlaces>) -> Self {
+        Self {
+            places: Some(places),
+            links: Arc::default(),
+        }
+    }
 }
 
 impl Default for T3 {
@@ -55,6 +75,7 @@ impl T3 {
             issuing: Issuing::default(),
             read_lease: None,
             last_snapshot,
+            elsewhere: Elsewhere::default(),
         }
     }
 
@@ -77,14 +98,58 @@ impl T3 {
             issuing,
             read_lease: Some(lease),
             last_snapshot,
+            elsewhere: Elsewhere::default(),
         }
     }
 
-    pub(crate) fn access<'a>(&'a self, home: &'a Home) -> Access<'a> {
+    pub(crate) fn reaching(mut self, elsewhere: Elsewhere) -> Self {
+        self.elsewhere = elsewhere;
+        self
+    }
+
+    /// Where the record says `session` is, when that is not this computer.
+    fn place(&self, session: &SessionRef) -> Result<Option<SessionPlace>, RuntimeError> {
+        let Some(places) = &self.elsewhere.places else {
+            return Ok(None);
+        };
+        let home = Home::from_config_env(&self.env)
+            .map_err(|error| failure("session place", error.to_string()))?;
+        places.place(&home, session)
+    }
+
+    /// The server of `place`, or none for this computer's own.
+    fn linked(
+        &self,
+        home: &Home,
+        place: Option<&SessionPlace>,
+    ) -> Result<Option<Arc<Linked>>, RuntimeError> {
+        place
+            .map(|place| {
+                self.elsewhere
+                    .links
+                    .open(self.access(home, None), &place.environment)
+            })
+            .transpose()
+    }
+
+    fn linked_of(
+        &self,
+        home: &Home,
+        session: &SessionRef,
+    ) -> Result<Option<Arc<Linked>>, RuntimeError> {
+        self.linked(home, self.place(session)?.as_ref())
+    }
+
+    pub(crate) fn access<'a>(
+        &'a self,
+        home: &'a Home,
+        linked: Option<&'a Arc<Linked>>,
+    ) -> Access<'a> {
         Access {
             home,
             env: &self.env,
             issuing: &self.issuing,
+            linked,
         }
     }
 
@@ -149,9 +214,10 @@ impl T3 {
         if session.runtime.as_str() != "t3" {
             return Err(RuntimeError::UnknownRuntime(session.runtime.to_string()));
         }
+        let home = self.operation_home()?;
+        let linked = self.linked_of(&home, session)?;
         crate::_t3_readiness::get_thread_projection(
-            &self.operation_home()?,
-            &self.env,
+            self.access(&home, linked.as_ref()),
             self.read_lease.as_deref(),
             session.id.as_str(),
             timeout,
@@ -166,9 +232,10 @@ impl T3 {
         if session.runtime.as_str() != "t3" {
             return Err(RuntimeError::UnknownRuntime(session.runtime.to_string()));
         }
+        let home = self.operation_home()?;
+        let linked = self.linked_of(&home, session)?;
         crate::_t3_readiness::ReadSession::open(
-            &self.operation_home()?,
-            &self.env,
+            self.access(&home, linked.as_ref()),
             self.read_lease.as_deref(),
             timeout,
         )
@@ -247,8 +314,10 @@ impl T3 {
             }
             (None, None) => serde_json::json!({"type":"root"}),
         };
+        let home = self.operation_home()?;
+        let linked = self.linked(&home, request.place.as_ref())?;
         let value = crate::_t3_readiness::launch(
-            self.access(&self.operation_home()?),
+            self.access(&home, linked.as_ref()),
             serde_json::json!({
                 "commandId": launch.command_id,
                 "threadId": launch.thread_id,
@@ -371,6 +440,26 @@ impl RuntimeAdapter for T3 {
         crate::_t3_readiness::snapshot(home, &self.env, self.read_lease())
     }
 
+    fn environment(&self, home: &Home) -> Result<RuntimeEnvironment, RuntimeError> {
+        crate::_t3_readiness::environment(self.access(home, None))
+    }
+
+    fn room(&self, home: &Home) -> Result<HostRoom, RuntimeError> {
+        crate::_t3_room::read(self.access(home, None))
+    }
+
+    fn reach(&self, home: &Home, place: &SessionPlace) -> Result<String, RuntimeError> {
+        let linked = self
+            .linked(home, Some(place))?
+            .ok_or_else(|| failure("sign-in", "no linked computer was named"))?;
+        crate::_t3_readiness::environment(self.access(home, Some(&linked)))?;
+        Ok(linked.sign_in.clone())
+    }
+
+    fn sign_ins(&self, home: &Home) -> Result<Vec<String>, RuntimeError> {
+        crate::_t3_readiness::sign_ins(self.access(home, None))
+    }
+
     fn readiness(&self) -> Option<Box<dyn Readiness>> {
         let lease = self
             .read_lease
@@ -407,9 +496,10 @@ impl RuntimeAdapter for T3 {
             .native_launch
             .as_ref()
             .ok_or_else(|| failure("launch", "missing native identity"))?;
+        let home = self.operation_home()?;
+        let linked = self.linked(&home, request.place.as_ref())?;
         match crate::_t3_readiness::get_thread_projection(
-            &self.operation_home()?,
-            &self.env,
+            self.access(&home, linked.as_ref()),
             self.read_lease.as_deref(),
             &launch.thread_id,
             self.default_read_timeout(),
@@ -429,17 +519,13 @@ impl RuntimeAdapter for T3 {
         existing: Option<&SessionRef>,
     ) -> Result<RuntimeStart, RuntimeError> {
         let home = self.operation_home()?;
-        match crate::_t3_readiness::resolve_launch(
-            &home,
-            &self.env,
-            &self.issuing,
-            request,
-            existing,
-        ) {
+        let linked = self.linked(&home, request.place.as_ref())?;
+        let access = self.access(&home, linked.as_ref());
+        match crate::_t3_readiness::resolve_launch(access, request, existing) {
             Err(RuntimeError::ExecutionRootUnavailable {
                 cause: ExecutionRootCause::Missing,
                 ..
-            }) if existing.is_none() => {
+            }) if existing.is_none() && request.place.is_none() => {
                 let project = self
                     .execution_root(&request.checkout, ExecutionRootMode::Ensure)?
                     .project_id
@@ -451,13 +537,7 @@ impl RuntimeAdapter for T3 {
                 if let Some(launch) = registered.native_launch.as_mut() {
                     launch.project_id = project;
                 }
-                crate::_t3_readiness::resolve_launch(
-                    &home,
-                    &self.env,
-                    &self.issuing,
-                    &registered,
-                    existing,
-                )
+                crate::_t3_readiness::resolve_launch(access, &registered, existing)
             }
             result => result,
         }
@@ -508,12 +588,15 @@ impl RuntimeAdapter for T3 {
                 session: thread.session.clone(),
             });
         };
-        let exact = crate::_t3_readiness::exact_project_id(
-            &self.operation_home()?,
-            &self.env,
-            self.read_lease(),
-            checkout,
-        )?;
+        let exact = match self.place(&thread.session)? {
+            Some(place) => Some(place.project),
+            None => crate::_t3_readiness::exact_project_id(
+                &self.operation_home()?,
+                &self.env,
+                self.read_lease(),
+                checkout,
+            )?,
+        };
         if exact.as_deref() == Some(observed) {
             return Ok(());
         }
@@ -586,7 +669,9 @@ impl RuntimeAdapter for T3 {
             | Capability::WorktreeActivity
             | Capability::BehavioralActivity
             | Capability::ChangeSelection
-            | Capability::ContinueRun => true,
+            | Capability::ContinueRun
+            | Capability::LinkedComputers
+            | Capability::HostRoom => true,
         }
     }
 
@@ -672,8 +757,9 @@ impl RuntimeAdapter for T3 {
             )));
         }
         let home = self.operation_home().map_err(BeforeFrame)?;
+        let linked = self.linked_of(&home, session).map_err(BeforeFrame)?;
         crate::_t3_readiness::dispatch(
-            self.access(&home),
+            self.access(&home, linked.as_ref()),
             "instrukt-conversation-send",
             "send",
             serde_json::json!({
@@ -696,6 +782,14 @@ impl RuntimeAdapter for T3 {
         if session.runtime.as_str() != "t3" {
             return Err(RuntimeError::UnknownRuntime(session.runtime.to_string()));
         }
+        // The command line knows this computer's threads only.
+        if self.place(session)?.is_some() {
+            let command_id = instrukt_core::machine::random_hex(16)
+                .map_err(|e| failure("send", e.to_string()))?;
+            return self
+                .dispatch_send(session, &command_id, text, &[], &mut || Ok(()))
+                .map_err(DispatchError::into_inner);
+        }
         self.call(
             &["thread", "send", "--", session.id.as_str(), "-"],
             Some(text),
@@ -712,13 +806,15 @@ impl RuntimeAdapter for T3 {
             return Err(RuntimeError::UnknownRuntime(session.runtime.to_string()));
         }
         let home = self.operation_home()?;
-        crate::_t3_readiness::admit_selection(&home, &self.env, &self.issuing, selection)?;
+        let linked = self.linked_of(&home, session)?;
+        let access = self.access(&home, linked.as_ref());
+        crate::_t3_readiness::admit_selection(access, selection)?;
         // T3 answers a repeated command ID with its first outcome, a refusal
         // included, so every attempt is a command of its own.
         let command_id = instrukt_core::machine::random_hex(16)
             .map_err(|e| failure("selection change", e.to_string()))?;
         crate::_t3_readiness::dispatch(
-            self.access(&home),
+            access,
             "instrukt-selection-change",
             "selection change",
             serde_json::json!({
@@ -743,12 +839,14 @@ impl RuntimeAdapter for T3 {
             return Err(RuntimeError::UnknownRuntime(session.runtime.to_string()));
         }
         let home = self.operation_home()?;
-        crate::_t3_readiness::admit_selection(&home, &self.env, &self.issuing, selection)?;
+        let linked = self.linked_of(&home, session)?;
+        let access = self.access(&home, linked.as_ref());
+        crate::_t3_readiness::admit_selection(access, selection)?;
         let command_id = instrukt_core::machine::random_hex(16)
             .map_err(|e| failure("run continuation", e.to_string()))?;
         // T3 writes what the agent reads itself, so `text` stays empty.
         crate::_t3_readiness::dispatch(
-            self.access(&home),
+            access,
             "instrukt-run-continuation",
             "run continuation",
             serde_json::json!({
@@ -832,11 +930,18 @@ impl RuntimeAdapter for T3 {
     }
 
     fn thread_link(&self, session: &SessionRef) -> Result<Option<String>, RuntimeError> {
+        // The command line knows this computer's threads only.
+        if self.place(session)?.is_some() {
+            return Ok(None);
+        }
         let shown = self.show(session, 0)?;
         Ok(extract_http_link(&shown.thread.details))
     }
 
     fn publishable_thread_link(&self, session: &SessionRef) -> Option<String> {
+        if !matches!(self.place(session), Ok(None)) {
+            return None;
+        }
         match decide_publishable_link(
             self.show_within(session, 0, self.default_read_timeout()),
             session.id.as_str(),
@@ -896,7 +1001,41 @@ fn placement_preparing(request: &RuntimeStart, thread: &Thread) -> bool {
         && thread.worktree.is_none()
 }
 
+/// What the runtime there says of the thread's branch and worktree: the
+/// repository itself is on that computer.
+fn verify_placement_elsewhere(request: &RuntimeStart, thread: &Thread) -> Result<(), RuntimeError> {
+    if placement_preparing(request, thread) {
+        return Err(RuntimeError::PlacementPreparing(thread.session.clone()));
+    }
+    let existing = request
+        .native_launch
+        .as_ref()
+        .and_then(|launch| launch.existing_worktree.as_ref());
+    if existing.is_some_and(|path| thread.worktree.as_ref() != Some(path)) {
+        return Err(failure(
+            "placement",
+            "native successor differs from the captured existing worktree",
+        ));
+    }
+    if request.worktree.as_ref().is_some_and(|worktree| {
+        thread.branch.as_deref() != Some(&worktree.branch)
+            || thread
+                .worktree
+                .as_ref()
+                .is_none_or(|path| !path.is_absolute())
+    }) {
+        return Err(failure(
+            "start recovery",
+            "requested role branch or absolute worktree path is missing",
+        ));
+    }
+    Ok(())
+}
+
 fn verify_placement(request: &RuntimeStart, thread: &Thread) -> Result<(), RuntimeError> {
+    if request.place.is_some() {
+        return verify_placement_elsewhere(request, thread);
+    }
     if let Some(path) = request
         .native_launch
         .as_ref()
@@ -1201,6 +1340,7 @@ mod tests {
 
     fn new_worktree_request() -> RuntimeStart {
         RuntimeStart {
+            place: None,
             launch_modes: None,
             native_launch: Some(NativeLaunch {
                 command_id: "instrukt:launch:1".into(),
