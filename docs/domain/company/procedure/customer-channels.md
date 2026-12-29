@@ -60,6 +60,7 @@ whoever asked knows what happened.
 
 ## Recovery
 
+<!-- planned-change:slack-teams-connector-parity -->
 - **Customer channels are off, or the messaging app lacks a permission for them.**
   Tell a workspace administrator what it would give the company, that everyone in
   the workspace can find and read such a channel, and that their operator can turn
@@ -67,6 +68,20 @@ whoever asked knows what happened.
 - **The messaging app does not let you create a channel.** Ask a workspace
   administrator to create it, public, under the name you give them, and adopt it
   once they say it is there.
+<!-- change:slack-teams-connector-parity -->
+- **This connector does not support customer channels (for example, Microsoft
+  Teams).** Tell the person plainly that automatic customer-channel provisioning
+  is not supported on this messaging app, and do not tell them an operator can
+  simply enable a setting or create a public channel for adoption.
+- **Customer channels are off, or the messaging app lacks a permission for them
+  on a supporting connector (such as Slack).** Tell a workspace administrator
+  what it would give the company, that everyone in the workspace can find and
+  read such a channel, and that their operator can turn it on. Tell the person
+  who asked that you did.
+- **A supporting messaging app does not let you create a channel.** Ask a
+  workspace administrator to create it, public, under the name you give them,
+  and adopt it once they say it is there.
+<!-- /planned-change:slack-teams-connector-parity -->
 - **The channel cannot be used.** The command names every reason. Post nothing in it
   and invite nobody. An archived one is restored by a workspace administrator.
   When it is private, shared, or has someone from outside in it, tell an

@@ -144,9 +144,33 @@ not confirmed is refused, and no other takes its place.
   has left is refused.
 - **A private platform message** (`project/instrukt/spec/domain/company`) goes to
   the recipient's personal chat, opened for them when they never wrote.
+<!-- planned-change:slack-teams-connector-parity -->
 - **First contact and the answer brought back** need `Chat.Read.WhereInstalled`.
   Without it a first message, and a question whose answer has to come back, are
   refused before anything is posted.
+<!-- change:slack-teams-connector-parity -->
+- **First contact and the answer brought back:** In personal chats, `--first`
+  and `--reply-to-me` need `Chat.Read.WhereInstalled`. In shared spaces,
+  `--reply-to-me` verifies the installed RSC message-read consent
+  (`ChatMessage.Read.Chat` for group chats, `ChannelMessage.Read.Group` for
+  channels and threads) before posting. Without the required read consent,
+  nothing is posted and the refusal names the missing consent.
+- **Unattended replies:** When `instrukt company reply` runs outside an active
+  addressed turn (such as a runtime scheduled wakeup), the connector confirms
+  the held destination through Microsoft before posting — full enabled Entra
+  membership and personal app installation for personal chats, roster access
+  for group chats, and team access plus an undeleted thread root for channel
+  threads — while preserving native personal Markdown rendering and failing
+  closed on revoked access or unavailable verification
+  (`sdlc/policy/security-awareness`).
+- **Outage notices and status:** After one minute of unavailability, the
+  connector posts one best-effort Adaptive Card notice in the exact
+  conversation or channel thread mentioning only the verified waiting member's
+  Entra object ID (`msteams.entities`), without fabricating a mention for
+  another member. Status updates (`instrukt company status`) emit best-effort
+  ephemeral typing indicators only; curated status text is ignored and clearing
+  is a no-op because Teams exposes no editable thread status bar.
+<!-- /planned-change:slack-teams-connector-parity -->
 
 A destination belongs to the bot it was resolved for. Another bot in the same
 tenant has its own personal chats and installations, and neither its references
@@ -243,11 +267,25 @@ or installed conversations. Schema inspection and validation are local.
   tenant. A channel's name alone costs the same
   reads, and its id those up to the team it is found in. An address that names
   its team reads that team alone.
+<!-- planned-change:slack-teams-connector-parity -->
 - **Outreach.** An email costs one member lookup and one opening of the chat. A
   thread costs one read of its first post, and a group chat one roster read.
   `--first` adds one read, and `--reply-to-me` to a member one per part.
   A private message to a member who never wrote costs one member lookup and
   one opening.
+<!-- change:slack-teams-connector-parity -->
+- **Outreach and unattended replies.** An email costs one member lookup and one
+  opening of the chat. A thread costs one read of its first post, and a group
+  chat one roster read. `--first` adds one read; `--reply-to-me` adds one
+  history-readability check per part for personal chats, group chats, and
+  named channels (threads reuse the thread-root check). An unattended or
+  cross-conversation `instrukt company reply` adds the same destination
+  confirmation calls as a held conversation target before posting. A private
+  message to a member who never wrote costs one member lookup and one opening.
+  An outage notice reuses the activity-recorded display name when the waiting
+  member matches the stored reply reference (zero Graph calls) and otherwise
+  makes at most one best-effort user lookup.
+<!-- /planned-change:slack-teams-connector-parity -->
 
 
 - **Scheduled messages.** Native scheduled chat messages
@@ -323,6 +361,44 @@ Reactions have these limits:
   the reaction is refused.
 - Teams accepts two reactions per second from one bot.
 
+
+<!-- planned:slack-teams-connector-parity -->
+Provider differences compared to Slack and outstanding live-tenant checks:
+
+- **Native scheduled chat messages:** Neither Microsoft Bot Framework nor
+  Microsoft Graph exposes a bot scheduled-send, list, or cancel API (the Teams
+  desktop "Schedule send" control is human-client-only). Teams refuses
+  `instrukt company message --at` and `instrukt company scheduled list|cancel`
+  locally with zero Microsoft calls; supported alternatives are documented
+  runtime scheduling (`company/procedure/scheduling`) and committed
+  `company.yaml` scheduled routines.
+- **Automatic workspace-join events (`company.member_joined`):** Microsoft
+  Teams has no tenant-wide workspace-join event; `installationUpdate` and
+  `conversationUpdate` fire for existing employees during app rollouts and are
+  documented by Microsoft as delayed or omitted under admin-policy installs.
+  Supported alternatives are administrator-triggered welcomes
+  (`instrukt company members` + `instrukt company message --to <email> --first`)
+  and welcoming members on their first direct message (`company/procedure/onboarding/person`).
+- **Customer channel provisioning:** Unsupported on Teams (distinct from
+  disabled). Teams standard channels inherit parent Team membership rather than
+  per-channel invitations, and channel creation requires additional Microsoft
+  Graph write consent (`Channel.Create` / `Channel.Create.Group`) not requested
+  by the app package.
+- **Status bar and reactions:** Teams exposes only ephemeral typing indicators
+  (no persistent editable status bar) and does not report whether the bot had
+  previously placed a reaction; neither Slack nor Teams removes reactions.
+- **Thread archival on held replies:** Live destination confirmation for a
+  held channel thread confirms team access and an undeleted thread root under
+  `ChannelMessage.Read.Group` without requiring `ChannelSettings.Read.Group`;
+  if Microsoft rejects a post to an archived channel, the send fails closed
+  without falling back to another destination.
+- **Synthetic vs. live-tenant verification:** Repeatable parity tests run
+  against synthetic identities, controlled mock Microsoft/Slack/T3 fixtures,
+  and isolated homes. Real Entra tenant consent behavior, real Teams client
+  rendering of Adaptive Card `msteams.entities` mentions, and live runtime
+  scheduled-task timer persistence across real runtime restarts remain
+  live-tenant checks performed on the tenant during onboarding.
+<!-- /planned:slack-teams-connector-parity -->
 
 ## Use cases
 

@@ -79,12 +79,25 @@ An example, for someone who starts at a company that has automatic hours:
 
 ### What to do
 
+<!-- planned-change:slack-teams-connector-parity -->
 1. **See who is welcomed.** Someone who joins the messaging workspace is welcomed without
    anyone asking for it: say hello (step 4) and tell whoever asked (step 7), and go on when
    they answer. An administrator may have anyone welcomed; for "everyone", take the list from
    `instrukt company members` and welcome each person. Someone who writes to you directly for
    the first time, when your direct message holds nothing you sent before, is welcomed too:
    answer what they asked first.
+<!-- change:slack-teams-connector-parity -->
+1. **See who is welcomed.** On connectors that report workspace joins (such as Slack),
+   someone who joins is welcomed without anyone asking for it: say hello (step 4) and tell
+   whoever asked (step 7), and go on when they answer. On connectors without automatic
+   workspace-join events (such as Microsoft Teams), an administrator asks to welcome them or
+   they are welcomed when they first message you directly. An administrator may have anyone
+   welcomed; for "everyone", take the list from `instrukt company members` and welcome each
+   person. Someone who writes to you directly for the first time, when your direct message
+   holds nothing you sent before, is welcomed too: answer what they asked first and greet
+   them in that conversation using `instrukt company reply` (never treating unreadable or
+   unknown personal chat history as proof they were already welcomed).
+<!-- /planned-change:slack-teams-connector-parity -->
 2. **Get their accounts ready.** A person works under one address in every service: the one
    the messaging app shows for them, or the one they join it with. For someone the company
    gives a mailbox, that is their company address; someone who gets no company mailbox,
@@ -110,11 +123,25 @@ An example, for someone who starts at a company that has automatic hours:
 3. **Know who you are talking to.** Read what the company's knowledge says about their work
    and who they go to for what, which services they use, and which published procedures have
    something for them to set up.
+<!-- planned-change:slack-teams-connector-parity -->
 4. **Say hello.** Send your first message with `instrukt company message` and `--first`. It
    is posted only when nothing has been written yet between you and them. When it is refused
    for that reason and their joining started this, leave it: their welcome goes on in that
    conversation. When an administrator asked, tell them that you and the person already have
    a conversation, and send the hello without `--first` if they want it all the same.
+<!-- change:slack-teams-connector-parity -->
+4. **Say hello.** When initiating a welcome proactively, send your first message with
+   `instrukt company message` and `--first` (when the person already wrote to you directly
+   first, use `instrukt company reply` in that conversation instead). `--first` posts only
+   when the connector confirms nothing has been written yet between you and them. When it is
+   refused because a conversation has begun and their joining started this, leave it: their
+   welcome goes on in that conversation. When it is refused because the connector cannot
+   confirm personal chat history (for example, `Chat.Read.WhereInstalled` is missing on
+   Teams), do not treat that as proof they were welcomed — tell the administrator what is
+   missing or send without `--first` only if the administrator asks. When an administrator
+   asked and a conversation already exists, tell them and send the hello without `--first`
+   if they want it all the same.
+<!-- /planned-change:slack-teams-connector-parity -->
 
    When their joining started this, the hello is all you send, and signing in follows once
    they answer. Signing in is for the services the person has an account in. Someone without a company mailbox has none in a service that admits
@@ -162,10 +189,19 @@ An example, for someone who starts at a company that has automatic hours:
   ask, and then offer to finish what was left.
 - **A message cannot be delivered to someone.** Name them in the report with the reason and
   go on with the others.
+<!-- planned-change:slack-teams-connector-parity -->
 - **The work channel is not there.** `instrukt company channels` shows the channels you are
   in. Tell the administrator that everyone needs it and that you need to be invited. On
   Slack someone in the channel does that by typing `/invite` and your handle there. When
   they say it is done, look again, and leave the sentence about it out until it shows.
+<!-- change:slack-teams-connector-parity -->
+- **The work channel is not there.** `instrukt company channels` shows the channels you are
+  in. Tell the administrator that everyone needs it and that your app needs access to it.
+  On Slack someone in the channel does that by typing `/invite` and your handle there; on
+  Microsoft Teams a team owner adds the company app to the team that holds that standard
+  channel. When they say it is done, look again, and leave the sentence about it out until
+  it shows.
+<!-- /planned-change:slack-teams-connector-parity -->
 - **A customer channel is missing or inaccessible.** Help the person in the current
   conversation. Tell the administrator privately which access is missing. Point the
   person to the channel once it is available to them and to you.
