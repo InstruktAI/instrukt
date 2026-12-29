@@ -35,20 +35,22 @@ pub fn link(env: &TestEnv, other: &TestEnv) {
     std::fs::write(env.path("t3-readiness/links.json"), links.to_string()).unwrap();
 }
 
-/// How often `env`'s server was signed in to from a linked computer.
+/// How many sign-ins from linked computers `env`'s server holds.
 pub fn sign_ins(env: &TestEnv) -> usize {
     std::fs::read_dir(env.path("t3-readiness/tokens")).map_or(0, |tokens| {
         tokens
             .filter(|token| {
-                let name = token.as_ref().unwrap().file_name();
-                name.to_string_lossy().starts_with("linked-")
+                let path = token.as_ref().unwrap().path();
+                let token: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                token["issuedAt"].is_string() && token["revoked"] == false
             })
             .count()
     })
 }
 
 /// `peerLinks.pairClient`, asked under a session of `scopes`.
-pub fn pair(dir: &Path, payload: &Value, scopes: &str) -> Value {
+pub fn pair(dir: &Path, payload: &Value, asking: &Value) -> Value {
+    let scopes = asking["scope"].as_str().unwrap();
     if !scopes.split(' ').any(|scope| scope == "access:write") {
         return json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{
             "_tag":"EnvironmentAuthorizationError",
@@ -68,15 +70,24 @@ pub fn pair(dir: &Path, payload: &Value, scopes: &str) -> Value {
             .unwrap();
     let credential = format!("credential-{}", CREDENTIALS.fetch_add(1, Ordering::Relaxed));
     std::fs::create_dir_all(there.join("pairings")).unwrap();
-    std::fs::write(there.join("pairings").join(&credential), scopes).unwrap();
+    let label = format!(
+        "{} · via {}",
+        asking["label"].as_str().unwrap(),
+        dir.display()
+    );
+    let pairing = json!({"scopes": scopes, "label": label});
+    std::fs::write(
+        there.join("pairings").join(&credential),
+        pairing.to_string(),
+    )
+    .unwrap();
     json!({"_tag":"Success","value":{
         "type":"credential","environmentId":environment,"label":"Linked",
         "urls":[server["origin"]],"credential":credential,"expiresAt":"2126-11-06T10:03:00Z"}})
 }
 
-/// `POST /oauth/token`: a credential is good for one token, with no scope
-/// its asker lacked.
-pub fn exchange(dir: &Path, mut stream: TcpStream) {
+/// A request's lower-cased head and its body.
+fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
     let mut head = Vec::new();
     let mut byte = [0; 1];
     while !head.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
@@ -91,24 +102,35 @@ pub fn exchange(dir: &Path, mut stream: TcpStream) {
         .unwrap();
     let mut body = vec![0; length];
     stream.read_exact(&mut body).unwrap();
+    (head, body)
+}
+
+/// `POST /oauth/token`: a credential is good for one token, with no scope
+/// its asker lacked.
+pub fn exchange(dir: &Path, mut stream: TcpStream) {
+    let (_, body) = read_request(&mut stream);
     let form: std::collections::BTreeMap<String, String> =
         url::form_urlencoded::parse(&body).into_owned().collect();
     let pairing = dir.join("pairings").join(&form["subject_token"]);
-    let granted = std::fs::read_to_string(&pairing).ok().filter(|scopes| {
+    let granted = std::fs::read(&pairing).ok().and_then(|bytes| {
         std::fs::remove_file(&pairing).unwrap();
-        let asked = form["scope"].split(' ');
-        asked
-            .into_iter()
-            .all(|one| scopes.split(' ').any(|s| s == one))
+        let granted: Value = serde_json::from_slice(&bytes).unwrap();
+        let mut scopes = granted["scopes"].as_str().unwrap().split(' ');
+        let all = form["scope"]
+            .split(' ')
+            .all(|one| scopes.clone().any(|s| s == one));
+        scopes.next().filter(|_| all)?;
+        Some(granted["label"].clone())
     });
-    let (status, answer) = if granted.is_some() {
+    let (status, answer) = if let Some(label) = granted {
         let token = format!("token-of-{}", form["subject_token"]);
         std::fs::create_dir_all(dir.join("tokens")).unwrap();
         std::fs::write(
             dir.join(format!("tokens/linked-{}.json", form["subject_token"])),
             json!({"digest":hex::encode(Sha256::digest(token.as_bytes())),
                 "expires":"2126-11-06T10:00:00Z","revoked":false,"scope":form["scope"],
-                "owner":std::process::id(),"label":form["client_label"]})
+                "owner":std::process::id(),"label":label,
+                "issuedAt":jiff::Timestamp::now().to_string()})
             .to_string(),
         )
         .unwrap();
@@ -126,6 +148,64 @@ pub fn exchange(dir: &Path, mut stream: TcpStream) {
         stream,
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
         answer.len()
+    )
+    .unwrap();
+}
+
+/// `subscribeAuthAccess`: the sign-ins of the server, `current` the one that
+/// asks.
+pub fn sign_in_list(dir: &Path, current: &str) -> Value {
+    let clients: Vec<Value> = std::fs::read_dir(dir.join("tokens"))
+        .unwrap()
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            let id = path.file_stem()?.to_string_lossy().into_owned();
+            let token: Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+            let issued = token["issuedAt"].as_str()?;
+            (token["revoked"] == false).then(|| {
+                json!({"sessionId":id,"client":{"label":token["label"]},"issuedAt":issued,
+                    "lastConnectedAt":null,"connected":false,"current":id == current})
+            })
+        })
+        .collect();
+    json!({"version":1,"revision":1,"type":"snapshot",
+        "payload":{"pairingLinks":[],"clientSessions":clients}})
+}
+
+/// Dates every sign-in at `env`'s server back by `days`.
+pub fn age_sign_ins(env: &TestEnv, days: i64) {
+    let issued = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24 * days);
+    for entry in std::fs::read_dir(env.path("t3-readiness/tokens")).unwrap() {
+        let path = entry.unwrap().path();
+        let mut token: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        if token["issuedAt"].is_string() {
+            token["issuedAt"] = issued.to_string().into();
+            std::fs::write(&path, token.to_string()).unwrap();
+        }
+    }
+}
+
+/// `POST /api/auth/clients/revoke`.
+pub fn revoke(dir: &Path, mut stream: TcpStream) {
+    let (head, body) = read_request(&mut stream);
+    let session = head
+        .lines()
+        .find_map(|line| line.strip_prefix("authorization: bearer "))
+        .and_then(|token| super::session(dir, token));
+    let asked: Value = serde_json::from_slice(&body).unwrap();
+    let status = if session.is_some() {
+        let id = asked["sessionId"].as_str().unwrap();
+        let path = dir.join(format!("tokens/{id}.json"));
+        let mut token: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        token["revoked"] = true.into();
+        std::fs::write(&path, token.to_string()).unwrap();
+        "200 OK"
+    } else {
+        "401 Unauthorized"
+    };
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
     )
     .unwrap();
 }

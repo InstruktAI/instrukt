@@ -108,7 +108,7 @@ impl Server {
         if !dir.join("snapshot.json").exists() {
             std::fs::write(
                 dir.join("snapshot.json"),
-                json!({"environment":{"environmentId":_links::environment(&dir)},"providers":providers,"settings":{"providerInstances":{},"defaultRuntimeMode":"full-access","projectSettingsOverrides":{}}}).to_string(),
+                json!({"environment":{"environmentId":_links::environment(&dir),"label":"Test computer"},"providers":providers,"settings":{"providerInstances":{},"defaultRuntimeMode":"full-access","projectSettingsOverrides":{}}}).to_string(),
             )
             .unwrap();
         }
@@ -241,6 +241,12 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
         _links::exchange(dir, stream);
         return;
     }
+    if stream.peek(&mut prefix).unwrap_or(0) > 0
+        && prefix.starts_with(b"POST /api/auth/clients/revoke")
+    {
+        _links::revoke(dir, stream);
+        return;
+    }
     let header_dir = dir.to_path_buf();
     let mut authenticated = None;
     let accepted = tungstenite::accept_hdr(
@@ -320,10 +326,18 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
         let token: Value =
             serde_json::from_slice(&std::fs::read(dir.join(format!("tokens/{sid}.json"))).unwrap())
                 .unwrap();
-        let exit = _links::pair(dir, &request["payload"], token["scope"].as_str().unwrap());
+        let exit = _links::pair(dir, &request["payload"], &token);
         let reply = json!({"_tag":"Exit","requestId":request["id"],"exit":exit});
         let _ = socket.send(tungstenite::Message::Text(reply.to_string().into()));
         let _ = socket.close(None);
+        return;
+    }
+    if request["tag"] == "subscribeAuthAccess" {
+        let current = authenticated.unwrap();
+        let list = _links::sign_in_list(dir, &current);
+        let chunk = json!({"_tag":"Chunk","requestId":request["id"],"values":[list]});
+        let _ = socket.send(tungstenite::Message::Text(chunk.to_string().into()));
+        while socket.read().is_ok() {}
         return;
     }
     if request["tag"] == "subscribeServerConfig" {
