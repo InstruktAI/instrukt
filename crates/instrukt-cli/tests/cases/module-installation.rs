@@ -2684,6 +2684,11 @@ impl ServiceManager {
             std::time::Duration::from_secs(5),
             || socket.exists(),
         );
+        // Without one on its path, installation downloads it.
+        let server = env.path("runtime-bin/nats-server");
+        if !server.exists() {
+            std::os::unix::fs::symlink(common::tool_executable("nats-server"), server).unwrap();
+        }
         for command in commands {
             let wrapper = env.path("runtime-bin").join(command);
             std::fs::write(
