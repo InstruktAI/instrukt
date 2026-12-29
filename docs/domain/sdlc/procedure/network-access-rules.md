@@ -1,5 +1,5 @@
 ---
-activation_trigger: 'Use when writing or delivering code that opens outbound connections, or when a per-connection firewall prompts for a binary this repository ships'
+activation_trigger: 'Use when writing or delivering code that opens outbound connections, when a per-connection firewall prompts for or blocks a binary this repository ships, or before asking a person to change anything in such a firewall'
 description: "Grant a project's own binaries outbound network access through rules committed in the repository that ships them — Little Snitch on macOS, OpenSnitch on Linux. Optional and host-dependent; a no-op where no such filter runs."
 visibility: local
 ---
@@ -23,6 +23,14 @@ per-connection outbound filter is installed and prompting:
 - **Linux** — OpenSnitch.
 - **Neither present** — nothing to declare and nothing to apply. That is a no-op,
   not a skipped step.
+
+The firewall built into macOS filters incoming connections only and never holds
+an outgoing one back.
+
+A connection that neither completes nor fails, while another program on the same
+computer reaches the same server, is the sign of a filter waiting for an answer.
+The remedy is a rule in the file that computer subscribes to; the filter stays
+on.
 
 ## Preconditions
 
@@ -75,6 +83,14 @@ installed under a user's home directory yields a rule correct on exactly one
 account — a machine-local artifact rather than a committed one. Install binaries
 at an account-neutral path where a committed macOS rule has to cover a fleet.
 
+A `*` in the path and a symlink to the binary do not match either. A rule names
+the resolved path of the binary that runs.
+
+A connection belongs to the program that started the one making it: a command
+run by an agent counts as that agent's application, and the same command run by
+a service counts as the service. A rule for an application without `via` covers
+everything it starts, so declare the applications that start the binary as well.
+
 ### 4. Accept the rules on the host
 
 Acceptance is not symmetric, and the difference decides what can be automated:
@@ -82,7 +98,12 @@ Acceptance is not symmetric, and the difference decides what can be automated:
 - **Little Snitch has no additive command-line verb.** `rulegroup` only enables or
   disables groups that already exist, and `restore-model` replaces the whole
   model. Accepting a new rule group is therefore a **one-time subscribe per
-  machine, through the GUI**.
+  machine, through the GUI**: **+ → Remote Rule Group**, with an HTTPS address.
+  An HTTPS address is the only way in. A `file://` address is refused, and a
+  rule file on the computer itself is not a rule group. The application registers
+  the `.lsrules` file type, which makes opening such a file look like a way to
+  import it; do not hand a person a file to open. What they get is the address
+  to subscribe to, after a fetch from that computer has returned the file.
 - **OpenSnitch applies by file drop** into the daemon's rules directory. On Linux
   hosts this is owned by the project's install flow.
 
@@ -93,7 +114,16 @@ trusted certificate. The repository's own GitHub Pages site is that host: a
 scheduled job in the repository builds the served rule file from the committed
 source and deploys it to Pages, and commits nothing. A host subscribes to
 `https://<owner>.github.io/<repository>/<file>`. Until the job has published,
-the committed rules are inert — a defined state, not a failure.
+the committed rules are inert — a defined state, not a failure. When the
+repository turns private or is archived, check that the address still answers:
+its Pages site can end with that, and the computers subscribed to it with it.
+
+A rule that names a path in a person's home directory stays out of the
+repository and out of this file. It goes into that computer's own rule file,
+which an HTTPS server of the operator's own serves at an address that stays the
+same. A person subscribes to it once, with "Disable new allow rules" turned off;
+from then on agents change only the file, and the computer fetches it on its own
+schedule.
 
 A package manager that installs each version at its own path gives every
 upgrade a new path. Homebrew keeps each installed version of a formula in its
@@ -143,7 +173,7 @@ fire on the next host or the next rebuild.
 
 - **A prompt returns after a rebuild.** The rule is bound to something the rebuild
   changed. Confirm the binary's path is unchanged and its signed identity is stable
-  per `macos-stable-code-signing`; an ad-hoc or unsigned artifact presents a new
+  per `sdlc/procedure/macos-stable-code-signing`; an ad-hoc or unsigned artifact presents a new
   identity on every build.
 - **A newly declared rule is not honored.** The filter has not reloaded. Restart its
   daemon, then retry.

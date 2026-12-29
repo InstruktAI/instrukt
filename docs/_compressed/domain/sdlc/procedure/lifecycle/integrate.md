@@ -1,6 +1,6 @@
 ---
-source_sha256: 7f8dc58448254c4ed49ec9ed3b5244588e1653f9fd6df088058419424022c3d2
-model: gemini-4-neon
+source_sha256: 573320bbb061ed92fb54432bf46bc6bf26b928d6635b2f54e33a69d35d8b7995
+model: claude-opus-5-6
 ---
 - goal = standing integrator composes finalized work, ready one-off heads, approved company knowledge proposals into verified candidate (company rendered agent material included), advances canonical main to exact commit, restores red baseline before cause repair, assesses failed dependency updates, clears provably zero-loss project upkeep obstructions or surfaces human-owned ones without discarding unique work; owns composition/failure interpretation/promotion/recovery/project upkeep response.
 - main = actual canonical default ref; one standing integrator per subscribing procedure/project, runner starts/wakes it; candidate composition uses runtime-recognized isolated checkout separate from canonical and todo worktrees, runtime owns path, local branch noncanonical; `origin/integrate` published candidate independent of local path/branch; clearing provably zero-loss canonical-checkout obstructions acts in registered canonical checkout strictly within zero-loss boundary.
@@ -46,7 +46,7 @@ model: gemini-4-neon
 5. MUST company home after compose/fold render/check root entrypoint only via `instrukt docs render`, `instrukt docs render --check`; mechanical rendering commit `instrukt repo commit` under reproduction basis (`general/policy/commits`); preserve owning reproduction/full-tree checks; no coverage for skill/catalog changes (authorized CI writer); finding admits no candidate, return content to owner/preserve previous output until repaired; identity/proposal authority/exact-head review keep owners.
 6. MAY batch finalized candidates by judgment; retain represented work/commits to attribute failure to responsible todo/proposal. MUST perform composition-semantics check whenever a merged delivery or batch touches a shared invariant, schema, workflow contract or coordination boundary alongside recent `main` changes or another batched delivery even with zero textual conflicts -- examine combined semantics and require focused behavioral evidence covering both changes together before promoting; split, serialize or kick back any delivery whose composed behavior breaks a shared invariant.
 7. MUST push exact resulting commit to `origin/integrate`; main unchanged pending verification; rejected push failed publication not verification.
-8. MUST inspect CI triggers; if PR required open/reuse runtime-attached working branch to canonical main with repository/branch/frozen head/target/title/delivery description; confirm exact PR head equals published `origin/integrate`, verification starts; differing head no evidence; reuse on later candidates/check updated head after push.
+8. MUST when candidate = one finalized or submitted commit already fast-forward of remote main needing no fold/merge commit, read its required checks on GitHub first: all succeeded on that exact commit -> open no PR, that evidence is candidate verification, step 3 admits; any required check missing/skipped/unfinished/failed -> unverified, continue: inspect CI triggers; if PR required open/reuse runtime-attached working branch to canonical main with repository/branch/frozen head/target/title/delivery description; confirm exact PR head equals published `origin/integrate`, verification starts; differing head no evidence; reuse on later candidates/check updated head after push.
 
 <!-- @config: runtime.open_pull_request -->
 
