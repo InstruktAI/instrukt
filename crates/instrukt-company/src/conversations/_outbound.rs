@@ -26,7 +26,8 @@ use std::time::Duration;
 
 use instrukt_connector::{
     AnswerDisposition, AnswerReceipt, Connector, ConnectorError, PostOrigin, ReachableChannel,
-    ReachableMember, RequestContext, ResolvedTarget, SecretResolver, TargetKind, TargetSpec,
+    ReachableMember, RequestContext, ResolvedTarget, SecretResolver, TargetError, TargetKind,
+    TargetSpec,
 };
 use instrukt_core::config::{Configuration, SecretSource, SessionScope, resolve_secret_from};
 use instrukt_core::home::Home;
@@ -843,6 +844,10 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
         session: caller,
         answer_back: false,
     };
+    let context = RequestContext::new(current_reg.as_deref(), reply_ref.as_deref());
+    if matches!(origin, ReplyOrigin::DirectOrCrossConversation) {
+        confirm_reply_destination(connector.as_ref(), provider_conversation(&target), context)?;
+    }
     // Before the reply, so that no reply announces a link that was not sent.
     if let Some(link) = &private_link {
         send_private_message(
@@ -853,7 +858,6 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
         )
         .map_err(undelivered_link)?;
     }
-    let context = RequestContext::new(current_reg.as_deref(), reply_ref.as_deref());
     let receipts = post_direct_pieces_with_check(
         connector.as_ref(),
         provider_conversation(&target),
@@ -1020,6 +1024,26 @@ pub fn send_outreach(
         turn: outreach_id,
         pieces: parts.len(),
     })
+}
+
+/// Confirm that an existing reply destination still stands before posting an
+/// unattended or cross-conversation explicit reply.
+fn confirm_reply_destination(
+    connector: &dyn Connector,
+    conversation: &str,
+    context: RequestContext<'_>,
+) -> Result<(), ConversationError> {
+    let outcome = instrukt_outside::runtime::block_on(
+        connector.confirm_reply_destination(conversation, context),
+    )
+    .map_err(|err| ConversationError::Refused(err.to_string()))?;
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(TargetError::NotFound(cause) | TargetError::Ambiguous(cause)) => {
+            Err(ConversationError::Refused(cause))
+        }
+        Err(TargetError::Provider(err)) => Err(ConversationError::Connector(err)),
+    }
 }
 
 /// Refuse a first message where it would not be the first, or where the

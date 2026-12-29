@@ -390,3 +390,188 @@ async fn list_channels_paginates_filters_archived_and_skips_user_apis() -> TestR
     "##);
     Ok(())
 }
+
+#[tokio::test]
+async fn confirm_reply_destination_checks_thread_root_and_refuses_deleted_or_tombstoned()
+-> TestResult {
+    let handler = |path: &str| {
+        if path.starts_with("/api/conversations.info") && path.contains("channel=CKNOW") {
+            Some(json!({
+                "ok": true,
+                "channel": {
+                    "id": "CKNOW",
+                    "name": "knowledge",
+                    "is_im": false,
+                    "is_member": true,
+                    "is_archived": false
+                }
+            }))
+        } else if path.starts_with("/api/conversations.replies")
+            && path.contains("ts=1700000000.000100")
+        {
+            Some(json!({
+                "ok": true,
+                "messages": [{"ts": "1700000000.000100", "text": "live root"}]
+            }))
+        } else if path.starts_with("/api/conversations.replies")
+            && path.contains("ts=1700000000.000200")
+        {
+            Some(json!({"ok": false, "error": "thread_not_found"}))
+        } else if path.starts_with("/api/conversations.replies")
+            && path.contains("ts=1700000000.000300")
+        {
+            Some(json!({
+                "ok": true,
+                "messages": [{"ts": "1700000000.000300", "subtype": "tombstone", "text": "This message was deleted."}]
+            }))
+        } else {
+            None
+        }
+    };
+    list_from_stub(handler, async |connector| {
+        connector
+            .confirm_reply_destination("CKNOW/1700000000.000100", RequestContext::default())
+            .await
+            .map_err(|err| ConnectorError::new(err.to_string()))?;
+
+        let missing = connector
+            .confirm_reply_destination("CKNOW/1700000000.000200", RequestContext::default())
+            .await;
+        assert!(
+            matches!(missing, Err(instrukt_connector::TargetError::NotFound(_))),
+            "expected NotFound on deleted Slack thread root, got: {missing:?}"
+        );
+
+        let tombstoned = connector
+            .confirm_reply_destination("CKNOW/1700000000.000300", RequestContext::default())
+            .await;
+        assert!(
+            matches!(
+                tombstoned,
+                Err(instrukt_connector::TargetError::NotFound(_))
+            ),
+            "expected NotFound on tombstoned Slack thread root, got: {tombstoned:?}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancel_scheduled_message_refuses_unconfirmed_ok_false() -> TestResult {
+    let handler = |path: &str| {
+        if path.starts_with("/api/chat.deleteScheduledMessage") {
+            Some(json!({"ok": false}))
+        } else {
+            None
+        }
+    };
+    list_from_stub(handler, async |connector| {
+        match connector
+            .cancel_scheduled_message("Q123", Some("CKNOW"))
+            .await
+        {
+            Ok(channel) => Err(ConnectorError::new(format!(
+                "expected refusal on ok:false, got cancelled {channel}"
+            ))),
+            Err(err) => {
+                assert!(
+                    err.cause.contains("did not confirm cancellation"),
+                    "unexpected error: {}",
+                    err.cause
+                );
+                Ok(())
+            }
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn list_members_refuses_when_pagination_exceeds_page_cap() -> TestResult {
+    let handler = |path: &str| {
+        if path.starts_with("/api/auth.test") {
+            Some(json!({"ok": true, "user_id": "UBOT", "team_id": "T1"}))
+        } else if path.starts_with("/api/users.list") {
+            Some(json!({
+                "ok": true,
+                "members": [],
+                "response_metadata": {"next_cursor": "more"}
+            }))
+        } else {
+            None
+        }
+    };
+    list_from_stub(handler, async |connector| {
+        match connector.list_members().await {
+            Ok(_) => Err(ConnectorError::new("expected refusal at 25-page bound")),
+            Err(err) => {
+                assert!(
+                    err.cause.contains("25 pages"),
+                    "unexpected error: {}",
+                    err.cause
+                );
+                Ok(())
+            }
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn list_channels_refuses_when_pagination_exceeds_page_cap() -> TestResult {
+    let handler = |path: &str| {
+        if path.starts_with("/api/users.conversations") {
+            Some(json!({
+                "ok": true,
+                "channels": [],
+                "response_metadata": {"next_cursor": "more"}
+            }))
+        } else {
+            None
+        }
+    };
+    list_from_stub(handler, async |connector| {
+        match connector.list_channels().await {
+            Ok(_) => Err(ConnectorError::new("expected refusal at 25-page bound")),
+            Err(err) => {
+                assert!(
+                    err.cause.contains("25 pages"),
+                    "unexpected error: {}",
+                    err.cause
+                );
+                Ok(())
+            }
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn list_scheduled_messages_refuses_when_pagination_exceeds_page_cap() -> TestResult {
+    let handler = |path: &str| {
+        if path.starts_with("/api/chat.scheduledMessages.list") {
+            Some(json!({
+                "ok": true,
+                "scheduled_messages": [],
+                "response_metadata": {"next_cursor": "more"}
+            }))
+        } else {
+            None
+        }
+    };
+    list_from_stub(handler, async |connector| {
+        match connector.list_scheduled_messages(None).await {
+            Ok(_) => Err(ConnectorError::new("expected refusal at 25-page bound")),
+            Err(err) => {
+                assert!(
+                    err.cause.contains("25 pages"),
+                    "unexpected error: {}",
+                    err.cause
+                );
+                Ok(())
+            }
+        }
+    })
+    .await
+}

@@ -694,3 +694,63 @@ fn html5_mention_stripping_removes_only_bot_at_span_and_preserves_lookalikes() {
     );
     assert_eq!(stripped, "ask Office about Bob & Q4");
 }
+
+#[tokio::test]
+async fn find_users_by_mail_follows_continuation_pages() -> TestResult {
+    let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let (_, clock) = movable_clock(start);
+    let creds = sample_bot_creds()?;
+    let transport = ScriptedTransport::new(vec![
+        token_ok("graph-tok", 3600),
+        json_ok(json!({
+            "value": [{
+                "id": "11111111-1111-4111-8111-111111111111",
+                "userType": "Member",
+                "accountEnabled": true,
+                "displayName": "Ada One",
+                "mail": "ada@example.com"
+            }],
+            "@odata.nextLink": "https://graph.microsoft.com/v1.0/users?$skiptoken=page2"
+        })),
+        json_ok(json!({
+            "value": [{
+                "id": "22222222-2222-4222-8222-222222222222",
+                "userType": "Member",
+                "accountEnabled": true,
+                "displayName": "Ada Two",
+                "mail": "ada@example.com"
+            }]
+        })),
+    ]);
+    let tokens = Arc::new(TokenProvider::new(transport.clone(), clock.clone()));
+    let graph = GraphClient::new(transport, tokens);
+
+    let users = graph.find_users_by_mail(&creds, "ada@example.com").await?;
+    assert_eq!(users.len(), 2);
+    assert_eq!(users[0].id, "11111111-1111-4111-8111-111111111111");
+    assert_eq!(users[1].id, "22222222-2222-4222-8222-222222222222");
+    Ok(())
+}
+
+#[tokio::test]
+async fn find_users_by_mail_refuses_when_continuations_exceed_page_cap() -> TestResult {
+    let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let (_, clock) = movable_clock(start);
+    let creds = sample_bot_creds()?;
+    let mut responses = vec![token_ok("graph-tok", 3600)];
+    for page in 0..teams_protocol::MAX_CONTINUATION_PAGES {
+        responses.push(json_ok(json!({
+            "value": [],
+            "@odata.nextLink": format!("https://graph.microsoft.com/v1.0/users?$skiptoken=p{page}")
+        })));
+    }
+    let transport = ScriptedTransport::new(responses);
+    let tokens = Arc::new(TokenProvider::new(transport.clone(), clock.clone()));
+    let graph = GraphClient::new(transport, tokens);
+
+    assert!(matches!(
+        graph.find_users_by_mail(&creds, "ada@example.com").await,
+        Err(ProtocolError::Decode { .. })
+    ));
+    Ok(())
+}

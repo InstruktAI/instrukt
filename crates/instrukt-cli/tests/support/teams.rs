@@ -60,6 +60,7 @@ pub struct TeamsPost {
     pub text: Option<String>,
     pub card_body_text: Option<String>,
     pub card_origin_id: Option<String>,
+    pub card_mentions: Option<Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +95,7 @@ struct FakeTeamsState {
     /// Teams of the tenant without the app.
     other_teams: Vec<(&'static str, &'static str)>,
     posts: Vec<TeamsPost>,
+    typing_events: Vec<String>,
     /// `(conversation id, message id)` of the messages a reaction can go on.
     messages: Vec<(String, String)>,
     /// `(conversation id, message id, reaction)` of the bot's reactions.
@@ -111,6 +113,18 @@ struct FakeTeamsState {
     files: HashMap<(String, String), HostedFile>,
     /// User admin-group memberships keyed by user object ID.
     user_groups: HashMap<String, Vec<String>>,
+    /// Users currently marked disabled (`accountEnabled: false`).
+    disabled_users: Vec<String>,
+    /// Users currently demoted to `Guest`.
+    guest_users: Vec<String>,
+    /// Group chats where the bot was removed (returns 403 on members and messages).
+    forbidden_chats: Vec<String>,
+    /// Group chats where `ChatMessage.Read.Chat` is missing (403 on messages, 200 on members).
+    forbidden_chat_history: Vec<String>,
+    /// Channels `(team_id, channel_id)` where `ChannelMessage.Read.Group` is missing (403 on messages).
+    forbidden_channel_history: Vec<(String, String)>,
+    /// When true, all Graph requests fail with HTTP 500.
+    graph_unavailable: bool,
 }
 
 struct EphemeralRsa {
@@ -308,6 +322,75 @@ impl FakeTeams {
             .unwrap_or_else(PoisonError::into_inner)
             .posts
             .clone()
+    }
+
+    pub fn typing_events(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .typing_events
+            .clone()
+    }
+
+    pub fn uninstall_for(&self, user_id: &str) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.personal_chats.remove(user_id);
+    }
+
+    pub fn set_user_disabled(&self, user_id: &str, disabled: bool) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.disabled_users.retain(|id| id != user_id);
+        if disabled {
+            st.disabled_users.push(user_id.to_owned());
+        }
+    }
+
+    pub fn set_user_guest(&self, user_id: &str, guest: bool) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.guest_users.retain(|id| id != user_id);
+        if guest {
+            st.guest_users.push(user_id.to_owned());
+        }
+    }
+
+    pub fn delete_channel_thread(&self, team_id: &str, channel_id: &str, root_id: &str) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.channel_threads.remove(&(
+            team_id.to_owned(),
+            channel_id.to_owned(),
+            root_id.to_owned(),
+        ));
+    }
+
+    pub fn set_chat_access_forbidden(&self, chat_id: &str, forbidden: bool) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.forbidden_chats.retain(|id| id != chat_id);
+        if forbidden {
+            st.forbidden_chats.push(chat_id.to_owned());
+        }
+    }
+
+    pub fn set_chat_history_forbidden(&self, chat_id: &str, forbidden: bool) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.forbidden_chat_history.retain(|id| id != chat_id);
+        if forbidden {
+            st.forbidden_chat_history.push(chat_id.to_owned());
+        }
+    }
+
+    pub fn set_channel_history_forbidden(&self, team_id: &str, channel_id: &str, forbidden: bool) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.forbidden_channel_history
+            .retain(|(t, c)| !(t == team_id && c == channel_id));
+        if forbidden {
+            st.forbidden_channel_history
+                .push((team_id.to_owned(), channel_id.to_owned()));
+        }
+    }
+
+    pub fn set_graph_unavailable(&self, unavailable: bool) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.graph_unavailable = unavailable;
     }
 
     /// Let `message` stand in `conversation`, as the Bot Connector names both.
@@ -553,11 +636,16 @@ fn handle_mock_request(
             .pointer("/attachments/0/content/body/0/id")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let card_mentions = parsed
+            .pointer("/attachments/0/content/msteams/entities")
+            .cloned();
         let id = {
             let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
             st.post_seq += 1;
             let seq = st.post_seq;
-            if activity_type != "typing" {
+            if activity_type == "typing" {
+                st.typing_events.push(conv_id);
+            } else {
                 let owner = st
                     .personal_chats
                     .iter()
@@ -572,6 +660,7 @@ fn handle_mock_request(
                     text,
                     card_body_text,
                     card_origin_id,
+                    card_mentions,
                 });
             }
             format!("bot-msg-{seq}")
@@ -617,13 +706,19 @@ fn handle_mock_request(
     );
 }
 
-/// The tenant's accounts.
-fn directory() -> Vec<Value> {
-    let user = |id, kind, name, mail| {
+/// The tenant's accounts, reflecting any dynamic disabled/guest overrides.
+fn directory(state: &FakeTeamsState) -> Vec<Value> {
+    let user = |id: &str, default_kind: &str, name: &str, mail: &str| {
+        let kind = if state.guest_users.iter().any(|u| u == id) {
+            "Guest"
+        } else {
+            default_kind
+        };
+        let enabled = !state.disabled_users.iter().any(|u| u == id);
         json!({
             "id": id,
             "userType": kind,
-            "accountEnabled": true,
+            "accountEnabled": enabled,
             "displayName": name,
             "mail": mail,
         })
@@ -648,6 +743,18 @@ fn handle_graph_request(
     state: &Arc<Mutex<FakeTeamsState>>,
 ) {
     let forbidden = json!({ "error": { "code": "Forbidden" } });
+    if state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .graph_unavailable
+    {
+        respond_json(
+            req,
+            500,
+            &json!({ "error": { "code": "InternalServerError" } }),
+        );
+        return;
+    }
 
     // Teams of the tenant, and the channels of those that installed the app
     if method == Method::Get && path == "/v1.0/groups" {
@@ -716,13 +823,16 @@ fn handle_graph_request(
         let mail = filter
             .strip_prefix("mail eq '")
             .map(|rest| rest.trim_end_matches('\''));
-        let value: Vec<Value> = directory()
-            .into_iter()
-            .filter(|user| match mail {
-                Some(mail) => user["mail"].as_str() == Some(mail),
-                None => user["userType"] == "Member",
-            })
-            .collect();
+        let value: Vec<Value> = {
+            let st = state.lock().unwrap_or_else(PoisonError::into_inner);
+            directory(&st)
+                .into_iter()
+                .filter(|user| match mail {
+                    Some(mail) => user["mail"].as_str() == Some(mail),
+                    None => user["userType"] == "Member",
+                })
+                .collect()
+        };
         respond_json(req, 200, &json!({ "value": value }));
         return;
     }
@@ -739,11 +849,14 @@ fn handle_graph_request(
 
     // User lookups
     if method == Method::Get
-        && let Some(user) = directory().into_iter().find(|user| {
-            user["id"]
-                .as_str()
-                .is_some_and(|id| path == format!("/v1.0/users/{id}"))
-        })
+        && let Some(user) = {
+            let st = state.lock().unwrap_or_else(PoisonError::into_inner);
+            directory(&st).into_iter().find(|user| {
+                user["id"]
+                    .as_str()
+                    .is_some_and(|id| path == format!("/v1.0/users/{id}"))
+            })
+        }
     {
         respond_json(req, 200, &user);
         return;
@@ -802,27 +915,50 @@ fn handle_graph_request(
         if segs.len() == 4 && segs[1] == "channels" && segs[3] == "messages" {
             let team_id = url_decode_segment(segs[0]);
             let chan_id = url_decode_segment(segs[2]);
-            let roots: Vec<Value> = {
+            let roots: Option<Vec<Value>> = {
                 let st = state.lock().unwrap_or_else(PoisonError::into_inner);
-                st.channel_threads
+                if st
+                    .forbidden_channel_history
                     .iter()
-                    .filter(|((team, chan, _), _)| *team == team_id && *chan == chan_id)
-                    .map(|(_, (root, _))| root.clone())
-                    .collect()
+                    .any(|(t, c)| t == &team_id && c == &chan_id)
+                {
+                    None
+                } else {
+                    Some(
+                        st.channel_threads
+                            .iter()
+                            .filter(|((team, chan, _), _)| *team == team_id && *chan == chan_id)
+                            .map(|(_, (root, _))| root.clone())
+                            .collect(),
+                    )
+                }
             };
-            respond_json(req, 200, &json!({"value": roots}));
+            match roots {
+                Some(roots) => respond_json(req, 200, &json!({"value": roots})),
+                None => respond_json(req, 403, &forbidden),
+            }
             return;
         }
         if segs.len() >= 5 && segs[1] == "channels" && segs[3] == "messages" {
             let team_id = url_decode_segment(segs[0]);
             let chan_id = url_decode_segment(segs[2]);
             let root_id = url_decode_segment(segs[4]);
-            let entry = {
+            let (is_forbidden, entry) = {
                 let st = state.lock().unwrap_or_else(PoisonError::into_inner);
-                st.channel_threads
+                let is_forbidden = st
+                    .forbidden_channel_history
+                    .iter()
+                    .any(|(t, c)| t == &team_id && c == &chan_id);
+                let entry = st
+                    .channel_threads
                     .get(&(team_id, chan_id, root_id))
-                    .cloned()
+                    .cloned();
+                (is_forbidden, entry)
             };
+            if is_forbidden {
+                respond_json(req, 403, &forbidden);
+                return;
+            }
             if let Some((root, replies)) = entry {
                 if segs.len() == 5 {
                     respond_json(req, 200, &root);
@@ -843,9 +979,17 @@ fn handle_graph_request(
         if segs.len() >= 2 {
             let chat_id = url_decode_segment(segs[0]);
             if segs[1] == "members" {
-                let members = {
+                let members: Option<Vec<String>> = {
                     let st = state.lock().unwrap_or_else(PoisonError::into_inner);
-                    st.chat_members.get(&chat_id).cloned().unwrap_or_default()
+                    if st.forbidden_chats.iter().any(|c| c == &chat_id) {
+                        None
+                    } else {
+                        Some(st.chat_members.get(&chat_id).cloned().unwrap_or_default())
+                    }
+                };
+                let Some(members) = members else {
+                    respond_json(req, 403, &forbidden);
+                    return;
                 };
                 let value: Vec<Value> = members
                     .into_iter()
@@ -864,8 +1008,13 @@ fn handle_graph_request(
                 let msgs = {
                     let st = state.lock().unwrap_or_else(PoisonError::into_inner);
                     let personal = chat_id.ends_with("@unq.gbl.spaces");
-                    (!personal || st.personal_history_granted)
-                        .then(|| st.chat_messages.get(&chat_id).cloned().unwrap_or_default())
+                    let allowed = if personal {
+                        st.personal_history_granted
+                    } else {
+                        !st.forbidden_chats.iter().any(|c| c == &chat_id)
+                            && !st.forbidden_chat_history.iter().any(|c| c == &chat_id)
+                    };
+                    allowed.then(|| st.chat_messages.get(&chat_id).cloned().unwrap_or_default())
                 };
                 let Some(msgs) = msgs else {
                     respond_json(req, 403, &forbidden);

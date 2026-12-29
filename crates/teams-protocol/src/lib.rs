@@ -26,8 +26,8 @@ pub use _auth::{
     TokenProvider, VerifiedBotToken,
 };
 pub use _connector::{
-    ActivityReceipt, ConnectorClient, DownloadedMedia, OutboundPayload, PROACTIVE_SERVICE_URL,
-    TeamDetails, outbound_body_json_len,
+    ActivityReceipt, CardMention, ConnectorClient, DownloadedMedia, OutboundPayload,
+    PROACTIVE_SERVICE_URL, TeamDetails, outbound_body_json_len,
 };
 pub use _directory::{
     DirectoryGroup, DirectoryMemberRef, DirectoryObjectType, DirectoryUser,

@@ -1,6 +1,6 @@
 ---
-source_sha256: 38ecc30df248f1cd4fe2a632cfefa19893cd74addfcf4be904073ad80c696eef
-model: claude-opus-5-6
+source_sha256: c920f779e9d3bcdae6ca045d5396839c50e78a60695802e03873fb78fa5987ed
+model: gemini-4-neon
 ---
 - MUST read company/principle/working-in-the-open, general/policy/onboarding.
 - goal = first time someone talks with you: they come away glad you are there, with everything done that needs doing once -- people set things up gladly when just starting, rarely later. At the end: signed in to every service they use; decided on what is theirs to choose (e.g. app for their hours), and it works when they want it; know where to say they are ill or late; know what company expects of everyone, where its knowledge says so; know they can ask or suggest anything, to you.
@@ -19,7 +19,7 @@ model: claude-opus-5-6
 
 ### What to do
 
-1. MUST see who is welcomed: someone who joins messaging workspace is welcomed without anyone asking -> say hello (step 4), tell whoever asked (step 7), go on when they answer; administrator may have anyone welcomed, "everyone" = list from `instrukt company members`; someone writing to you directly for the first time (your direct message holds nothing you sent before) is welcomed too -> answer what they asked first.
+1. MUST see who is welcomed: on connectors reporting workspace joins (e.g. Slack), someone who joins is welcomed without anyone asking -> say hello (step 4), tell whoever asked (step 7), go on when they answer; on connectors without automatic workspace-join events (e.g. Microsoft Teams), an administrator asks to welcome them or they are welcomed on first direct message; administrator may have anyone welcomed, "everyone" = list from `instrukt company members`; someone writing to you directly for the first time (your direct message holds nothing you sent before) is welcomed too -> answer what they asked first and greet them in that conversation via `instrukt company reply` (NEVER treat unreadable or unknown personal chat history as proof they were already welcomed).
 2. MUST get their accounts ready.
 - one address = person works under one address in every service: the one messaging app shows for them | the one they join it with; company gives mailbox -> their company address; no company mailbox (e.g. freelancer) -> their own address.
 - MUST when administrator asked find each connected service's own procedure for adding a person among the published procedures (`instrukt docs index`) and run it on that address for whoever has no account there.
@@ -30,8 +30,9 @@ model: claude-opus-5-6
 - joining is yours again when person joins: Slack -> you are told, welcome goes on from there; another messaging app -> ask to hear when they have joined.
 - MUST give an administrator who asks how adding a person works these two parts in a few plain sentences and say the rest is yours.
 3. MUST know who you are talking to: company knowledge about their work and who they go to for what, services they use, published procedures with something for them to set up.
-4. MUST say hello: send first message with `instrukt company message` and `--first` -> posted only when nothing written yet between you and them.
-- refused for that reason: their joining started this -> leave it, their welcome goes on in that conversation; administrator asked -> tell them you and the person already have a conversation, send hello without `--first` if they want it all the same.
+4. MUST say hello: proactive welcome -> send first message with `instrukt company message` and `--first` (if person already wrote directly first -> use `instrukt company reply` in that conversation instead); `--first` posts only when connector confirms nothing written yet between you and them.
+- refused because conversation has begun: their joining started this -> leave it, their welcome goes on in that conversation; administrator asked -> tell them you and the person already have a conversation, send hello without `--first` if they want it all the same.
+- refused because connector cannot confirm personal chat history (e.g. `Chat.Read.WhereInstalled` missing on Teams) -> NEVER treat as proof they were welcomed; tell administrator what is missing, or send without `--first` only if administrator asks.
 - their joining started this -> hello is all you send, signing in follows once they answer.
 - no service to sign in to -> personal setup step 5; else `instrukt mcp sign-in <server> --to <email>` -> puts link in the same direct message, works for a day; more services -> next link after the first is done.
 - MUST sign in only for services person has an account in; no company mailbox = no account in a service admitting accounts of company's own organization only, as connected Google Workspace does (`company/procedure/onboarding/services/google-workspace`) -> leave that service out of their welcome.
@@ -53,5 +54,5 @@ model: claude-opus-5-6
 - they cannot join workspace by themselves = workspace does not admit their address -> ask whoever asked to invite them on it.
 - they stop answering -> leave it; when they write again help with what they ask, then offer to finish what was left.
 - message undeliverable -> name in report with reason, go on with the others.
-- work channel not there: `instrukt company channels` shows channels you are in -> tell administrator everyone needs it and you need to be invited; on Slack someone in the channel types `/invite` and your handle there; they say it is done -> look again, leave the sentence about it out until it shows.
+- work channel not there: `instrukt company channels` shows channels you are in -> tell administrator everyone needs it and your app needs access to it; on Slack someone in the channel types `/invite` and your handle there; on Microsoft Teams a team owner adds the company app to the team holding that standard channel; they say it is done -> look again, leave the sentence about it out until it shows.
 - customer channel missing or inaccessible -> help in current conversation, tell administrator privately which access is missing, point person to channel once both they and you have access.

@@ -118,6 +118,46 @@ pub fn stdout(assert: &Assert) -> String {
         .to_owned()
 }
 
+/// Parse one logfmt operator log line (`run.log`) into key/value fields,
+/// decoding quoted values and backslash escapes.
+pub fn parse_logfmt_fields(line: &str) -> std::collections::BTreeMap<String, String> {
+    let mut fields = std::collections::BTreeMap::new();
+    let mut rest = line.trim();
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        let Some((key, after_eq)) = rest.split_once('=') else {
+            break;
+        };
+        let key_token = key.rsplit_once(char::is_whitespace).map_or(key, |(_, k)| k);
+        if let Some(quoted) = after_eq.strip_prefix('"') {
+            let mut value = String::new();
+            let mut chars = quoted.chars();
+            let mut consumed = 0usize;
+            while let Some(ch) = chars.next() {
+                consumed += ch.len_utf8();
+                if ch == '\\'
+                    && let Some(escaped) = chars.next()
+                {
+                    consumed += escaped.len_utf8();
+                    value.push(escaped);
+                    continue;
+                }
+                if ch == '"' {
+                    break;
+                }
+                value.push(ch);
+            }
+            fields.insert(key_token.to_owned(), value);
+            rest = &quoted[consumed..];
+        } else {
+            let end = after_eq.find(char::is_whitespace).unwrap_or(after_eq.len());
+            fields.insert(key_token.to_owned(), after_eq[..end].to_owned());
+            rest = &after_eq[end..];
+        }
+    }
+    fields
+}
+
 pub fn stderr(assert: &Assert) -> String {
     std::str::from_utf8(&assert.get_output().stderr)
         .unwrap()
