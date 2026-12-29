@@ -119,6 +119,63 @@ pub(crate) async fn resolve_target(
     }
 }
 
+/// Confirm that an existing Slack reply destination still stands for an
+/// unattended or cross-conversation reply, verifying both channel/DM standing
+/// and — when a thread timestamp is present — that the thread root still exists
+/// and has not been tombstoned.
+pub(crate) async fn confirm_reply_destination(
+    slack: &Slack,
+    conversation: &str,
+) -> Result<(), TargetError> {
+    let resolved = resolve_conversation(slack, conversation).await?;
+    if resolved.conversation != conversation {
+        return Err(TargetError::NotFound(format!(
+            "conversation `{conversation}` no longer matches its verified destination"
+        )));
+    }
+    let (channel, thread) = parse_raw_conversation(conversation)?;
+    let Some(root_ts) = thread else {
+        return Ok(());
+    };
+    let body = match slack
+        .api
+        .read(
+            "conversations.replies",
+            &[("channel", channel), ("ts", root_ts), ("limit", "1")],
+        )
+        .await
+    {
+        Ok(body) => body,
+        Err(SlackError::Api { cause, .. })
+            if cause == "thread_not_found" || cause == "channel_not_found" =>
+        {
+            return Err(TargetError::NotFound(format!(
+                "thread `{conversation}` no longer exists or is closed to this app"
+            )));
+        }
+        Err(error) => return Err(TargetError::Provider(slack_failed(error))),
+    };
+    let root = body
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|messages| {
+            messages
+                .iter()
+                .find(|msg| msg.get("ts").and_then(Value::as_str) == Some(root_ts))
+        });
+    let Some(root) = root else {
+        return Err(TargetError::NotFound(format!(
+            "thread `{conversation}` no longer exists or is closed to this app"
+        )));
+    };
+    if root.get("subtype").and_then(Value::as_str) == Some("tombstone") {
+        return Err(TargetError::NotFound(format!(
+            "thread `{conversation}` root message was deleted"
+        )));
+    }
+    Ok(())
+}
+
 /// Whether the direct-message channel with `user_id` holds any message besides
 /// Slack's own notices. Reads one page: a page that is not the last one already
 /// shows that people have been writing there.

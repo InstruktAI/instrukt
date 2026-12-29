@@ -447,6 +447,7 @@ exclusively under the existing bot scopes declared in `### The Slack app` —
 requiring no additional scope (`im:write` is not added) and no reinstall of
 existing Slack apps:
 
+<!-- planned-change:slack-teams-connector-parity -->
 - **Member listing (`list_members`):**
   - Lists full workspace members by paginating `users.list` (`limit=200`, with
     a hard page bound of 25 pages) under `users:read` and `users:read.email`,
@@ -461,6 +462,25 @@ existing Slack apps:
     `limit=200`, with a hard page bound of 25 pages) under `channels:read` and
     `groups:read`, returning every non-archived channel the bot belongs to with
     `address = #<name>`, `group = None`, opaque `id`, and `is_private`.
+<!-- change:slack-teams-connector-parity -->
+- **Member listing (`list_members`):**
+  - Lists full workspace members by paginating `users.list` (`limit=200`, with
+    a hard page bound of 25 pages; reaching the bound with more pages remaining
+    refuses rather than returning a partial list) under `users:read` and
+    `users:read.email`, filtering every user object through the exact
+    full-member admission predicate of `### Who is answered` (excluding
+    deactivated accounts, bots, Slackbot, guests, and external workspace users)
+    and normalizing each supplied email address to lowercase, returning each
+    member's `id`, `name`, optional canonical `email`, and `is_admin`.
+- **Channel listing (`list_channels`):**
+  - Lists reachable joined channels by paginating `users.conversations`
+    (`types=public_channel,private_channel`, `exclude_archived=true`,
+    `limit=200`, with a hard page bound of 25 pages; reaching the bound with
+    more pages remaining refuses rather than returning a partial list) under
+    `channels:read` and `groups:read`, returning every non-archived channel the
+    bot belongs to with `address = #<name>`, `group = None`, opaque `id`, and
+    `is_private`.
+<!-- /planned-change:slack-teams-connector-parity -->
 
 Neither command makes idle calls. Under `sdlc/policy/outside-call-cost`,
 `instrukt-outside::CallMeter` counts the requests each CLI caller sends.
@@ -493,6 +513,7 @@ lookup, so the total grows linearly with requests for the same pages.
     matches channel names case-insensitively, returning the channel ID
     (`TargetKind::Channel`) or refusing as `TargetError::NotFound` when the
     channel does not exist, is archived, or the bot has not been invited to it.
+<!-- planned-change:slack-teams-connector-parity -->
   - **Raw conversation identifier fallback:** Splits an optional
     `<channel>/<thread_ts>` pair (validating `thread_ts` when present), checks
     `conversations.info` under `channels:read`, `groups:read`, and `im:read`,
@@ -501,6 +522,25 @@ lookup, so the total grows linearly with requests for the same pages.
     `users.info` and the full-member admission predicate before admitting the
     target with `TargetKind::Direct { recipient: <channel.user> }` (and
     `TargetKind::Channel` for joined channels/groups).
+<!-- change:slack-teams-connector-parity -->
+  - **Raw conversation identifier fallback:** Splits an optional
+    `<channel>/<thread_ts>` pair (validating `thread_ts` when present), checks
+    `conversations.info` under `channels:read`, `groups:read`, and `im:read`,
+    refuses archived or unjoined channels/groups (`is_member != true`), and for
+    direct-message channels (`is_im = true`) verifies `channel.user` through
+    `users.info` and the full-member admission predicate before admitting the
+    target with `TargetKind::Direct { recipient: <channel.user> }` (and
+    `TargetKind::Channel` for joined channels/groups).
+- **Unattended reply destination confirmation (`confirm_reply_destination`):**
+  When `instrukt company reply` runs outside an active addressed turn, the
+  connector verifies the destination via raw conversation resolution above and,
+  when a `<thread_ts>` is present, confirms via `conversations.replies`
+  (`limit=1`, under the existing history scopes) that the thread root still
+  exists and is not a `tombstone` before posting (adding 1 `conversations.info`
+  call, plus `auth.test` + `users.info` for DMs or 1 `conversations.replies`
+  call for threads). Missing, archived, unjoined, revoked-DM, or deleted/tombstoned
+  thread-root destinations fail closed with zero posts.
+<!-- /planned-change:slack-teams-connector-parity -->
 - **Ordinary DM and channel outreach posting:** Direct outreach posts through
   the ordinary `### Posting` path (`chat.postMessage` with `markdown_text` and
   no `instrukt_private` metadata) under the existing `chat:write` scope. When
@@ -544,6 +584,7 @@ existing Slack apps:
   carry `metadata`. Slack enforces its 120-day maximum scheduling horizon
   (`time_too_far`) and per-channel 5-minute rate limit (`restricted_too_many`),
   whose errors surface directly without local retry queues.
+<!-- planned-change:slack-teams-connector-parity -->
 - **Listing (`chat.scheduledMessages.list`):** Paginates pending messages
   scheduled by this bot token (`limit=200`, hard page bound of 25 pages),
   returning each message's `id`, destination `channel_id`, `post_at`,
@@ -560,6 +601,26 @@ existing Slack apps:
   `chat.scheduledMessages.list` pagination first and refuses cleanly if not
   found. Slack refuses cancellation for messages already sent, already
   cancelled, or within 60 seconds of `post_at` (`invalid_scheduled_message_id`).
+<!-- change:slack-teams-connector-parity -->
+- **Listing (`chat.scheduledMessages.list`):** Paginates pending messages
+  scheduled by this bot token (`limit=200`, hard page bound of 25 pages;
+  reaching the bound with more pages remaining refuses rather than returning a
+  partial list), returning each message's `id`, destination `channel_id`,
+  `post_at`, `date_created`, and `text`. When filtered by `--to`: a `#channel`
+  or raw conversation ID passes its channel ID directly; an email target
+  resolves the member's user ID and locates their existing DM channel ID via
+  bounded `users.conversations(types=im)` under `im:read` (returning empty when
+  no DM channel exists yet).
+- **Cancelling (`chat.deleteScheduledMessage`):** Deletes a pending scheduled
+  message under `chat:write` using `(channel, scheduled_message_id)` and
+  requires an affirmative `ok: true` response (refusing an unconfirmed
+  response). When the caller supplies `--conversation`, deletion calls
+  `chat.deleteScheduledMessage` directly in one request; when omitted, the
+  connector locates the entry's `channel_id` through bounded
+  `chat.scheduledMessages.list` pagination first and refuses cleanly if not
+  found. Slack refuses cancellation for messages already sent, already
+  cancelled, or within 60 seconds of `post_at` (`invalid_scheduled_message_id`).
+<!-- /planned-change:slack-teams-connector-parity -->
 
 #### Slack scheduled-message call cost
 
