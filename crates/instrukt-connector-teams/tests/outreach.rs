@@ -1,6 +1,6 @@
 //! Outreach through the Teams connector against a stateful Microsoft stand-in:
-//! whom and which channels it finds, where a post lands, and what a personal
-//! chat gives back.
+//! whom and which channels it finds, where a post or a reaction lands, and what
+//! a personal chat gives back.
 //!
 //! The stand-in keeps what the real services keep apart: the Bot Connector and
 //! Graph name a personal chat differently, Graph returns no `channelData`, its
@@ -18,8 +18,9 @@ mod secrets;
 
 use instrukt_connector::{
     CallMode, Connector, ContextDecision, ContextSelector, Declared, EarlierFact, Kind,
-    OriginEvidence, PostOrigin, REPLY_REFERENCE_VERSION, ReplyReferenceEnvelope, RequestContext,
-    ResolvedTarget, TargetError, TargetKind, TargetSpec, canonical_registration,
+    MessageAddress, OriginEvidence, PostOrigin, REPLY_REFERENCE_VERSION, ReactionReceipt,
+    ReplyReferenceEnvelope, RequestContext, ResolvedTarget, TargetError, TargetKind, TargetSpec,
+    canonical_registration,
 };
 use instrukt_connector_teams::{
     API_URL_SETTING, TEAMS, TeamsDestination, TeamsEndpoint, TeamsKind, TeamsTarget,
@@ -49,6 +50,13 @@ struct Channel {
     membership: &'static str,
 }
 
+#[derive(Clone, Copy)]
+enum Failure {
+    Status(u16),
+    /// The reaction is placed and the connection drops before the answer.
+    LostAnswer,
+}
+
 #[derive(Default)]
 struct Tenant {
     installed_for: BTreeSet<&'static str>,
@@ -61,6 +69,13 @@ struct Tenant {
     threads: BTreeSet<(String, String)>,
     /// `(conversation id, body)` of every post, and how the wire named it.
     posts: Vec<(String, Value)>,
+    /// `(conversation id, message id)` of the messages that can be reacted to,
+    /// as the Bot Connector names them.
+    messages: BTreeSet<(&'static str, &'static str)>,
+    /// `(conversation id, message id, reaction)` of the bot's reactions.
+    reactions: Vec<(String, String, String)>,
+    /// How the Bot Connector fails to answer a reaction, when it does.
+    reaction_failure: Option<Failure>,
     /// Minutes after [`NOW`] at which the last message was written.
     minutes: i64,
 }
@@ -141,6 +156,35 @@ fn answer(tenant: &mut Tenant, host: &str, url: &str, body: &[u8]) -> (u16, Valu
             } else {
                 forbidden
             }
+        }
+        (
+            "smba.trafficmanager.net",
+            [
+                _,
+                "v3",
+                "conversations",
+                conversation,
+                "activities",
+                message,
+                "reactions",
+                reaction,
+            ],
+        ) => {
+            if let Some(Failure::Status(status)) = tenant.reaction_failure {
+                return (status, json!({}));
+            }
+            if !tenant.messages.contains(&(*conversation, *message)) {
+                return missing;
+            }
+            let placed = (
+                (*conversation).to_owned(),
+                (*message).to_owned(),
+                (*reaction).to_owned(),
+            );
+            if !tenant.reactions.contains(&placed) {
+                tenant.reactions.push(placed);
+            }
+            (200, Value::Null)
         }
         ("smba.trafficmanager.net", [_, "v3", "conversations", conversation, "activities", ..]) => {
             tenant.posts.push(((*conversation).to_owned(), body.clone()));
@@ -242,9 +286,18 @@ impl Microsoft {
     fn start(tenant: Tenant) -> Result<Self, Box<dyn std::error::Error>> {
         let tenant = Arc::new(Mutex::new(tenant));
         let serving = Arc::clone(&tenant);
-        let (server, _) = MockMicrosoftServer::start(Arc::new(move |host, url, _, body| {
-            let (status, value) = answer(&mut lock(&serving), host, url, body);
-            Some((status, vec![], value.to_string().into_bytes()))
+        let (server, _) = MockMicrosoftServer::start(Arc::new(move |host, url, headers, body| {
+            let stated_empty = headers
+                .iter()
+                .any(|(name, value)| name == "content-length" && value == "0");
+            if url.contains("/reactions/") && !stated_empty {
+                return Some((411, vec![], vec![]));
+            }
+            let mut tenant = lock(&serving);
+            let (status, value) = answer(&mut tenant, host, url, body);
+            let lost = url.contains("/reactions/")
+                && matches!(tenant.reaction_failure, Some(Failure::LostAnswer));
+            (!lost).then(|| (status, vec![], value.to_string().into_bytes()))
         }))?;
         Ok(Self { tenant, server })
     }
@@ -306,6 +359,31 @@ impl Microsoft {
             )
             .await?;
         Ok(())
+    }
+
+    /// React as `instrukt company react` does.
+    async fn react(
+        &self,
+        (conversation, message): (&str, &str),
+        reaction: Option<&str>,
+        held: Option<&str>,
+    ) -> Result<ReactionReceipt, Box<dyn std::error::Error>> {
+        let registration = registration(APP);
+        let address = MessageAddress {
+            conversation: conversation.to_owned(),
+            message: message.to_owned(),
+        };
+        let context = RequestContext::new(Some(&registration), held);
+        Ok(self.connector()?.react(&address, reaction, context).await?)
+    }
+
+    fn reactions(&self) -> Vec<String> {
+        let tenant = lock(&self.tenant);
+        tenant
+            .reactions
+            .iter()
+            .map(|(conversation, message, reaction)| format!("{conversation} {message} {reaction}"))
+            .collect()
     }
 
     fn posted_to(&self) -> Vec<String> {
@@ -594,6 +672,8 @@ async fn members_are_listed_with_their_address_and_administrator_status() -> Tes
     Ok(())
 }
 
+const QUOTES_THREAD: &str = "19:quotes@thread.tacv2;messageid=1700";
+
 fn two_teams() -> Tenant {
     let channel = |id, name, membership| Channel {
         id,
@@ -620,6 +700,12 @@ fn two_teams() -> Tenant {
         ]),
         threads: BTreeSet::from([("19:quotes@thread.tacv2".to_owned(), "1700".to_owned())]),
         group_chats: BTreeSet::from(["19:crew@thread.v2"]),
+        messages: BTreeSet::from([
+            (QUOTES_THREAD, "1700"),
+            (QUOTES_THREAD, "1701"),
+            (QUOTES_THREAD, "1702"),
+            ("19:crew@thread.v2", "1800"),
+        ]),
         ..Tenant::default()
     }
 }
@@ -740,5 +826,142 @@ async fn a_held_conversation_is_confirmed_and_bound_to_its_registration() -> Tes
         .await;
     assert!(private.is_err());
     assert!(microsoft.posted_to().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reaction_lands_on_the_named_message_and_stays_single() -> TestResult {
+    let microsoft = Microsoft::start(two_teams())?;
+    let crew = "19:crew@thread.v2";
+    let reference = held(
+        APP,
+        crew,
+        TeamsTarget::GroupChat {
+            chat_id: crew.to_owned(),
+        },
+        NOW.parse()?,
+    )?;
+
+    let reply = (QUOTES_THREAD, "1701");
+    let first = microsoft.react(reply, None, None).await?;
+    let again = microsoft.react(reply, None, None).await?;
+    assert_eq!(first, again);
+    assert_eq!(first.already_present, None);
+    microsoft.react(reply, Some("like"), None).await?;
+    // The channel alone holds the post its thread began with.
+    microsoft
+        .react(("19:quotes@thread.tacv2", "1700"), None, None)
+        .await?;
+    microsoft
+        .react((crew, "1800"), None, Some(&reference))
+        .await?;
+
+    insta::assert_snapshot!(microsoft.reactions().join("\n"), @r"
+    19:quotes@thread.tacv2;messageid=1700 1701 2705_whiteheavycheckmark
+    19:quotes@thread.tacv2;messageid=1700 1701 like
+    19:quotes@thread.tacv2;messageid=1700 1700 2705_whiteheavycheckmark
+    19:crew@thread.v2 1800 2705_whiteheavycheckmark
+    ");
+    assert!(microsoft.posted_to().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_personal_chat_link_reaches_the_same_chat_of_this_bot_only() -> TestResult {
+    let ada_chat: &'static str = "a:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let microsoft = Microsoft::start(Tenant {
+        messages: BTreeSet::from([(ada_chat, "1700000005000")]),
+        ..ada_only()
+    })?;
+    let connector = microsoft.connector()?;
+    let link = |chat: String| {
+        format!(
+            "https://teams.microsoft.com/l/message/{chat}/1700000005000?context=%7B%22contextType%22%3A%22chat%22%7D"
+        )
+    };
+    let own = connector.linked_message(&link(format!("19:{ADA}_{APP}@unq.gbl.spaces")))?;
+    let placed = microsoft
+        .react((&own.conversation, &own.message), None, None)
+        .await?;
+    assert_eq!(placed.conversation, ada_chat);
+
+    // A chat between two people, and the chat of a guest with the bot.
+    for chat in [format!("19:{ADA}_{BRAM}"), format!("19:{GUEST}_{APP}")] {
+        let other = connector.linked_message(&link(format!("{chat}@unq.gbl.spaces")))?;
+        let refused = microsoft
+            .react((&other.conversation, &other.message), None, None)
+            .await;
+        assert!(refused.is_err());
+    }
+    assert_eq!(microsoft.reactions().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reaction_out_of_reach_is_refused_and_none_is_placed() -> TestResult {
+    let microsoft = Microsoft::start(two_teams())?;
+    let now: Timestamp = NOW.parse()?;
+    let group = |app: &str, chat: &str| {
+        let target = TeamsTarget::GroupChat {
+            chat_id: chat.to_owned(),
+        };
+        held(app, chat, target, now)
+    };
+    let crew = "19:crew@thread.v2";
+    let left = "19:left@thread.v2";
+    let other_bot = "33333333-3333-4333-8333-333333333333";
+    let deleted = microsoft.react((QUOTES_THREAD, "1699"), None, None).await;
+    let left = microsoft
+        .react((left, "1800"), None, Some(&group(APP, left)?))
+        .await;
+    let foreign = microsoft
+        .react((crew, "1800"), None, Some(&group(other_bot, crew)?))
+        .await;
+    let private = microsoft
+        .react(("19:secret@thread.tacv2", "1700"), None, None)
+        .await;
+    let unknown_name = microsoft
+        .react((QUOTES_THREAD, "1701"), Some("white_check_mark:"), None)
+        .await;
+    let refused = [deleted, left, foreign, private, unknown_name].map(cause);
+    insta::assert_snapshot!(refused.join("\n"), @r"
+    Teams did not place the reaction: the message does not exist there or was deleted, or the app is no longer in that conversation
+    this app is no longer in the group chat `19:left@thread.v2`
+    reply reference registration does not match current registration
+    `19:secret@thread.tacv2` is neither a conversation this connector knows nor a channel open to this app; address a member by email
+    `white_check_mark:` is not a Teams reaction id, such as `like`; Microsoft lists them at https://learn.microsoft.com/microsoftteams/platform/agents-in-teams/teams-reactions-reference
+    ");
+    assert!(microsoft.reactions().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reaction_teams_did_not_confirm_is_never_reported_as_placed() -> TestResult {
+    let microsoft = Microsoft::start(two_teams())?;
+    let mut refused = Vec::new();
+    for failure in [
+        Failure::Status(400),
+        Failure::Status(403),
+        Failure::Status(429),
+        Failure::Status(502),
+        Failure::LostAnswer,
+    ] {
+        lock(&microsoft.tenant).reaction_failure = Some(failure);
+        refused.push(cause(
+            microsoft.react((QUOTES_THREAD, "1701"), None, None).await,
+        ));
+    }
+    insta::assert_snapshot!(refused.join("\n"), @r"
+    Teams did not accept the reaction (HTTP 400); check the message id, and the reaction id against https://learn.microsoft.com/microsoftteams/platform/agents-in-teams/teams-reactions-reference
+    Teams did not place the reaction: the message does not exist there or was deleted, or the app is no longer in that conversation
+    Teams did not place the reaction: this app reacts too fast; ask again in a moment
+    Teams did not confirm the reaction, which may have been placed; asking again cannot place it twice
+    Teams did not confirm the reaction, which may have been placed; asking again cannot place it twice
+    ");
+
+    // Asking again after the lost answer places nothing twice.
+    lock(&microsoft.tenant).reaction_failure = None;
+    microsoft.react((QUOTES_THREAD, "1701"), None, None).await?;
+    assert_eq!(microsoft.reactions().len(), 1);
     Ok(())
 }

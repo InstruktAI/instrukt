@@ -289,6 +289,24 @@ impl ResolvedConnector {
     }
 }
 
+/// The provider's id of the conversation `raw` names and, on a push connector,
+/// the verified reference held for it. One of another registration is refused.
+pub(super) fn known_conversation(
+    home: &Home,
+    company: &ProjectSlug,
+    connector: &str,
+    registration: Option<&str>,
+    raw: &str,
+) -> Result<(String, Option<String>), ConversationError> {
+    let Some(registration) = registration else {
+        return Ok((raw.to_owned(), None));
+    };
+    Ok((
+        provider_conversation(raw).to_owned(),
+        held_reply_reference(home, company, connector, raw, registration)?,
+    ))
+}
+
 /// Resolve `spec` through `client`, the company's connector `name`, under its
 /// current `registration`. A raw conversation id goes with the verified
 /// reference held for it, and one of another registration is refused.
@@ -300,11 +318,11 @@ pub(crate) async fn resolve_target(
     registration: Option<&str>,
     spec: &TargetSpec,
 ) -> Result<ResolvedTarget, ConversationError> {
-    let (spec, held) = match (spec, registration) {
-        (TargetSpec::Conversation(raw), Some(registration)) => (
-            TargetSpec::Conversation(provider_conversation(raw).to_owned()),
-            held_reply_reference(home, company, name, raw, registration)?,
-        ),
+    let (spec, held) = match spec {
+        TargetSpec::Conversation(raw) => {
+            let (conversation, held) = known_conversation(home, company, name, registration, raw)?;
+            (TargetSpec::Conversation(conversation), held)
+        }
         _ => (spec.clone(), None),
     };
     client

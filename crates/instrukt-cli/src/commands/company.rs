@@ -159,8 +159,8 @@ enum Command {
     /// Name the message in one way: with the id its envelope shows
     /// (`message=<id>`), or with the link to it from the messaging app. The
     /// command succeeds only when the provider confirms the reaction, and
-    /// says so when it was already there. It is no reply: answer the person
-    /// with `instrukt company reply`.
+    /// says so when it was already there; Microsoft Teams does not tell. It is
+    /// no reply: answer the person with `instrukt company reply`.
     #[command(group = clap::ArgGroup::new("address").required(true).args(["message", "link"]))]
     React {
         /// Target company slug (optional when bound; required with `--connector`
@@ -182,8 +182,9 @@ enum Command {
         /// The messaging app's link to the message.
         #[arg(long, value_name = "URL")]
         link: Option<String>,
-        /// The provider's name of another reaction. Defaults to the
-        /// connector's check mark.
+        /// The provider's name of another reaction: a Slack emoji name such as
+        /// `eyes`, or a Microsoft Teams reaction id such as `like`. Defaults to
+        /// the connector's check mark.
         #[arg(long, value_name = "NAME")]
         reaction: Option<String>,
         /// Emit the placed reaction as JSON.
@@ -523,16 +524,20 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 ctx.out.json(&placed)?;
             } else {
                 ctx.out.line(&format!(
-                    "Reaction {} {} message {} ({}, conversation {}).",
+                    "Reaction {} {} message {} ({}, conversation {}).{}",
                     placed.reaction,
-                    if placed.already_present {
-                        "was already on"
-                    } else {
-                        "placed on"
+                    match placed.already_present {
+                        Some(true) => "was already on",
+                        Some(false) => "placed on",
+                        None => "is on",
                     },
                     placed.message,
                     placed.connector,
-                    placed.conversation
+                    placed.conversation,
+                    match placed.already_present {
+                        Some(_) => "",
+                        None => " The provider does not tell whether it was there before.",
+                    }
                 ))?;
             }
             Ok(ExitCode::SUCCESS)

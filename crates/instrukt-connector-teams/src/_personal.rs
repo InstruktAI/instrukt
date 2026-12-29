@@ -18,7 +18,7 @@ use instrukt_connector::{
 use jiff::{SignedDuration, Timestamp};
 use teams_protocol::{
     BotCredentials, GraphAttachment, GraphChatMessage, GraphClient, GraphMessageAuthor,
-    GraphMessageType, GraphPage, ProtocolError,
+    GraphMessageType, GraphPage, ProtocolError, is_guid,
 };
 
 use crate::_context::{
@@ -68,14 +68,33 @@ impl From<Unreadable> for ConnectorError {
     }
 }
 
+/// How Graph's id of a chat between two parties ends.
+pub(crate) const PERSONAL_CHAT_SUFFIX: &str = "@unq.gbl.spaces";
+
 /// Graph's id of the personal chat between `member` and the bot. It differs
 /// from the Bot Connector's conversation id (`a:…`), which Graph does not know.
 fn graph_chat_id(creds: &BotCredentials, member: &str) -> String {
     format!(
-        "19:{}_{}@unq.gbl.spaces",
+        "19:{}_{}{PERSONAL_CHAT_SUFFIX}",
         member.to_ascii_lowercase(),
         creds.app_id.to_ascii_lowercase()
     )
+}
+
+/// The member whose personal chat with the bot Graph calls `chat_id`. `None`
+/// when that chat is not one of this bot's.
+pub(crate) fn graph_chat_member<'a>(creds: &BotCredentials, chat_id: &'a str) -> Option<&'a str> {
+    let (one, other) = chat_id
+        .strip_prefix("19:")?
+        .strip_suffix(PERSONAL_CHAT_SUFFIX)?
+        .split_once('_')?;
+    let is_bot = |id: &str| id.eq_ignore_ascii_case(&creds.app_id);
+    let member = match (is_bot(one), is_bot(other)) {
+        (false, true) => one,
+        (true, false) => other,
+        _ => return None,
+    };
+    is_guid(member).then_some(member)
 }
 
 async fn read_page(

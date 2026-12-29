@@ -94,6 +94,10 @@ struct FakeTeamsState {
     /// Teams of the tenant without the app.
     other_teams: Vec<(&'static str, &'static str)>,
     posts: Vec<TeamsPost>,
+    /// `(conversation id, message id)` of the messages a reaction can go on.
+    messages: Vec<(String, String)>,
+    /// `(conversation id, message id, reaction)` of the bot's reactions.
+    reactions: Vec<(String, String, String)>,
     post_seq: usize,
     total_wire_requests: usize,
     fail_once_paths: Vec<String>,
@@ -304,6 +308,22 @@ impl FakeTeams {
             .unwrap_or_else(PoisonError::into_inner)
             .posts
             .clone()
+    }
+
+    /// Let `message` stand in `conversation`, as the Bot Connector names both.
+    pub fn add_message(&self, conversation: &str, message: &str) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.messages
+            .push((conversation.to_owned(), message.to_owned()));
+    }
+
+    /// The bot's reactions, as `<conversation> <message> <reaction>`.
+    pub fn reactions(&self) -> Vec<String> {
+        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.reactions
+            .iter()
+            .map(|(conversation, message, reaction)| format!("{conversation} {message} {reaction}"))
+            .collect()
     }
 
     pub fn total_wire_requests(&self) -> usize {
@@ -557,6 +577,30 @@ fn handle_mock_request(
             format!("bot-msg-{seq}")
         };
         respond_json(req, 200, &json!({"id": id}));
+        return;
+    }
+
+    // Reactions of the bot: `PUT …/v3/conversations/{c}/activities/{m}/reactions/{r}`
+    if host == "smba.trafficmanager.net" && method == Method::Put {
+        let (_, rest) = path.split_once("/v3/conversations/").unwrap_or_default();
+        let segments: Vec<String> = rest.split('/').map(url_decode_segment).collect();
+        let [conversation, activities, message, reactions, reaction] = segments.as_slice() else {
+            respond_json(req, 404, &json!({"error": "no such call"}));
+            return;
+        };
+        let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let standing = st
+            .messages
+            .contains(&(conversation.clone(), message.clone()));
+        if activities != "activities" || reactions != "reactions" || !standing {
+            respond_json(req, 404, &json!({"error": "no such message"}));
+            return;
+        }
+        let placed = (conversation.clone(), message.clone(), reaction.clone());
+        if !st.reactions.contains(&placed) {
+            st.reactions.push(placed);
+        }
+        let _ = req.respond(Response::empty(200));
         return;
     }
 
