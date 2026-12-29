@@ -1544,6 +1544,7 @@ fn wake(
                         if let sources::MainSyncOutcome::Advanced { previous, head } = sync
                             && considered.events
                             && considered.todos
+                            && serves_list(cx.home, considered)
                             && let Some(work) = &cx.wiring.work
                             && let Err(error) = crate::fleet_attention::main_advanced(
                                 cx.home,
@@ -1660,7 +1661,10 @@ fn wake(
         });
         for considered in considered {
             let project = &considered.project;
-            if considered.todos && code_on_github(cx.home, considered) {
+            if considered.todos
+                && serves_list(cx.home, considered)
+                && code_on_github(cx.home, considered)
+            {
                 // Dispatching one project can take many minutes. What waits
                 // for a session is handed over before each, so no pass of
                 // new work holds it back.
@@ -1982,6 +1986,21 @@ impl EventWake<'_, '_> {
         }
         self.owed.put_project(considered.project.slug.clone(), owed);
     }
+}
+
+/// Whether the considered project's todos are kept on this computer. A build
+/// computer leaves those of another one to it.
+fn serves_list(home: &Home, considered: &Considered) -> bool {
+    let project = &considered.project.slug;
+    let served = considered
+        .config
+        .runner_build_computer()
+        .map_err(Into::into)
+        .and_then(|build| instrukt_core::todo_lists::served_here(home, build, project));
+    served.unwrap_or_else(|error: instrukt_core::todo_lists::TodoListError| {
+        tracing::warn!(event = "todo_list_keeper_unread", %project, %error);
+        false
+    })
 }
 
 /// Whether the considered project's code is on GitHub: todos need it

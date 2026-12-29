@@ -138,7 +138,9 @@ fn findings_in_scope(
     }
     if let Layer::Project(root) = layer {
         found.extend(code_on_github(root, value, global.as_ref())?);
-        if todos_on(value, global.as_ref())? {
+        if todos_on(value, global.as_ref())?
+            && super::_llm::serves_list(home, global.as_ref(), Some(value))
+        {
             found.extend(super::_llm::todos_screening_finding(home, global.as_ref()));
         }
         found.extend(super::_review::findings(
@@ -267,7 +269,8 @@ fn findings_in_scope(
             for project_value in projects {
                 let selected = effective_value(Some(value), project_value.as_ref())?;
                 if effective_todos_on(&selected) {
-                    any_project_todos = true;
+                    any_project_todos |=
+                        super::_llm::serves_list(home, Some(value), project_value.as_ref());
                     if selected
                         .get("workflow")
                         .and_then(|w| w.get("domain"))

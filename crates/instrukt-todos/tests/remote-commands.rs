@@ -1,7 +1,8 @@
-//! Commands on a todo from the computer it is placed on: applied once,
-//! confined to that todo and that computer, and refused once the todo moved
-//! on (`project/instrukt/spec/feature/work/todos`, "Commands from the
-//! computer a todo runs on").
+//! Commands on a project's todos from the developer's other computers:
+//! applied once, admitted to the todo placed there or to the list, and
+//! refused once the todo moved on
+//! (`project/instrukt/spec/feature/work/todos`, "One list for all of a
+//! developer's computers").
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,7 +14,7 @@ use instrukt_core::config::{
 };
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
-use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
+use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
 use instrukt_runner::interfaces::{
     AcceptedDispatch, Claimant, Claims as _, DispatchReservation, Lane, PeerMessage, ProjectRef,
@@ -783,6 +784,74 @@ fn a_computer_that_is_no_build_computer_learns_nothing_of_the_list() -> TestResu
     assert_eq!(known, unknown);
     assert_eq!(known, ask(None, listing)?);
     assert_eq!(known, ask(None, creating("child", None)?)?);
+    assert!(home.record("child").is_err());
+    Ok(())
+}
+
+#[test]
+fn naming_a_stay_opens_nothing_but_that_todo() -> TestResult {
+    let home = HomeComputer::new()?;
+    let generation = home.place_on(LAPTOP)?;
+    let placed = home.record("placed")?.id;
+    let commit = CommitSha::parse(repo::git(&home.project.root, ["rev-parse", "HEAD"])?.trim())
+        .map_err(|error| error.to_string())?;
+    let raise = |todo: &str| -> TestResult<RemoteOperation> {
+        Ok(RemoteOperation::Raise {
+            todos: vec![slug(todo)?],
+            obligation: "Overlaps.".into(),
+        })
+    };
+    // Each is asked by a computer that is no build computer, under a stay.
+    let ask = |todo: &TodoId, operation: RemoteOperation| -> TestResult<RemoteReply> {
+        let request = RemoteRequest {
+            project: home.project.slug.clone(),
+            todo: Some(todo.clone()),
+            slug: Some(slug("placed")?),
+            identity: None,
+            generation: Some(generation),
+            build_computer: false,
+            command: "one".into(),
+            session: Some(SessionRef::parse(HERE)?),
+            checkout: None,
+            operation,
+        };
+        let question = Question {
+            from: machine(LAPTOP)?,
+            body: serde_json::to_vec(&request)?,
+        };
+        let answer = home.work().answer(&home.project, &question)?;
+        Ok(serde_json::from_slice(&answer)?)
+    };
+    let invented = TodoId::parse(&"0".repeat(32)).ok_or("an identity")?;
+    let list = || RemoteOperation::List {
+        selection: Selection::Active,
+    };
+
+    for operation in [
+        list(),
+        creating("child", None)?,
+        RemoteOperation::Reactivate {
+            key: "other".into(),
+        },
+        RemoteOperation::ReviewEvidence {
+            commit: commit.clone(),
+        },
+        RemoteOperation::KnownIssues,
+        RemoteOperation::KeepKnownIssue {
+            signal: "a signal".into(),
+            reason: "Known.".into(),
+        },
+        raise("other")?,
+    ] {
+        let reply = ask(&placed, operation.clone())?;
+        assert!(is_refused(&reply), "{operation:?}: {reply:?}");
+    }
+    for operation in [list(), raise("placed")?, RemoteOperation::Show] {
+        let reply = ask(&invented, operation.clone())?;
+        assert!(is_refused(&reply), "{operation:?}: {reply:?}");
+    }
+    let shown = ask(&placed, RemoteOperation::Show)?;
+    assert!(is_done(&shown), "{shown:?}");
     assert!(home.record("child").is_err());
     Ok(())
 }

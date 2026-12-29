@@ -101,6 +101,17 @@ fn takes_part(home: &Home) -> Result<(), String> {
     }
 }
 
+/// Whether this is a build computer. It runs the todos it keeps itself and
+/// hands none out.
+fn keeps_its_own(home: &Home) -> bool {
+    let build_computer =
+        Configuration::load_global(home).and_then(|config| config.runner_build_computer());
+    build_computer.unwrap_or_else(|error| {
+        tracing::warn!(event = "build_computer_unread", %error);
+        true
+    })
+}
+
 /// What a computer answers to show that `sign_in` was made at its own
 /// runtime. It names both computers, so an answer to one says nothing to
 /// another that passes it on.
@@ -152,6 +163,10 @@ impl Assigning<'_> {
     pub fn on(&self, named: &str) -> Result<(String, Option<String>), NotAssigned> {
         self.unstarted()?;
         takes_part(self.home).map_err(NotAssigned::Alone)?;
+        if keeps_its_own(self.home) {
+            let own = "the todos a build computer keeps itself run on it";
+            return Err(NotAssigned::Alone(own.into()));
+        }
         let computers = BuildComputers::new(self.home, true, self.now);
         let others = computers.fleet().map_or(&[][..], |(_, others)| others);
         let computer = others
@@ -377,6 +392,9 @@ impl<'a> BuildComputers<'a> {
     /// The computers that take a todo of `project` now, the one with the
     /// most room first.
     pub(crate) fn candidates(&self, project: &ProjectSlug, role: &RoleName) -> Vec<Candidate> {
+        if keeps_its_own(self.home) {
+            return Vec::new();
+        }
         let kind = (project.clone(), role.clone());
         if let Some(known) = self.asked.borrow().get(&kind) {
             return known.clone();

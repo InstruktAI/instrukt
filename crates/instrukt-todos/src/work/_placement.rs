@@ -1,7 +1,7 @@
 //! Where a todo's sessions run when that is not this computer, and the
 //! authority of a command that arrives from there
-//! (`project/instrukt/spec/feature/work/todos`, "Commands from the computer
-//! a todo runs on").
+//! (`project/instrukt/spec/feature/work/todos`, "One list for all of a
+//! developer's computers").
 //!
 //! The record stays here. A placement names the one other computer whose
 //! sessions may act on the todo, with a generation that rises each time the
@@ -11,15 +11,17 @@
 //! its change, so a repeat after a lost answer is recognised.
 
 use std::path::Path;
+use std::sync::Arc;
 
-use instrukt_core::config::AgentSelection;
+use instrukt_core::config::{AgentSelection, Configuration};
 use instrukt_core::ids::{SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
 use instrukt_core::state_db::rusqlite::{self, Connection, OptionalExtension, Transaction, params};
 use instrukt_core::state_db::{StateDbError, StateRead};
+use instrukt_runner::build_computers::Assigning;
 use instrukt_runner::interfaces::{
     AssignmentKind, ChosenComputer, Continuation, HostedTodo, PlacementStanding, Placements,
-    ProjectRef, TodoKind, TodoPlacement, WorkInterfaceError,
+    ProjectRef, TodoKind, TodoPlacement, WorkInterfaceError, WorkflowAssignments as _,
 };
 
 use instrukt_runner::runtime::WorktreeRequest;
@@ -28,9 +30,11 @@ use jiff::Timestamp;
 
 use super::_error::WorkError;
 use super::_model::TodoId;
+use super::_remote::RemoteOperation;
 use super::_session::Session;
 use super::_store::Store;
 use super::{Checkout, Work};
+use crate::workflow::Workflow;
 
 /// The computer a todo's sessions run on, other than this one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,21 +183,19 @@ pub(super) fn past_its_stay(
     Ok(!lasting && !worked_on(conn, path, command, &stay.todo)?)
 }
 
-/// Whether the session of `command` ever held an assignment on `todo`.
+/// Whether the session of `command` ever held an assignment on `todo`, also
+/// one that a later session took over.
 fn worked_on(
     conn: &Connection,
     path: &Path,
     command: &RemoteCommand,
     todo: &TodoId,
 ) -> Result<bool, WorkError> {
-    let session = command.session.as_ref().map(ToString::to_string);
-    Ok(conn
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM session_bindings WHERE todo_id = ?1 AND session = ?2)",
-            params![todo.as_str(), session],
-            |row| row.get(0),
-        )
-        .map_err(StateDbError::sqlite(path))?)
+    let Some(session) = &command.session else {
+        return Ok(false);
+    };
+    let held = super::_assignment::assignment_candidates(conn, path, session, &[])?;
+    Ok(held.iter().any(|held| held.is_on(todo.as_str())))
 }
 
 /// Admits a command given under `stay` while that stay lasts.
@@ -420,6 +422,80 @@ impl Work {
                 .map_err(StateDbError::sqlite(path))?;
             }
             Ok(generation)
+        })
+    }
+}
+
+/// Where a person has a todo run next.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ChosenPlace {
+    /// The other computer's name; `None` for the one that records the todo.
+    pub computer: Option<String>,
+    /// What speaks against it.
+    pub caution: Option<String>,
+}
+
+impl Work {
+    /// Has `todo` run on the computer `named`, or with `home` on the one that
+    /// records it, as a person chose.
+    pub fn run_on(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+        named: &str,
+    ) -> Result<ChosenPlace, WorkError> {
+        if let Some(home) = self.elsewhere(project, todo)? {
+            return home.read(RemoteOperation::RunOn {
+                computer: named.into(),
+            });
+        }
+        // Who asks is admitted to the todo; the choice itself is home's act.
+        Session::open_read(self, project)?.enter(todo)?;
+        let here = Work {
+            remote: None,
+            github: self.github_access(),
+            screening_gate: self.screening_gate.clone(),
+            home: self.home().clone(),
+            env: self.env().clone(),
+            clock: self.clock.clone(),
+            runtimes: self.runtimes().clone(),
+        };
+        let here = Arc::new(here);
+        let refused = |error: String| WorkError::refused(error);
+        let config = Configuration::load(self.home(), Some(&project.root))?;
+        let adapter = self
+            .runtimes()
+            .adapter(config.runner_runtime()?.name(), self.env())
+            .map_err(|error| refused(error.to_string()))?;
+        let role = Workflow::new(self.home().clone(), here.clone(), self.env().clone())
+            .assignment(project, todo)
+            .map_err(|error| refused(error.to_string()))?
+            .and_then(|assignment| assignment.orchestrator)
+            .ok_or_else(|| refused(format!("`{todo}` has no work to start now")))?;
+        let assigning = Assigning {
+            home: self.home(),
+            adapter: adapter.as_ref(),
+            placements: here.as_ref(),
+            project,
+            todo,
+            role: &role,
+            now: self.now(),
+        };
+        if named.eq_ignore_ascii_case("home") {
+            assigning
+                .here()
+                .map_err(|error| refused(error.to_string()))?;
+            return Ok(ChosenPlace {
+                computer: None,
+                caution: None,
+            });
+        }
+        let (computer, caution) = assigning
+            .on(named)
+            .map_err(|error| refused(error.to_string()))?;
+        Ok(ChosenPlace {
+            computer: Some(computer),
+            caution,
         })
     }
 }

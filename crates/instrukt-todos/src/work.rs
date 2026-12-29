@@ -94,7 +94,7 @@ pub use _ops::{
     CreateRequest, ListEntry, ListPhase, Listing, ManualHold, Outcome, PrerequisiteView,
     RecordedWork, Selection, ShownTodo, StampOptions, TodoView, UpdateReport, UpdateRequest,
 };
-pub use _placement::{Placement, RemoteCommand, Stay};
+pub use _placement::{ChosenPlace, Placement, RemoteCommand, Stay};
 pub use _ports::WorkExistence;
 pub(crate) use _ports::waits_on_person;
 pub use _remote::{

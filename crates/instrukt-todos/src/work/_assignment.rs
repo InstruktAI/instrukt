@@ -62,6 +62,13 @@ pub(crate) struct AssignmentCandidate {
     assignment: Assignment,
 }
 
+impl AssignmentCandidate {
+    /// Whether the assignment is on the todo with this identity.
+    pub(super) fn is_on(&self, todo: &str) -> bool {
+        self.assignment.todo.as_deref() == Some(todo)
+    }
+}
+
 /// The one assignment a session's candidates resolve to. They must share
 /// one (project, todo, role, worker) scope, released attempts included;
 /// within it the active attempt wins, else the highest released attempt.

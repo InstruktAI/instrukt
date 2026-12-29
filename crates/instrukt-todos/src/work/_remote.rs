@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_core::capabilities::Action;
-use instrukt_core::config::{self, AgentSelection, Agents, Env, Module};
+use instrukt_core::config::{self, AgentSelection, Agents, Configuration, Env, Module};
 use instrukt_core::github::Bot;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
@@ -146,6 +146,18 @@ pub enum RemoteOperation {
     Submit {
         submission: WorktreeSubmission,
     },
+    /// Has the todo run on the computer of this name.
+    RunOn {
+        computer: String,
+    },
+    KnownIssues,
+    KeepKnownIssue {
+        signal: String,
+        reason: String,
+    },
+    ForgetKnownIssue {
+        id: String,
+    },
 }
 
 /// The role a session holds at home and the bot its commits are by. Public
@@ -160,7 +172,9 @@ impl RemoteOperation {
     /// The action a role needs a grant for.
     fn action(&self) -> Action {
         match self {
-            Self::Show | Self::ShowAll | Self::Author | Self::List { .. } => Action::TodoRead,
+            Self::Show | Self::ShowAll | Self::Author | Self::List { .. } | Self::KnownIssues => {
+                Action::TodoRead
+            }
             Self::ReadArtifact { .. } | Self::DiffArtifact { .. } | Self::ReviewEvidence { .. } => {
                 Action::ArtifactRead
             }
@@ -177,11 +191,39 @@ impl RemoteOperation {
             | Self::Freeze
             | Self::Unfreeze
             | Self::Remove
-            | Self::Reactivate { .. } => Action::TodoWrite,
+            | Self::Reactivate { .. }
+            | Self::RunOn { .. }
+            | Self::KeepKnownIssue { .. }
+            | Self::ForgetKnownIssue { .. } => Action::TodoWrite,
             Self::Raise { .. } => Action::AttentionRaise,
             Self::ReserveAttempt { .. }
             | Self::BindAttempt { .. }
             | Self::ResolveAttempt { .. } => Action::AssignmentWrite,
+        }
+    }
+
+    /// Whether it leaves the record as it is.
+    fn reads(&self) -> bool {
+        matches!(
+            self,
+            Self::Show
+                | Self::ShowAll
+                | Self::Author
+                | Self::List { .. }
+                | Self::ReadArtifact { .. }
+                | Self::DiffArtifact { .. }
+                | Self::ReviewEvidence { .. }
+                | Self::KnownIssues
+        )
+    }
+
+    /// Whether it is about more than the todo `slug` it is sent for, so that
+    /// a stay of that todo admits none of it.
+    fn is_list_wide(&self, slug: Option<&TodoSlug>) -> bool {
+        match self {
+            Self::Reactivate { .. } => true,
+            Self::Raise { todos, .. } => todos.iter().any(|todo| Some(todo) != slug),
+            _ => self.is_on_the_project(),
         }
     }
 
@@ -197,6 +239,9 @@ impl RemoteOperation {
                 | Self::RecordReview { .. }
                 | Self::ExemptFromReview { .. }
                 | Self::Submit { .. }
+                | Self::KnownIssues
+                | Self::KeepKnownIssue { .. }
+                | Self::ForgetKnownIssue { .. }
         )
     }
 
@@ -319,8 +364,18 @@ impl Work {
         project: &ProjectRef,
         question: &Question,
     ) -> Result<Vec<u8>, serde_json::Error> {
+        let (home, now) = (self.home().clone(), self.now());
         let reply = match serde_json::from_slice::<RemoteRequest>(&question.body) {
-            Ok(request) => self.carry_out(project, question, request),
+            Ok(request) => {
+                let reads = request.operation.reads();
+                let reply = self.carry_out(project, question, request);
+                if !reads && matches!(reply, RemoteReply::Done { .. }) {
+                    // What it recorded is announced at once, as after a
+                    // command here.
+                    instrukt_runner::transport::announce(&home, now);
+                }
+                reply
+            }
             Err(error) => RemoteReply::Refused {
                 reason: format!("this instrukt cannot read the command: {error}"),
             },
@@ -344,8 +399,9 @@ impl Work {
             _ => None,
         };
         let session = request.session;
+        let list_wide = request.operation.is_list_wide(request.slug.as_ref());
         let stay = match (request.todo, request.generation) {
-            (Some(todo), Some(generation)) => Some(Stay { todo, generation }),
+            (Some(todo), Some(generation)) if !list_wide => Some(Stay { todo, generation }),
             _ => None,
         };
         let work = self.for_remote(RemoteCommand {
@@ -401,7 +457,18 @@ impl Work {
             RemoteOperation::Submit { submission } => {
                 return settled(work.take_submission(project, submission, session));
             }
-            RemoteOperation::Raise { todos, obligation } if !todos.is_empty() => {
+            RemoteOperation::KnownIssues => {
+                return settled(work.known_issues(project).map(|known| reply(&known)));
+            }
+            RemoteOperation::KeepKnownIssue { signal, reason } => {
+                let kept = work.keep_known_issue(project, &signal, &reason);
+                return settled(kept.map(|kept| reply(&kept)));
+            }
+            RemoteOperation::ForgetKnownIssue { id } => {
+                let forgotten = work.forget_known_issue(project, &id);
+                return settled(forgotten.map(|()| reply(&())));
+            }
+            RemoteOperation::Raise { todos, obligation } if list_wide => {
                 let raised = work.raise(project, &todos, session.as_ref(), &obligation);
                 return settled(raised.map(|identity| reply(&identity)));
             }
@@ -422,13 +489,13 @@ impl Work {
                 request: StampRequest::FinalizeReady,
             }
         );
-        if let Err(error) = work.take_commits(project, todo, handing_over) {
-            return refusal(error);
-        }
         let address = TodoAddress {
             slug: todo.clone(),
             identity: request.identity,
         };
+        if let Err(error) = work.take_commits(project, &address, handing_over) {
+            return refusal(error);
+        }
         if operation == RemoteOperation::ShowAll {
             return settled(work.shown_here(project, &address).map(|mut shown| {
                 drop_contents(&mut shown.view.record);
@@ -437,12 +504,6 @@ impl Work {
         }
         // A handoff commits with its event, as from this computer.
         let events = DbEventLog::new(RunnerState::new(work.home()), work.now());
-        let logs = matches!(
-            operation,
-            RemoteOperation::Stamp { .. }
-                | RemoteOperation::Update { .. }
-                | RemoteOperation::Decide { .. }
-        );
         let done = match operation {
             RemoteOperation::Show => work.show(project, &address).map(|mut view| {
                 drop_contents(&mut view.record);
@@ -563,6 +624,9 @@ impl Work {
             RemoteOperation::Freeze => work.freeze(project, todo).map(reply_changed),
             RemoteOperation::Unfreeze => work.unfreeze(project, todo).map(reply_changed),
             RemoteOperation::Remove => work.remove(project, todo).map(reply_changed),
+            RemoteOperation::RunOn { computer } => work
+                .run_on(project, todo, &computer)
+                .map(|chosen| reply(&chosen)),
             RemoteOperation::ShowAll
             | RemoteOperation::Create { .. }
             | RemoteOperation::List { .. }
@@ -570,14 +634,13 @@ impl Work {
             | RemoteOperation::ReviewEvidence { .. }
             | RemoteOperation::RecordReview { .. }
             | RemoteOperation::ExemptFromReview { .. }
-            | RemoteOperation::Submit { .. } => Err(WorkError::refused(
+            | RemoteOperation::Submit { .. }
+            | RemoteOperation::KnownIssues
+            | RemoteOperation::KeepKnownIssue { .. }
+            | RemoteOperation::ForgetKnownIssue { .. } => Err(WorkError::refused(
                 "this command is about the list, not about one todo",
             )),
         };
-        if done.is_ok() && logs {
-            // What it recorded is announced at once, as after a command here.
-            instrukt_runner::transport::announce(work.home(), work.now());
-        }
         settled(done)
     }
 
@@ -641,7 +704,6 @@ impl Work {
         };
         worktree_submission::accept(self.home(), &submission)
             .map_err(|error| WorkError::refused(error.to_string()))?;
-        instrukt_runner::transport::announce(self.home(), self.now());
         Ok(reply(&()))
     }
 
@@ -728,18 +790,23 @@ impl Work {
     fn take_commits(
         &self,
         project: &ProjectRef,
-        todo: &TodoSlug,
+        address: &TodoAddress,
         handing_over: bool,
     ) -> Result<(), WorkError> {
+        let mut s = Session::open_read(self, project)?;
+        // This admits every command on a todo, also one that reads nothing of
+        // the record itself.
+        let index = match address.identity {
+            Some(_) => s.locate(address)?,
+            None => s.enter(&address.slug)?,
+        };
+        let record = &s.items[index].record;
         let Some((command, checkout)) = self
             .remote()
             .and_then(|command| Some((command, command.checkout.as_ref()?)))
         else {
             return Ok(());
         };
-        let mut s = Session::open_read(self, project)?;
-        let index = s.enter(todo)?;
-        let record = &s.items[index].record;
         _handover::receive(&s, record, command, checkout)?;
         if handing_over {
             _handover::publish_branch(&s, record)?;
@@ -781,6 +848,10 @@ impl RemoteCommands {
         let Ok(request) = serde_json::from_slice::<RemoteRequest>(&question.body) else {
             return Ok(None);
         };
+        // The lists a build computer keeps are used on it alone.
+        if Configuration::load_global(&self.home)?.runner_build_computer()? {
+            return Ok(None);
+        }
         let published = PublishedRecord::load(&self.home, &request.project)
             .map_err(|error| WorkError::refused(error.to_string()));
         let Some(record) = published.inspect_err(|error| {

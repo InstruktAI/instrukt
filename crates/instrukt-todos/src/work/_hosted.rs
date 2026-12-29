@@ -10,11 +10,12 @@
 use std::path::Path;
 use std::time::Duration;
 
-use instrukt_core::config::{AgentSelection, Configuration, Module, module_enabled};
+use instrukt_core::config::{AgentSelection, Configuration, Module};
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::machine::{self, MachineId};
 use instrukt_core::state_db::rusqlite::{OptionalExtension as _, params};
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
+use instrukt_core::todo_lists::Keeper;
 use instrukt_runner::computer_fleet;
 use instrukt_runner::interfaces::{ClaimOutcome, ProjectRef};
 use instrukt_runner::transport::peers::Peers;
@@ -22,7 +23,6 @@ use instrukt_runner::worktree_submission::{self, WorktreeSubmission};
 use serde::de::DeserializeOwned;
 
 use super::_error::WorkError;
-use super::_keeper::Keeper;
 use super::_model::{TodoAddress, TodoId, TodoRecord};
 use super::_placement::Stay;
 use super::_remote::{self, RemoteOperation, RemoteReply, RemoteRequest};
@@ -148,9 +148,12 @@ impl Work {
         project: &'w ProjectRef,
     ) -> Result<Option<Elsewhere<'w>>, WorkError> {
         // Without todos a project has no list to look for.
-        if self.remote().is_some()
-            || !module_enabled(self.home(), Some(&project.root), Module::Todos)?
-        {
+        if self.remote().is_some() || !self.is_build_computer()? {
+            return Ok(None);
+        }
+        let config = Configuration::load(self.home(), Some(&project.root))?;
+        let here = config.project()?.as_ref() == Some(&project.slug);
+        if here && !config.module_enabled(Module::Todos)? {
             return Ok(None);
         }
         Ok(match self.keeper(&project.slug)? {
@@ -391,12 +394,13 @@ impl Elsewhere<'_> {
             return Err(unreachable("it does not answer".into()));
         }
         // What acts outside the record is asked once: a repeat would act twice.
-        let attempts = if request.operation.acts_outside() {
-            1
-        } else {
-            ATTEMPTS
+        let (patience, attempts) = match &request.operation {
+            // Home asks that computer first.
+            RemoteOperation::RunOn { .. } => (3 * PATIENCE, 1),
+            operation if operation.acts_outside() => (PATIENCE, 1),
+            _ => (PATIENCE, ATTEMPTS),
         };
-        let reply = _remote::send(&peers, &self.home, &request, PATIENCE, attempts)
+        let reply = _remote::send(&peers, &self.home, &request, patience, attempts)
             .map_err(|error| WorkError::refused(error.to_string()))?;
         match reply {
             RemoteReply::Done { result } => serde_json::from_value(result)

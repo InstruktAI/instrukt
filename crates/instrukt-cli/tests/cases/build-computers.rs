@@ -23,6 +23,7 @@ use crate::common::TestEnv;
 use crate::common::nats::NatsServer;
 use crate::common::t3_readiness::{_links, _room};
 use crate::common::wait_until;
+use crate::fixtures::documented::sync;
 use crate::fixtures::flavor::{Tracked, change};
 use crate::fixtures::history as fleet;
 use crate::fixtures::work::{Computer, Project};
@@ -529,24 +530,96 @@ fn work_starts_on_another_computer_in_the_one_list() -> anyhow::Result<()> {
         "log",
         "Noted there.",
     ]))?;
-    let shown = said(there(&["todo", "show", "more"]))?;
+    let read = said(there(&["todo", "show", "more"]))?;
 
     let names = |listed: &str| -> Vec<String> {
-        let words = listed.lines().filter_map(|line| line.split(' ').next());
+        // Below the todos the home computer explains its board, once it has one.
+        let todos = listed.lines().take_while(|line| !line.is_empty());
+        let words = todos.filter_map(|line| line.split(' ').next());
         words.map(str::to_owned).collect()
     };
     assert_eq!(names(&listed), names(&home.todo(["list"])), "{listed}");
     assert!(names(&listed).contains(&"more".to_owned()), "{listed}");
-    assert!(shown.contains("  Thought of there."), "{shown}");
+    assert!(read.contains("  Thought of there."), "{read}");
     assert_eq!(
         home.todo(["artifacts", "read", "here", "log"]).trim_end(),
         "Noted there."
     );
     said(there(&["todo", "freeze", "more"]))?;
     said(there(&["todo", "unfreeze", "more"]))?;
+    let identity = shown(&home, "more")?["record"]["id"].clone();
+    let retained = format!("more@{}", identity.as_str().context("an identity")?);
     said(there(&["todo", "remove", "more"]))?;
+    let withdrawn = said(there(&["todo", "show", &retained]))?;
+    assert!(
+        withdrawn.contains("record status: withdrawn"),
+        "{withdrawn}"
+    );
     said(there(&["todo", "reactivate", "more"]))?;
     assert!(home.todo(["list"]).contains("more"));
+
+    let place = ["todo", "update", "more", "--computer", "home"];
+    insta::assert_snapshot!(said(there(&place))?.trim_end(), @"more starts on your home computer next");
+    let bug = ["bugs", "report", "--approved", "The parser drops a list."];
+    said(there(&[&bug[..], &["--slug", "fix-list"]].concat()))?;
+    let bugs = said(there(&["bugs", "list"]))?;
+    assert_eq!(bugs, "fix-list | active | not started\n");
+    said(there(&[
+        "bugs", "suppress", "a signal", "--reason", "Known.",
+    ]))?;
+    assert_eq!(said(there(&["bugs", "suppressions"]))?.lines().count(), 1);
+    let kept = Home::at_user_home(home.env.home().to_path_buf()).state_dir();
+    assert!(kept.join("known-issues/demo.json").is_file());
+
+    // A person approves there, after an independent review, as at home.
+    let feature = [
+        "todo",
+        "create",
+        "idea",
+        "An idea.",
+        "--kind",
+        "feature",
+        "--approved",
+    ];
+    said(there(&feature))?;
+    said(there(&[
+        "todo",
+        "artifacts",
+        "write",
+        "idea",
+        "prd",
+        "The plan.",
+    ]))?;
+    let approve = ["todo", "stamp", "idea", "--prd-approved", "--by", "human"];
+    let approve = [
+        &approve[..],
+        &["--reason", "\"Yes\" (2030-01-01T00:00:00Z)"],
+    ]
+    .concat();
+    let unreviewed = refusal(there(&approve))?;
+    let report = [
+        "todo",
+        "artifacts",
+        "write",
+        "idea",
+        "prd-review-findings",
+        "Sound.",
+    ];
+    said(agent(&laptop, "reviewer", &report))?;
+    let verdict = [
+        "todo",
+        "stamp",
+        "idea",
+        "--verdict",
+        "approve",
+        "--phase",
+        "prd_review",
+    ];
+    said(agent(&laptop, "reviewer", &verdict))?;
+    said(there(&approve))?;
+    assert!(!unreviewed.is_empty());
+    let gate = &shown(&home, "idea")?["ledger"]["gates"]["prd_approval"]["status"];
+    assert_eq!(gate, "approved", "{gate}");
 
     // With the home computer gone nothing is recorded on either.
     drop(service);
@@ -604,6 +677,52 @@ fn a_project_started_on_another_computer_keeps_its_todos_there() -> anyhow::Resu
         2,
         "{listed}"
     );
+
+    // Set up on the home computer later, the project gets no second list.
+    sync(&home.env, &home.repo);
+    let _service = answering(&cluster, &laptop, LAPTOP)?;
+    let doubled = ["create", "third", "Draw.", "--kind", "change", "--approved"];
+    let doubled = home
+        .env
+        .instrukt(home.repo.path())
+        .arg("todo")
+        .args(doubled)
+        .assert();
+    insta::assert_snapshot!(refusal(doubled)?, @"instrukt: the todos of `demo` are kept on Test computer, where the project was started; use them there");
+    Ok(())
+}
+
+#[test]
+fn todos_from_before_a_computer_joined_are_named_and_not_worked_on() -> anyhow::Result<()> {
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = (Tracked::without_nats(false), Tracked::without_nats(true));
+    fleet::join_cluster(&home.env, &cluster, HOME);
+    fleet::join_cluster(&laptop.env, &cluster, LAPTOP);
+    change(&home, "kept");
+    change(&laptop, "older");
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    let installation = || -> anyhow::Result<String> {
+        let mut check = laptop.env.instrukt(laptop.repo.path());
+        let checked = check.args(["install", "--check"]).output()?;
+        Ok(String::from_utf8(
+            [checked.stdout, checked.stderr].concat(),
+        )?)
+    };
+    drop_global(&laptop.env, "llm")?;
+    let undecided = installation()?;
+
+    let _service = answering(&cluster, &home, HOME)?;
+    laptop.tick();
+    let listed = said(agent(&laptop, "laptop-agent", &["todo", "list"]))?;
+    laptop.tick();
+    let settled = installation()?;
+
+    assert!(undecided.contains("llm.screening"), "{undecided}");
+    assert!(!settled.contains("llm.screening"), "{settled}");
+    assert!(settled.contains("only here: older;"), "{settled}");
+    assert!(listed.starts_with("kept ·"), "{listed}");
+    assert!(!listed.contains("older"), "{listed}");
+    assert_eq!(laptop.rt.fake().threads().len(), 0);
     Ok(())
 }
 

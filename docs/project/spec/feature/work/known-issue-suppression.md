@@ -29,6 +29,14 @@ retained set is the project's list of triaged known issues: the duplication
 question of the bug front door points every filer at it
 (`project/instrukt/spec/feature/work/todos`, Bug reports).
 
+<!-- planned:work-from-any-computer -->
+
+The retained set belongs to the project's todo list and is read and changed on
+the computer that keeps it (`project/instrukt/spec/feature/work/todos`, One list
+for all of a developer's computers).
+
+<!-- /planned:work-from-any-computer -->
+
 An unreadable suppression set leaves classification incomplete and is reported
 under the hunter's recovery contract. It is never treated as an empty set.
 The owning procedure is `sdlc/procedure/maintenance/log-bug-hunter`; the work

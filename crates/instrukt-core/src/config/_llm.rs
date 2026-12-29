@@ -17,6 +17,7 @@ use super::_secrets::{SecretSnapshot, SecretSource, SecretValue, reference};
 use super::_url::{INGRESS_ENDPOINT, is_admitted, redact_url};
 use super::_validate::effective_todos_on;
 use crate::home::Home;
+use crate::ids::ProjectSlug;
 
 /// The top-level global-layer key holding purpose-scoped LLM endpoint settings.
 pub const LLM_KEY: &str = "llm";
@@ -641,6 +642,29 @@ pub fn withholds_todos(finding: &Finding) -> bool {
     finding.kind == FindingKind::TodosNeedScreening
 }
 
+/// Whether this computer serves the todo list of the project that `layer`
+/// declares, so that the list's needs are this computer's. One that cannot be
+/// told counts as its own.
+pub(super) fn serves_list(home: &Home, global: Option<&Value>, layer: Option<&Value>) -> bool {
+    let project = layer
+        .and_then(|layer| layer.get("project")?.as_str())
+        .and_then(|project| ProjectSlug::parse(project).ok());
+    serves_project(home, global, project.as_ref())
+}
+
+fn serves_project(home: &Home, global: Option<&Value>, project: Option<&ProjectSlug>) -> bool {
+    let build_computer = global
+        .and_then(|global| global.get("runner")?.get("build_computer")?.as_bool())
+        .unwrap_or(false);
+    let Some(project) = project else {
+        return true;
+    };
+    crate::todo_lists::served_here(home, build_computer, project).unwrap_or_else(|error| {
+        tracing::debug!(event = "todo_list_keeper_unread", %project, %error);
+        true
+    })
+}
+
 /// Checks whether `modules.todos` has its required valid global `llm.screening`
 /// configuration for `(home, repo_root)`. Returns `None` when todos are off or
 /// `llm.screening` is ready; otherwise returns the `TodosNeedScreening` finding.
@@ -653,20 +677,27 @@ pub fn validate_todos_screening(
         Some(admitted) => admitted.global_layer().cloned(),
         None => read_usable(home, &Layer::Global)?,
     };
-    let todos_on = if let Some(config) = served
+    let admitted = served
         .as_ref()
-        .and_then(|admitted| admitted.layer(repo_root))
-    {
-        config.module_enabled(super::Module::Todos)?
+        .and_then(|admitted| admitted.layer(repo_root));
+    let (todos_on, serves) = if let Some(config) = admitted {
+        let project = config.project()?;
+        (
+            config.module_enabled(super::Module::Todos)?,
+            serves_project(home, global.as_ref(), project.as_ref()),
+        )
     } else {
         let project = match repo_root {
             Some(root) => read_project_usable(home, root, global.as_ref())?,
             None => None,
         };
         let effective = effective_value(global.as_ref(), project.as_ref())?;
-        effective_todos_on(&effective)
+        (
+            effective_todos_on(&effective),
+            serves_list(home, global.as_ref(), project.as_ref()),
+        )
     };
-    if !todos_on {
+    if !todos_on || !serves {
         return Ok(None);
     }
     let Some(finding) = todos_screening_finding(home, global.as_ref()) else {
@@ -687,7 +718,8 @@ pub(super) fn global_todos_need_screening(
     let mut todos_active = false;
     for project_value in published_project_layers(home, global)? {
         let selected = effective_value(Some(global), project_value.as_ref())?;
-        if effective_todos_on(&selected) {
+        if effective_todos_on(&selected) && serves_list(home, Some(global), project_value.as_ref())
+        {
             todos_active = true;
             break;
         }

@@ -27,6 +27,8 @@ main.
 
 ## Steps
 
+<!-- planned-change:work-from-any-computer -->
+
 1. **Check the live work first.** Before starting, look for an existing home
    for the change. Read `instrukt todo list`, which lists the todos the change
    could overlap with; for each plausible match read its `input`, and inspect
@@ -36,6 +38,22 @@ main.
    Where the active runtime lists and reads threads, find unsettled top-level
    threads in the project or home and read the opening and latest messages of
    each plausible overlap:
+
+<!-- change:work-from-any-computer -->
+
+1. **Check the live work first.** Before starting, look for an existing home
+   for the change. Read `instrukt todo list`, which lists the todos the change
+   could overlap with; for each plausible match read its `input`, and inspect
+   its current state when whether it has started build affects the choice.
+   Live work also runs outside todos: read `git worktree list` for active
+   non-todo worktrees and branches, and the project's open pull requests.
+   Where the active runtime lists and reads threads, find unsettled top-level
+   threads in the project or home and read the opening and latest messages of
+   each plausible overlap. Where the runtime is linked to other computers of the
+   same developer, include the project's threads there, and name any computer
+   you could not look at when you report what you found:
+
+<!-- /planned-change:work-from-any-computer -->
 
    <!-- @config: runtime.look_around -->
 

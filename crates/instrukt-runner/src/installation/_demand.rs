@@ -248,6 +248,12 @@ pub(super) fn read(
                 "registered project identity differs from checkout"
             );
             let todos = config.module_enabled(Module::Todos)?;
+            // What only reflecting a list needs is the keeper's to have.
+            let keeps_list = instrukt_core::todo_lists::served_here(
+                home,
+                global.runner_build_computer()?,
+                &record.project,
+            )?;
             if todos {
                 demand.blueprint.push(record.project.to_string());
             }
@@ -272,7 +278,7 @@ pub(super) fn read(
             } else {
                 None
             };
-            if let Some(repository) = &repository {
+            if let Some(repository) = repository.as_ref().filter(|_| keeps_list) {
                 demand.work.push(WorkDemand {
                     project: record.project.clone(),
                     repository: repository.clone(),

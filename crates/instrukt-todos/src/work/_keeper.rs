@@ -7,22 +7,14 @@
 
 use instrukt_core::config::{Configuration, Module, module_enabled};
 use instrukt_core::ids::ProjectSlug;
-use instrukt_core::machine::{self, MachineId};
+use instrukt_core::machine::MachineId;
 use instrukt_core::publication::PublishedRecord;
-use instrukt_core::state_db::rusqlite::{OptionalExtension as _, params};
-use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
+use instrukt_core::todo_lists::{self, Keeper};
 use instrukt_runner::build_computers;
-use instrukt_runner::interfaces::{ListPresence, ListStanding};
+use instrukt_runner::interfaces::{ListPresence, ListStanding, ProjectRef};
 
 use super::_error::WorkError;
 use super::Work;
-
-/// Where a project's todos are kept.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Keeper {
-    Here,
-    At(MachineId),
-}
 
 type Answers = [(MachineId, Option<ListStanding>)];
 
@@ -94,21 +86,47 @@ impl Work {
         if self.remote().is_some() || !self.is_build_computer()? {
             return Ok(Keeper::Here);
         }
-        if let Some(known) = self.known_keeper(project)? {
+        if let Some(known) = todo_lists::known(self.home(), project)? {
             return Ok(known);
         }
         let answers = build_computers::lists(self.home(), self.now(), project)
             .inspect_err(|error| tracing::warn!(event = "list_keeper_unasked", %project, %error))
             .map_err(|_| unreachable(project))?;
-        let keeper = judge(project, &answers, self.has_todos(project)?)?;
-        self.keep_keeper(project, &keeper)?;
+        let keeper = judge(
+            project,
+            &answers,
+            todo_lists::has_todos(self.home(), project)?,
+        )?;
+        // A project neither has is not started by asking for it.
+        if keeper != Keeper::Here || self.has_project(project)? {
+            todo_lists::remember(self.home(), project, &keeper)?;
+        }
         Ok(keeper)
+    }
+
+    /// `slug` as a project whose todos another computer keeps while this one
+    /// does not have it.
+    pub fn project_elsewhere(&self, slug: &ProjectSlug) -> Result<Option<ProjectRef>, WorkError> {
+        if self.has_project(slug)? || self.keeper(slug)? == Keeper::Here {
+            return Ok(None);
+        }
+        // It has no checkout here; the machine's own settings apply.
+        Ok(Some(ProjectRef {
+            slug: slug.clone(),
+            root: self.home().root().to_path_buf(),
+        }))
+    }
+
+    fn has_project(&self, project: &ProjectSlug) -> Result<bool, WorkError> {
+        Ok(PublishedRecord::load(self.home(), project)
+            .map_err(|error| WorkError::refused(error.to_string()))?
+            .is_some())
     }
 
     /// Refuses the first todo of `project` on a home computer while a build
     /// computer that answers keeps the project's list.
     pub(super) fn admit_first_todo(&self, project: &ProjectSlug) -> Result<(), WorkError> {
-        if self.is_build_computer()? || self.has_todos(project)? {
+        if self.is_build_computer()? || todo_lists::has_todos(self.home(), project)? {
             return Ok(());
         }
         // Without other computers to ask, this one starts the list.
@@ -127,10 +145,13 @@ impl Work {
     /// What this computer has of `project`'s todos, for another one that
     /// asks.
     pub(super) fn list_presence(&self, project: &ProjectSlug) -> Result<ListPresence, WorkError> {
-        if matches!(self.known_keeper(project)?, Some(Keeper::At(_))) {
+        if matches!(
+            todo_lists::known(self.home(), project)?,
+            Some(Keeper::At(_))
+        ) {
             return Ok(ListPresence::Nothing);
         }
-        if self.has_todos(project)? {
+        if todo_lists::has_todos(self.home(), project)? {
             return Ok(ListPresence::Todos);
         }
         let published = PublishedRecord::load(self.home(), project)
@@ -146,69 +167,23 @@ impl Work {
         })
     }
 
+    /// Whether pickup hands out `project`'s todos here. On a build computer
+    /// that has some it first finds out whether the list is its own.
+    pub(super) fn hands_out(&self, project: &ProjectSlug) -> Result<bool, WorkError> {
+        if !todo_lists::served_here(self.home(), self.is_build_computer()?, project)? {
+            return Ok(false);
+        }
+        Ok(match self.keeper(project) {
+            Ok(keeper) => keeper == Keeper::Here,
+            Err(error) => {
+                tracing::info!(event = "todos_kept_back", %project, %error);
+                false
+            }
+        })
+    }
+
     pub(super) fn is_build_computer(&self) -> Result<bool, WorkError> {
         Ok(Configuration::load_global(self.home())?.runner_build_computer()?)
-    }
-
-    /// Whether any todo of `project` was ever recorded here, retained ones
-    /// included.
-    fn has_todos(&self, project: &ProjectSlug) -> Result<bool, WorkError> {
-        let Some(db) = StateRead::open(self.home())? else {
-            return Ok(false);
-        };
-        Ok(db
-            .conn()
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM todos WHERE project = ?1)",
-                params![project.as_str()],
-                |row| row.get(0),
-            )
-            .map_err(StateDbError::sqlite(db.path()))?)
-    }
-
-    fn known_keeper(&self, project: &ProjectSlug) -> Result<Option<Keeper>, WorkError> {
-        let Some(db) = StateRead::open(self.home())? else {
-            return Ok(None);
-        };
-        let stored: Option<String> = db
-            .conn()
-            .query_row(
-                "SELECT computer FROM todo_list_keepers WHERE project = ?1",
-                params![project.as_str()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(StateDbError::sqlite(db.path()))?;
-        let Some(stored) = stored else {
-            return Ok(None);
-        };
-        let computer = MachineId::parse(&stored).ok_or_else(|| {
-            WorkError::refused(format!(
-                "the computer that keeps the todos of `{project}` is recorded unreadably"
-            ))
-        })?;
-        Ok(Some(if computer == machine::machine_id(self.home())? {
-            Keeper::Here
-        } else {
-            Keeper::At(computer)
-        }))
-    }
-
-    fn keep_keeper(&self, project: &ProjectSlug, keeper: &Keeper) -> Result<(), WorkError> {
-        let computer = match keeper {
-            Keeper::Here => machine::machine_id(self.home())?,
-            Keeper::At(computer) => computer.clone(),
-        };
-        let mut db = StateDb::open(self.home())?;
-        let path = db.path().to_path_buf();
-        db.write(|tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO todo_list_keepers (project, computer) VALUES (?1, ?2)",
-                params![project.as_str(), computer.as_str()],
-            )
-            .map_err(StateDbError::sqlite(&path))?;
-            Ok::<_, WorkError>(())
-        })
     }
 }
 

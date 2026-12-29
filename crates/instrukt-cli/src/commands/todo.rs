@@ -16,7 +16,7 @@ use anyhow::{Context as _, bail};
 use instrukt_core::config::{self, Module};
 use instrukt_core::git;
 use instrukt_core::ids::{CommitSha, RoleName, SessionRef, SnippetId, TodoSlug};
-use instrukt_runner::build_computers::Assigning;
+use instrukt_core::publication::PublishedRecord;
 use instrukt_runner::interfaces::{CatchUp, ProjectRef, TaskSchedule, TodoKind};
 use instrukt_todos::evidence::{
     Actor, ApprovalGate, ApprovedBy, ArtifactName, BuildVerdict, DriftClass, HoldSource,
@@ -522,12 +522,27 @@ pub fn run(args: TodoArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     // A list naming its project reads that project's record, wherever the
     // caller stands; it resolves and is refused as every `--project` of the
     // work reads is.
-    let root = match &args.command {
+    let named = match &args.command {
         TodoCommand::List(ListArgs {
             project: Some(project),
             ..
-        }) => Some(crate::commands::bugs::owning_project(ctx, Some(project))?.1),
-        _ => git::worktree_root(&ctx.cwd)?,
+        }) => Some(crate::commands::bugs::owning_project(ctx, Some(project))?),
+        _ => None,
+    };
+    if let Some(project) = &named
+        && PublishedRecord::load(&ctx.home, &project.slug)?.is_none()
+        && let TodoCommand::List(list) = args.command
+    {
+        let session = Session {
+            work: &crate::wiring::work(ctx)?,
+            project,
+            cwd: ctx.cwd.clone(),
+        };
+        return session.dispatch(TodoCommand::List(list), ctx);
+    }
+    let root = match named {
+        Some(project) => Some(project.root),
+        None => git::worktree_root(&ctx.cwd)?,
     };
     let enabled = config::module_enabled(&ctx.home, root.as_deref(), Module::Todos)
         .context("cannot read the todos module switch")?;
@@ -898,34 +913,14 @@ impl Session<'_> {
 
     /// Has `todo` run on the computer a person named.
     fn assign(&self, todo: &TodoSlug, named: &str, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-        let env = crate::wiring::environment(ctx)?;
-        let root = Some(self.project.root.as_path());
-        let config = config::Configuration::load(&ctx.home, root)?;
-        let adapter = ctx
-            .runtimes
-            .adapter(config.runner_runtime()?.name(), &env)?;
-        let role = crate::wiring::assignments(ctx)?
-            .assignment(self.project, todo)?
-            .and_then(|assignment| assignment.orchestrator)
-            .ok_or_else(|| anyhow::anyhow!("`{todo}` has no work to start now"))?;
-        let assigning = Assigning {
-            home: &ctx.home,
-            adapter: adapter.as_ref(),
-            placements: self.work,
-            project: self.project,
-            todo,
-            role: &role,
-            now: ctx.clock.now(),
+        let chosen = self.work.run_on(self.project, todo, named)?;
+        let place = match &chosen.computer {
+            Some(name) => name.as_str(),
+            None if self.work.recorded_elsewhere(&self.project.root)? => "your home computer",
+            None => "this computer",
         };
-        if named.eq_ignore_ascii_case("home") {
-            assigning.here()?;
-            ctx.out
-                .line(&format!("{todo} starts on this computer next"))?;
-            return Ok(ExitCode::SUCCESS);
-        }
-        let (name, caution) = assigning.on(named)?;
-        ctx.out.line(&format!("{todo} starts on {name} next"))?;
-        if let Some(caution) = caution {
+        ctx.out.line(&format!("{todo} starts on {place} next"))?;
+        if let Some(caution) = chosen.caution {
             ctx.out.line(&format!("warning: {caution}"))?;
         }
         Ok(ExitCode::SUCCESS)

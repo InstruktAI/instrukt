@@ -46,20 +46,20 @@ pub(super) fn available_todo_existence(
         return Ok(None);
     };
     let work = Arc::new(work(ctx)?);
-    // On a build computer, and in a checkout that runs here for another one,
-    // which todos exist is known on their home computers, so here none is
-    // called unknown.
-    if config::Configuration::load_global(&ctx.home)?.runner_build_computer()?
-        || work.runs_for_another(&root)?
-    {
-        return Ok(None);
-    }
     let project = match work.project_at(&root) {
         Ok(project) => project,
         // No project slug to ask about: the core context's no-answer case.
         Err(WorkError::NoProject) => return Ok(None),
         Err(err) => return Err(err.into()),
     };
+    // Which todos exist is known on the computer that keeps the project's
+    // list, so on another one none is called unknown.
+    let build_computer = config::Configuration::load_global(&ctx.home)?.runner_build_computer()?;
+    if !instrukt_core::todo_lists::served_here(&ctx.home, build_computer, &project.slug)?
+        || work.runs_for_another(&root)?
+    {
+        return Ok(None);
+    }
     Ok(Some(Arc::new(WorkExistence::new(work, project))))
 }
 

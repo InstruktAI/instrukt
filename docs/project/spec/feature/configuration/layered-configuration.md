@@ -49,6 +49,14 @@ from the machine's protected secrets. An absent, invalid, or secret-missing
 (`TodosNeedScreening`) naming the configuration and secrets doors
 (`sdlc/principle/design-fundamentals`, Fail Fast).
 
+<!-- planned:work-from-any-computer -->
+
+On a build computer this holds only for a project whose todos it keeps itself
+(`project/instrukt/spec/feature/runner/build-computers`): what reaches another
+computer's list is screened there.
+
+<!-- /planned:work-from-any-computer -->
+
 - `config validate` (project and global) and `instrukt install --check` report
   the finding without changing anything.
 - `config patch` refuses a project write that enables `modules.todos` without

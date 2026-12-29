@@ -605,6 +605,18 @@ fn admission_findings(request: &Request<'_>, report: &mut Report) {
     let Ok(candidate) = instrukt_core::config::Admitted::load(request.home) else {
         return;
     };
+    match instrukt_core::todo_lists::left_behind(request.home) {
+        Ok(left) => {
+            for (project, todos) in left {
+                report.notices.push(format!(
+                    "project {project}: its todos are kept on your home computer, and open ones from before are only here: {}; create anew what you still want",
+                    todos.join(", ")
+                ));
+            }
+        }
+        // An older or damaged database is a finding of its own.
+        Err(error) => tracing::debug!(event = "todo_lists_unread", %error),
+    }
     // Reclamation is reported withheld for the projects admission withheld
     // it for, with the findings that did.
     let withheld: Vec<std::path::PathBuf> = candidate
