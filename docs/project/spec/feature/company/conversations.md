@@ -280,6 +280,13 @@ presents them oldest first and reports an omission only if another eligible
 message was trimmed. A boundary, an excluded message or an exact fit alone
 causes no omission note.
 
+<!-- planned:one-agent-per-channel -->
+
+The limit is ten messages on every connector, unless the company sets another
+(`context_messages`).
+
+<!-- /planned:one-agent-per-channel -->
+
 The core accepts a finite range of observations as well as paged history.
 An empty available range is valid. A failed required read or inability to
 identify the connector's account leaves the request waiting under the delivery
