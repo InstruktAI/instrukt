@@ -12,150 +12,160 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-const SYSTEMCTL_STUB: &str = r#"#!/usr/bin/env python3
+const SYSTEMCTL_STUB: &str = r#"#!/bin/sh
+set -eu
+root='[ROOT]'
+state="$root/systemd-state"
+units="$root/systemd-dir"
+[ -d "$state" ] || mkdir -p "$state"
+verb="${1:-}"
+[ "$#" -gt 0 ] && shift
+
+if [ "${TEST_SYSTEMCTL_FAIL_ACTION:-}" = "$verb" ]; then
+    exit 1
+fi
+if [ "${TEST_SYSTEMCTL_FAIL_ONCE:-}" = "$verb" ]; then
+    marker="$state/failed-once-$verb"
+    if [ ! -e "$marker" ]; then
+        printf '1' > "$marker"
+        exit 1
+    fi
+fi
+
+case "$verb" in
+    daemon-reload)
+        exit 0
+        ;;
+    enable)
+        now=0
+        if [ "${1:-}" = "--now" ]; then
+            now=1
+            shift
+        fi
+        unit=$1
+        : > "$state/$unit.enabled"
+        if [ -n "${TEST_SYSTEMCTL_FAIL_ENABLE_AFTER_REGISTER:-}" ]; then
+            printf '1' > "$state/$unit.enable-failed"
+            exit 1
+        fi
+        if [ "$now" -eq 1 ]; then
+            : > "$state/$unit.active"
+        fi
+        ;;
+    disable)
+        now=0
+        if [ "${1:-}" = "--now" ]; then
+            now=1
+            shift
+        fi
+        unit=$1
+        if [ -n "${TEST_SYSTEMCTL_FAIL_DISABLE_AFTER_ENABLE:-}" ] && [ -e "$state/$unit.enable-failed" ]; then
+            exit 1
+        fi
+        rm -f "$state/$unit.enabled" "$state/$unit.enable-failed"
+        if [ "$now" -eq 1 ]; then
+            rm -f "$state/$unit.active"
+        fi
+        ;;
+    stop)
+        rm -f "$state/$1.active"
+        ;;
+    start)
+        exec python3 - "$root" "$units" "$1" <<'PY'
 import os, shlex, subprocess, sys, uuid
 from pathlib import Path
 
-root = Path("[ROOT]")
-state = root / "systemd-state"
-units = root / "systemd-dir"
-state.mkdir(parents=True, exist_ok=True)
-args = sys.argv[1:]
-verb = args[0] if args else ""
-
-if os.environ.get("TEST_SYSTEMCTL_FAIL_ACTION", "") == verb:
+root = Path(sys.argv[1])
+units = Path(sys.argv[2])
+unit = sys.argv[3]
+unit_file = units / unit
+if not unit_file.is_file():
+    sys.stderr.write(f"unit {unit} not found\n")
+    sys.exit(5)
+exec_start = None
+exec_stop_post = None
+unit_env = dict(os.environ)
+for raw in unit_file.read_text().splitlines():
+    line = raw.strip()
+    if line.startswith("Environment="):
+        k, v = line[len("Environment="):].split("=", 1)
+        if k == "PATH":
+            unit_env[k] = f"{root / 'bin'}:{v}:{os.environ.get('PATH', '')}"
+        else:
+            unit_env[k] = v
+    elif line.startswith("ExecStart="):
+        exec_start = shlex.split(line[len("ExecStart="):])
+    elif line.startswith("ExecStopPost="):
+        exec_stop_post = shlex.split(line[len("ExecStopPost="):])
+if not exec_start:
+    sys.stderr.write(f"unit {unit} missing ExecStart\n")
     sys.exit(1)
-if os.environ.get("TEST_SYSTEMCTL_FAIL_ONCE", "") == verb:
-    marker = state / f"failed-once-{verb}"
-    if not marker.exists():
-        marker.write_text("1")
-        sys.exit(1)
-
-if verb == "daemon-reload":
-    sys.exit(0)
-elif verb == "enable":
-    rest = args[1:]
-    now = False
-    if rest and rest[0] == "--now":
-        now = True
-        rest = rest[1:]
-    unit = rest[0]
-    (state / f"{unit}.enabled").write_text("")
-    if os.environ.get("TEST_SYSTEMCTL_FAIL_ENABLE_AFTER_REGISTER"):
-        (state / f"{unit}.enable-failed").write_text("1")
-        sys.exit(1)
-    if now:
-        (state / f"{unit}.active").write_text("")
-elif verb == "disable":
-    rest = args[1:]
-    now = False
-    if rest and rest[0] == "--now":
-        now = True
-        rest = rest[1:]
-    unit = rest[0]
-    if os.environ.get("TEST_SYSTEMCTL_FAIL_DISABLE_AFTER_ENABLE") and (state / f"{unit}.enable-failed").exists():
-        sys.exit(1)
-    (state / f"{unit}.enabled").unlink(missing_ok=True)
-    (state / f"{unit}.enable-failed").unlink(missing_ok=True)
-    if now:
-        (state / f"{unit}.active").unlink(missing_ok=True)
-elif verb == "stop":
-    (state / f"{args[1]}.active").unlink(missing_ok=True)
-elif verb == "start":
-    unit = args[1]
-    unit_file = units / unit
-    if not unit_file.is_file():
-        sys.stderr.write(f"unit {unit} not found\n")
-        sys.exit(5)
-    exec_start = None
-    exec_stop_post = None
-    unit_env = dict(os.environ)
-    for raw in unit_file.read_text().splitlines():
-        line = raw.strip()
-        if line.startswith("Environment="):
-            k, v = line[len("Environment="):].split("=", 1)
-            if k == "PATH":
-                unit_env[k] = f"{root / 'bin'}:{v}:{os.environ.get('PATH', '')}"
-            else:
-                unit_env[k] = v
-        elif line.startswith("ExecStart="):
-            exec_start = shlex.split(line[len("ExecStart="):])
-        elif line.startswith("ExecStopPost="):
-            exec_stop_post = shlex.split(line[len("ExecStopPost="):])
-    if not exec_start:
-        sys.stderr.write(f"unit {unit} missing ExecStart\n")
-        sys.exit(1)
-    inv_id = uuid.uuid4().hex
-    unit_env["INVOCATION_ID"] = inv_id
-    proc = subprocess.run(exec_start, env=unit_env)
-    if proc.returncode != 0 and exec_stop_post:
-        post_env = dict(unit_env)
-        post_env["SERVICE_RESULT"] = "exit-code"
-        post_env["EXIT_STATUS"] = str(proc.returncode)
-        subprocess.run(exec_stop_post, env=post_env)
-    sys.exit(proc.returncode)
-elif verb == "is-active":
-    rest = args[1:]
-    quiet = False
-    if rest and rest[0] == "--quiet":
-        quiet = True
-        rest = rest[1:]
-    unit = rest[0]
-    if (state / f"{unit}.active").exists():
-        if not quiet:
-            print("active")
-        sys.exit(0)
-    if not quiet:
-        print("inactive")
-    sys.exit(3)
-elif verb == "is-enabled":
-    rest = args[1:]
-    quiet = False
-    if rest and rest[0] == "--quiet":
-        quiet = True
-        rest = rest[1:]
-    unit = rest[0]
-    if os.environ.get("TEST_SYSTEMCTL_FORCE_ENABLED"):
-        if not quiet:
-            print("enabled")
-        sys.exit(0)
-    if (state / f"{unit}.enabled").exists():
-        if not quiet:
-            print("enabled")
-        sys.exit(0)
-    if (units / unit).exists():
-        if not quiet:
-            print("disabled")
-        sys.exit(1)
-    if not quiet:
-        print("not-found")
-    sys.exit(4)
+unit_env["INVOCATION_ID"] = uuid.uuid4().hex
+proc = subprocess.run(exec_start, env=unit_env)
+if proc.returncode != 0 and exec_stop_post:
+    post_env = dict(unit_env)
+    post_env["SERVICE_RESULT"] = "exit-code"
+    post_env["EXIT_STATUS"] = str(proc.returncode)
+    subprocess.run(exec_stop_post, env=post_env)
+sys.exit(proc.returncode)
+PY
+        ;;
+    is-active)
+        quiet=0
+        if [ "${1:-}" = "--quiet" ]; then
+            quiet=1
+            shift
+        fi
+        unit=$1
+        if [ -e "$state/$unit.active" ]; then
+            if [ "$quiet" -eq 0 ]; then printf 'active\n'; fi
+            exit 0
+        fi
+        if [ "$quiet" -eq 0 ]; then printf 'inactive\n'; fi
+        exit 3
+        ;;
+    is-enabled)
+        quiet=0
+        if [ "${1:-}" = "--quiet" ]; then
+            quiet=1
+            shift
+        fi
+        unit=$1
+        if [ -n "${TEST_SYSTEMCTL_FORCE_ENABLED:-}" ] || [ -e "$state/$unit.enabled" ]; then
+            if [ "$quiet" -eq 0 ]; then printf 'enabled\n'; fi
+            exit 0
+        fi
+        if [ -e "$units/$unit" ]; then
+            if [ "$quiet" -eq 0 ]; then printf 'disabled\n'; fi
+            exit 1
+        fi
+        if [ "$quiet" -eq 0 ]; then printf 'not-found\n'; fi
+        exit 4
+        ;;
+esac
 "#;
 
-const FAKE_ID_STUB: &str = r#"#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
-
-db_path = Path(os.environ["TEST_ACCOUNTS_DB"])
-args = sys.argv[1:]
-mode = "u"
-user = None
-for a in args:
-    if a == "-u":
-        mode = "u"
-    elif a == "-g":
-        mode = "g"
-    elif not a.startswith("-"):
-        user = a
-
-if user is None:
-    print(os.environ.get("TEST_FAKE_UID", "0"))
-    sys.exit(0)
-
-db = json.loads(db_path.read_text()) if db_path.exists() else {}
-if user not in db:
-    sys.exit(1)
-print(db[user]["uid" if mode == "u" else "gid"])
+const FAKE_ID_STUB: &str = r#"#!/bin/sh
+set -eu
+mode=u
+user=""
+for a in "$@"; do
+    case "$a" in
+        -u) mode=u ;;
+        -g) mode=g ;;
+        -*) ;;
+        *) user=$a ;;
+    esac
+done
+if [ -z "$user" ]; then
+    printf '%s\n' "${TEST_FAKE_UID:-0}"
+    exit 0
+fi
+[ -f "$TEST_ACCOUNTS_DB" ] || exit 1
+field=uid
+[ "$mode" = g ] && field=gid
+val=$(jq -er --arg u "$user" --arg f "$field" 'if has($u) then .[$u][$f] else empty end' "$TEST_ACCOUNTS_DB") || exit 1
+printf '%s\n' "$val"
 "#;
 
 const FAKE_USERADD_STUB: &str = r#"#!/usr/bin/env python3
@@ -194,45 +204,41 @@ with log_path.open("a") as fh:
     fh.write("userdel " + " ".join(sys.argv[1:]) + "\n")
 "#;
 
-const FAKE_CHOWN_STUB: &str = r#"#!/usr/bin/env python3
-import os, sys
-from pathlib import Path
-
-log_path = Path(os.environ["TEST_ACCOUNTS_LOG"])
-log_path.parent.mkdir(parents=True, exist_ok=True)
-with log_path.open("a") as fh:
-    fh.write("chown " + " ".join(sys.argv[1:]) + "\n")
+const FAKE_CHOWN_STUB: &str = r#"#!/bin/sh
+set -eu
+[ -d "${TEST_ACCOUNTS_LOG%/*}" ] || mkdir -p "${TEST_ACCOUNTS_LOG%/*}"
+printf 'chown %s\n' "$*" >> "$TEST_ACCOUNTS_LOG"
 "#;
 
-const FAKE_SETPRIV_STUB: &str = r#"#!/usr/bin/env python3
-import os, sys
-from pathlib import Path
-
-log_path = Path(os.environ["TEST_ACCOUNTS_LOG"])
-args = sys.argv[1:]
-idx = 0
-while idx < len(args) and args[idx].startswith("-"):
-    idx += 1
-log_path.parent.mkdir(parents=True, exist_ok=True)
-with log_path.open("a") as fh:
-    fh.write("setpriv " + " ".join(args[:idx]) + "\n")
-cmd = args[idx:]
-os.execvp(cmd[0], cmd)
+const FAKE_SETPRIV_STUB: &str = r#"#!/bin/sh
+set -eu
+opts=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -*)
+            if [ -z "$opts" ]; then
+                opts="$1"
+            else
+                opts="$opts $1"
+            fi
+            shift
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+[ -d "${TEST_ACCOUNTS_LOG%/*}" ] || mkdir -p "${TEST_ACCOUNTS_LOG%/*}"
+printf 'setpriv %s\n' "$opts" >> "$TEST_ACCOUNTS_LOG"
+exec "$@"
 "#;
 
-const FAKE_GETENT_STUB: &str = r#"#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
-
-db_path = Path(os.environ["TEST_ACCOUNTS_DB"])
-if len(sys.argv) < 3 or sys.argv[1] != "passwd":
-    sys.exit(2)
-user = sys.argv[2]
-db = json.loads(db_path.read_text()) if db_path.exists() else {}
-if user not in db:
-    sys.exit(2)
-entry = db[user]
-print(f"{user}:x:{entry['uid']}:{entry['gid']}::{entry['home']}:/bin/sh")
+const FAKE_GETENT_STUB: &str = r#"#!/bin/sh
+set -eu
+[ "$#" -ge 2 ] && [ "$1" = passwd ] || exit 2
+[ -f "$TEST_ACCOUNTS_DB" ] || exit 2
+line=$(jq -er --arg u "$2" 'if has($u) then "\($u):x:\(.[$u].uid):\(.[$u].gid)::\(.[$u].home):/bin/sh" else empty end' "$TEST_ACCOUNTS_DB") || exit 2
+printf '%s\n' "$line"
 "#;
 
 const SYSTEMD_CREDS_STUB: &str = r#"#!/usr/bin/env python3

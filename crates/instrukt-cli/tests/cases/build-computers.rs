@@ -766,89 +766,134 @@ fn a_build_computer_is_made_ready_for_a_project_without_anyone_waiting() -> anyh
     Ok(())
 }
 
-// spec: project/instrukt/spec/feature/runner/build-computers UC-BC4
-#[test]
-fn a_todo_goes_on_at_home_once_its_computer_was_away_for_ninety_minutes() -> anyhow::Result<()> {
+/// Starts a single `taken` change on the linked build computer and returns its
+/// cluster, computers, background runner, and laptop worktree/session handles.
+fn started_on_laptop() -> anyhow::Result<(
+    NatsServer,
+    Tracked,
+    Tracked,
+    fleet::Runner,
+    String,
+    std::path::PathBuf,
+)> {
     let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
-    let (mut home, laptop) = home_and_laptop(&cluster)?;
+    let (home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&laptop.env, "build_computer", true.into())?;
     computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     _links::link(&home.env, &laptop.env);
     _room::load(&laptop.env, 32, 0.0);
-    let _runner = answering(&cluster, &laptop, LAPTOP)?;
+    let runner = answering(&cluster, &laptop, LAPTOP)?;
     change(&home, "taken");
     home.tick();
     let session = laptop.rt.fake().threads().remove(0);
     let worktree = laptop.rt.worktree(&session).context("its worktree")?;
-    let there = |args: &[&str]| {
-        laptop
-            .env
-            .instrukt(&worktree)
-            .env("T3CODE_THREAD_ID", laptop.rt.native_id(&session))
-            .arg("todo")
-            .args(args)
-            .assert()
-    };
-    // While it waits for its developer, no absence takes the todo away.
-    let left = jiff::Timestamp::now();
-    home.todo([
-        "update",
-        "taken",
-        "--hold",
-        "--reason",
-        "Which parser?",
-        "--needs-human",
-        "true",
-    ]);
-    laptop.env.stop_readiness_server();
-    for minutes in (0..=95).step_by(5) {
-        let at = left + jiff::SignedDuration::from_mins(minutes);
-        home.tick_at(&at.to_string());
-    }
-    laptop.env.readiness_server();
-    home.todo(["update", "taken", "--release"]);
-    home.tick();
-    assert_eq!(home.rt.started_count(), 0, "it goes on where it was");
+    let native_id = laptop.rt.native_id(&session);
+    Ok((cluster, home, laptop, runner, native_id, worktree))
+}
 
-    laptop.env.git(
-        &worktree,
-        ["commit", "-q", "--allow-empty", "-m", "built there"],
-    );
-    let service = answering(&cluster, &home, HOME)?;
-    there(&["stamp", "taken", "--build-started"]).success();
-    drop(service);
-    let built = laptop.env.git(&worktree, ["rev-parse", "HEAD"]);
+// spec: project/instrukt/spec/feature/runner/build-computers UC-BC4
+#[test]
+fn a_todo_goes_on_at_home_once_its_computer_was_away_for_ninety_minutes() -> anyhow::Result<()> {
+    // Run the two independent UC-BC4 branches concurrently (held human-wait
+    // exclusion vs active 90-minute absence transfer) so both keep full
+    // 5-minute tick resolution without doubling serial wall-clock time.
+    let late = std::thread::scope(|scope| -> anyhow::Result<String> {
+        let held_branch = scope.spawn(|| -> anyhow::Result<()> {
+            let (cluster, mut home, laptop, _runner, native_id, worktree) = started_on_laptop()?;
+            let there = |args: &[&str]| {
+                laptop
+                    .env
+                    .instrukt(&worktree)
+                    .env("T3CODE_THREAD_ID", &native_id)
+                    .arg("todo")
+                    .args(args)
+                    .assert()
+            };
+            // While it waits for its developer, no absence takes the todo away.
+            let left = jiff::Timestamp::now();
+            home.todo([
+                "update",
+                "taken",
+                "--hold",
+                "--reason",
+                "Which parser?",
+                "--needs-human",
+                "true",
+            ]);
+            laptop.env.stop_readiness_server();
+            for minutes in (0..=95).step_by(5) {
+                let at = left + jiff::SignedDuration::from_mins(minutes);
+                home.tick_at(&at.to_string());
+            }
+            laptop.env.readiness_server();
+            home.todo(["update", "taken", "--release"]);
+            home.tick();
+            assert_eq!(home.rt.started_count(), 0, "it goes on where it was");
+            let _service = answering(&cluster, &home, HOME)?;
+            there(&["stamp", "taken", "--build-started"]).success();
+            Ok(())
+        });
 
-    // Home sees what was done there while the laptop is still present.
-    home.tick();
-    home.tick();
+        let away_branch = scope.spawn(|| -> anyhow::Result<String> {
+            let (cluster, mut home, laptop, _runner, native_id, worktree) = started_on_laptop()?;
+            let there = |args: &[&str]| {
+                laptop
+                    .env
+                    .instrukt(&worktree)
+                    .env("T3CODE_THREAD_ID", &native_id)
+                    .arg("todo")
+                    .args(args)
+                    .assert()
+            };
+            laptop.env.git(
+                &worktree,
+                ["commit", "-q", "--allow-empty", "-m", "built there"],
+            );
+            let service = answering(&cluster, &home, HOME)?;
+            there(&["stamp", "taken", "--build-started"]).success();
+            drop(service);
+            let built = laptop.env.git(&worktree, ["rev-parse", "HEAD"]);
 
-    laptop.env.stop_readiness_server();
-    let left = jiff::Timestamp::now();
-    let mut look = |minutes: i64| {
-        let at = left + jiff::SignedDuration::from_mins(minutes);
-        home.tick_at(&at.to_string());
-        home.rt.started_count()
-    };
-    for minutes in (0..90).step_by(5) {
-        assert_eq!(look(minutes), 0, "after {minutes} minutes");
-    }
-    assert_eq!(look(90), 1);
-    assert_eq!(look(91), 1, "one successor");
-    let successor = home.rt.fake().threads().remove(0);
-    let here = home.rt.worktree(&successor).context("its worktree")?;
-    assert_eq!(home.rt.branch(&successor).as_deref(), Some("taken/work"));
-    assert_eq!(home.env.git(&here, ["rev-parse", "HEAD"]), built);
+            // Home sees what was done there while the laptop is still present.
+            home.tick();
+            home.tick();
 
-    laptop.env.readiness_server();
-    let _service = answering(&cluster, &home, HOME)?;
-    laptop.env.git(
-        &worktree,
-        ["commit", "-q", "--allow-empty", "-m", "too late"],
-    );
-    let late = refusal(there(&["stamp", "taken", "--build-started"]))?;
+            laptop.env.stop_readiness_server();
+            let left = jiff::Timestamp::now();
+            let mut look = |minutes: i64| {
+                let at = left + jiff::SignedDuration::from_mins(minutes);
+                home.tick_at(&at.to_string());
+                home.rt.started_count()
+            };
+            for minutes in (0..90).step_by(5) {
+                assert_eq!(look(minutes), 0, "after {minutes} minutes");
+            }
+            assert_eq!(look(90), 1);
+            assert_eq!(look(91), 1, "one successor");
+            let successor = home.rt.fake().threads().remove(0);
+            let here = home.rt.worktree(&successor).context("its worktree")?;
+            assert_eq!(home.rt.branch(&successor).as_deref(), Some("taken/work"));
+            assert_eq!(home.env.git(&here, ["rev-parse", "HEAD"]), built);
+
+            laptop.env.readiness_server();
+            let _service = answering(&cluster, &home, HOME)?;
+            laptop.env.git(
+                &worktree,
+                ["commit", "-q", "--allow-empty", "-m", "too late"],
+            );
+            let late = refusal(there(&["stamp", "taken", "--build-started"]))?;
+            assert_eq!(home.env.git(&here, ["rev-parse", "HEAD"]), built);
+            Ok(late)
+        });
+
+        held_branch
+            .join()
+            .map_err(|_| anyhow::anyhow!("held-branch thread panicked"))??;
+        away_branch
+            .join()
+            .map_err(|_| anyhow::anyhow!("away-branch thread panicked"))?
+    })?;
     insta::assert_snapshot!(late, @"instrukt: this todo was continued elsewhere while its computer was away; nothing was recorded");
-    assert_eq!(home.env.git(&here, ["rev-parse", "HEAD"]), built);
     Ok(())
 }
 
