@@ -825,8 +825,20 @@ fn a_todo_goes_on_at_home_once_its_computer_was_away_for_ninety_minutes() -> any
                 let at = left + jiff::SignedDuration::from_mins(minutes);
                 home.tick_at(&at.to_string());
             }
-            laptop.env.readiness_server();
+            // Releasing while still away advances past the state change (100m)
+            // and runs one unheld away look (105m): if held waiting time had
+            // accumulated toward the 90-minute limit, takeover would fire here.
             home.todo(["update", "taken", "--release"]);
+            for minutes in [100, 105] {
+                let at = left + jiff::SignedDuration::from_mins(minutes);
+                home.tick_at(&at.to_string());
+                assert_eq!(
+                    home.rt.started_count(),
+                    0,
+                    "waiting time did not count toward the 90-minute absence (at {minutes}m)"
+                );
+            }
+            laptop.env.readiness_server();
             home.tick();
             assert_eq!(home.rt.started_count(), 0, "it goes on where it was");
             let _service = answering(&cluster, &home, HOME)?;
