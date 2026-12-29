@@ -37,6 +37,7 @@ use crate::_outside::{connector_error, with_wait_scope};
 use crate::_personal;
 use crate::_standing::full_member;
 use crate::_targets::{OutreachTarget, TargetInputs, outreach_destination, personal_chat_of};
+use crate::LOG_TARGET;
 
 /// Conservative serialized JSON byte ceiling for one Teams voice transcript
 /// Adaptive Card activity (well below Bot Connector's 28 KB Adaptive Card limit).
@@ -56,6 +57,8 @@ pub(crate) const OUTREACH_TEXT_BLOCK_ID: &str = "instrukt:outreach";
 
 /// Inputs for outbound Teams connector calls.
 pub(crate) struct OutboundInputs<'a> {
+    pub company: &'a str,
+    pub connector_name: &'a str,
     pub registration: &'a str,
     pub tenant_id: &'a str,
     pub bot_app_id: &'a str,
@@ -271,6 +274,50 @@ pub(crate) async fn post_turn_away(
     .await
 }
 
+/// Why an unavailable notice posted without mentioning the waiting member.
+#[derive(Clone, Copy)]
+enum MentionOmitted {
+    InvalidMemberId,
+    LookupFailed,
+    MemberNotFound,
+    NotFullMember,
+    IdentityMismatch,
+    MissingDisplayName,
+}
+
+impl MentionOmitted {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidMemberId => "invalid_member_id",
+            Self::LookupFailed => "lookup_failed",
+            Self::MemberNotFound => "member_not_found",
+            Self::NotFullMember => "not_full_member",
+            Self::IdentityMismatch => "identity_mismatch",
+            Self::MissingDisplayName => "missing_display_name",
+        }
+    }
+
+    fn record(
+        self,
+        inputs: &OutboundInputs<'_>,
+        conversation: &str,
+        message: &str,
+        error: Option<&ConnectorError>,
+    ) {
+        tracing::warn!(
+            target: LOG_TARGET,
+            event = "notice_mention_omitted",
+            company = inputs.company,
+            connector = inputs.connector_name,
+            conversation,
+            message,
+            item = "waiting_member_mention",
+            cause = self.as_str(),
+            error = error.map(tracing::field::display),
+        );
+    }
+}
+
 /// Post a bounded unavailable notice through the verified audience destination,
 /// mentioning `member` when their verified Entra identity and display name are
 /// known without ever fabricating a mention for another member.
@@ -289,7 +336,10 @@ pub(crate) async fn post_unavailable_notice(
             conversation,
             context,
         )?;
-        let mention = resolve_notice_mention(inputs, &dest, member).await;
+        let (mention, omitted) = match resolve_notice_mention(inputs, &dest, member).await {
+            Ok(mention) => (Some(mention), None),
+            Err(omitted) => (None, Some(omitted)),
+        };
 
         let payload = match &dest.target {
             TeamsTarget::Personal { .. } => match mention {
@@ -314,8 +364,16 @@ pub(crate) async fn post_unavailable_notice(
 
         send_to_destination(inputs, &dest, &service_url, &payload)
             .await
-            .map(|_| ())
-            .map_err(connector_error)
+            .map_err(connector_error)?;
+        if let Some((cause, error)) = omitted {
+            cause.record(
+                inputs,
+                conversation,
+                &dest.reply_to_activity_id,
+                error.as_ref(),
+            );
+        }
+        Ok(())
     })
     .await
 }
@@ -329,29 +387,35 @@ async fn resolve_notice_mention(
     inputs: &OutboundInputs<'_>,
     dest: &TeamsDestination,
     member: &str,
-) -> Option<CardMention> {
+) -> Result<CardMention, (MentionOmitted, Option<ConnectorError>)> {
     if !is_guid(member) {
-        return None;
+        return Err((MentionOmitted::InvalidMemberId, None));
     }
     if dest.sender_aad_id.eq_ignore_ascii_case(member)
         && let Some(name) = dest.sender_name.as_deref().and_then(sanitize_mention_name)
     {
-        return Some(CardMention {
+        return Ok(CardMention {
             id: member.to_owned(),
             name,
         });
     }
     let user = match inputs.graph.get_directory_user(inputs.creds, member).await {
         Ok(Some(user)) => user,
-        Ok(None) | Err(_) => return None,
+        Ok(None) => return Err((MentionOmitted::MemberNotFound, None)),
+        Err(err) => return Err((MentionOmitted::LookupFailed, Some(connector_error(err)))),
     };
-    let admitted = full_member(user)?;
+    let Some(admitted) = full_member(user) else {
+        return Err((MentionOmitted::NotFullMember, None));
+    };
     if !admitted.id.eq_ignore_ascii_case(member) {
-        return None;
+        return Err((MentionOmitted::IdentityMismatch, None));
     }
-    let name = sanitize_mention_name(&admitted.name)
-        .or_else(|| admitted.email.as_deref().and_then(sanitize_mention_name))?;
-    Some(CardMention {
+    let Some(name) = sanitize_mention_name(&admitted.name)
+        .or_else(|| admitted.email.as_deref().and_then(sanitize_mention_name))
+    else {
+        return Err((MentionOmitted::MissingDisplayName, None));
+    };
+    Ok(CardMention {
         id: admitted.id,
         name,
     })

@@ -57,6 +57,9 @@ pub use _outside::{
 
 use _standing::{SiteReaderConfig, StandingConfig};
 
+/// Tracing target the connectors share.
+pub(crate) const LOG_TARGET: &str = "instrukt_runner::connectors";
+
 /// Shared per-`(registration, credential_generation)` runtime cache so
 /// repeated `Kind::open` calls within the same admitted generation reuse valid
 /// tokens while never sharing state across registrations or secret rotations.
@@ -457,6 +460,8 @@ pub struct TeamsConnector {
 impl TeamsConnector {
     fn outbound_inputs(&self) -> _outbound::OutboundInputs<'_> {
         _outbound::OutboundInputs {
+            company: &self.company,
+            connector_name: &self.name,
             registration: &self.registration,
             tenant_id: &self.standing.tenant_id,
             bot_app_id: &self.app_id,

@@ -8,6 +8,7 @@
 //! UC-CV34 (Slack automated-turn company credential / `--operator` isolation)
 //! scenario tests in `cases/conversations.rs`.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::anyhow;
@@ -740,6 +741,292 @@ fn teams_outage_notice_mentions_waiting_member_once_without_fabricating() -> any
         })
         .count();
     assert_eq!(notice_count, 1, "outage notice must fire exactly once");
+    let run_log = std::fs::read_to_string(c.env.log_dir().join("run.log"))?;
+    assert!(
+        omitted_mention_records(&run_log).is_empty(),
+        "outage notice that kept its mention must not emit notice_mention_omitted"
+    );
+    Ok(())
+}
+
+fn parse_logfmt_fields(line: &str) -> BTreeMap<String, String> {
+    let mut fields = BTreeMap::new();
+    let mut rest = line.trim();
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        let Some((key, after_eq)) = rest.split_once('=') else {
+            break;
+        };
+        let key_token = key.rsplit_once(char::is_whitespace).map_or(key, |(_, k)| k);
+        if let Some(quoted) = after_eq.strip_prefix('"') {
+            let mut value = String::new();
+            let mut chars = quoted.chars();
+            let mut consumed = 0usize;
+            while let Some(ch) = chars.next() {
+                consumed += ch.len_utf8();
+                if ch == '\\'
+                    && let Some(escaped) = chars.next()
+                {
+                    consumed += escaped.len_utf8();
+                    value.push(escaped);
+                    continue;
+                }
+                if ch == '"' {
+                    break;
+                }
+                value.push(ch);
+            }
+            fields.insert(key_token.to_owned(), value);
+            rest = &quoted[consumed..];
+        } else {
+            let end = after_eq.find(char::is_whitespace).unwrap_or(after_eq.len());
+            fields.insert(key_token.to_owned(), after_eq[..end].to_owned());
+            rest = &after_eq[end..];
+        }
+    }
+    fields
+}
+
+fn omitted_mention_records(run_log: &str) -> Vec<BTreeMap<String, String>> {
+    run_log
+        .lines()
+        .map(parse_logfmt_fields)
+        .filter(|fields| fields.get("event").map(String::as_str) == Some("notice_mention_omitted"))
+        .collect()
+}
+
+/// Set up an answered Teams channel thread and deliver an unnamed follow-up
+/// message while the runtime refuses sends, stopping just before the outage
+/// notice window fires so the caller can inject a directory degradation.
+fn prepare_teams_unnamed_outage_followup(
+    chan_id: &str,
+    root_id: &str,
+    followup_id: &str,
+    secret_body_marker: &str,
+) -> anyhow::Result<(TeamsCompany, String, usize)> {
+    let c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let team_id = "88888888-8888-4888-8888-888888888888";
+    c.teams.set_channel_thread(
+        team_id,
+        chan_id,
+        root_id,
+        json!({
+            "id": root_id,
+            "messageType": "message",
+            "createdDateTime": "2026-12-10T12:01:00Z",
+            "channelIdentity": { "teamId": team_id, "channelId": chan_id },
+            "from": { "user": { "id": USER_ADA_ID, "displayName": "Ada Example" } },
+            "body": { "contentType": "html", "content": "<p><at id=\"0\">office</at> initial check</p>" },
+            "mentions": [{ "id": 0, "mentionText": "office", "mentioned": { "application": { "id": APP_ID, "displayName": "office" } } }],
+            "attachments": [],
+        }),
+        vec![json!({
+            "id": followup_id,
+            "replyToId": root_id,
+            "messageType": "message",
+            "createdDateTime": "2026-12-10T12:05:00Z",
+            "channelIdentity": { "teamId": team_id, "channelId": chan_id },
+            "from": { "user": { "id": USER_ADA_ID, "displayName": "" } },
+            "body": { "contentType": "html", "content": format!("<p><at id=\"0\">office</at> {secret_body_marker}</p>") },
+            "mentions": [{ "id": 0, "mentionText": "office", "mentioned": { "application": { "id": APP_ID, "displayName": "office" } } }],
+            "attachments": [],
+        })],
+    );
+
+    let before = c.runtime.threads();
+    let initial = channel_activity(
+        root_id,
+        ChannelThread {
+            team_aad_id: team_id,
+            channel_id: chan_id,
+            root_id,
+        },
+        USER_ADA_ID,
+        "Ada Example",
+        "<at>office</at> initial check",
+        true,
+    );
+    assert_eq!(c.deliver_activity(&initial, Some(&jwt))?, 200);
+    let session = c.wait_for_session(&before)?;
+    c.reply_via_cli(&session, "Initial answer.")?;
+    let posts_after_initial = c.wait_for_posts(1)?.len();
+
+    c.runtime.flag("send-failure", true);
+    let followup = channel_activity(
+        followup_id,
+        ChannelThread {
+            team_aad_id: team_id,
+            channel_id: chan_id,
+            root_id,
+        },
+        USER_ADA_ID,
+        "",
+        &format!("<at>office</at> {secret_body_marker}"),
+        true,
+    );
+    assert_eq!(c.deliver_activity(&followup, Some(&jwt))?, 200);
+
+    wait_condition(
+        "runner records outage failure before advancing clock",
+        Duration::from_secs(20),
+        || {
+            let out = c
+                .env
+                .instrukt(c.env.home())
+                .args(["events", "status", "--json"])
+                .output()
+                .ok();
+            out.and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+                .and_then(|v| v["conversations"]["conversations"].as_array().cloned())
+                .is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        row["conversation"]
+                            .as_str()
+                            .is_some_and(|conv| conv.contains(chan_id))
+                            && row["failures"].as_array().is_some_and(|f| !f.is_empty())
+                    })
+                })
+        },
+    )?;
+
+    Ok((
+        c,
+        format!("{chan_id};messageid={root_id}"),
+        posts_after_initial,
+    ))
+}
+
+/// When the waiting member's display name is absent from the activity and the
+/// Entra directory lookup fails, the outage notice still posts without a
+/// mention and emits one sanitized `notice_mention_omitted` log record with
+/// `cause=lookup_failed`.
+#[test]
+fn teams_outage_notice_logs_omitted_mention_on_directory_lookup_failure() -> anyhow::Result<()> {
+    let chan_id = "19:chan-outage-lookup@thread.tacv2";
+    let root_id = "1700000910000";
+    let followup_id = "1700000915000";
+    let secret_body = "PRIVATE-LOOKUP-FAILURE-BODY";
+    let (mut c, expected_conv, posts_after_initial) =
+        prepare_teams_unnamed_outage_followup(chan_id, root_id, followup_id, secret_body)?;
+
+    c.teams.set_graph_unavailable(true);
+    c.clock.advance_seconds(90);
+
+    wait_condition(
+        "Teams outage notice posted without mention on Graph failure",
+        Duration::from_secs(30),
+        || c.teams.posts().len() > posts_after_initial,
+    )?;
+
+    let posts = c.teams.posts();
+    let notice = &posts[posts_after_initial];
+    assert_eq!(notice.conversation_id, expected_conv);
+    assert_eq!(notice.card_body_text.as_deref(), Some(NOTICE));
+    assert!(notice.card_mentions.is_none());
+
+    wait_condition(
+        "run.log records notice_mention_omitted",
+        Duration::from_secs(10),
+        || {
+            std::fs::read_to_string(c.env.log_dir().join("run.log"))
+                .map(|log| !omitted_mention_records(&log).is_empty())
+                .unwrap_or(false)
+        },
+    )?;
+
+    let run_log = std::fs::read_to_string(c.env.log_dir().join("run.log"))?;
+    let records = omitted_mention_records(&run_log);
+    assert_eq!(
+        records.len(),
+        1,
+        "expected one omitted-mention record: {records:#?}"
+    );
+    let record = &records[0];
+    assert_eq!(record.get("company").map(String::as_str), Some(COMPANY));
+    assert_eq!(record.get("connector").map(String::as_str), Some("teams"));
+    assert_eq!(
+        record.get("conversation").map(String::as_str),
+        Some(expected_conv.as_str())
+    );
+    assert_eq!(record.get("msg").map(String::as_str), Some(followup_id));
+    assert_eq!(
+        record.get("item").map(String::as_str),
+        Some("waiting_member_mention")
+    );
+    assert_eq!(
+        record.get("cause").map(String::as_str),
+        Some("lookup_failed")
+    );
+    assert!(record.contains_key("error"));
+    assert!(!run_log.contains(secret_body));
+    assert!(!run_log.contains("synthetic-graph-access-token"));
+    Ok(())
+}
+
+/// When the waiting member's display name is absent from the activity and the
+/// directory reports they are no longer a full tenant member (e.g. Guest), the
+/// outage notice still posts without a mention and emits one sanitized
+/// `notice_mention_omitted` log record with `cause=not_full_member`.
+#[test]
+fn teams_outage_notice_logs_omitted_mention_for_non_full_member() -> anyhow::Result<()> {
+    let chan_id = "19:chan-outage-guest@thread.tacv2";
+    let root_id = "1700000920000";
+    let followup_id = "1700000925000";
+    let secret_body = "PRIVATE-GUEST-MEMBER-BODY";
+    let (mut c, expected_conv, posts_after_initial) =
+        prepare_teams_unnamed_outage_followup(chan_id, root_id, followup_id, secret_body)?;
+
+    c.teams.set_user_guest(USER_ADA_ID, true);
+    c.clock.advance_seconds(90);
+
+    wait_condition(
+        "Teams outage notice posted without mention for guest member",
+        Duration::from_secs(30),
+        || c.teams.posts().len() > posts_after_initial,
+    )?;
+
+    let posts = c.teams.posts();
+    let notice = &posts[posts_after_initial];
+    assert_eq!(notice.conversation_id, expected_conv);
+    assert_eq!(notice.card_body_text.as_deref(), Some(NOTICE));
+    assert!(notice.card_mentions.is_none());
+
+    wait_condition(
+        "run.log records notice_mention_omitted",
+        Duration::from_secs(10),
+        || {
+            std::fs::read_to_string(c.env.log_dir().join("run.log"))
+                .map(|log| !omitted_mention_records(&log).is_empty())
+                .unwrap_or(false)
+        },
+    )?;
+
+    let run_log = std::fs::read_to_string(c.env.log_dir().join("run.log"))?;
+    let records = omitted_mention_records(&run_log);
+    assert_eq!(
+        records.len(),
+        1,
+        "expected one omitted-mention record: {records:#?}"
+    );
+    let record = &records[0];
+    assert_eq!(record.get("company").map(String::as_str), Some(COMPANY));
+    assert_eq!(record.get("connector").map(String::as_str), Some("teams"));
+    assert_eq!(
+        record.get("conversation").map(String::as_str),
+        Some(expected_conv.as_str())
+    );
+    assert_eq!(record.get("msg").map(String::as_str), Some(followup_id));
+    assert_eq!(
+        record.get("item").map(String::as_str),
+        Some("waiting_member_mention")
+    );
+    assert_eq!(
+        record.get("cause").map(String::as_str),
+        Some("not_full_member")
+    );
+    assert!(!run_log.contains(secret_body));
+    assert!(!run_log.contains("synthetic-graph-access-token"));
     Ok(())
 }
 
