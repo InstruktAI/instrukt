@@ -1,0 +1,181 @@
+---
+description: Channel agent — in a channel the company chooses, one agent serves the whole channel across all its threads and days, is given what changed there since it was last called, and answers where each question was asked.
+delivered_by: [one-agent-per-channel]
+---
+# Channel Agent — Spec
+
+## What it is
+
+In a messaging workspace every thread of a channel normally has an agent of its
+own (`project/instrukt/spec/feature/company/conversations`). In a channel the
+company chooses, one agent serves the whole channel instead. It works with what
+was said in every thread and at the top level, on earlier days too, so people do
+not have to understand threads: when they start several about one matter or
+answer in the wrong one, the agent still puts it together.
+
+This spec states what is different in such a channel. Everything it does not
+name is as in `project/instrukt/spec/feature/company/conversations`.
+
+## Canonical fields
+
+### Turning it on
+
+`connectors.<name>.channel_agents` in the company home lists the channels that
+have one agent, each by the provider's channel id, which
+`instrukt company channels` shows. A renamed channel therefore stays the same
+one. Without the setting no channel has one.
+
+A connector kind that cannot provide this does not take the field. The setting
+together with `session_scope: company` on the same connector is a validation
+finding, because that connector already has one agent for everything. So is the
+setting together with `admit: public_visitors`, whose visitors reach no such
+agent.
+
+The declaration decides for each message as it is delivered:
+
+- **When a channel is added,** its one agent takes over every thread in it,
+  including threads that had an agent. A turn that is running there is finished
+  by the agent that has it. The new agent can read what was written in those
+  threads. What an earlier agent did without posting it stays with that agent.
+- **When a channel is removed,** each thread has an agent of its own again: the
+  one it had before, or a new one.
+
+### What the agent serves
+
+- One session serves one channel of one connector. Direct messages and other
+  channels keep sessions of their own, and nothing said there is given to it.
+- Being called is unchanged: a person tags the agent. A message without a tag
+  starts and wakes nothing. The agent sees it when it is next called.
+- Its turns run one at a time, in the order the messages that call it were
+  written, whatever thread each is in.
+- Every message is its own turn with its own speaker. Service calls in it carry
+  that person's login (`project/instrukt/spec/feature/runner/mcp-access`).
+- When the session has to be replaced, its successor starts with the channel as
+  an agent that was never called there.
+
+### What the agent is given when it is called
+
+The channel's changes since the agent was last called accompany the message that
+calls it, in place of the earlier messages of one thread. A change is one of:
+
+| Change | What the agent sees |
+| --- | --- |
+| A new message, at the top level or in any thread however old | Who wrote it, when, its text and its files by name |
+| An edited message | The same, with its present text and the time of the edit |
+| A removed message | Who wrote it, when, and that it was removed |
+
+- Each names the message by its id and says where it stands: at the top level,
+  or as a reply in the thread of a named message. Changes in one thread stand
+  together, under the message that thread started with, also when that message
+  itself did not change.
+- The message that calls the agent is set apart and names its own place.
+- What the agent posted itself is left out. A post by another of the company's
+  agents, such as a scheduled question, is included and marked as an agent post.
+- Provider notices, private platform messages and transcript echoes are left
+  out, as everywhere.
+- A change is given once. When a call failed and is tried again, the new attempt
+  is given the same changes, together with any that came since.
+- Changes made while instrukt was not connected are included. An edit or a
+  removal is looked for among messages of the last thirty days.
+- When a required read fails, the call waits, as for any earlier messages.
+
+**When much has changed.** The most recent changes are given in full, up to the
+connector's `context_messages`. For the older ones the agent is given each place
+where something changed, with how many changes and the time of the last. Nothing
+is left out without being named. An agent that is called in a channel for the
+first time, with nothing given before, is served in the same way from the
+messages of the last thirty days.
+
+**Reading the rest.** `instrukt company read --thread <message-id>` gives the
+agent the present messages of one thread of its channel, and without `--thread`
+the channel's top level, newest page first, with the way to the page before it.
+It reads the channel of the calling session and no other, and changes nothing
+about what counts as given. A session that serves no channel is refused.
+
+### Where the agent answers
+
+- An answer is a reply to the message that asked, made with the provider's own
+  reply function. `instrukt company reply` does this without being told where.
+- With `--conversation` the agent answers in another thread of its channel, when
+  that is where the answer belongs. A place outside its channel is refused.
+- A new subject goes to the top level of the channel. `instrukt company reply`
+  posts there when no message called the agent, as when a timer wakes it.
+
+What the agent may tell the others in a channel is direction in its procedure
+(`company/procedure/assistance`).
+
+### What instrukt keeps
+
+instrukt keeps which messages the agent was given, by id and time of last edit,
+with who wrote each. It keeps no message text. This is kept for messages of the
+last thirty days and ends when the channel or its connector is removed
+(`project/instrukt/spec/feature/work/state-database`).
+
+## Use cases
+
+### UC-CA1: Be understood without minding threads
+
+```gherkin
+Given a channel that has one agent
+And a member answered yesterday's question in a thread of their own instead of under the question
+When a colleague asks the agent in a third thread how that matter stands
+Then the answer takes in what was said in all three places
+And it is a reply to the message that asked
+```
+
+### UC-CA2: Have the agent know what happened since it was last called
+
+```gherkin
+Given a channel's agent was called in the morning
+And since then a member replied in a thread of last week, another corrected a number in an older message, and a third removed one
+When a member calls the agent in the afternoon
+Then it has been given the late reply, the corrected message and the removal, each with who, when and where
+And when it is called again, none of these is presented to it as new
+```
+
+### UC-CA3: Call the agent after busy weeks
+
+```gherkin
+Given far more was written in a channel than the agent is shown at once
+When a member calls it for the first time in weeks
+Then it is given the recent messages in full
+And it is told of every other place where something changed
+And it can read any of those before it answers
+```
+
+### UC-CA4: Try it in one channel
+
+```gherkin
+Given a company whose threads each have an agent of their own
+When the company chooses one channel to have one agent
+Then a member who tags the agent in any thread of that channel reaches that one agent, in threads from before the change as well
+And the company's other channels and direct messages work as before
+When the company takes the choice back
+Then each thread of that channel has an agent of its own again
+```
+
+### UC-CA5: Keep a private word out of the channel
+
+```gherkin
+Given a member told the company's agent something in a direct message
+When a colleague asks about it in a channel that has one agent
+Then the channel's agent was given nothing of that direct message
+```
+
+## Known caveats
+
+- What a service returned for one member stays in the memory of the agent that
+  also serves the others, as in any shared thread. That it is not repeated to
+  someone who may not see it is the agent's judgment, not a barrier.
+- One agent does one thing at a time, so a question in one thread waits while it
+  works on another.
+- A reply that does not tag the agent, also one under a question the agent asked,
+  is acted on only when the agent is next called.
+- The provider's own retention limits what can be read back.
+
+## See Also
+
+- project/instrukt/spec/feature/company/conversations
+- project/instrukt/spec/feature/company/slack-connector
+- project/instrukt/spec/feature/company/customer-channels
+- company/procedure/assistance

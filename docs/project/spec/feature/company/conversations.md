@@ -156,6 +156,16 @@ receives and what it can establish.
   on a connector that already has live bindings, previously bound conversations
   stay exclusively with their existing bindings and new conversations bind under
   the newly declared scope, with no overlap or double delivery.
+
+<!-- planned:one-agent-per-channel -->
+
+- **A channel with one agent**
+  (`project/instrukt/spec/feature/company/channel-agent`): one session serves
+  every thread of such a channel. Whether a channel has one follows the current
+  declaration for each message, also for threads that have a binding of their
+  own. Neither the fixed scope nor the disjoint ownership above applies to it.
+
+<!-- /planned:one-agent-per-channel -->
 - Under the default `company-agent` procedure
   (`company/procedure/assistance`), the conversation's agent works
   through the company's declared MCP servers
@@ -207,6 +217,14 @@ receives and what it can establish.
   (`project/instrukt/spec/feature/work/state-database`).
 
 ### One addressed message, one turn
+
+<!-- planned:one-agent-per-channel -->
+
+What accompanies a message in a channel with one agent is defined in
+`project/instrukt/spec/feature/company/channel-agent`. The selection in this
+section is for every other conversation.
+
+<!-- /planned:one-agent-per-channel -->
 
 For each fresh delivery, the conversation core considers only messages written
 before the addressed message. Within that conversation it starts strictly

@@ -28,6 +28,8 @@ declaration and setup (`project/instrukt/spec/feature/configuration/configuratio
 Multiple named Slack apps may be declared in one company home with `kind: slack`
 (omitted when `<name>` is `slack`).
 
+<!-- planned-change:one-agent-per-channel -->
+
 | Field | Contract |
 | --- | --- |
 | `connectors.<name>` | Company home only; `<name>` is a slug identifying the connector within the company home. |
@@ -37,6 +39,21 @@ Multiple named Slack apps may be declared in one company home with `kind: slack`
 | `bot_token` | Reference to the Slack app's bot token in the home's secrets file, used to read a conversation and to post. Required. |
 | `context_messages` | Positive whole number capping how many earlier messages accompany an addressed message. |
 | `customer_channels` | Optional list that turns customer channels on and names who is invited (`project/instrukt/spec/feature/company/customer-channels`). |
+
+<!-- change:one-agent-per-channel -->
+
+| Field | Contract |
+| --- | --- |
+| `connectors.<name>` | Company home only; `<name>` is a slug identifying the connector within the company home. |
+| `kind` | Optional registered connector kind (`slack`); defaults to `<name>` when omitted. |
+| `role`, `admit`, `session_scope` | Common connector settings whose behavioral semantics (including `admit` and `session_scope` defaults) are owned by `project/instrukt/spec/feature/company/conversations` and whose `connectors:` map validation and common-field schema (with `role` default) are declared in `project/instrukt/spec/feature/configuration/layered-configuration`. |
+| `app_token` | Reference to the Slack app's connection token in the home's secrets file. Required. |
+| `bot_token` | Reference to the Slack app's bot token in the home's secrets file, used to read a conversation and to post. Required. |
+| `context_messages` | Positive whole number capping how many earlier messages accompany an addressed message. |
+| `customer_channels` | Optional list that turns customer channels on and names who is invited (`project/instrukt/spec/feature/company/customer-channels`). |
+| `channel_agents` | Optional list of channel ids that each have one agent for the whole channel (`project/instrukt/spec/feature/company/channel-agent`). |
+
+<!-- /planned-change:one-agent-per-channel -->
 
 A literal token, a missing token, an unsupported `kind`, an invalid common
 setting and an unknown field are validation findings naming the company and the
@@ -121,9 +138,29 @@ check in the same way while the connector serves: it is checked again when the
 wait ends, and the finding clears once Slack names both scopes for the bot
 token.
 
+<!-- planned-change:one-agent-per-channel -->
+
 The Slack app is subscribed to mentions of the agent, direct messages to it,
 and the notice that a person joined the workspace. Slack sends instrukt nothing
 else from the workspace.
+
+<!-- change:one-agent-per-channel -->
+
+The Slack app is subscribed to mentions of the agent, direct messages to it,
+the messages of the channels it is in, and the notice that a person joined the
+workspace. Slack sends instrukt nothing else from the workspace.
+
+The messages of channels serve only the channels that have one agent
+(`project/instrukt/spec/feature/company/channel-agent`): Slack reports a removal,
+and an edit in an old thread, in no other way while it happens. Slack sends them
+for every channel the app is in. instrukt drops those of other channels, and
+those that call nobody start and wake nothing. The subscription uses the scopes
+`channels:history` and `groups:history`, which the manifest already holds. An app
+created before the manifest named it receives them once an administrator adds
+`message.channels` and `message.groups` to its event subscriptions; no reinstall
+and no new token is needed.
+
+<!-- /planned-change:one-agent-per-channel -->
 
 ### What reaches the agent
 
@@ -132,8 +169,19 @@ else from the workspace.
 | A channel | it tags the agent | the thread the tag is in; a tag outside a thread starts the thread under itself |
 | A direct message to the agent | always | that direct-message channel |
 
+<!-- planned-change:one-agent-per-channel -->
+
 A message that does not tag the agent in a channel never reaches instrukt,
 whether or not the agent already takes part in that thread.
+
+<!-- change:one-agent-per-channel -->
+
+A message that does not tag the agent in a channel is not addressed, whether or
+not the agent already takes part in that thread. In a channel with one agent it
+is among what that agent is given when it is next called
+(`project/instrukt/spec/feature/company/channel-agent`).
+
+<!-- /planned-change:one-agent-per-channel -->
 
 Live intake, reconnect scans and earlier-message records use the same test
 for a newly addressed message. A person writes a new message with no subtype
