@@ -757,8 +757,8 @@ agent-facing consumers retrieve the value through its alias.
 
 | Value | T3 entry instruction |
 | --- | --- |
-| `prepare_workspace` | For one ad hoc request spanning local repositories, T3 can place separate worktrees in this conversation's task folder. Each checkout retains its own instructions, identity and delivery checks. The shipped entry covers preparation and restoration of temporary project settings. |
-| `dispatch` | Use native delegated-task dispatch with shared isolation from this conversation, preserving its recorded workspace. A repository todo shares one `<slug>/work` worktree; all repository children inherit `todo-owner`'s workspace (`kind: task` creates no git worktree). Use the supplied brief, semantic key, title and role-attempt facts. Include the role/attempt identity in the child brief and require it to await confirmed instrukt binding before workspace changes, record writes or stamps. Retain the native child/task id and matching workspace/branch/head evidence for instrukt binding. Follow native completion delivery. Shared children can work on an assigned checkout in the task folder. For a requested separate thread in another local project, use `t3_thread_launch` with that project's `projectId` and `notifyOnCompletion` when its result is needed (Known caveats). |
+| `prepare_workspace` | One ad hoc request spanning repositories already configured together can use separate worktrees in this conversation's task folder. Each repository retains its own instructions, checks, review and submission. The project folder selection stays unchanged. Work outside that workspace follows `dispatch`. |
+| `dispatch` | Use native delegated-task dispatch with shared isolation from this conversation, preserving its recorded workspace. A repository todo shares one `<slug>/work` worktree; all repository children inherit `todo-owner`'s workspace (`kind: task` creates no git worktree). Use the supplied brief, semantic key, title and role-attempt facts. Include the role/attempt identity in the child brief and require it to await confirmed instrukt binding before workspace changes, record writes or stamps. Retain the native child/task id and matching workspace/branch/head evidence for instrukt binding. Follow native completion delivery. Work that belongs to another project on this computer starts as a thread in that project, through `t3_thread_launch` with its `projectId`, and `notifyOnCompletion` when its result is needed; a request to delegate to another project is a request for that thread (Known caveats). |
 | `message_child` | Message or continue the identified child natively, as the `message_child` contract above requires: a follow-up within an outstanding attempt stays under that role/attempt, and a newly reserved attempt is bound to the child through instrukt before its brief is sent. The native wording is owned by the shipped T3 runtime declaration, `crates/instrukt-runtime-t3/shipped/t3.yaml`. |
 | `message_peer` | Use native thread messaging for the supplied peer/coordinator thread id and text. Preserve its identity and the message's attribution. |
 | `read_thread` | Read the identified thread with native thread-read operations, including the relevant message range and attribution. Report pagination or unavailable evidence; read no archive/history service. |
@@ -1220,11 +1220,12 @@ Then validation reports the offending declaration and configuration writes refus
 - Runtime capability metadata belongs to the shipped integration; adapter
   behavior requires code. Agent instruction prose remains configuration.
   Arbitrary executable runtime command templates are not supported.
-- On one computer, T3 Code limits `delegate_task` to the current project
-  (pingdotgg/t3code#30329). A task folder can contain several checkouts
-  while retaining one project. Its tracked folder list is project-wide.
-  Remove the same-project limit from the shipped guidance and this entry
-  once a released T3 supports cross-project children.
+- T3 Code's `delegate_task` starts a child only in the current project on the
+  same computer, and T3's own instructions keep "delegate" apart from starting
+  a thread. The cross-project rule in the T3 `dispatch` value answers both and
+  is temporary: remove it, here and in the shipped value, once a released T3
+  Code lets `delegate_task` target another local project
+  (pingdotgg/t3code#30329).
 
 - `switch_model` changes a conversation's model in the runtime only. instrukt
   records no such change: the selection it recorded for the conversation or its
