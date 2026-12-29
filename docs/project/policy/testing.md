@@ -105,7 +105,7 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
 - A todo's own pull request, from `<slug>/work` in this repository, runs the
   fast checks: commit checks, clippy, doctests and unit tests of the selected
   packages, coverage, configuration, documents and the dependency audit. The
-  test shards, the pinned Graphify and T3 contracts and CodeQL run on the
+  test shards and the pinned Graphify and T3 contracts run on the
   integration candidate, once for the commit they protect. The checks that did
   less or did not run carry names that are not required, so GitHub refuses that
   commit on `main` until a pull request from another branch has checked it.
@@ -153,12 +153,6 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   hand when macOS should catch up sooner.
   Pull requests and individual pushes to `main` stay independent of hosted
   macOS capacity.
-<!-- planned:reduce-ci-and-integration-cycles -->
-- CodeQL analyses integration pull requests and pushes to `main` that change
-  what it reads, and all of `main` weekly, through
-  `.github/workflows/codeql.yml`. GitHub's default CodeQL setup stays off:
-  while it is on, GitHub refuses that workflow's results.
-<!-- /planned:reduce-ci-and-integration-cycles -->
 - Local edge self-update builds the exact canonical `main` revision after
   Linux CI succeeds. It runs no workspace tests or doctests. Hosted CI
   owns full macOS verification. Installation still checks the executable
