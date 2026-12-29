@@ -6,7 +6,7 @@
 
 use rusqlite::{OptionalExtension as _, params};
 
-use crate::config::ConfigError;
+use crate::config::{ConfigError, Configuration, Module};
 use crate::home::Home;
 use crate::ids::ProjectSlug;
 use crate::machine::{self, MachineError, MachineId};
@@ -109,14 +109,17 @@ pub fn served_here(
     })
 }
 
-/// Whether another computer is known to keep `project`'s list, so that what
-/// goes with it, integration and review included, is that computer's.
-pub fn kept_elsewhere(
+/// Whether this computer leaves `project`, as `config` has it, to the one that
+/// keeps its todos: handing them out, integration and automatic review. So it
+/// does while it is not known yet which one that is. A project without todos
+/// has no keeper to leave anything to.
+pub fn left_to_keeper(
     home: &Home,
-    build_computer: bool,
+    config: &Configuration,
     project: &ProjectSlug,
 ) -> Result<bool, TodoListError> {
-    Ok(build_computer && matches!(known(home, project)?, Some(Keeper::At(_))))
+    Ok(config.module_enabled(Module::Todos)?
+        && !served_here(home, config.runner_build_computer()?, project)?)
 }
 
 /// The open todos this computer still holds of projects whose list another
@@ -145,4 +148,49 @@ pub fn left_behind(home: &Home) -> Result<Vec<(String, Vec<String>)>, TodoListEr
         .collect::<Result<_, _>>()
         .map_err(&sql)?;
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
+
+    const OTHER: &str = "bbbbbbbbbbbbbbbb";
+
+    /// Whether a computer leaves the project `demo` to its keeper.
+    fn leaves(build_computer: bool, todos: bool, keeper: Option<&Keeper>) -> bool {
+        let dir = crate::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let root = dir.path().join("demo");
+        crate::fsx::create_dir_all(home.root()).unwrap();
+        crate::fsx::create_dir_all(&root).unwrap();
+        let global = format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{build_computer: {build_computer}}}\n"
+        );
+        crate::fsx::write(home.global_config(), global).unwrap();
+        let project = format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: {todos}}}\n"
+        );
+        crate::fsx::write(root.join("instrukt.yaml"), project).unwrap();
+        let demo = ProjectSlug::parse("demo").unwrap();
+        if let Some(keeper) = keeper {
+            remember(&home, &demo, keeper).unwrap();
+        }
+        let config = Configuration::load(&home, Some(&root)).unwrap();
+        left_to_keeper(&home, &config, &demo).unwrap()
+    }
+
+    #[test]
+    fn a_build_computer_leaves_a_project_to_its_keeper_until_that_is_itself() {
+        let other = Keeper::At(MachineId::parse(OTHER).unwrap());
+        assert!(leaves(true, true, Some(&other)));
+        assert!(leaves(true, true, None));
+        assert!(!leaves(true, true, Some(&Keeper::Here)));
+    }
+
+    #[test]
+    fn a_project_without_todos_and_any_other_computer_leave_nothing() {
+        assert!(!leaves(true, false, None));
+        assert!(!leaves(false, true, None));
+    }
 }

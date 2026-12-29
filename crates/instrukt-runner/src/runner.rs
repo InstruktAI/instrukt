@@ -1984,18 +1984,13 @@ impl EventWake<'_, '_> {
     }
 }
 
-/// `considered` without the todos and the automatic review of a project whose
-/// list another computer keeps: that one hands them out and integrates.
+/// `considered` without the todos and the automatic review of a project this
+/// computer leaves to the one that keeps its list.
 fn with_their_keeper(home: &Home, mut considered: Vec<Considered>) -> Vec<Considered> {
     for project in &mut considered {
         let slug = &project.project.slug;
-        let elsewhere = project
-            .config
-            .runner_build_computer()
-            .map_err(Into::into)
-            .and_then(|build| instrukt_core::todo_lists::kept_elsewhere(home, build, slug));
-        let elsewhere =
-            elsewhere.unwrap_or_else(|error: instrukt_core::todo_lists::TodoListError| {
+        let elsewhere = instrukt_core::todo_lists::left_to_keeper(home, &project.config, slug)
+            .unwrap_or_else(|error| {
                 tracing::warn!(event = "todo_list_keeper_unread", project = %slug, %error);
                 true
             });

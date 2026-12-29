@@ -96,6 +96,9 @@ wherever it runs.
   Otherwise the build computer the project was started on is its home. When more
   than one other computer qualifies, a command on the list is refused with that
   reason.
+- What goes with a project's list, handing out its todos, integration and
+  automatic review, is its home computer's. A build computer does none of it
+  for a project with todos switched on until it has that project's first todo.
 - Before a build computer keeps the first todo of a project it needs the answer
   of the developer's other home computer. Without it the command is refused and
   nothing is recorded. What was established is kept, so an unreachable computer

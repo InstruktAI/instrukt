@@ -672,8 +672,7 @@ fn admission_findings(request: &Request<'_>, report: &mut Report) {
         .iter()
         .filter(|project| project.review)
         .filter(|project| {
-            let build = project.config.runner_build_computer().unwrap_or(false);
-            !instrukt_core::todo_lists::kept_elsewhere(request.home, build, &project.slug)
+            !instrukt_core::todo_lists::left_to_keeper(request.home, &project.config, &project.slug)
                 .unwrap_or(false)
         })
     {
