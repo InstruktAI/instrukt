@@ -108,6 +108,18 @@ pub(crate) fn in_channel(event: &Value) -> bool {
         && matches!(text_field(event, "channel_type"), Some("channel" | "group"))
 }
 
+/// The removed message `id`, by what Slack still tells of it; `None` for one the
+/// agent is never given and for a post of the app's own.
+fn removed_post(previous: &Value, id: &str, me: &Me) -> Option<RemovedPost> {
+    let author = text_field(previous, "user")
+        .filter(|_| given(previous, me) && !own_message(previous, me))?;
+    Some(RemovedPost {
+        id: id.to_owned(),
+        author: author.to_owned(),
+        written_at: ts_time(id)?,
+    })
+}
+
 /// What a `message` event of a channel with one agent tells: that
 /// a reply was written, a post edited or a post removed. A new post at the top
 /// level needs no word, since the top level is listed at every call. `None` for
@@ -126,20 +138,21 @@ pub(crate) fn changed(event: &Value, me: &Me, served: &BTreeSet<String>) -> Opti
             let previous = event.get("previous_message").unwrap_or(&Value::Null);
             let id = text_field(event, "deleted_ts").or_else(|| text_field(previous, "ts"))?;
             let thread = text_field(previous, "thread_ts").unwrap_or(id);
-            let removed = text_field(previous, "user")
-                .filter(|_| given(previous, me) && !own_message(previous, me))
-                .zip(ts_time(id))
-                .map(|(author, written_at)| RemovedPost {
-                    id: id.to_owned(),
-                    author: author.to_owned(),
-                    written_at,
-                });
-            note(thread, removed)
+            note(thread, removed_post(previous, id, me))
         }
         Some("message_changed") => {
             let message = event.get("message")?;
-            (message.get(EDITED).is_some() || is_tombstone(message)).then_some(())?;
-            note(root_of(message)?, None)
+            let thread = root_of(message)?;
+            // A removed message that has replies leaves a placeholder.
+            if is_tombstone(message) {
+                let previous = event.get("previous_message").unwrap_or(&Value::Null);
+                return note(
+                    thread,
+                    removed_post(previous, text_field(message, "ts")?, me),
+                );
+            }
+            message.get(EDITED).is_some().then_some(())?;
+            note(thread, None)
         }
         _ => note(text_field(event, "thread_ts")?, None),
     }
@@ -152,7 +165,7 @@ impl Slack {
         &self,
         method: &str,
         args: &[(&str, &str)],
-        enough: impl Fn(usize) -> bool,
+        enough: impl Fn(&[Value]) -> bool,
     ) -> Result<Vec<Value>, SlackError> {
         let mut listed = Vec::new();
         let mut cursor = None::<String>;
@@ -181,10 +194,10 @@ impl Slack {
                 .and_then(Value::as_str)
                 .filter(|next| !next.is_empty())
                 .map(str::to_owned);
-            if next.is_none() && body["has_more"] == true && !enough(listed.len()) {
+            if next.is_none() && body["has_more"] == true && !enough(&listed) {
                 return Err(unread("more messages without a cursor"));
             }
-            if next.is_none() || enough(listed.len()) {
+            if next.is_none() || enough(&listed) {
                 return Ok(listed);
             }
             if next == cursor {
@@ -233,13 +246,16 @@ impl ChannelHistory for Slack {
                 }
             }
         }
+        let kept = |item: &Value| top_level(item) && given(item, &me);
         let listed = self
-            .listing("conversations.history", &args, |count| count >= wanted)
+            .listing("conversations.history", &args, |listed| {
+                wanted < usize::MAX && listed.iter().filter(|item| kept(item)).count() >= wanted
+            })
             .await
             .map_err(slack_failed)?;
         let mut posts: Vec<ChannelPost> = listed
             .iter()
-            .filter(|item| top_level(item))
+            .filter(|item| kept(item))
             .filter_map(|item| post(item, &me))
             .collect();
         posts.sort_by_key(|post| std::cmp::Reverse(post.written_at));
@@ -358,6 +374,26 @@ mod tests {
         let mut edited = preview;
         edited["message"]["edited"] = json!({"user": "U1", "ts": "3.0"});
         assert_eq!(told(edited), note("1.0", None));
+    }
+
+    #[test]
+    fn a_removed_message_that_has_replies_is_named_as_every_other() {
+        let placeholder = json!({
+            "channel": "C1", "subtype": "message_changed",
+            "message": {"subtype": "tombstone", "user": "USLACKBOT", "ts": "2.000100", "thread_ts": "2.000100"},
+            "previous_message": {"user": "U1", "ts": "2.000100", "thread_ts": "2.000100"}
+        });
+        assert_eq!(
+            told(placeholder),
+            note(
+                "2.000100",
+                Some(RemovedPost {
+                    id: "2.000100".into(),
+                    author: "U1".into(),
+                    written_at: ts_time("2.000100").unwrap(),
+                })
+            )
+        );
     }
 
     #[test]

@@ -618,6 +618,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_page_of_a_channel_counts_messages_and_not_slacks_own_notices() {
+        use instrukt_connector::{ChannelHistory as _, TopLevel};
+        let (slack, server) = mock_slack(|method, payload| match method {
+            "auth.test" => json!({"ok": true, "user_id": "UAGENT", "bot_id": "BAGENT", "team_id": "T1"}),
+            "conversations.history" if payload.contains("cursor=p2") => json!({
+                "ok": true,
+                "messages": [{"ts": "1700000001.000100", "user": "U1", "text": "roof"}],
+                "response_metadata": {"next_cursor": ""}
+            }),
+            "conversations.history" => json!({
+                "ok": true,
+                "messages": [
+                    {"ts": "1700000003.000100", "user": "U1", "subtype": "channel_join", "text": "joined"},
+                    {"ts": "1700000002.000100", "user": "U2", "subtype": "channel_join", "text": "joined"}
+                ],
+                "response_metadata": {"next_cursor": "p2"}
+            }),
+            other => panic!("unexpected Slack method {other}"),
+        })
+        .await;
+        let page = TopLevel::Page {
+            before: None,
+            limit: 2,
+        };
+        let posts = slack.top_level("C1", page).await.unwrap();
+        server.abort();
+        let ids: Vec<_> = posts.into_iter().map(|post| post.id).collect();
+        assert_eq!(ids, ["1700000001.000100"]);
+    }
+
+    #[tokio::test]
     async fn a_thread_of_a_channel_with_one_agent_is_listed_once_and_to_its_end() {
         let now = jiff::Timestamp::now().as_second();
         let id = |seconds_ago: i64| format!("{}.000100", now - seconds_ago);
