@@ -11,9 +11,9 @@ use instrukt_company::conversations::EDIT_AFTER_ACCEPTANCE;
 use serde_json::json;
 
 use crate::fixtures::teams::{
-    APP_ID, BOT_ID, ChannelThread, DRIVE_ADA_ID, HostedFile, SHAREPOINT_ORIGIN, TeamChannel,
-    TeamsCompany, USER_ADA_ID, USER_BOB_ID, channel_activity, edited, group_chat_activity,
-    next_activity_id, personal_activity, wait_condition,
+    APP_ID, BOT_ID, ChannelThread, DRIVE_ADA_ID, HostedFile, SHAREPOINT_ORIGIN, TENANT_ID,
+    TeamChannel, TeamsCompany, USER_ADA_ID, USER_BOB_ID, channel_activity, edited,
+    group_chat_activity, next_activity_id, personal_activity, wait_condition,
 };
 
 fn parse_logfmt_fields(line: &str) -> BTreeMap<String, String> {
@@ -1039,6 +1039,127 @@ fn a_question_comes_back_and_a_greeting_is_sent_once() -> anyhow::Result<()> {
     Bob Example <bob@example.com>
     "
     );
+    Ok(())
+}
+
+/// A requested reaction goes on the one message a member means, by its id in the
+/// thread at hand or by a link into another one, as the bot's own.
+#[test]
+fn a_reaction_goes_on_the_one_message_that_was_meant() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let team_aad_id = "88888888-8888-4888-8888-888888888888";
+    let channel_id = "19:chan-release@thread.tacv2";
+    let (root_id, reply_id, asked_id) = ("1796904060000", "1796904240000", "1796904300000");
+    let (other_root_id, other_reply_id) = ("1796900000000", "1796900060000");
+    c.teams.add_channel(TeamChannel {
+        team_id: team_aad_id,
+        team_name: "Product",
+        channel_id,
+        name: "Release",
+    });
+    let written = |id: &str, root: Option<&str>, at: &str, text: &str| {
+        json!({
+            "id": id,
+            "replyToId": root,
+            "messageType": "message",
+            "createdDateTime": at,
+            "channelIdentity": { "teamId": team_aad_id, "channelId": channel_id },
+            "from": { "user": { "id": USER_ADA_ID, "displayName": "Ada Example" } },
+            "body": { "contentType": "text", "content": text },
+            "mentions": [],
+            "attachments": [],
+        })
+    };
+    let mut asked = written(
+        asked_id,
+        Some(root_id),
+        "2026-12-10T12:05:00Z",
+        "office check off the lunch",
+    );
+    asked["mentions"] = json!([{
+        "id": 0,
+        "mentionText": "office",
+        "mentioned": { "application": { "id": APP_ID, "displayName": "office" } },
+    }]);
+    c.teams.set_channel_thread(
+        team_aad_id,
+        channel_id,
+        root_id,
+        written(root_id, None, "2026-12-10T12:01:00Z", "Before Friday:"),
+        vec![
+            written(
+                reply_id,
+                Some(root_id),
+                "2026-12-10T12:04:00Z",
+                "Order lunch.",
+            ),
+            asked,
+        ],
+    );
+    c.teams.set_channel_thread(
+        team_aad_id,
+        channel_id,
+        other_root_id,
+        written(other_root_id, None, "2026-12-10T11:00:00Z", "Next week:"),
+        vec![],
+    );
+    let thread = format!("{channel_id};messageid={root_id}");
+    let other_thread = format!("{channel_id};messageid={other_root_id}");
+    for (conversation, message) in [
+        (&thread, root_id),
+        (&thread, reply_id),
+        (&thread, asked_id),
+        (&other_thread, other_root_id),
+        (&other_thread, other_reply_id),
+    ] {
+        c.teams.add_message(conversation, message);
+    }
+
+    let before = c.runtime.threads();
+    let asking = channel_activity(
+        asked_id,
+        ChannelThread {
+            team_aad_id,
+            channel_id,
+            root_id,
+        },
+        USER_ADA_ID,
+        "Ada Example",
+        "<at>office</at> check off the lunch",
+        true,
+    );
+    assert_eq!(c.deliver_activity(&asking, Some(&jwt))?, 200);
+    let session = c.wait_for_session(&before)?;
+    // The agent sees the reply's own id.
+    assert!(c.input(&session, 0)?.contains(reply_id));
+
+    let react = |args: &[&str]| c.company(Some(&session), &[&["react"], args].concat());
+    let by_id = ["--message", reply_id];
+    let placed = react(&by_id)?.map_err(anyhow::Error::msg)?;
+    let link = format!(
+        "https://teams.microsoft.com/l/message/{channel_id}/{other_reply_id}?tenantId={TENANT_ID}&groupId={team_aad_id}&parentMessageId={other_root_id}&teamName=Product&channelName=Release&createdTime={other_reply_id}"
+    );
+    let linked =
+        react(&["--link", &link, "--reaction", "like", "--json"])?.map_err(anyhow::Error::msg)?;
+    let again = react(&by_id)?.map_err(anyhow::Error::msg)?;
+    insta::assert_snapshot!("reaction-placed", [placed, linked, again].join("\n"));
+    let both = c.teams.reactions();
+    insta::assert_snapshot!(both.join("\n"), @r"
+    19:chan-release@thread.tacv2;messageid=1796904060000 1796904240000 2705_whiteheavycheckmark
+    19:chan-release@thread.tacv2;messageid=1796900000000 1796900060000 like
+    ");
+
+    let refused = [
+        refusal(react(&["--message", "1796904299999"])?)?,
+        refusal(react(&[
+            "--link",
+            &link.replace(TENANT_ID, "99999999-9999-4999-8999-999999999999"),
+        ])?)?,
+    ];
+    insta::assert_snapshot!("reaction-refused", refused.join("\n"));
+    assert_eq!(c.teams.reactions(), both);
+    assert!(c.teams.posts().is_empty(), "a reaction is no reply");
     Ok(())
 }
 

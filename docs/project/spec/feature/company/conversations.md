@@ -699,6 +699,9 @@ no separate messaging queue or local outbox
   when given, or locating the pending entry's conversation from the connector's
   scheduled list when omitted). All three commands follow the same
   `company-reply` target resolution rules above.
+
+<!-- planned-change:teams-message-reactions -->
+
 - **Reaction on a message (`instrukt company react [--company <company> --connector <connector>] (--message <message-id> [--conversation <conversation>] | --link <message-link>) [--reaction <name>]`):**
   Places one reaction on one existing message, as the connector's own account,
   because someone asked for it.
@@ -725,6 +728,42 @@ no separate messaging queue or local outbox
     command removes no reaction, and instrukt places none of its own accord.
 
   A connector without reactions refuses the command before any provider call.
+
+<!-- change:teams-message-reactions -->
+
+- **Reaction on a message (`instrukt company react [--company <company> --connector <connector>] (--message <message-id> [--conversation <conversation>] | --link <message-link>) [--reaction <name>]`):**
+  Places one reaction on one existing message, as the connector's own account,
+  because someone asked for it.
+  - **Which message.** The caller names it in exactly one way: by the id a
+    context or member envelope shows for it, within its conversation, or by the
+    provider's link to it. Without `--conversation`, `--message` is a message
+    of the conversation the calling session is bound to. A session that serves
+    a whole connector and a caller without a binding name the conversation.
+    The message itself is what receives the reaction, never the thread it is
+    in or the message that thread started from. An address the connector cannot
+    read as one message is refused before any provider call.
+  - **Where.** The company, connector and reachability rules above hold for the
+    message's conversation, however the message was named. An unreachable
+    conversation is refused, and so is one that belongs to another registration
+    of a push connector.
+  - **Which reaction.** The connector's check mark, or the provider's reaction
+    named with `--reaction`.
+  - **What it answers.** The command succeeds only once the provider confirms
+    the reaction, and also when the connector's account had already placed that
+    same reaction on that message. It says whether the reaction was already
+    present, or that the provider does not tell. A
+    message that does not exist, a missing permission, a provider that cannot
+    be reached and every other refusal fail the command with the reason, and no
+    reaction is claimed. When the provider's answer leaves open whether the
+    reaction was placed, the reason says so.
+  - **What it leaves alone.** An addressed message still needs its reply: a
+    reaction settles no turn. Nothing is stored, repeated or read back. The
+    command removes no reaction, and instrukt places none of its own accord.
+
+  A connector without reactions refuses the command before any provider call.
+
+<!-- /planned-change:teams-message-reactions -->
+
 - **Ordinary conversation continuity.** When a member addresses the agent
   in response to outreach from another session, the normal turn carries the
   outreach as context. The same selection rules apply when a single session
@@ -1225,6 +1264,8 @@ And nothing reaches the agent
 
 ### UC-CV40: Have one particular message checked off
 
+<!-- planned-change:teams-message-reactions -->
+
 ```gherkin
 Given a company's agent serves a conversation in which several messages follow one another in one thread
 When a member asks the agent to check off one particular reply and the agent reacts to it
@@ -1237,6 +1278,23 @@ Then the agent learns why, and no message is reported as checked off
 And when the company's connector has no reactions
 Then the agent learns that at once and the provider is not contacted
 ```
+
+<!-- change:teams-message-reactions -->
+
+```gherkin
+Given a company's agent serves a conversation in which several messages follow one another in one thread
+When a member asks the agent to check off one particular reply and the agent reacts to it
+Then the agent's check mark stands on exactly that reply and on no other message
+And the agent can do the same for a message the member points to with its link
+When the agent checks off the same message again
+Then it learns that the check mark is there and nothing changes
+But when the message does not exist, the agent cannot reach its conversation, or the workspace has not granted the permission
+Then the agent learns why, and no message is reported as checked off
+And when the company's connector has no reactions
+Then the agent learns that at once and the provider is not contacted
+```
+
+<!-- /planned-change:teams-message-reactions -->
 
 ### UC-CV37: Learn that a correction needs a new message
 

@@ -196,6 +196,40 @@ nor its destinations are accepted here (`sdlc/policy/security-awareness`).
 
 <!-- /planned:teams-outreach-parity -->
 
+<!-- planned:teams-message-reactions -->
+
+### Reactions
+
+The connector places a requested reaction
+(`project/instrukt/spec/feature/company/conversations`, Reaction on a message)
+as the bot itself, with the Bot Connector's call for one reaction on one
+message. That call needs no consent of its own. A reaction placed through
+Microsoft Graph is a signed-in person's and is not used.
+
+- **The message** is its conversation and its own id, as the envelopes show
+  them. In a channel the conversation names the thread, and the message is the
+  post it began with or one of its replies. When only the channel is named, the
+  message is the post at the top of a thread.
+- **A message link** is an `https` address on a Teams host whose path is
+  `/l/message/<conversation>/<message>`. For a channel its `parentMessageId`
+  names the thread and selects nothing else. A link that names another tenant is
+  refused. The link of a personal chat names that chat as Microsoft Graph does,
+  and is accepted only for a chat with this bot.
+- **The conversation** is resolved as an outreach target is, before anything is
+  placed: under the current registration, with the reference held for it if
+  there is one. No other conversation takes its place.
+- **The reaction** is one of Microsoft's reaction ids, such as `like`. Without
+  one the connector places `2705_whiteheavycheckmark`, the green check mark. A
+  name that cannot be such an id is refused with the address of Microsoft's
+  list. Other reactions on the message stay, the bot's own included.
+- **The answer.** Only Teams' success status confirms a reaction. Teams gives
+  the same answer when the bot had placed it before, so the connector reports
+  that as not known. When Teams gives no answer or fails while handling the
+  request, the reaction may have been placed. The refusal says so, and that
+  asking again cannot place it twice.
+
+<!-- /planned:teams-message-reactions -->
+
 ### Files
 
 The connector identifies files attached to the addressed Teams message in
@@ -280,8 +314,19 @@ or installed conversations. Schema inspection and validation are local.
   locally with zero Microsoft Graph or Bot Connector requests, allowing company
   agents to fall back cleanly to runtime scheduling
   (`project/instrukt/spec/feature/company/conversations`).
+
+<!-- planned-change:teams-message-reactions -->
+
 - **Reactions.** `instrukt company react` is unsupported on Teams and is
   refused locally with no Microsoft Graph or Bot Connector request.
+
+<!-- change:teams-message-reactions -->
+
+- **Reactions.** `instrukt company react` costs what resolving the conversation
+  costs as an outreach target, and one Bot Connector call. A failed call is not
+  repeated.
+
+<!-- /planned-change:teams-message-reactions -->
 
 Each repeated attempt costs the requests it actually sends. Growth follows
 the registrations started and the batches, pages, files and posts needed
@@ -332,6 +377,21 @@ Writing to members and channels has these limits:
   covered.
 
 <!-- /planned:teams-outreach-parity -->
+
+<!-- planned:teams-message-reactions -->
+
+Reactions have these limits:
+
+- Microsoft documents that a reaction fails when the message is deleted or the
+  app is no longer in the conversation. It does not document which status Teams
+  answers with, nor what it does with an id outside its list. A tenant's own
+  test establishes both.
+- A link from a personal chat carries the message id of the Teams app. Where the
+  Bot Connector knows the message under another id, Teams does not find it and
+  the reaction is refused.
+- Teams accepts two reactions per second from one bot.
+
+<!-- /planned:teams-message-reactions -->
 
 ## Use cases
 

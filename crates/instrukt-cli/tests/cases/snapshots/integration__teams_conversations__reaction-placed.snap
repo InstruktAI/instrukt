@@ -1,0 +1,14 @@
+---
+source: crates/instrukt-cli/tests/cases/teams-conversations.rs
+expression: "[placed, linked, again].join(\"\\n\")"
+---
+Reaction 2705_whiteheavycheckmark is on message 1796904240000 (teams, conversation 19:chan-release@thread.tacv2;messageid=1796904060000). The provider does not tell whether it was there before.
+{
+  "company": "acme",
+  "connector": "teams",
+  "conversation": "19:chan-release@thread.tacv2;messageid=1796900000000",
+  "message": "1796900060000",
+  "reaction": "like",
+  "already_present": null
+}
+Reaction 2705_whiteheavycheckmark is on message 1796904240000 (teams, conversation 19:chan-release@thread.tacv2;messageid=1796904060000). The provider does not tell whether it was there before.

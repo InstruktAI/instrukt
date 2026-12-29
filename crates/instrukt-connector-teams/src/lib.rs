@@ -15,6 +15,7 @@ mod _latest;
 mod _outbound;
 mod _outside;
 mod _personal;
+mod _reactions;
 mod _standing;
 mod _targets;
 
@@ -27,8 +28,9 @@ use instrukt_connector::{
     CapturedSource, Connector, ConnectorError, ContextSelector, Declaration, Declared,
     DeliveryAdmission, DirectMessageError, DirectMessageReceipt, FetchedAttachment, Inbox,
     IngressHttpRequest, IngressOutcome, IngressRoute, IngressSecrets, IngressVerifyError, Kind,
-    Limits, PermissionCheck, Place, PostOrigin, ReachableChannel, ReachableMember, RequestContext,
-    ResolvedTarget, SecretResolver, TargetError, TargetSpec, VoiceTranscript,
+    Limits, MessageAddress, PermissionCheck, Place, PostOrigin, ReachableChannel, ReachableMember,
+    ReactionReceipt, RequestContext, ResolvedTarget, SecretResolver, TargetError, TargetSpec,
+    VoiceTranscript,
 };
 use instrukt_outside::{CallMeter, Gate};
 use jiff::Timestamp;
@@ -675,6 +677,19 @@ impl Connector for TeamsConnector {
         context: RequestContext<'_>,
     ) -> Result<ResolvedTarget, TargetError> {
         _targets::resolve(&self.target_inputs(), spec, context).await
+    }
+
+    fn linked_message(&self, link: &str) -> Result<MessageAddress, ConnectorError> {
+        _reactions::linked_message(&self.standing.tenant_id, link)
+    }
+
+    async fn react(
+        &self,
+        message: &MessageAddress,
+        reaction: Option<&str>,
+        context: RequestContext<'_>,
+    ) -> Result<ReactionReceipt, ConnectorError> {
+        _reactions::react(&self.target_inputs(), message, reaction, context).await
     }
 
     async fn direct_conversation_begun(&self, recipient: &str) -> Result<bool, ConnectorError> {

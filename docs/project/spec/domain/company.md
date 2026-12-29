@@ -676,6 +676,9 @@ knowledge and never published.
     persisting local outbox rows, without settling the calling session's active
     addressed turn, and without creating phantom `connected_conversations`
     bindings.
+
+<!-- planned-change:teams-message-reactions -->
+
   - The reaction operation (`instrukt company react`), admitted under
     `company-reply`, which resolves its company and connector as direct
     outreach does and places one reaction on one named message through
@@ -684,6 +687,22 @@ knowledge and never published.
     link; reading that address, choosing the check mark and checking that the
     conversation is reachable belong to the connector. A connector that does
     not implement it refuses.
+
+<!-- change:teams-message-reactions -->
+
+  - The reaction operation (`instrukt company react`), admitted under
+    `company-reply`, which resolves its company and connector as direct
+    outreach does and places one reaction on one named message through
+    `Connector::react`, without changing conversation state or settling a turn.
+    The message is named by its id within a conversation or by the provider's
+    link. The connector reads a link as the conversation and message it names.
+    The core then adds the current registration and the verified reference it
+    holds for that conversation, as for outreach. Choosing the check mark and
+    checking that the conversation is reachable belong to the connector. A
+    connector that does not implement it refuses.
+
+<!-- /planned-change:teams-message-reactions -->
+
   - The customer channel operations (`instrukt company customer-channel`),
     admitted under `company-reply`, which resolve their company and connector as
     direct outreach does and create, adopt, show and fill the one internal

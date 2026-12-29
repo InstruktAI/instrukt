@@ -295,14 +295,22 @@ pub trait Connector: Send + Sync {
             "this connector does not support scheduled messages",
         ))
     }
+    /// The one message the provider's `link` names, read from the link alone.
+    fn linked_message(&self, _link: &str) -> Result<MessageAddress, ConnectorError> {
+        Err(ConnectorError::new(
+            "this connector does not support reactions",
+        ))
+    }
     /// Place `reaction`, or the connector's check mark when none is named, on
-    /// the one existing message `message` addresses, as this connector's
-    /// account. An answer means the provider confirmed the reaction or had it
-    /// from this account already; anything else is an error.
+    /// exactly `message`, as this connector's account. `context` is that of
+    /// [`Connector::resolve_target`] for the message's conversation. An answer
+    /// means the provider confirmed the reaction, new or already there; anything
+    /// else is an error.
     async fn react(
         &self,
-        _message: MessageAddress<'_>,
+        _message: &MessageAddress,
         _reaction: Option<&str>,
+        _context: RequestContext<'_>,
     ) -> Result<ReactionReceipt, ConnectorError> {
         Err(ConnectorError::new(
             "this connector does not support reactions",

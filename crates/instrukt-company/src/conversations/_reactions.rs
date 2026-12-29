@@ -2,13 +2,12 @@
 //! (`instrukt company react`), through the calling session's bound
 //! `(company, connector)` or an explicit `--company` and `--connector`
 //! (`project/instrukt/spec/feature/company/conversations`, Reaction on a message).
-use instrukt_connector::MessageAddress;
+use instrukt_connector::{MessageAddress, RequestContext};
 use instrukt_core::config::SessionScope;
 use instrukt_runner::state::StateError;
 use serde::{Deserialize, Serialize};
 
-use super::_binding::provider_conversation;
-use super::_outbound::{OutreachContext, open_outreach_connector};
+use super::_outbound::{OutreachContext, known_conversation, open_outreach_connector};
 use super::_speaker::conversation_binding;
 use super::ConversationError;
 
@@ -32,7 +31,8 @@ pub struct PlacedReaction {
     pub conversation: String,
     pub message: String,
     pub reaction: String,
-    pub already_present: bool,
+    /// `None` when the provider does not tell.
+    pub already_present: Option<bool>,
 }
 
 /// Place `reaction`, or the connector's check mark, on the requested message.
@@ -43,29 +43,36 @@ pub fn place_reaction(
     request: ReactionRequest<'_>,
     reaction: Option<&str>,
 ) -> Result<PlacedReaction, ConversationError> {
-    let bound;
-    let address = match request {
-        ReactionRequest::Link(link) => MessageAddress::Link(link.trim()),
+    let target = open_outreach_connector(ctx, "company.react")?;
+    let named = match request {
+        ReactionRequest::Link(link) => target.client.linked_message(link.trim())?,
         ReactionRequest::Message {
             message,
             conversation,
-        } => {
-            let conversation = match conversation {
-                Some(named) => named.trim(),
-                None => {
-                    bound = bound_conversation(ctx)?;
-                    provider_conversation(&bound)
-                }
-            };
-            MessageAddress::InConversation {
-                conversation,
-                message: message.trim(),
-            }
-        }
+        } => MessageAddress {
+            conversation: match conversation {
+                Some(named) => named.trim().to_owned(),
+                None => bound_conversation(ctx)?,
+            },
+            message: message.trim().to_owned(),
+        },
     };
-    let target = open_outreach_connector(ctx, "company.react")?;
-    let receipt = instrukt_outside::runtime::block_on(target.client.react(address, reaction))
-        .map_err(|err| ConversationError::Refused(err.to_string()))??;
+    let registration = target.registration.as_deref();
+    let (conversation, held) = known_conversation(
+        ctx.home,
+        &target.company,
+        &target.connector,
+        registration,
+        &named.conversation,
+    )?;
+    let address = MessageAddress {
+        conversation,
+        message: named.message,
+    };
+    let context = RequestContext::new(registration, held.as_deref());
+    let receipt =
+        instrukt_outside::runtime::block_on(target.client.react(&address, reaction, context))
+            .map_err(|err| ConversationError::Refused(err.to_string()))??;
     Ok(PlacedReaction {
         company: target.company.to_string(),
         connector: target.connector,

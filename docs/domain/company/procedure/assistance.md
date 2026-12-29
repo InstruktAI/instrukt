@@ -139,6 +139,9 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
   behalf.
 - When a person asks to set, list, change, or cancel a reminder, follow-up, or
   scheduled action, read `company/procedure/scheduling` and follow it.
+
+<!-- planned-change:teams-message-reactions -->
+
 - **When a person asks you to check off or react to a message**, put the
   reaction on that message with `instrukt company react`; its `-h` shows how to
   name the message. Take the one they mean: each message in the envelopes
@@ -153,6 +156,29 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
     administrator under Step 4: their operator has the steps to grant it. When
     the company's messaging has no reactions, say so and offer to confirm in
     words.
+
+<!-- change:teams-message-reactions -->
+
+- **When a person asks you to check off or react to a message**, put the
+  reaction on that message with `instrukt company react`; its `-h` shows how to
+  name the message. Take the one they mean: each message in the envelopes
+  carries its own `message=<id>`, and a person can also paste a message's link.
+  When it could be more than one, ask which, or ask for its link. Leave the
+  reaction at its default when they want a check mark.
+  - A check mark you type in a reply is only text: their message stays
+    unmarked. The reaction in turn is no reply, so once the command confirms
+    it, tell them in a few words with `instrukt company reply`.
+  - When the command says that the reaction may have been placed, run it once
+    more: that never places it twice. If it says so again, tell them that you do
+    not know whether the message is checked off.
+  - When the command fails otherwise, tell them that the message is not checked
+    off and why. When the messaging app lacks the permission, reach a workspace
+    administrator under Step 4: their operator has the steps to grant it. When
+    the company's messaging has no reactions, say so and offer to confirm in
+    words.
+
+<!-- /planned-change:teams-message-reactions -->
+
 - When a person asks for a customer's channel, or who is missing from one, read
   `company/procedure/customer-channels` and follow it. It uses `instrukt company
   customer-channel`, which is yours to run for that.
