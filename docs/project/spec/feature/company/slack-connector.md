@@ -361,6 +361,20 @@ know.
 If a required Slack read fails, the question stays saved under the conversation
 delivery rules. Provider errors stay out of Slack.
 
+<!-- planned:one-agent-per-channel -->
+
+In a channel with one agent the connector instead supplies the channel as a
+whole, and the core decides what of it the agent is given
+(`project/instrukt/spec/feature/company/channel-agent`): the top level with
+`conversations.history`, back to the time the core names, and a thread from its
+root to its end with `conversations.replies`. Both use pages of 200 and
+`include_all_metadata`. A thread reply also sent to the channel belongs to its
+thread. Of a removed message that had replies Slack keeps a placeholder
+(`tombstone`), which the connector reports as removed. A listing that cannot be
+read to its end fails the read.
+
+<!-- /planned:one-agent-per-channel -->
+
 ### Posting
 
 An answer is posted with the bot token into the conversation it answers: in
@@ -474,6 +488,17 @@ while it was not connected:
   `conversations.replies` pages for threads with `latest_reply >= from`. Zero
   idle calls occur while Socket Mode stays connected; every call passes through
   the outside gate and is counted under the connector's outside-call meter.
+
+<!-- planned:one-agent-per-channel -->
+
+In a channel with one agent the scan also reads to its end every thread whose
+latest reply is of the last thirty days, because an edited or removed reply shows
+in no other listing. The core compares it with what the agent was given
+(`project/instrukt/spec/feature/company/channel-agent`). That adds, for each
+reconnect and each such channel, one `conversations.replies` call per thread and
+200 messages in it.
+
+<!-- /planned:one-agent-per-channel -->
 
 ### Direct messages from instrukt
 

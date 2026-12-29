@@ -73,8 +73,11 @@ calls it, in place of the earlier messages of one thread. A change is one of:
   agents, such as a scheduled question, is included and marked as an agent post.
 - Provider notices, private platform messages and transcript echoes are left
   out, as everywhere.
-- A change is given once. When a call failed and is tried again, the new attempt
-  is given the same changes, together with any that came since.
+- A change is given once. It counts as given when the agent answers, or when its
+  turn has ended for good. When a call failed and is tried again, the new attempt
+  is given the same changes, together with any that came since, and without those
+  a later call was given in the meantime.
+- A message that was written and removed between two calls is not mentioned.
 - Changes made while instrukt was not connected are included. An edit or a
   removal made in that time is looked for among messages of the last thirty days,
   because finding it takes reading each of them again
@@ -90,16 +93,24 @@ in which nothing changed is not mentioned.
 A thread the agent was given nothing of before gives its most recent messages up
 to the same number once something changes in it or the agent is called there. An
 agent called in a channel for the first time is given the top level and the
-thread it is called in.
+thread it is called in. The threads the agent was given most recently are
+remembered, a thousand of them; one beyond those counts as never given.
 
 **What was left out.** `instrukt company read --thread <message-id>` gives the
 present messages of one thread, and without `--thread` the channel's top level,
-newest page first, with the way to the page before it. It changes nothing about
-what counts as given. Called by a channel's agent it reads that channel. An
-unbound session or a person names the company, the connector and the channel, as
-for direct outreach (`project/instrukt/spec/feature/company/conversations`). When
-the agent uses it is direction in its procedure
-(`company/procedure/assistance`).
+newest page first, with the way to the page before it (`--before <message-id>`).
+It changes nothing about what counts as given. Called by a channel's agent it
+reads that channel. Every other caller names the channel with `--channel`, by its
+address or id, and an unbound one also the company and the connector, as for
+direct outreach (`project/instrukt/spec/feature/company/conversations`). Only a
+channel the connector reaches is read, never a direct message. When the agent
+uses it is direction in its procedure (`company/procedure/assistance`).
+
+**What a call costs** (`sdlc/policy/outside-call-cost`). Each call reads the last
+thirty days of the channel's top level, and once every thread in which something
+can have changed. It grows with how much is written in the channel, not with how
+long the agent has served it. Nothing is read between calls.
+
 
 ### Where the agent answers
 

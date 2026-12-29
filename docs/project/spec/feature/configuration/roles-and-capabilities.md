@@ -119,6 +119,14 @@ rules of `company message` (`project/instrukt/spec/feature/company/conversations
 within the caller's own bound company and connector, under the rules of
 `company message` (`project/instrukt/spec/feature/company/customer-channels`).
 
+<!-- planned:one-agent-per-channel -->
+
+`company read` is `company-reply` as well: it shows the messages of one channel
+within the caller's own bound company and connector, under the rules of
+`company message` (`project/instrukt/spec/feature/company/channel-agent`).
+
+<!-- /planned:one-agent-per-channel -->
+
 `company administer` is `company-reply` as well: from the caller's own company
 conversation it hands what a person typed there to that conversation's private
 administrative thread. The object check is that typed message in the running

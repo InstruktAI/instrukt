@@ -68,6 +68,15 @@ for that (`general/principle/agent-boundaries`,
    and the exact delivery destination (`instrukt company reply` in this
    conversation, or `instrukt company message` to `<canonical-email>` or
    `<#channel>`).
+<!-- planned:one-agent-per-channel -->
+
+   - **In a channel that has one agent**, `instrukt company reply` posts at the
+     channel's top level when a task fires. When the result belongs in the thread
+     the request was made in, record that thread's conversation with the
+     destination, and reply there with `--conversation`.
+
+<!-- /planned:one-agent-per-channel -->
+
    - **One-off personal reminder without action:** Prefer
      `instrukt company message --to <canonical-email> --text <text> --at <ISO-8601>`
      (using an explicit UTC `Z` or numeric timezone offset so zero agent tokens
