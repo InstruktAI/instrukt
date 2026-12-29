@@ -1,5 +1,5 @@
 ---
-source_sha256: abd3acf091e13df5e5deafb0ab540341ae0a5442b1314a6d6d2c1e037a04592b
+source_sha256: 38ecc30df248f1cd4fe2a632cfefa19893cd74addfcf4be904073ad80c696eef
 model: claude-opus-5-6
 ---
 - MUST read company/principle/working-in-the-open, general/policy/onboarding.
@@ -37,7 +37,7 @@ model: claude-opus-5-6
 - MUST sign in only for services person has an account in; no company mailbox = no account in a service admitting accounts of company's own organization only, as connected Google Workspace does (`company/procedure/onboarding/services/google-workspace`) -> leave that service out of their welcome.
 5. MUST go on when they answer: after "done" verify via service proof (`instrukt mcp list-tools <server>` where listing requires authentication), confirm once verified; then each thing theirs to set up, one by one, as the owning procedure describes.
 - MUST for shared calendars follow membership step of `company/procedure/onboarding/calendars` even without calendar sign-in through agent; connected Google Workspace -> authenticated proof per `company/procedure/onboarding/services/google-workspace` before success -- public tool list.
-6. MUST when `instrukt company customer-channel show` lists customers' channels bring person into them first: `instrukt company customer-channel invite --member <email>`.
+6. MUST when `instrukt company customer-channel show` lists customers' channels bring person into them first with `instrukt company customer-channel invite` and their email address.
 - MUST close by showing where the team discusses the day and where to find a customer's jobs (`company/principle/working-in-the-open`). Use a real example the person can see when available. Explain how to address you there and that direct messages are always welcome. Give company expectations in a sentence or two where given. Invite questions and suggestions and say who you pass them on to.
 7. MUST tell whoever asked who was welcomed, and for anyone not, what is missing and who can solve it.
 

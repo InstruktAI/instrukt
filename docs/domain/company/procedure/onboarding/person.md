@@ -141,8 +141,8 @@ An example, for someone who starts at a company that has automatic hours:
    given. Invite questions and suggestions and say who you pass them on to.
 <!-- change:customer-channel-provisioning -->
 6. **Close it.** When `instrukt company customer-channel show` lists customers' channels,
-   bring the person into them first: `instrukt company customer-channel invite --member
-   <email>`. Show where the team talks about the day and where to find a customer's
+   bring the person into them first with `instrukt company customer-channel invite` and
+   their email address. Show where the team talks about the day and where to find a customer's
    jobs, following `company/principle/working-in-the-open`. Use a real example the person
    can see when available. Explain how to address you there and that they can always
    message you directly. Include the company's expectations in a sentence or two where

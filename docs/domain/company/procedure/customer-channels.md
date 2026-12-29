@@ -31,22 +31,23 @@ whoever asked knows what happened.
    then have the reference the commands take: `<service>:<id>`, the service as
    `instrukt mcp list` names it and the identifier the customer's record has there.
    Always use that same reference. A name is none.
-2. **Look before you make one.** `instrukt company customer-channel show
-   --customer <ref>` tells you whether the customer has a channel. When it has,
-   that is the answer: go to step 4.
+2. **Look before you make one.** `instrukt company customer-channel show` with the
+   customer's reference tells you whether there is a channel. When there is, that is
+   the answer: go to step 4. The `-h` of each command here says how to give it what
+   it needs.
 3. **Set it up.** Form the name as the company's knowledge says; otherwise use
    the customer's everyday name, with the place when two customers share it. Run
-   `instrukt company customer-channel ensure --customer <ref> --name <name>`; its
-   `-h` explains the rest. The colleagues the company chose are invited with it.
+   `instrukt company customer-channel ensure` with the reference and the name. The
+   colleagues the company chose are invited with it.
 
    When the name is taken, nothing was made. Tell the person which channel has
    the name and ask whether it is this customer's. Ask a workspace administrator
-   when they are not sure. Adopt it with `--channel` only after a person who knows
-   said yes: two customers can have the same name.
+   when they are not sure. Have the same command adopt that channel only after a
+   person who knows said yes: two customers can have the same name.
 4. **Say what happened.** Name the channel, whether it is new, and who is not in it
    yet with what stands in the way. Someone may have left on purpose, so bring in
    the people missing from a channel that was there already only when that is
-   what was asked: `instrukt company customer-channel invite --customer <ref>`.
+   what was asked, with `instrukt company customer-channel invite`.
    What only a workspace administrator can solve goes to one of them in a direct
    message, ready to do.
 5. **Keep access to the channel apart from access to the work.** Being in it opens
@@ -73,8 +74,8 @@ whoever asked knows what happened.
   administrator privately what you found: whether it changes or the customer gets
   another channel is theirs to decide. Go on helping the person where they asked.
 - **The recorded channel cannot be found.** Ask a workspace administrator to look.
-  Only when they say it is gone, run `instrukt company customer-channel forget
-  --customer <ref>` and set up another.
+  Only when they say it is gone, run `instrukt company customer-channel forget` for
+  that customer and set up another.
 - **The reference changed**, because two customers were merged or a record got
   another identifier. Forget the channel under the old reference and adopt it
   under the new one.
