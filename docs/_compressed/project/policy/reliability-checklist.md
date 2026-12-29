@@ -1,5 +1,5 @@
 ---
-source_sha256: 1586610be8133b314a7dc56911536a9ee583178c4e2ec726c94ab4280c6d68b6
+source_sha256: 408014ca2f6dcbbfbde70906a46d45bb606fe6dac5fbdac8e28bd337567eaa31
 model: claude-opus-5-6
 ---
 - fill = `project/<project>/policy/reliability-checklist` extension point declared by `sdlc/procedure/lifecycle/work/verify`; semantic diff-trigger evaluation and Promote -> Automate -> Prune maintenance follow `sdlc/policy/live-verification`.
