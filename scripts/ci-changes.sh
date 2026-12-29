@@ -5,6 +5,12 @@
 # unreadable diffs, empty input, unknown paths, unresolved crate ownership, or
 # classifier failures select everything (including release binary impact). A
 # moved file counts as both its old and new paths (`git diff --no-renames`).
+# `suite` selects the test archive and its shards. `embedded_docs` selects the
+# tests that read the platform documents compiled into the program, when those
+# documents are the only Rust input a change reaches. A todo's own pull request
+# (`<slug>/work` in this repository) is in the `development` lane, which defers
+# both and the pinned contracts to the integration candidate; every other event
+# is in `integration`.
 #   scripts/ci-changes.sh                    classify GITHUB_EVENT_NAME
 #   scripts/ci-changes.sh --classify         classify newline-separated stdin
 #   scripts/ci-changes.sh --range BASE HEAD  classify ancestor range BASE..HEAD
@@ -21,6 +27,8 @@ reset_state() {
     ratchet=false binary=false
     rust_mode=none rust_lib_mode=none rust_packages='' rust_lib_packages=''
     force_workspace_rust=false
+    embedded_docs=false
+    lane=integration
     fallback_all=false
     reused=false
     pr_proof_eligible=false
@@ -34,6 +42,7 @@ everything() {
     ratchet=true binary=true
     rust_mode=workspace rust_lib_mode=workspace
     rust_packages='' rust_lib_packages=''
+    embedded_docs=false
     fallback_all=true
     reason=$1
 }
@@ -72,6 +81,7 @@ is_known_non_rust() {
     .pre-commit-config.yaml | .githooks/* | ratchet-baseline.json | deny.toml | \
         scripts/enable-hooks.sh | scripts/lint.sh | scripts/check-contracts.sh | \
         scripts/t3-nightly.sh | \
+        renovate.json | .gitignore | Makefile | assets/* | schemas/* | \
         docs/* | skills/* | *.md | instrukt.yaml | instrukt-coverage-baseline.json)
         return 0 ;;
     *) return 1 ;;
@@ -124,7 +134,7 @@ classify_non_rust_checks() {
 }
 
 apply_rust_result() {
-    r_rust='' r_binary='' r_mode='' r_lib_mode='' r_pkgs='' r_lib_pkgs='' r_unknown=''
+    r_rust='' r_binary='' r_mode='' r_lib_mode='' r_pkgs='' r_lib_pkgs='' r_unknown='' r_embedded=''
     while IFS= read -r line || [ -n "$line" ]; do
         key=${line%%=*}
         val=${line#*=}
@@ -136,15 +146,17 @@ apply_rust_result() {
         rust_packages) r_pkgs=$val ;;
         rust_lib_packages) r_lib_pkgs=$val ;;
         unknown_rust) r_unknown=$val ;;
+        embedded_docs) r_embedded=$val ;;
         *) return 1 ;;
         esac
     done < "$1"
-    case "$r_rust:$r_binary:$r_mode:$r_lib_mode:$r_unknown" in
-    true:true:workspace:workspace:false | true:false:workspace:workspace:false | \
-        true:true:workspace:workspace:true | \
-        true:true:selected:selected:false | true:false:selected:selected:false | \
-        true:true:selected:none:false | true:false:selected:none:false | \
-        false:false:none:none:false) ;;
+    case "$r_rust:$r_binary:$r_mode:$r_lib_mode:$r_unknown:$r_embedded" in
+    true:true:workspace:workspace:false:false | true:false:workspace:workspace:false:false | \
+        true:true:workspace:workspace:true:false | \
+        true:true:selected:selected:false:false | true:false:selected:selected:false:false | \
+        true:true:selected:none:false:false | true:false:selected:none:false:false | \
+        false:true:none:none:false:true | \
+        false:false:none:none:false:false) ;;
     *) return 1 ;;
     esac
     if [ "$r_mode" = selected ] && [ -z "$r_pkgs" ]; then
@@ -159,7 +171,9 @@ apply_rust_result() {
     fi
     rust=$r_rust binary=$r_binary rust_mode=$r_mode rust_lib_mode=$r_lib_mode
     rust_packages=$r_pkgs rust_lib_packages=$r_lib_pkgs
+    embedded_docs=$r_embedded
     if [ "$force_workspace_rust" = true ]; then
+        embedded_docs=false
         rust=true rust_mode=workspace rust_lib_mode=workspace
         rust_packages='' rust_lib_packages=''
     fi
@@ -212,10 +226,22 @@ diff_to_file() {
     tr '\000' '\n' < "$tmp/raw" > "$out"
 }
 
+# A todo's pull request inside this repository. The job names in
+# .github/workflows/ci.yml apply the same repository and `/work` conditions, so
+# a run in this lane never reports under a required name it did not earn.
+is_development_pr() {
+    [ -n "${GITHUB_REPOSITORY:-}" ] && [ "${PR_HEAD_REPO:-}" = "$GITHUB_REPOSITORY" ] || return 1
+    scope=$("$script_dir/check-docs-units-and-budget.sh" --scope) && [ "$scope" = pre-fold ]
+}
+
 emit() {
     validate=false
     if [ "$rust" = true ] || [ "$docs" = true ] || [ "$ratchet" = true ]; then
         validate=true
+    fi
+    suite=$rust
+    if [ "$lane" = development ]; then
+        suite=false embedded_docs=false graphify=false t3=false
     fi
     skip=''
     [ "$rust" = true ] || skip="$skip,cargo-fmt,cargo-clippy-and-unit-tests"
@@ -224,6 +250,8 @@ emit() {
     [ "$ratchet" = true ] || skip="$skip,ratchet"
     if [ "$reused" = true ]; then
         status_note="reused: verified by pull request ($reason)"
+    elif [ "$lane" = development ]; then
+        status_note="skipped: no changed inputs reached, or left to the integration candidate ($reason)"
     else
         status_note="skipped: no changed inputs reached ($reason)"
     fi
@@ -236,6 +264,9 @@ emit() {
         "t3=$t3" \
         "python=$python" \
         "validate=$validate" \
+        "lane=$lane" \
+        "suite=$suite" \
+        "embedded_docs=$embedded_docs" \
         "binary=$binary" \
         "rust_mode=$rust_mode" \
         "rust_lib_mode=$rust_lib_mode" \
@@ -261,6 +292,8 @@ report_ubuntu_mode() {
         printf 'mode: reused (%s)\n' "${CHANGES_REASON:-verified-pr-run}"
     elif [ "${CHANGES_RESULT:-}" = success ] && [ "${CHANGES_VALIDATE:-}" = false ] && [ "${CHANGES_RUST:-}" = false ]; then
         printf 'mode: skipped (%s)\n' "${CHANGES_REASON:-classified}"
+    elif [ "${CHANGES_RESULT:-}" = success ] && [ "${CHANGES_LANE:-}" = development ]; then
+        printf 'mode: ran the fast checks; the integration candidate runs the suite (%s)\n' "${CHANGES_REASON:-classified}"
     else
         printf 'mode: ran (%s)\n' "${CHANGES_REASON:-fallback}"
     fi
@@ -318,6 +351,9 @@ if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
     everything non-pr-event
     emit
     exit 0
+fi
+if is_development_pr; then
+    lane=development
 fi
 if [ -z "${BASE_SHA:-}" ] || [ -z "${HEAD_SHA:-}" ] || ! is_sha "$BASE_SHA" || ! is_sha "$HEAD_SHA"; then
     unreadable "the pull request's base or head commit is not a valid 40-character SHA" invalid-pr-sha
