@@ -76,6 +76,13 @@ started on, with the contract it has here.
 - No link opening the session is supplied for it.
 - An adapter without this ability reports the missing capability.
 
+### Room for more work
+
+An adapter can report the room its runtime sees on this computer: which of
+processor, memory and disk are under pressure, as the runtime grades it over
+time, and how much processor capacity is idle. The runtime is the only judge.
+Without a reading the adapter reports an error, never room.
+
 <!-- /planned:run-todos-on-linked-computers -->
 
 ### Neutral state, presence, delivery, and activity vocabulary

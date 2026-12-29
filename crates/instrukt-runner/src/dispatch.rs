@@ -26,7 +26,7 @@ use jiff::tz::TimeZone;
 
 use crate::active_todos::{self, Places};
 use crate::anomaly;
-use crate::build_computers::BuildComputers;
+use crate::build_computers::{BuildComputers, Candidate};
 use crate::computer_fleet::fleet_allowed;
 use crate::events::{Event, StalledCause};
 use crate::executions::{Execution, Executions};
@@ -37,7 +37,6 @@ use crate::interfaces::{
     WorkflowAssignments,
 };
 use crate::launch;
-use crate::runtime::RuntimeError;
 use crate::sessions::{
     Destination, Observation, SessionState, Sessions, SessionsError, StartRequest,
 };
@@ -179,7 +178,7 @@ pub fn dispatch_project(
     // Pickup runs after inbound control reads and before outbound reflection:
     // freshly pulled holds and approvals take effect on this tick, and a claim
     // or hold pickup commits reflects on the same tick.
-    let computers = BuildComputers::new(cx.home, fleet_allowed(cx.home, wiring));
+    let computers = BuildComputers::new(cx.home, fleet_allowed(cx.home, wiring), cx.now);
     let dispatched = pickup(cx, config, work, workflow.as_ref(), project, &computers);
     if !pending_mentions.is_empty() {
         let confirmed = crate::_mention_dispatch::hand_over_mentions(
@@ -258,7 +257,7 @@ fn pickup(
         }
     };
     let places = match config.runner_max_active_todos() {
-        Ok(limit) => match active_todos::count(cx.state, work, workflow, project) {
+        Ok(limit) => match active_todos::count(cx.state, work, workflow, project, None) {
             Ok(running) => Places::beside(running, limit),
             Err(err) => {
                 tracing::warn!(event = "active_todos_unreadable", project = %project.slug, error = %err);
@@ -349,6 +348,12 @@ fn dispatch_one(
         tracing::debug!(event = "todo_active_limit_deferred", project = %project.slug, todo = %todo);
         here = false;
     }
+    let sessions = Sessions::new(cx.home, config, cx.env, cx.runtimes);
+    let mut idle_here = None;
+    if here && !candidate.claimed_here {
+        idle_here = computers.room_here(|| sessions.adapter());
+        here = idle_here.is_some();
+    }
     let role = assignment.orchestrator?;
     let Some(procedure) = procedure_for_role(index, config, &role) else {
         tracing::warn!(event = "no_procedure_for_role", project = %project.slug, todo = %todo, role = %role, "no procedure of the selected flavor's domain declares this role");
@@ -361,16 +366,11 @@ fn dispatch_one(
             return None;
         }
     };
-    let chosen = if here || placed.is_some() {
+    let chosen = if candidate.claimed_here || placed.is_some() {
         None
     } else {
         match work.placements.unstarted(project, todo) {
-            Ok(true) => computers.choose(&project.slug, &role, &|place| {
-                Sessions::new(cx.home, config, cx.env, cx.runtimes)
-                    .adapter()
-                    .map_err(|error| RuntimeError::Refused(error.to_string()))?
-                    .reach(cx.home, place)
-            }),
+            Ok(true) => elsewhere(cx, env, &sessions, &role, idle_here),
             Ok(false) => None,
             Err(error) => {
                 tracing::warn!(event = "todo_placement_unreadable", project = %project.slug, todo = %todo, %error);
@@ -378,6 +378,7 @@ fn dispatch_one(
             }
         }
     };
+    here &= chosen.is_none();
     if !here && placed.is_none() && chosen.is_none() {
         return None;
     }
@@ -403,7 +404,6 @@ fn dispatch_one(
             return None;
         }
     };
-    let sessions = Sessions::new(cx.home, config, cx.env, cx.runtimes);
     if let Err(error) = sessions.runner_runtime() {
         tracing::warn!(event = "runtime_not_chosen", error = %error);
         return None;
@@ -575,6 +575,43 @@ fn dispatch_one(
     }
     tracing::info!(event = "todo_dispatched", project = %project.slug, todo = %todo, session = %started.session);
     Some(Dispatched::Started { todo: todo.clone() })
+}
+
+/// The other computer a todo of the project starts on: the one with the most
+/// room, when that is more than `here`, this computer's, or this one takes
+/// no todo.
+fn elsewhere(
+    cx: &DispatchContext<'_>,
+    env: &PickupEnv<'_>,
+    sessions: &Sessions<'_>,
+    role: &RoleName,
+    here: Option<f64>,
+) -> Option<Candidate> {
+    let project = env.project;
+    env.computers
+        .candidates(&project.slug, role)
+        .into_iter()
+        .filter(|candidate| here.is_none_or(|here| candidate.offer.idle_cores > here))
+        .find(|candidate| {
+            let computer = &candidate.computer;
+            let placed_there =
+                active_todos::count(cx.state, env.work, env.workflow, project, Some(computer));
+            match placed_there {
+                Ok(running) if running < candidate.offer.places => {}
+                Ok(_) => return false,
+                Err(error) => {
+                    tracing::warn!(event = "active_todos_unreadable", project = %project.slug, %computer, %error);
+                    return false;
+                }
+            }
+            // Only now: this signs in at that computer.
+            let reached = sessions
+                .adapter()
+                .and_then(|adapter| Ok(adapter.reach(cx.home, &candidate.offer.place)?));
+            reached
+                .inspect_err(|error| tracing::warn!(event = "build_computer_unlinked", project = %project.slug, %computer, %error))
+                .is_ok()
+        })
 }
 
 /// Where a placed todo's orchestrator starts.

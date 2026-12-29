@@ -1181,7 +1181,7 @@ pub struct HostedTodo {
 }
 
 /// The answer to [`PeerMessage::Offer`].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Offer {
     Open(Box<OpenOffer>),
@@ -1190,10 +1190,15 @@ pub enum Offer {
 
 /// Where a todo's orchestrator starts on the computer that answers, and what
 /// it runs on: accounts are that computer's, so it chooses there.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OpenOffer {
     pub place: crate::runtime::SessionPlace,
     pub selection: instrukt_core::config::AgentSelection,
+    /// Its idle processor capacity, in cores.
+    pub idle_cores: f64,
+    /// The todos of the project it works on at once, less those of its own
+    /// it works on now.
+    pub places: usize,
 }
 
 /// The answer to [`PeerMessage::Host`].

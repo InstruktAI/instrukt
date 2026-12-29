@@ -64,7 +64,8 @@ and no rule depends on what kind of computer it is. Keeping a computer awake
 while agents work is the runtime's.
 
 Among the computers that meet the conditions the runner takes the one with the
-most room. A condition it cannot establish counts as not met. When no computer
+most room, which is the most idle processor capacity; the home computer comes
+first when it has as much. A condition it cannot establish counts as not met. When no computer
 meets them, the todo waits unclaimed and unheld and is considered again on a
 later wake, and the developer sees why. No todo waits for a particular computer
 to appear. Room, like the limit, decides only whether another todo starts:

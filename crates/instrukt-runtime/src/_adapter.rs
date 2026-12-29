@@ -13,9 +13,9 @@ use jiff::Timestamp;
 use crate::cold_text::ColdTextSource;
 use crate::{
     Capability, CapacityOutcome, DeliveryRealization, DispatchError, ExecutionRootMode,
-    ExecutionRootStatus, InputObservation, NativeDiagnostic, ObservedSnapshot, ProviderSnapshot,
-    RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, SessionPlace, Thread, TurnFile,
-    WorktreeActivity, diagnose,
+    ExecutionRootStatus, HostRoom, InputObservation, NativeDiagnostic, ObservedSnapshot,
+    ProviderSnapshot, RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, SessionPlace,
+    Thread, TurnFile, WorktreeActivity, diagnose,
 };
 
 /// A runtime's readiness kept by the runner: refreshed on the runner's own wake,
@@ -134,6 +134,14 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         Err(RuntimeError::MissingCapability {
             runtime: self.runtime_name().into(),
             capability: Capability::LinkedComputers,
+        })
+    }
+
+    /// The room this computer has for more work, as the runtime judges it.
+    fn room(&self, _home: &Home) -> Result<HostRoom, RuntimeError> {
+        Err(RuntimeError::MissingCapability {
+            runtime: self.runtime_name().into(),
+            capability: Capability::HostRoom,
         })
     }
 

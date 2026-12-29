@@ -16,10 +16,10 @@ pub use _lifecycle::ThreadLifecycle;
 pub use _registry::{RuntimeFactory, RuntimeRegistry};
 pub use _types::{
     ActiveTurn, Capability, CapacityOutcome, CapacityResult, DeliveryRealization,
-    ExecutionRootMode, ExecutionRootStatus, InputObservation, InputState, LaunchInteractionMode,
-    LaunchRuntimeMode, NativeActivity, NativeLaunch, ObservedSnapshot, ObservedTurn, OpeningInput,
-    OpeningText, Presence, ProviderFacts, ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, ReportedModel,
-    ResolvedLaunchModes, RuntimeStart, SelectionOperation, SendEvidence, SessionPlace,
-    SessionState, Thread, TurnFile, TurnState, TypedInput, UsageWindow, WorktreeActivity,
-    WorktreeRequest,
+    ExecutionRootMode, ExecutionRootStatus, HostRoom, HostStrain, InputObservation, InputState,
+    LaunchInteractionMode, LaunchRuntimeMode, NativeActivity, NativeLaunch, ObservedSnapshot,
+    ObservedTurn, OpeningInput, OpeningText, Presence, ProviderFacts, ProviderSnapshot,
+    RUNTIME_COMMAND_TIMEOUT, ReportedModel, ResolvedLaunchModes, RuntimeStart, SelectionOperation,
+    SendEvidence, SessionPlace, SessionState, Thread, TurnFile, TurnState, TypedInput, UsageWindow,
+    WorktreeActivity, WorktreeRequest,
 };

@@ -17,7 +17,7 @@ use instrukt_todos::work::{RemoteOperation, RemoteReply, RemoteRequest, TodoAddr
 
 use crate::common::TestEnv;
 use crate::common::nats::NatsServer;
-use crate::common::t3_readiness::_links;
+use crate::common::t3_readiness::{_links, _room};
 use crate::common::wait_until;
 use crate::fixtures::flavor::{Tracked, change};
 use crate::fixtures::history as fleet;
@@ -248,6 +248,51 @@ fn a_todo_the_home_computer_has_no_place_for_runs_on_a_build_computer() -> anyho
     laptop.env.readiness_server();
     home.tick();
     assert_eq!(running(), (1, 1), "{:?}", home.rt.calls());
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/runner/build-computers UC-BC6
+#[test]
+fn a_computer_under_pressure_starts_no_todo_until_the_pressure_has_passed() -> anyhow::Result<()> {
+    let home = Tracked::new(true);
+    set_runner(&home.env, "max_active_todos", 2.into())?;
+    change(&home, "first");
+    home.tick();
+    assert_eq!(home.rt.started_count(), 1);
+
+    _room::grade(&home.env, "cpu", "elevated");
+    change(&home, "second");
+    home.tick();
+    let running = home.rt.fake().threads().remove(0);
+    assert_eq!(home.rt.started_count(), 1, "{:?}", home.rt.calls());
+    assert_eq!(home.rt.message_count(&running), 1, "it goes on undisturbed");
+
+    _room::grade(&home.env, "cpu", "none");
+    home.tick();
+    assert_eq!(home.rt.started_count(), 2, "{:?}", home.rt.calls());
+    Ok(())
+}
+
+#[test]
+fn a_todo_starts_on_the_computer_with_the_most_room() -> anyhow::Result<()> {
+    let cluster = NatsServer::new();
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    set_runner(&home.env, "max_active_todos", 3.into())?;
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    _links::link(&home.env, &laptop.env);
+    let _runner = answering(&laptop, LAPTOP)?;
+    let running = || (home.rt.started_count(), laptop.rt.started_count());
+
+    _room::load(&home.env, 8, 0.5);
+    _room::load(&laptop.env, 16, 0.1);
+    change(&home, "first");
+    home.tick();
+    assert_eq!(running(), (0, 1), "the laptop has more room");
+
+    _room::grade(&laptop.env, "memory", "severe");
+    change(&home, "second");
+    home.tick();
+    assert_eq!(running(), (1, 1), "the laptop has none");
     Ok(())
 }
 

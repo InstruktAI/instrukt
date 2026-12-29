@@ -2,6 +2,7 @@
 pub mod _links;
 pub mod _quota;
 mod _retention;
+pub mod _room;
 mod _selection;
 use super::TestEnv;
 use serde_json::{Value, json};
@@ -321,6 +322,17 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
                 .unwrap();
         let exit = _links::pair(dir, &request["payload"], token["scope"].as_str().unwrap());
         let reply = json!({"_tag":"Exit","requestId":request["id"],"exit":exit});
+        let _ = socket.send(tungstenite::Message::Text(reply.to_string().into()));
+        let _ = socket.close(None);
+        return;
+    }
+    if request["tag"] == "subscribeServerConfig" {
+        _room::stream(dir, &mut socket, &request);
+        return;
+    }
+    if request["tag"] == "server.getHostResources" {
+        let reply = json!({"_tag":"Exit","requestId":request["id"],
+            "exit":{"_tag":"Success","value":_room::resources(dir)}});
         let _ = socket.send(tungstenite::Message::Text(reply.to_string().into()));
         let _ = socket.close(None);
         return;

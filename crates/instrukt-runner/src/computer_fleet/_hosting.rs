@@ -11,9 +11,12 @@ use instrukt_core::machine::MachineId;
 use instrukt_core::publication::PublishedRecord;
 use jiff::Timestamp;
 
-use crate::interfaces::{HostReply, HostedTodo, Offer, OpenOffer, RunnerWiring};
+use crate::active_todos;
+use crate::host_resources::disk_admits;
+use crate::interfaces::{HostReply, HostedTodo, Offer, OpenOffer, ProjectRef, RunnerWiring};
 use crate::runtime::{ExecutionRootMode, SessionPlace};
 use crate::sessions::Sessions;
+use crate::state::RunnerState;
 
 /// What this computer needs to answer for itself.
 pub(super) struct Hosting {
@@ -69,6 +72,20 @@ impl Hosting {
         let sessions = Sessions::new(&self.home, &config, &self.env, &self.wiring.runtimes);
         let adapter = sessions.adapter()?;
         let root = config.project_root().ok_or(Declined::For(NO_CODE))?;
+        let state = RunnerState::new(&self.home);
+        let room = adapter.room(&self.home)?;
+        if !room.strains.is_empty() || !disk_admits(&self.home, &state, &config) {
+            return Err(Declined::For("it has no room for more work now"));
+        }
+        let (Some(work), Some(workflow)) = (&self.wiring.work, &self.wiring.workflow) else {
+            return Err(Declined::For("it records no todos"));
+        };
+        let own = ProjectRef {
+            slug: project.clone(),
+            root: root.to_path_buf(),
+        };
+        let running = active_todos::count(&state, work, workflow.as_ref(), &own, None)?;
+        let limit = usize::try_from(config.runner_max_active_todos()?.get()).unwrap_or(usize::MAX);
         let there = adapter
             .execution_root(root, ExecutionRootMode::Ensure)?
             .project_id
@@ -85,6 +102,8 @@ impl Hosting {
                 project: there,
             },
             selection: adapter.native_selection(&selection),
+            idle_cores: room.idle_cores,
+            places: limit.saturating_sub(running),
         })
     }
 

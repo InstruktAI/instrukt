@@ -5,6 +5,8 @@
 use std::cell::Cell;
 use std::num::NonZeroU32;
 
+use instrukt_core::machine::MachineId;
+
 use crate::executions::Executions;
 use crate::interfaces::{Lane, ProjectRef, WorkInterfaceError, WorkPorts, WorkflowAssignments};
 use crate::state::{RunnerState, StateError};
@@ -29,7 +31,8 @@ impl Places {
     }
 }
 
-/// Counts `project`'s todos whose owner works on this computer, however that
+/// Counts the todos of `project` recorded here whose owner works on this
+/// computer, or on the other one `on` names, however that
 /// owner was started. A claim whose session is not recorded yet counts too: its
 /// start may have been accepted unseen. Not counted, because their owner does
 /// nothing until something else happens: a held todo, one waiting on a person,
@@ -40,6 +43,7 @@ pub(crate) fn count(
     work: &WorkPorts,
     workflow: &dyn WorkflowAssignments,
     project: &ProjectRef,
+    on: Option<&MachineId>,
 ) -> Result<usize, CountError> {
     let stopped = Executions::new(state).stopped()?;
     let todos = work.pickup.active_unheld_todos(project)?;
@@ -54,7 +58,7 @@ pub(crate) fn count(
             })
         })
         .filter(|todo| match work.placements.placement(project, &todo.slug) {
-            Ok(placement) => placement.is_none(),
+            Ok(placement) => placement.as_ref().map(|placed| &placed.computer) == on,
             Err(error) => {
                 tracing::warn!(event = "active_todo_unassessable", project = %project.slug, todo = %todo.slug, %error);
                 true

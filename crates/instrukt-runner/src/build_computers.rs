@@ -5,17 +5,20 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_core::config::Configuration;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName};
 use instrukt_core::machine::{self, MachineId};
+use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 
-use crate::computer_fleet::{self, Unopened};
+use crate::computer_fleet::{self, LastSeen, Unopened};
 use crate::interfaces::{HostReply, HostedTodo, Offer, OpenOffer, PeerMessage, TodoPlacement};
-use crate::runtime::{RuntimeError, SessionPlace};
+use crate::runtime::RuntimeAdapter;
+use crate::sessions::SessionsError;
 use crate::transport::peers::Peers;
 
 /// How long a present computer may take to say whether it takes work.
@@ -23,13 +26,18 @@ const OFFER_WAIT: Duration = Duration::from_secs(5);
 /// How long it may take to fetch the code and keep that a todo runs there.
 const HOST_WAIT: Duration = Duration::from_secs(30);
 
+/// A computer not seen for this long is away, and is not waited for. A
+/// present one writes its entry far more often.
+const PRESENT: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
+
 /// A computer and what it offers.
+#[derive(Clone)]
 pub(crate) struct Candidate {
     pub(crate) computer: MachineId,
     pub(crate) offer: OpenOffer,
 }
 
-type Asked = BTreeMap<(ProjectSlug, RoleName), Option<(MachineId, OpenOffer)>>;
+type Asked = BTreeMap<(ProjectSlug, RoleName), Vec<Candidate>>;
 
 /// The other computers, asked once per dispatch pass for each kind of work.
 pub(crate) struct BuildComputers<'a> {
@@ -38,16 +46,48 @@ pub(crate) struct BuildComputers<'a> {
     takes_part: bool,
     fleet: OnceCell<Option<(Peers, Vec<MachineId>)>>,
     asked: RefCell<Asked>,
+    now: Timestamp,
+    /// This computer's idle capacity while it has room.
+    here: OnceCell<Option<f64>>,
 }
 
 impl<'a> BuildComputers<'a> {
-    pub(crate) fn new(home: &'a Home, takes_part: bool) -> Self {
+    pub(crate) fn new(home: &'a Home, takes_part: bool, now: Timestamp) -> Self {
         Self {
             home,
             takes_part,
             fleet: OnceCell::new(),
             asked: RefCell::default(),
+            now,
+            here: OnceCell::new(),
         }
+    }
+
+    /// This computer's idle processor capacity, in cores;
+    /// `None` while the runtime reports it short of something, or cannot
+    /// say.
+    pub(crate) fn room_here(
+        &self,
+        adapter: impl FnOnce() -> Result<Arc<dyn RuntimeAdapter>, SessionsError>,
+    ) -> Option<f64> {
+        *self.here.get_or_init(|| {
+            let read = adapter()
+                .map_err(|error| error.to_string())
+                .and_then(|adapter| adapter.room(self.home).map_err(|error| error.to_string()));
+            match read {
+                Ok(room) if room.strains.is_empty() => Some(room.idle_cores),
+                Ok(room) => {
+                    let strains: Vec<String> =
+                        room.strains.iter().map(ToString::to_string).collect();
+                    tracing::info!(event = "computer_without_room", under_pressure = %strains.join(", "));
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(event = "computer_room_unread", %error);
+                    None
+                }
+            }
+        })
     }
 
     /// The exchange with the others, and who they are.
@@ -81,6 +121,10 @@ impl<'a> BuildComputers<'a> {
             .map_err(|unread| format!("the membership record: {unread:?}"))?
             .members
             .into_iter()
+            .filter(|member| match member.last_seen {
+                LastSeen::At(seen) => self.now.duration_since(seen) < PRESENT,
+                LastSeen::Unknown => false,
+            })
             .map(|member| member.computer)
             .filter(|computer| *computer != me)
             .collect();
@@ -125,36 +169,30 @@ impl<'a> BuildComputers<'a> {
         self.ask(computer, &message, OFFER_WAIT)
     }
 
-    /// A computer that takes a todo of `project` now and on which `reached`
-    /// says a session can start.
-    pub(crate) fn choose(
-        &self,
-        project: &ProjectSlug,
-        role: &RoleName,
-        reached: &dyn Fn(&SessionPlace) -> Result<(), RuntimeError>,
-    ) -> Option<Candidate> {
+    /// The computers that take a todo of `project` now, the one with the
+    /// most room first.
+    pub(crate) fn candidates(&self, project: &ProjectSlug, role: &RoleName) -> Vec<Candidate> {
         let kind = (project.clone(), role.clone());
         if let Some(known) = self.asked.borrow().get(&kind) {
-            return known.clone().map(candidate);
+            return known.clone();
         }
         let others = self.fleet().map_or(&[][..], |(_, others)| others);
-        let chosen = others.iter().find_map(|computer| {
-            match self.offer(computer, project, role)? {
-                Offer::Open(offer) => match reached(&offer.place) {
-                    Ok(()) => Some((computer.clone(), *offer)),
-                    Err(error) => {
-                        tracing::warn!(event = "build_computer_unlinked", %computer, %project, %error);
-                        None
-                    }
-                },
+        let mut open: Vec<Candidate> = others
+            .iter()
+            .filter_map(|computer| match self.offer(computer, project, role)? {
+                Offer::Open(offer) => Some(Candidate {
+                    computer: computer.clone(),
+                    offer: *offer,
+                }),
                 Offer::Closed { reason } => {
-                    tracing::debug!(event = "build_computer_declined", %computer, %project, reason);
+                    tracing::info!(event = "build_computer_declined", %computer, %project, reason);
                     None
                 }
-            }
-        });
-        self.asked.borrow_mut().insert(kind, chosen.clone());
-        chosen.map(candidate)
+            })
+            .collect();
+        open.sort_by(|a, b| b.offer.idle_cores.total_cmp(&a.offer.idle_cores));
+        self.asked.borrow_mut().insert(kind, open.clone());
+        open
     }
 
     /// Has the computer `placed` names keep that the todo runs there.
@@ -173,8 +211,4 @@ impl<'a> BuildComputers<'a> {
         self.ask(&placed.computer, &message, HOST_WAIT)
             .unwrap_or(HostReply::Pending)
     }
-}
-
-fn candidate((computer, offer): (MachineId, OpenOffer)) -> Candidate {
-    Candidate { computer, offer }
 }

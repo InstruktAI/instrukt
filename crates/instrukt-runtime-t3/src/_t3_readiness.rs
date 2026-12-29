@@ -21,7 +21,7 @@ pub(crate) use _projects::{
     admit_selection, environment, exact_project_id, launch, resolve_launch,
 };
 pub(crate) use _rpc::{
-    Access, ReadSession, RpcFailure, dispatch, get_thread_family, get_thread_projection,
+    Access, Admission, ReadSession, RpcFailure, dispatch, get_thread_family, get_thread_projection,
     rpc_within, stream_while,
 };
 pub(crate) use _snapshot::{configured, snapshot};

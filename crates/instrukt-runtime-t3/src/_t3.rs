@@ -13,7 +13,7 @@ use instrukt_runtime::DispatchError::BeforeFrame;
 use instrukt_runtime::cold_text::ColdTextSource;
 use instrukt_runtime::{
     Capability, DeliveryRealization, DispatchError, ExecutionRootCause, ExecutionRootMode,
-    ExecutionRootStatus, InputObservation, NativeActivity, NativeCause, NativeDiagnostic,
+    ExecutionRootStatus, HostRoom, InputObservation, NativeActivity, NativeCause, NativeDiagnostic,
     ObservedSnapshot, Presence, ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, Readiness,
     RuntimeAdapter, RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, SessionPlace,
     SessionPlaces, SessionState, Thread, WorktreeActivity, diagnose,
@@ -444,6 +444,10 @@ impl RuntimeAdapter for T3 {
         crate::_t3_readiness::environment(self.access(home, None))
     }
 
+    fn room(&self, home: &Home) -> Result<HostRoom, RuntimeError> {
+        crate::_t3_room::read(self.access(home, None))
+    }
+
     fn reach(&self, home: &Home, place: &SessionPlace) -> Result<(), RuntimeError> {
         let linked = self.linked(home, Some(place))?;
         crate::_t3_readiness::environment(self.access(home, linked.as_ref())).map(|_| ())
@@ -659,7 +663,8 @@ impl RuntimeAdapter for T3 {
             | Capability::BehavioralActivity
             | Capability::ChangeSelection
             | Capability::ContinueRun
-            | Capability::LinkedComputers => true,
+            | Capability::LinkedComputers
+            | Capability::HostRoom => true,
         }
     }
 

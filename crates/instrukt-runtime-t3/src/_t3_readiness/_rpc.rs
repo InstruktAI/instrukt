@@ -281,7 +281,7 @@ impl<'a> Access<'a> {
     }
 
     /// The server, with a token for one operation there.
-    pub(super) fn admit(self, scope: &str, label: &str) -> Result<Admission, RuntimeError> {
+    pub(crate) fn admit(self, scope: &str, label: &str) -> Result<Admission, RuntimeError> {
         if let Some(linked) = self.linked {
             return Ok(Admission {
                 endpoint: linked.endpoint.clone(),
@@ -296,8 +296,8 @@ impl<'a> Access<'a> {
 }
 
 /// A server, and the token one operation uses there.
-pub(super) struct Admission {
-    pub(super) endpoint: url::Url,
+pub(crate) struct Admission {
+    pub(crate) endpoint: url::Url,
     token: AdmittedToken,
 }
 
@@ -309,14 +309,14 @@ enum AdmittedToken {
 }
 
 impl Admission {
-    pub(super) fn secret(&self) -> &str {
+    pub(crate) fn secret(&self) -> &str {
         match &self.token {
             AdmittedToken::Issued(token) => &token.secret,
             AdmittedToken::Linked(linked) => &linked.secret,
         }
     }
 
-    pub(super) fn call(
+    pub(crate) fn call(
         &self,
         tag: &str,
         operation: &str,
@@ -343,7 +343,7 @@ impl Admission {
     }
 
     /// Ends what was issued for this operation.
-    pub(super) fn finish(self, cleanup_event: &'static str) {
+    pub(crate) fn finish(self, cleanup_event: &'static str) {
         if let AdmittedToken::Issued(token) = self.token
             && let Err(error) = token.revoke_quick()
         {
@@ -751,9 +751,21 @@ type Socket = tungstenite::WebSocket<MaybeTlsStream<FrameStream>>;
 
 /// Opens the server's WebSocket with `token`, bounded by `timeout`.
 fn open_socket(endpoint: &url::Url, token: &str, timeout: Duration) -> Result<Socket, RpcFailure> {
-    let addresses = endpoint.socket_addrs(|| None).map_err(|_| {
-        RpcFailure::Dispatch(BeforeFrame(refused("cannot resolve the server address")))
-    })?;
+    // A linked computer's server is reached encrypted, this one's never.
+    let (unresolved, unreachable) = if endpoint.scheme() == "wss" {
+        (
+            "cannot resolve the linked computer's address",
+            "cannot connect to the linked computer",
+        )
+    } else {
+        (
+            "cannot resolve local server address",
+            "cannot connect to local server",
+        )
+    };
+    let addresses = endpoint
+        .socket_addrs(|| None)
+        .map_err(|_| RpcFailure::Dispatch(BeforeFrame(refused(unresolved))))?;
     let deadline = Instant::now() + timeout;
     let mut connected = None;
     for address in addresses {
@@ -766,9 +778,8 @@ fn open_socket(endpoint: &url::Url, token: &str, timeout: Duration) -> Result<So
             break;
         }
     }
-    let stream = connected.ok_or_else(|| {
-        RpcFailure::Dispatch(BeforeFrame(refused("cannot connect to the server")))
-    })?;
+    let stream =
+        connected.ok_or_else(|| RpcFailure::Dispatch(BeforeFrame(refused(unreachable))))?;
     stream
         .set_read_timeout(Some(timeout))
         .and_then(|()| stream.set_write_timeout(Some(timeout)))

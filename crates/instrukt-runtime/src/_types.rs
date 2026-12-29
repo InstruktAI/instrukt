@@ -237,6 +237,33 @@ pub struct ResolvedLaunchModes {
     pub source: String,
 }
 
+/// A resource of a computer that work on it is short of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostStrain {
+    Processor,
+    Memory,
+    Disk,
+}
+
+impl fmt::Display for HostStrain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Processor => "processor",
+            Self::Memory => "memory",
+            Self::Disk => "disk",
+        })
+    }
+}
+
+/// What the runtime says of its computer's room for more work.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostRoom {
+    /// What it is short of now; with nothing in it the computer has room.
+    pub strains: Vec<HostStrain>,
+    /// Idle processor capacity, in cores.
+    pub idle_cores: f64,
+}
+
 /// Where a session is that is not on this computer, in the runtime's own
 /// names: one of the environments it is linked to, and the project there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,6 +372,7 @@ pub enum Capability {
     ChangeSelection,
     ContinueRun,
     LinkedComputers,
+    HostRoom,
 }
 
 impl fmt::Display for Capability {
@@ -362,6 +390,7 @@ impl fmt::Display for Capability {
             Self::ChangeSelection => "selection change of a live session",
             Self::ContinueRun => "continuation of a run that ended on its quota",
             Self::LinkedComputers => "sessions on linked computers",
+            Self::HostRoom => "reading of the computer's room",
         })
     }
 }
