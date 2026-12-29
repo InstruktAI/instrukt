@@ -5,7 +5,19 @@ runtimes:
       current Git branch, head and cleanliness at its reported worktreePath (or
       projectWorkspaceRoot when unattached). Reuse a suitable attached isolated
       checkout; preserve unfinished work and any in-flight candidate before
-      changing its branch. For an unattached conversation, call
+      changing its branch. For one authorized ad hoc change across local
+      repositories, prefer this conversation's multi-repository task folder.
+      Before handoff, check `t3_project_read` for `trackedFolders`. Only where
+      temporary project-wide tracking is authorized, leaves access and audience
+      unchanged and is safe for other sessions, include missing in-scope
+      repositories via `t3_project_update`. Preserve
+      existing folders and record exactly what you added in `continuationPrompt`.
+      On failure or first resume, read the list afresh, remove only your additions
+      and confirm restoration. Preserve concurrent changes. Verify each
+      worktree's repository, branch and base. Read each checkout's instructions
+      and handle its checks, commits, reviews and submissions separately.
+      Report any missing checkout or unresolved restoration.
+      For an unattached conversation, call
       t3_worktree_handoff with branch, baseRef, startFromOrigin,
       runSetupScript and continuationPrompt. Independent work uses the freshly
       fetched canonical remote/branch with startFromOrigin true; required local
@@ -38,7 +50,7 @@ runtimes:
       promotion ownership. When these native PR tools are available, use them
       rather than gh or cafe. Report unavailable capability or failed operations
       explicitly; neither implies an approved fallback.
-    dispatch: "Use native delegated-task dispatch with shared isolation from this conversation, preserving its recorded workspace. Each repository todo shares one recorded worktree on <slug>/work; all repository children inherit their orchestrator's workspace (task-preparer children on kind=task todos carry no worktree, branch, or base). Use the supplied brief, semantic key, title, role-attempt facts and resolved selection.profile, selection.kind, selection.instance, selection.model, selection.effort and selection.options. Pass the resolved provider/model and provider-native effort/options to native delegation; do not substitute project defaults. Include the role/attempt identity in the child brief and require it to await confirmed instrukt binding before workspace changes, record writes or stamps. Retain the native child/task id (and matching workspace/branch/head evidence for repository todos) for instrukt binding. Follow native completion delivery. Work that belongs to another project on this computer starts as a thread in that project: `t3_thread_launch` with its `projectId`, and `notifyOnCompletion` when you need the result. Being asked to delegate to another project is a request for that thread."
+    dispatch: "Use native delegated-task dispatch with shared isolation from this conversation, preserving its recorded workspace. Each repository todo shares one recorded worktree on <slug>/work; all repository children inherit their orchestrator's workspace (task-preparer children on kind=task todos carry no worktree, branch, or base). Use the supplied brief, semantic key, title, role-attempt facts and resolved selection.profile, selection.kind, selection.instance, selection.model, selection.effort and selection.options. Pass the resolved provider/model and provider-native effort/options to native delegation; do not substitute project defaults. Include the role/attempt identity in the child brief and require it to await confirmed instrukt binding before workspace changes, record writes or stamps. Retain the native child/task id (and matching workspace/branch/head evidence for repository todos) for instrukt binding. Follow native completion delivery. For an ad hoc task spanning repositories in the same task folder, give a shared child the intended worktree coordinates. Local children stay in the current project. For a requested separate thread in another local project use `t3_thread_launch` with its `projectId` and `notifyOnCompletion` when you need the result."
     message_child: "Use native child/task messaging or continuation for the supplied child id. Within an outstanding attempt, relay the bounded follow-up under that role/attempt. For a newly reserved attempt, bind that attempt to the child id through instrukt first, then send its rendered brief to the child's thread (t3_thread_send, keeping the thread's context); the child works the round under the new role/attempt. Continue an idle or finished child through the same native continuation."
     message_peer: "Use native thread messaging for the supplied peer/coordinator thread id and text. Preserve its identity and the message's attribution."
     read_thread: "Read the identified thread with native thread-read operations, including the relevant message range and attribution. Report pagination or unavailable evidence; read no archive/history service."
