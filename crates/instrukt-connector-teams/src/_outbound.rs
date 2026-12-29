@@ -302,7 +302,7 @@ impl MentionOmitted {
         inputs: &OutboundInputs<'_>,
         conversation: &str,
         message: &str,
-        error: Option<&ConnectorError>,
+        error: Option<&ProtocolError>,
     ) {
         tracing::warn!(
             target: LOG_TARGET,
@@ -387,7 +387,7 @@ async fn resolve_notice_mention(
     inputs: &OutboundInputs<'_>,
     dest: &TeamsDestination,
     member: &str,
-) -> Result<CardMention, (MentionOmitted, Option<ConnectorError>)> {
+) -> Result<CardMention, (MentionOmitted, Option<ProtocolError>)> {
     if !is_guid(member) {
         return Err((MentionOmitted::InvalidMemberId, None));
     }
@@ -402,7 +402,7 @@ async fn resolve_notice_mention(
     let user = match inputs.graph.get_directory_user(inputs.creds, member).await {
         Ok(Some(user)) => user,
         Ok(None) => return Err((MentionOmitted::MemberNotFound, None)),
-        Err(err) => return Err((MentionOmitted::LookupFailed, Some(connector_error(err)))),
+        Err(err) => return Err((MentionOmitted::LookupFailed, Some(err))),
     };
     let Some(admitted) = full_member(user) else {
         return Err((MentionOmitted::NotFullMember, None));

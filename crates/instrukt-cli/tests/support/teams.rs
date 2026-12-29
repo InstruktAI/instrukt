@@ -943,12 +943,22 @@ fn handle_graph_request(
             let team_id = url_decode_segment(segs[0]);
             let chan_id = url_decode_segment(segs[2]);
             let root_id = url_decode_segment(segs[4]);
-            let entry = {
+            let (is_forbidden, entry) = {
                 let st = state.lock().unwrap_or_else(PoisonError::into_inner);
-                st.channel_threads
+                let is_forbidden = st
+                    .forbidden_channel_history
+                    .iter()
+                    .any(|(t, c)| t == &team_id && c == &chan_id);
+                let entry = st
+                    .channel_threads
                     .get(&(team_id, chan_id, root_id))
-                    .cloned()
+                    .cloned();
+                (is_forbidden, entry)
             };
+            if is_forbidden {
+                respond_json(req, 403, &forbidden);
+                return;
+            }
             if let Some((root, replies)) = entry {
                 if segs.len() == 5 {
                     respond_json(req, 200, &root);

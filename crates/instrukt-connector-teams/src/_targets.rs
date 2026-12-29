@@ -629,11 +629,19 @@ async fn confirm_thread(
     raw: &str,
 ) -> Result<(), TargetError> {
     let missing = || format!("the thread `{raw}` no longer exists or is closed to this app");
-    let root = inputs
+    let root = match inputs
         .graph
         .get_channel_message(&inputs.standing.bot_credentials, team, channel_id, root_id)
         .await
-        .map_err(|error| gone(error, missing))?;
+    {
+        Ok(root) => root,
+        Err(ProtocolError::Forbidden { status: 403, .. }) => {
+            return Err(TargetError::NotFound(format!(
+                "Teams does not let this app read messages in that channel (`{raw}`); reinstall the app with `ChannelMessage.Read.Group` consent"
+            )));
+        }
+        Err(error) => return Err(gone(error, missing)),
+    };
     if root.id != root_id || root.deleted || root.reply_to_id.is_some() {
         return Err(TargetError::NotFound(missing()));
     }

@@ -920,7 +920,25 @@ fn teams_outage_notice_logs_omitted_mention_on_directory_lookup_failure() -> any
         record.get("cause").map(String::as_str),
         Some("lookup_failed")
     );
-    assert!(record.contains_key("error"));
+    let error_field = record
+        .get("error")
+        .ok_or_else(|| anyhow!("expected classified error field on lookup_failed record"))?;
+    assert!(!error_field.contains("http://"));
+    assert!(!error_field.contains("https://"));
+    assert!(!error_field.contains("graph.microsoft.com"));
+    assert!(!error_field.contains("/v1.0/"));
+    assert!(!error_field.contains(USER_ADA_ID));
+    for line in run_log
+        .lines()
+        .filter(|l| l.contains("notice_mention_omitted"))
+    {
+        assert!(!line.contains("http://"), "unexpected URL in log: {line}");
+        assert!(!line.contains("https://"), "unexpected URL in log: {line}");
+        assert!(
+            !line.contains(USER_ADA_ID),
+            "unexpected member id in log: {line}"
+        );
+    }
     assert!(!run_log.contains(secret_body));
     assert!(!run_log.contains("synthetic-graph-access-token"));
     Ok(())
@@ -1140,6 +1158,114 @@ fn teams_shared_space_reply_to_me_requires_readable_history() -> anyhow::Result<
     )?
     .map_err(anyhow::Error::msg)?;
     assert_eq!(c.teams.posts().len(), 4);
+    Ok(())
+}
+
+/// Teams `--reply-to-me` targeting an existing channel thread refuses without
+/// posting and names `ChannelMessage.Read.Group` when channel message-read
+/// consent is withheld, then posts once consent is restored.
+#[test]
+fn teams_thread_reply_to_me_names_missing_channel_read_consent() -> anyhow::Result<()> {
+    let c = TeamsCompany::start(false)?;
+    let jwt = c.teams.sign_bot_jwt(APP_ID)?;
+    let ada_chat = "a:1personal-ada-thread-consent";
+    let team_id = "88888888-8888-4888-8888-888888888888";
+    let chan_id = "19:chan-thread-consent@thread.tacv2";
+    let root_id = "1700000950000";
+    let thread_conv = format!("{chan_id};messageid={root_id}");
+
+    c.teams.install_for(USER_ADA_ID, ada_chat);
+    c.teams.add_channel(TeamChannel {
+        team_id,
+        team_name: "Ops",
+        channel_id: chan_id,
+        name: "General",
+    });
+    c.teams.set_channel_thread(
+        team_id,
+        chan_id,
+        root_id,
+        json!({
+            "id": root_id,
+            "messageType": "message",
+            "createdDateTime": "2026-12-10T12:15:00Z",
+            "channelIdentity": { "teamId": team_id, "channelId": chan_id },
+            "from": { "user": { "id": USER_BOB_ID, "displayName": "Bob Example" } },
+            "body": { "contentType": "html", "content": "<p><at id=\"0\">office</at> thread start</p>" },
+            "mentions": [{ "id": 0, "mentionText": "office", "mentioned": { "application": { "id": APP_ID, "displayName": "office" } } }],
+            "attachments": [],
+        }),
+        vec![],
+    );
+
+    let before = c.runtime.threads();
+    let ask = personal_activity(
+        "parity-pm-thread-consent-1",
+        ada_chat,
+        USER_ADA_ID,
+        "Ada Example",
+        "Ask in the thread.",
+    );
+    assert_eq!(c.deliver_activity(&ask, Some(&jwt))?, 200);
+    let asking = c.wait_for_session(&before)?;
+
+    let before = c.runtime.threads();
+    let thread_init = channel_activity(
+        root_id,
+        ChannelThread {
+            team_aad_id: team_id,
+            channel_id: chan_id,
+            root_id,
+        },
+        USER_BOB_ID,
+        "Bob Example",
+        "<at>office</at> thread start",
+        true,
+    );
+    assert_eq!(c.deliver_activity(&thread_init, Some(&jwt))?, 200);
+    let _thread_session = c.wait_for_session(&before)?;
+
+    c.teams
+        .set_channel_history_forbidden(team_id, chan_id, true);
+    let thread_err = match c.company(
+        Some(&asking),
+        &[
+            "message",
+            "--to",
+            &thread_conv,
+            "--text",
+            "Who owns the thread item?",
+            "--reply-to-me",
+        ],
+    )? {
+        Ok(out) => return Err(anyhow!("expected thread consent refusal, got: {out}")),
+        Err(err) => err,
+    };
+    assert!(
+        thread_err.contains("ChannelMessage.Read.Group"),
+        "expected ChannelMessage.Read.Group refusal for thread, got: {thread_err}"
+    );
+    assert!(
+        c.teams.posts().is_empty(),
+        "withheld channel read consent on thread must post nothing"
+    );
+
+    c.teams
+        .set_channel_history_forbidden(team_id, chan_id, false);
+    c.company(
+        Some(&asking),
+        &[
+            "message",
+            "--to",
+            &thread_conv,
+            "--text",
+            "Who owns the thread item?",
+            "--reply-to-me",
+        ],
+    )?
+    .map_err(anyhow::Error::msg)?;
+    assert_eq!(c.teams.posts().len(), 1);
+    assert_eq!(c.teams.posts()[0].conversation_id, thread_conv);
     Ok(())
 }
 
