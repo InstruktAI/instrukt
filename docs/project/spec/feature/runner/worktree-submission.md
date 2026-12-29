@@ -99,7 +99,8 @@ approval.
 
 ### From a build computer
 
-On a build computer (`project/instrukt/spec/feature/runner/build-computers`) the
+On a build computer that is not the project's home computer
+(`project/instrukt/spec/feature/runner/build-computers`) the
 worktree and Git facts are verified where the worktree is. The commits go to
 the home computer, which records the submission as one for its integrator. The
 submission succeeds only once the home computer holds both; when it cannot be

@@ -267,13 +267,14 @@ home computer reflects the record to GitHub.
 
 ### One list for all of a developer's computers
 
-A project's todos are one list, on its home computer. On a build computer
-(`project/instrukt/spec/feature/runner/build-computers`) every command on that
+A project's todos are one list, on its home computer
+(`project/instrukt/spec/feature/runner/build-computers`). On a build computer
+that is not the project's home every command on that
 list reads or changes it there and answers as it does on the home computer,
 under the calling session's own identity, role and claim. That holds for each
 todo of the list, wherever it runs, and for the open bugs, the known issues
 (`project/instrukt/spec/feature/work/known-issue-suppression`) and a raised
-condition. The build computer keeps no list and no copy, and only the home
+condition. The build computer keeps no copy, and only the home
 computer reflects the record to GitHub.
 
 - A command is confirmed only once the home record holds it. When the home
@@ -285,7 +286,8 @@ computer reflects the record to GitHub.
   command says that they may have been posted.
 - A todo created or a bug reported there is in the list once the command
   succeeds. The home computer screens it and hands it out as any other todo.
-- A project named with `--project` is one the home computer records.
+- A project named with `--project` is one this computer or a home computer
+  records.
 - A person's approval is recorded from a conversation on the build computer as
   from one on the home computer, under the same conditions, which the home
   computer checks.
@@ -585,12 +587,22 @@ And that worker's instrukt commands still run in the role it holds
 
 ```gherkin
 Given a developer has designated a second computer as a build computer
-And the project's todos are kept on their home computer
+And the project's todos are kept on their first computer, its home computer
 When the developer's agent on the second computer creates a todo
 Then the todo is in the project's one list, beside those created on the home computer
 And it is worked on also when the second computer is closed right after
 But when the home computer cannot be reached
 Then the agent is told so, and no todo is recorded on either computer
+```
+
+### UC-TD16: Start a new project on another of your computers
+
+```gherkin
+Given a developer has designated a second computer as a build computer
+And they started a project there that their first computer does not have
+When their agent on the second computer creates a todo for it
+Then the todo is recorded and worked on there
+And the project's later todos need nothing from the first computer
 ```
 
 <!-- /planned:work-from-any-computer -->

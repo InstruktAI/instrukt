@@ -24,10 +24,11 @@ wherever it runs.
 
 - A project's **home computer** is the one of a developer's computers that keeps
   the project's todos.
-- A **build computer** is another computer its developer designated to work for
-  the home computer. It runs todos, and an agent there works with the home
-  computer's list as one on the home computer does
-  (`project/instrukt/spec/feature/work/todos`).
+- A **build computer** is a computer its developer designated to work for their
+  other computers. It runs todos of their projects, and an agent there works
+  with a project's list on its home computer as an agent on that computer does
+  (`project/instrukt/spec/feature/work/todos`). It is itself the home computer
+  of a project that was started on it.
 
 <!-- /planned-change:work-from-any-computer -->
 
@@ -74,7 +75,8 @@ wherever it runs.
 - A build computer runs its own runner. That runner announces the computer and
   starts readiness checks there. On both sides installation keeps that runner
   running (`project/instrukt/spec/feature/runner/module-installation`). It
-  hands out no todos, since a build computer keeps none.
+  never hands out another home computer's todos; todos in its own work record
+  follow its own pickup settings.
 - Withdrawing the designation ends new starts there. Todos already running
   there continue to their end.
 - A company environment, virtual or a computer of its own, is never a build
@@ -88,13 +90,23 @@ wherever it runs.
   a key speak under another computer's name, and says so
   (`project/instrukt/spec/domain/runner`). Which keys hold a grant at all is the
   endpoint's own configuration, reviewed with its deployment.
-- A build computer finds a project's home computer by itself: the one of the
-  developer's computers that keeps the project's todos and is no build
-  computer. When none answers that it does, or more than one does, a command on
-  the list is refused with that reason.
-- Installing on a build computer asks for nothing that only keeping todos
-  needs. It names the open todos the computer recorded for itself before it was
-  designated. They stay in that record and are in no project's list.
+- A build computer finds a project's home computer by itself. It is the
+  developer's computer, other than a build computer, that has todos of the
+  project, or that has the project while no todos of it exist anywhere.
+  Otherwise the build computer the project was started on is its home. When more
+  than one other computer qualifies, a command on the list is refused with that
+  reason.
+- Before a build computer keeps the first todo of a project it needs the answer
+  of the developer's other home computer. Without it the command is refused and
+  nothing is recorded. What was established is kept, so an unreachable computer
+  never leads to a second list, and a project whose home is the build computer
+  goes on without the others.
+- The list of a project whose home is a build computer is used there only. A
+  first todo on another computer that finds that list is refused, naming the
+  build computer.
+- Installing on a build computer asks for what keeping todos needs only when it
+  is a project's home. It names the open todos it holds for a project whose home
+  is another computer. They stay in that record and are in no project's list.
 
 <!-- /planned-change:work-from-any-computer -->
 
