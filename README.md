@@ -530,7 +530,7 @@ From then on you create, read and change todos from either computer. `instrukt f
 - **The second computer is off.** Todos run on the home computer. A todo that was running on the second computer goes on there when it returns within 90 minutes. After that the home computer continues it from the last pushed code.
 - **The home computer is off.** No new todo starts, and the list can be neither read nor changed until it is back. Such a command says so and records nothing.
 - **The setting is on nowhere.** Each computer works for itself. Keep a project's todos on one of them: with todos of it on two, a build computer you add later cannot tell which list is meant and refuses.
-- **The setting is on everywhere.** A project's list stays on the computer it was started on, and can be used only there.
+- **The setting is on everywhere.** No computer is left to keep the lists: commands on them are refused and record nothing, and no todo is handed out. Turn it off on the home computer. Only a list that a build computer had already started itself stays usable, on that computer alone.
 
 A company's own computer never takes part. [Build computers →](docs/project/spec/feature/runner/build-computers.md)
 
