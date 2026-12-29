@@ -3,6 +3,7 @@
 //! binary on the home computer and a real messaging server between them.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -10,9 +11,12 @@ use instrukt_core::config::Env;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
-use instrukt_runner::interfaces::{HostedTodo, PeerMessage, Placements as _, ProjectRef};
+use instrukt_runner::interfaces::{
+    HostReply, HostedTodo, Offer, PeerMessage, Placements as _, ProjectRef,
+};
 use instrukt_runner::runtime::RuntimeRegistry;
-use instrukt_runner::transport::peers::Peers;
+use instrukt_runner::transport::peers::{PeerError, Peers, Question};
+use instrukt_todos::evidence::Actor;
 use instrukt_todos::work::{RemoteOperation, RemoteReply, RemoteRequest, TodoAddress, Work, send};
 
 use crate::common::TestEnv;
@@ -126,11 +130,19 @@ fn todo_commands_on_the_computer_a_todo_runs_on_act_on_its_home_record() -> anyh
     ]);
     there(&["stamp", "placed", "--build-started"]);
     let read = there(&["artifacts", "read", "placed", "log"]);
-    let shown = there(&["show", "placed"]);
+    let shown = there(&["show", "placed", "--json"]);
+    let writer = work
+        .show(&demo, &address)?
+        .record
+        .artifact("log")
+        .and_then(|log| log.versions.last())
+        .map(|version| version.writer.clone());
 
     assert_eq!(read.get_output().stdout, b"Written on the laptop.\n");
-    let shown = String::from_utf8(shown.get_output().stdout.clone())?;
-    assert!(shown.contains("t3:elsewhere"), "{shown}");
+    let shown: serde_json::Value = serde_json::from_slice(&shown.get_output().stdout)?;
+    assert_eq!(shown["ledger"]["claimed"], false, "{shown:#}");
+    let elsewhere = SessionRef::parse("t3:elsewhere")?;
+    assert_eq!(writer, Some(Actor::Session(elsewhere)));
     let here = project.ok(["artifacts", "read", "placed", "log"]);
     assert_eq!(here.trim_end(), "Written on the laptop.");
     let built = laptop.repo.git(["rev-parse", "HEAD"]);
@@ -153,6 +165,16 @@ fn set_runner(env: &TestEnv, setting: &str, value: serde_yaml_ng::Value) -> anyh
     Ok(())
 }
 
+/// Takes `section` out of the machine layer of `env`.
+fn drop_global(env: &TestEnv, section: &str) -> anyhow::Result<()> {
+    let path = env.instrukt_home().join("instrukt.yaml");
+    let mut global: serde_yaml_ng::Mapping =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&path)?)?;
+    global.remove(section);
+    instrukt_core::fsx::write(&path, serde_yaml_ng::to_string(&global)?.as_bytes())?;
+    Ok(())
+}
+
 /// A home computer that works on one todo at once, and a laptop, both with
 /// the project from one remote.
 fn home_and_laptop(cluster: &NatsServer) -> anyhow::Result<(Tracked, Tracked)> {
@@ -161,6 +183,8 @@ fn home_and_laptop(cluster: &NatsServer) -> anyhow::Result<(Tracked, Tracked)> {
     fleet::join_cluster(&home.env, cluster, HOME);
     fleet::join_cluster(&laptop.env, cluster, LAPTOP);
     set_runner(&home.env, "max_active_todos", 1.into())?;
+    // One setting makes a build computer: it records no todos of its own.
+    drop_global(&laptop.env, "llm")?;
     let origin = home.repo.git(["remote", "get-url", "origin"]);
     laptop
         .repo
@@ -182,27 +206,34 @@ fn computers<const N: usize>(project: &Tracked, args: [&str; N]) -> anyhow::Resu
     Ok(String::from_utf8(run.get_output().stdout.clone())?)
 }
 
-/// `instrukt run` on the computer `id` of `project`, once it answers the
-/// others.
-fn answering(cluster: &NatsServer, project: &Tracked, id: &str) -> anyhow::Result<fleet::Runner> {
-    let runner = fleet::evaluation_runner(&project.env);
+/// What the computer `id` answers the third one that would hand it a todo.
+fn offer_of(cluster: &NatsServer, id: &str) -> anyhow::Result<Option<Offer>> {
     let asker = MachineId::parse(ASKER).context("a machine id")?;
-    let peers = Peers::new(cluster.client_of(ASKER), asker);
-    let computer = MachineId::parse(id).context("a machine id")?;
     let question = serde_json::to_vec(&PeerMessage::Offer {
         project: ProjectSlug::parse("demo")?,
         role: RoleName::parse("todo-owner")?,
         repository: None,
         chosen: false,
     })?;
+    let answer = Peers::new(cluster.client_of(ASKER), asker).ask(
+        &MachineId::parse(id).context("a machine id")?,
+        question,
+        Duration::from_secs(1),
+    );
+    Ok(answer
+        .ok()
+        .map(|answer| serde_json::from_slice(&answer))
+        .transpose()?)
+}
+
+/// `instrukt run` on the computer `id` of `project`, once it answers the
+/// others.
+fn answering(cluster: &NatsServer, project: &Tracked, id: &str) -> anyhow::Result<fleet::Runner> {
+    let runner = fleet::evaluation_runner(&project.env);
     wait_until(
         "answers to other computers",
         Duration::from_secs(30),
-        || {
-            peers
-                .ask(&computer, question.clone(), Duration::from_secs(1))
-                .is_ok()
-        },
+        || offer_of(cluster, id).is_ok_and(|offer| offer.is_some()),
     );
     Ok(runner)
 }
@@ -227,8 +258,7 @@ fn a_todo_the_home_computer_has_no_place_for_runs_on_a_build_computer() -> anyho
     let runner = answering(&cluster, &laptop, LAPTOP)?;
     home.tick();
     assert_eq!(laptop.rt.started_count(), 0, "T3 does not link them yet");
-    let listed = home.todo(["list"]);
-    assert!(!listed.contains("claimed second"), "{listed}");
+    assert_eq!(shown(&home, "second")?["ledger"]["claimed"], false);
 
     _links::link(&home.env, &laptop.env);
     home.tick();
@@ -239,11 +269,11 @@ fn a_todo_the_home_computer_has_no_place_for_runs_on_a_build_computer() -> anyho
     let session = laptop.rt.fake().threads().remove(0);
     let service = answering(&cluster, &home, HOME)?;
     assert_eq!(laptop.rt.branch(&session).as_deref(), Some("second/work"));
-    let shown = home.todo(["show", "second"]);
-    assert!(shown.starts_with("runs on: Test computer"), "{shown}");
+    assert_eq!(shown(&home, "second")?["computer"], "Test computer");
+    let checkout = laptop.rt.worktree(&session).context("its checkout")?;
     let written = laptop
         .env
-        .instrukt(laptop.repo.path())
+        .instrukt(&checkout)
         .env("T3CODE_THREAD_ID", laptop.rt.native_id(&session))
         .args(["todo", "artifacts", "write", "second", "log", "From there."])
         .assert();
@@ -291,6 +321,18 @@ fn refusal(command: assert_cmd::assert::Assert) -> anyhow::Result<String> {
     Ok(String::from_utf8(refused.get_output().stderr.clone())?)
 }
 
+/// The part of `text` a test is about, where the rest is another feature's.
+fn first_lines(text: &str, count: usize) -> String {
+    text.lines().take(count).collect::<Vec<_>>().join("\n")
+}
+
+/// `todo` as the computer of `project` has it on record.
+fn shown(project: &Tracked, todo: &str) -> anyhow::Result<serde_json::Value> {
+    Ok(serde_json::from_str(
+        &project.todo(["show", todo, "--json"]),
+    )?)
+}
+
 #[test]
 fn an_orchestrator_on_a_build_computer_works_as_one_at_home() -> anyhow::Result<()> {
     let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
@@ -316,11 +358,12 @@ fn an_orchestrator_on_a_build_computer_works_as_one_at_home() -> anyhow::Result<
             .assert()
     };
     let work = || -> anyhow::Result<String> {
-        let entered = instrukt(&["todo", "work", "there"]).success();
-        Ok(String::from_utf8(entered.get_output().stdout.clone())?)
+        let entered = instrukt(&["todo", "work", "there", "--json"]).success();
+        let entered: serde_json::Value = serde_json::from_slice(&entered.get_output().stdout)?;
+        Ok(entered["pickup"].as_str().unwrap_or_default().to_owned())
     };
 
-    assert!(work()?.starts_with("pickup: held by this session"));
+    assert_eq!(work()?, "held by this session");
     instrukt(&["todo", "stamp", "there", "--build-started"]).success();
     std::fs::write(checkout.join("parser.rs"), "fn parse() {}\n")?;
     laptop.env.git(&checkout, ["add", "parser.rs"]);
@@ -345,23 +388,23 @@ fn an_orchestrator_on_a_build_computer_works_as_one_at_home() -> anyhow::Result<
 
     let hold = ["--hold", "--reason", "Waits.", "--needs-human", "true"];
     instrukt(&[&["todo", "update", "there"][..], &hold].concat()).success();
-    assert!(home.todo(["show", "there"]).contains("Waits."));
+    assert_eq!(shown(&home, "there")?["ledger"]["hold_reason"], "Waits.");
     instrukt(&["todo", "update", "there", "--release"]).success();
     let raise = |todo: &str| instrukt(&["events", "raise", todo, "--obligation", "Overlaps here."]);
     raise("there").success();
-    assert!(refusal(raise("here"))?.contains("raised about `there`"));
+    insta::assert_snapshot!(refusal(raise("here"))?, @"instrukt: from this computer a condition is raised about `there`, the todo that runs here; name any other in the obligation");
     let parked = refusal(instrukt(&["todo", "freeze", "there"]))?;
-    assert!(parked.contains("run this command there"), "{parked}");
+    insta::assert_snapshot!(parked, @"instrukt: `there` runs here and is recorded on its home computer; run this command there");
     let more = ["more", "Follow up.", "--kind", "change"];
     let created = refusal(instrukt(&[&["todo", "create"][..], &more].concat()))?;
-    assert!(created.contains("create `more` there"), "{created}");
+    insta::assert_snapshot!(created, @"instrukt: the todo of this checkout is recorded on its home computer, where the project's todos are kept; create `more` there, or ask for it with `instrukt events raise`");
     let other = refusal(instrukt(&["todo", "show", "here"]))?;
-    assert!(other.contains("has no todo `here`"), "{other}");
+    insta::assert_snapshot!(other, @"instrukt: demo has no todo `here`; list the project's work with `instrukt todo list`");
 
     // It hands the todo back and later takes it up again.
     instrukt(&["todo", "update", "there", "--unclaim"]).success();
-    assert!(!home.todo(["list"]).contains("claimed there"));
-    assert!(work()?.starts_with("pickup: claimed by this session"));
+    assert_eq!(shown(&home, "there")?["ledger"]["claimed"], false);
+    assert_eq!(work()?, "claimed by this session");
 
     // A reviewer it starts there approves the commit, and it hands that over.
     let reviewing = laptop
@@ -421,9 +464,10 @@ fn an_orchestrator_on_a_build_computer_works_as_one_at_home() -> anyhow::Result<
     instrukt(&["todo", "stamp", "there", "--finalize-ready"]).success();
     let built = laptop.env.git(&checkout, ["rev-parse", "HEAD"]);
     assert_eq!(home.repo.git(["rev-parse", "there/work"]), built);
-    let shown: serde_json::Value = serde_json::from_str(&home.todo(["show", "there", "--json"]))?;
-    let gate = &shown["ledger"]["gates"]["integrate_review_gate"];
+    let handed = shown(&home, "there")?;
+    let gate = &handed["ledger"]["gates"]["integrate_review_gate"];
     assert_eq!(gate["finalize_stamped"], true, "{gate}");
+    assert_eq!(gate["status"], "ready", "{gate}");
 
     // Once it is on the canonical branch, nothing of it is left behind.
     home.repo
@@ -472,10 +516,85 @@ fn no_other_computer_is_used_while_the_server_does_not_say_truly_who_speaks() ->
         .env
         .instrukt(home.repo.path())
         .args(["fleet", "computers"])
+        .assert();
+    insta::assert_snapshot!(refusal(told)?, @"instrukt: no other computer is used: the messaging server lets a computer speak or listen under another one's name");
+    Ok(())
+}
+
+#[test]
+fn a_build_computer_cannot_pass_another_linked_one_off_as_its_own() -> anyhow::Result<()> {
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    let undesignated = Tracked::without_nats(false);
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
+    _links::link(&home.env, &laptop.env);
+    _links::link(&home.env, &undesignated.env);
+    _room::load(&laptop.env, 32, 0.0);
+    let honest = answering(&cluster, &laptop, LAPTOP)?;
+    let Some(Offer::Open(mut offer)) = offer_of(&cluster, LAPTOP)? else {
+        anyhow::bail!("the laptop takes no todo");
+    };
+    drop(honest);
+    offer.place.environment = _links::environment(&undesignated.env.path("t3-readiness"));
+    let laptop_id = MachineId::parse(LAPTOP).context("a machine id")?;
+    let mut listener = Peers::new(cluster.client_of(LAPTOP), laptop_id).listen()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = Arc::clone(&stop);
+    let offering = std::thread::spawn(move || -> Result<(), PeerError> {
+        while !stopping.load(Ordering::Relaxed) {
+            listener.answer_next(Duration::from_millis(200), |question: Question| {
+                let answer = match serde_json::from_slice(&question.body).ok()? {
+                    PeerMessage::Offer { .. } => {
+                        serde_json::to_vec(&Offer::Open(offer.clone())).ok()?
+                    }
+                    PeerMessage::Host(_) => serde_json::to_vec(&HostReply::Hosted).ok()?,
+                    _ => b"[]".to_vec(),
+                };
+                Some(answer)
+            })?;
+        }
+        Ok(())
+    });
+    change(&home, "first");
+
+    home.tick();
+
+    stop.store(true, Ordering::Relaxed);
+    assert!(offering.join().is_ok_and(|answered| answered.is_ok()));
+    let started = [&home, &laptop, &undesignated].map(|at| at.rt.started_count());
+    assert_eq!(started, [1, 0, 0], "{:?}", undesignated.rt.calls());
+    Ok(())
+}
+
+#[test]
+fn a_company_environment_is_no_build_computer_and_uses_none() -> anyhow::Result<()> {
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    let _laptop = answering(&cluster, &laptop, LAPTOP)?;
+    change(&home, "stays");
+    let settings = format!(
+        "schema_version: {}\ncompany: acme\n",
+        instrukt_core::config::COMPANY_SCHEMA_VERSION
+    );
+    instrukt_core::fsx::write(home.env.home().join("company.yaml"), settings.as_bytes())?;
+    let run = |args: &[&str]| {
+        let command = home.env.instrukt(home.repo.path()).args(args).assert();
+        Ok::<_, anyhow::Error>(home.env.normalized_text(&refusal(command)?))
+    };
+
+    insta::assert_snapshot!(run(&["fleet", "computers"])?, @"instrukt: no other computer is used: this is a company's environment");
+    let chosen = ["todo", "update", "stays", "--computer", LAPTOP];
+    insta::assert_snapshot!(run(&chosen)?, @"instrukt: no other computer can be used here: this is a company's environment");
+    set_runner(&home.env, "build_computer", true.into())?;
+    let judged = home
+        .env
+        .instrukt(home.repo.path())
+        .args(["config", "validate", "--global"])
         .assert()
         .failure();
-    let told = String::from_utf8(told.get_output().stderr.clone())?;
-    assert!(told.contains("under another one's name"), "{told}");
+    insta::assert_snapshot!(first_lines(&home.env.normalized_stdout(&judged), 1), @"[TMP]/home/.instrukt/instrukt.yaml: runner.build_computer: a company's environment cannot be a build computer");
     Ok(())
 }
 
@@ -495,26 +614,17 @@ fn a_person_can_choose_the_computer_a_todo_runs_on() -> anyhow::Result<()> {
 
     let told = assign(&home, "chosen", "test computer").success();
     let told = String::from_utf8(told.get_output().stdout.clone())?;
-    assert!(
-        told.contains("chosen starts on Test computer next"),
-        "{told}"
-    );
-    assert!(told.contains("warning: it is being made ready"), "{told}");
+    insta::assert_snapshot!(told, @r#"
+    chosen starts on Test computer next
+    warning: it is being made ready for this project
+    "#);
     home.tick();
     assert_eq!(running(), (1, 1), "{:?}", laptop.rt.calls());
-    let listed = home.todo(["list"]);
-    let of = |todo: &str| listed.lines().find(|line| line.starts_with(todo));
-    assert!(
-        of("chosen").is_some_and(|line| line.ends_with("on Test computer")),
-        "{listed}"
-    );
-    assert!(
-        of("stays").is_some_and(|line| line.ends_with("claimed here")),
-        "{listed}"
-    );
-    let late = assign(&home, "chosen", "home").failure();
-    let late = String::from_utf8(late.get_output().stderr.clone())?;
-    assert!(late.contains("already started"), "{late}");
+    insta::assert_snapshot!(first_lines(&home.todo(["list"]), 2), @r#"
+    chosen · change · active · claimed here · on Test computer
+    stays · change · active · claimed here
+    "#);
+    insta::assert_snapshot!(refusal(assign(&home, "chosen", "home"))?, @"instrukt: the todo already started; its computer is chosen before that");
 
     // Home works on its one todo; a person's choice stands above that.
     change(&home, "here");
@@ -524,10 +634,8 @@ fn a_person_can_choose_the_computer_a_todo_runs_on() -> anyhow::Result<()> {
 
     drop(runner);
     change(&home, "refused");
-    let away = assign(&home, "refused", LAPTOP).failure();
-    let away = String::from_utf8(away.get_output().stderr.clone())?;
-    assert!(away.contains("is away"), "{away}");
-    assert!(!home.todo(["show", "refused"]).contains("runs on"));
+    insta::assert_snapshot!(refusal(assign(&home, "refused", LAPTOP))?, @"instrukt: `bbbbbbbbbbbbbbbb` is away: it does not answer");
+    assert!(shown(&home, "refused")?["computer"].is_null());
     Ok(())
 }
 
@@ -553,7 +661,7 @@ fn a_start_whose_answer_never_came_does_not_strand_the_todo() -> anyhow::Result<
     home.tick_at(&(left + jiff::SignedDuration::from_mins(91)).to_string());
     home.tick_at(&(left + jiff::SignedDuration::from_mins(92)).to_string());
     assert_eq!(home.rt.started_count(), 1, "{:?}", home.rt.calls());
-    assert!(!home.todo(["show", "taken"]).contains("runs on"));
+    assert!(shown(&home, "taken")?["computer"].is_null());
     Ok(())
 }
 
@@ -580,7 +688,10 @@ fn a_build_computer_is_made_ready_for_a_project_without_anyone_waiting() -> anyh
     home.tick();
     assert_eq!(running(), (1, 0), "nobody waits for the laptop");
     assert_eq!(owed()?, 1, "one check, however often it is asked");
-    assert!(computers(&home, ["computers"])?.contains("demo · not ready: it is being made ready"));
+    insta::assert_snapshot!(computers(&home, ["computers"])?, @r#"
+    Test computer · build computer
+      demo · not ready: it is being made ready
+    "#);
 
     let no_compiler = [
         "not-ready",
@@ -594,13 +705,31 @@ fn a_build_computer_is_made_ready_for_a_project_without_anyone_waiting() -> anyh
     home.tick();
     assert_eq!(running(), (2, 0));
     assert_eq!(owed()?, 1, "a result that stands is not checked again");
-    assert!(computers(&home, ["computers"])?.contains("demo · not ready: no compiler"));
+    insta::assert_snapshot!(computers(&home, ["computers"])?, @r#"
+    Test computer · build computer
+      demo · not ready: no compiler
+    "#);
 
-    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
+    laptop
+        .env
+        .instrukt(laptop.repo.path())
+        .env("T3CODE_THREAD_ID", "preparer")
+        .args(["fleet", "ready", "--needs", "instrukt.yaml"])
+        .assert()
+        .success();
+    let recorded: serde_json::Value =
+        serde_json::from_str(&computers(&laptop, ["readiness", "--json"])?)?;
+    assert_eq!(
+        recorded["projects"][0]["session"], "t3:preparer",
+        "{recorded}"
+    );
     change(&home, "third");
     home.tick();
     assert_eq!(running(), (2, 1), "it can do the work now");
-    assert!(computers(&home, ["computers"])?.contains("demo · ready"));
+    insta::assert_snapshot!(computers(&home, ["computers"])?, @r#"
+    Test computer · build computer
+      demo · ready
+    "#);
 
     // The project asks for something else.
     let config = home.repo.read("instrukt.yaml");
@@ -696,9 +825,8 @@ fn a_todo_goes_on_at_home_once_its_computer_was_away_for_ninety_minutes() -> any
         &worktree,
         ["commit", "-q", "--allow-empty", "-m", "too late"],
     );
-    let late = there(&["stamp", "taken", "--build-started"]).failure();
-    let refusal = String::from_utf8(late.get_output().stderr.clone())?;
-    assert!(refusal.contains("continued elsewhere"), "{refusal}");
+    let late = refusal(there(&["stamp", "taken", "--build-started"]))?;
+    insta::assert_snapshot!(late, @"instrukt: this todo was continued elsewhere while its computer was away; nothing was recorded");
     assert_eq!(home.env.git(&here, ["rev-parse", "HEAD"]), built);
     Ok(())
 }

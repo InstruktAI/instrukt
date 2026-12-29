@@ -1,5 +1,7 @@
 //! T3's links between computers: this computer's server hands out a
 //! credential for a linked one, which trades it once for a token.
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -23,16 +25,20 @@ pub fn environment(dir: &Path) -> String {
 }
 
 /// Links `env`'s computer to `other` with full access, as its owner does in
-/// T3.
+/// T3, beside those it is linked to already.
 pub fn link(env: &TestEnv, other: &TestEnv) {
     env.readiness_server();
     other.readiness_server();
     let there = other.path("t3-readiness");
-    let links = json!({ environment(&there): {
+    let kept = env.path("t3-readiness/links.json");
+    let mut links: Value = std::fs::read(&kept)
+        .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+        .unwrap_or_else(|_| json!({}));
+    links[environment(&there)] = json!({
         "dir": there,
         "descriptor": super::state_file(other),
-    } });
-    std::fs::write(env.path("t3-readiness/links.json"), links.to_string()).unwrap();
+    });
+    std::fs::write(kept, links.to_string()).unwrap();
 }
 
 /// How many sign-ins from linked computers `env`'s server holds.
@@ -93,7 +99,15 @@ fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
     while !head.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
         head.push(byte[0]);
     }
-    let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+    // Names of headers in lower case; what they hold as it came.
+    let head: String = String::from_utf8(head)
+        .unwrap()
+        .lines()
+        .map(|line| match line.split_once(": ") {
+            Some((name, value)) => format!("{}: {value}\n", name.to_ascii_lowercase()),
+            None => format!("{line}\n"),
+        })
+        .collect();
     let length = head
         .lines()
         .find_map(|line| line.strip_prefix("content-length: "))
@@ -123,10 +137,12 @@ pub fn exchange(dir: &Path, mut stream: TcpStream) {
         Some(granted["label"].clone())
     });
     let (status, answer) = if let Some(label) = granted {
-        let token = format!("token-of-{}", form["subject_token"]);
+        let id = format!("linked-{}", form["subject_token"]);
+        let claims = json!({"v":1,"kind":"session","sid":id}).to_string();
+        let token = format!("{}.signature", URL_SAFE_NO_PAD.encode(claims));
         std::fs::create_dir_all(dir.join("tokens")).unwrap();
         std::fs::write(
-            dir.join(format!("tokens/linked-{}.json", form["subject_token"])),
+            dir.join(format!("tokens/{id}.json")),
             json!({"digest":hex::encode(Sha256::digest(token.as_bytes())),
                 "expires":"2126-11-06T10:00:00Z","revoked":false,"scope":form["scope"],
                 "owner":std::process::id(),"label":label,
@@ -190,7 +206,7 @@ pub fn revoke(dir: &Path, mut stream: TcpStream) {
     let (head, body) = read_request(&mut stream);
     let session = head
         .lines()
-        .find_map(|line| line.strip_prefix("authorization: bearer "))
+        .find_map(|line| line.strip_prefix("authorization: Bearer "))
         .and_then(|token| super::session(dir, token));
     let asked: Value = serde_json::from_slice(&body).unwrap();
     let status = if session.is_some() {

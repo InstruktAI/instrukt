@@ -1003,6 +1003,8 @@ fn insert(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use instrukt_core::home::Home;
+    use instrukt_core::state_db::{StateDb, Store, StoreDb, rusqlite};
 
     fn execution(recovery_sent: bool, anomaly_raised: bool) -> Execution {
         Execution {
@@ -1029,6 +1031,43 @@ mod tests {
             unconfirmed: false,
             observed,
         }
+    }
+
+    /// The home's database as version 75 left it, with one watched execution.
+    fn version_75(home: &Home) {
+        drop(StateDb::open(home).unwrap());
+        let db = rusqlite::Connection::open(home.state_db_file()).unwrap();
+        db.execute_batch(
+            "DROP TABLE build_readiness;
+             DROP TABLE hosted_todos;
+             ALTER TABLE executions DROP COLUMN absence;
+             INSERT INTO todos(id,project,slug,kind,status,created_at,created_by,revision,catch_up,sequence)
+             VALUES ('t1','demo','weekly','change','active','2030-01-01T10:00:00Z','{}',1,'skip',1);
+             INSERT INTO executions(project,todo_id,role,session,workflow_state,recovery_sent,anomaly_raised)
+             VALUES ('demo','t1','todo-owner','rt:s1','running',1,0);
+             PRAGMA user_version = 75;",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn an_execution_watched_before_todos_ran_elsewhere_is_kept_and_was_never_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        version_75(&home);
+
+        drop(StoreDb::open_migrating(&Store::state(&home)).unwrap());
+
+        let kept = Executions::new(&RunnerState::new(&home)).load().unwrap();
+        let [kept] = kept.as_slice() else {
+            panic!("{kept:?}");
+        };
+        assert_eq!(kept.todo.as_str(), "weekly");
+        assert_eq!(kept.role.as_str(), "todo-owner");
+        assert_eq!(kept.session.to_string(), "rt:s1");
+        assert_eq!(kept.state, "running");
+        assert_eq!((kept.recovery_sent, kept.anomaly_raised), (true, false));
+        assert_eq!(kept.absence, Absence::default());
     }
 
     #[test]

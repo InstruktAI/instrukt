@@ -1551,6 +1551,9 @@ pub(crate) fn derive_ledger(
             reasons.push("irreversibility sign-off required".to_owned());
         }
         match &observed.worktree {
+            // The handoff found it settled, here or on the computer it is on.
+            None if finalize_ready_commit.is_some()
+                && finalize_ready_commit == observed.branch_head => {}
             None => reasons.push("worktree not present".to_owned()),
             Some(wt) if !wt.clean => reasons.push("worktree has uncommitted changes".to_owned()),
             _ => {}
@@ -1851,12 +1854,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn fast_track_bug_needs_no_prd_or_plan_to_pass_integrate_gate() {
-        let head = sha('a');
+    /// A bug whose commit `head` an independent reviewer approved, and its
+    /// settled, published checkout.
+    fn approved_at(head: &CommitSha) -> (TodoEvidence, Observations) {
         let mut evidence = todo(TodoKind::Bug)
             .artifact(artifact_names::INPUT, "fix crash")
             .artifact(artifact_names::REVIEW_FINDINGS, "looks great")
+            .artifact(artifact_names::VERIFICATION_FINDINGS, "tier 0")
             .claimed()
             .build();
         // Independent reviewer stamps approve on exact HEAD
@@ -1886,6 +1890,13 @@ mod tests {
             remote_head: Some(head.clone()),
             ..Default::default()
         };
+        (evidence, observed)
+    }
+
+    #[test]
+    fn fast_track_bug_needs_no_prd_or_plan_to_pass_integrate_gate() {
+        let head = sha('a');
+        let (mut evidence, observed) = approved_at(&head);
         let ledger = derive_ledger(&evidence, &observed, Vec::new(), false);
         assert_eq!(ledger.gates.prd_approval, ApprovalStatus::NotRequired);
         // The handoff gate's second half: no disposition is current yet,
@@ -1894,17 +1905,6 @@ mod tests {
             &ledger.gates.integrate_review_gate,
             IntegrateGateStatus::Blocked { reasons } if reasons.len() == 1
         ));
-        evidence.artifacts.push(crate::evidence::ArtifactHistory {
-            name: crate::evidence::ArtifactName::new(artifact_names::VERIFICATION_FINDINGS),
-            versions: vec![crate::evidence::ArtifactVersion {
-                digest: digest("tier 0"),
-                writer: Actor::Session(session("orchestrator")),
-                created: jiff::Timestamp::from_second(1_800_000_011).unwrap(),
-                derived_from: Vec::new(),
-                sequence: 11,
-                grounding: Default::default(),
-            }],
-        });
         disposed(
             &mut evidence,
             "orchestrator",
@@ -1923,6 +1923,42 @@ mod tests {
         assert_eq!(
             ledger.verification.map(|v| (v.binding, v.admits_handoff)),
             Some((VerificationBinding::Current, true))
+        );
+    }
+
+    #[test]
+    fn a_handoff_stands_while_its_checkout_is_on_another_computer() {
+        let head = sha('a');
+        let (mut evidence, mut observed) = approved_at(&head);
+        disposed(
+            &mut evidence,
+            "orchestrator",
+            VerificationDisposition::Tier0Skip,
+            &head,
+            "tier 0",
+        );
+        observed.worktree = None;
+        let gate = |evidence: &TodoEvidence| {
+            derive_ledger(evidence, &observed, Vec::new(), false)
+                .gates
+                .integrate_review_gate
+        };
+        assert!(matches!(
+            gate(&evidence),
+            IntegrateGateStatus::Blocked { .. }
+        ));
+
+        let commit = head.clone();
+        evidence
+            .stamps
+            .push(phase_stamp(StampFact::FinalizeReady { commit }, 13));
+
+        assert_eq!(
+            gate(&evidence),
+            IntegrateGateStatus::Ready {
+                commit: head,
+                finalize_stamped: true,
+            }
         );
     }
 

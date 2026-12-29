@@ -97,10 +97,12 @@ impl Pickup for Work {
         &self,
         project: &ProjectRef,
     ) -> Result<Vec<ActiveTodoSummary>, WorkInterfaceError> {
-        let s = Session::open_read(self, project)?;
-        let machine = s.machine()?;
+        // Read from the record alone: a computer that runs only others' todos
+        // has nothing set up for todos of its own.
+        let items = _store::Store::new(self.home(), &project.slug).items()?;
+        let machine = instrukt_core::machine::machine_id(self.home()).map_err(WorkError::from)?;
         let mut out = Vec::new();
-        for item in &s.items {
+        for item in &items {
             let record = &item.record;
             if record.status != TodoStatus::Active || record.hold.is_some() {
                 continue;

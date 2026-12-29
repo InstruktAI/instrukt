@@ -106,8 +106,11 @@ impl<'w> Session<'w> {
     ) -> Result<(Self, String, String), WorkError> {
         let store = Store::new(work.home(), &project.slug);
         let config = Configuration::load(work.home(), Some(&project.root))?;
-        if let Some(finding) =
-            instrukt_core::config::validate_todos_screening(work.home(), Some(&project.root))?
+        let unready =
+            instrukt_core::config::validate_todos_screening(work.home(), Some(&project.root))?;
+        // In the checkout of a todo recorded elsewhere none is recorded here.
+        if let Some(finding) = unready
+            && !work.runs_for_another(&project.root)?
         {
             return Err(WorkError::TodosScreeningNotReady {
                 reason: finding.message,

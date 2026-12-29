@@ -534,8 +534,11 @@ pub fn run(args: TodoArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     if !enabled {
         bail!("the todos module is off; switch it on with `modules.todos: true` in instrukt.yaml");
     }
+    // What reaches a todo recorded elsewhere is screened there.
+    let recorded_here = !crate::wiring::work(ctx)?.runs_for_another(&ctx.cwd)?;
     if let Some(finding) = config::validate_todos_screening(&ctx.home, root.as_deref())
         .context("cannot validate screening configuration for todos")?
+        .filter(|_| recorded_here)
     {
         bail!("{}: {}", finding.key, finding.message);
     }
