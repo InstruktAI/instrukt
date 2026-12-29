@@ -60,7 +60,7 @@ pub(crate) async fn scan(
 pub(crate) async fn list_members(slack: &Slack) -> Result<Vec<ReachableMember>, ConnectorError> {
     let me = slack.me().await.map_err(slack_failed)?;
     let mut members_by_id: BTreeMap<String, ReachableMember> = BTreeMap::new();
-    scan(slack, "users.list", &[], "members", |record| {
+    let complete = scan(slack, "users.list", &[], "members", |record| {
         if let Some(admitted) = admission(record, &me)
             && let Some(id) = record
                 .get("id")
@@ -81,6 +81,11 @@ pub(crate) async fn list_members(slack: &Slack) -> Result<Vec<ReachableMember>, 
     })
     .await
     .map_err(slack_failed)?;
+    if !complete {
+        return Err(ConnectorError::new(format!(
+            "Slack lists more members than the {MAX_TARGET_PAGES} pages read"
+        )));
+    }
     let mut members: Vec<ReachableMember> = members_by_id.into_values().collect();
     members.sort_by(|a, b| {
         (
@@ -100,7 +105,7 @@ pub(crate) async fn list_members(slack: &Slack) -> Result<Vec<ReachableMember>, 
 }
 
 pub(crate) async fn list_channels(slack: &Slack) -> Result<Vec<ReachableChannel>, ConnectorError> {
-    list_joined_channels(slack).await.map_err(slack_failed)
+    list_joined_channels(slack).await
 }
 
 pub(crate) async fn resolve_target(
@@ -186,7 +191,7 @@ async fn resolve_email(slack: &Slack, raw_email: &str) -> Result<ResolvedTarget,
 }
 
 async fn resolve_channel(slack: &Slack, name: &str) -> Result<ResolvedTarget, TargetError> {
-    let channels = list_joined_channels(slack).await.map_err(slack_failed)?;
+    let channels = list_joined_channels(slack).await?;
     let Some(found) = channels
         .into_iter()
         .find(|channel| channel.name.eq_ignore_ascii_case(name))
@@ -284,13 +289,13 @@ async fn resolve_conversation(slack: &Slack, raw: &str) -> Result<ResolvedTarget
     })
 }
 
-async fn list_joined_channels(slack: &Slack) -> Result<Vec<ReachableChannel>, SlackError> {
+async fn list_joined_channels(slack: &Slack) -> Result<Vec<ReachableChannel>, ConnectorError> {
     let mut by_id: BTreeMap<String, ReachableChannel> = BTreeMap::new();
     let args = [
         ("types", "public_channel,private_channel"),
         ("exclude_archived", "true"),
     ];
-    scan(slack, "users.conversations", &args, "channels", |channel| {
+    let complete = scan(slack, "users.conversations", &args, "channels", |channel| {
         let text = |field: &str| {
             channel
                 .get(field)
@@ -312,7 +317,13 @@ async fn list_joined_channels(slack: &Slack) -> Result<Vec<ReachableChannel>, Sl
         }
         false
     })
-    .await?;
+    .await
+    .map_err(slack_failed)?;
+    if !complete {
+        return Err(ConnectorError::new(format!(
+            "Slack lists more channels than the {MAX_TARGET_PAGES} pages read"
+        )));
+    }
     let mut channels: Vec<ReachableChannel> = by_id.into_values().collect();
     channels.sort_by(|a, b| (&a.address, &a.id).cmp(&(&b.address, &b.id)));
     Ok(channels)

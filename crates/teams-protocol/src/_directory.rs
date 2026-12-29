@@ -157,14 +157,29 @@ impl GraphClient {
     }
 
     /// The accounts whose primary mail address is `mail`, guests and disabled
-    /// accounts included.
+    /// accounts included. Follows bounded continuation pages so email uniqueness
+    /// is never inferred from a truncated page.
     pub async fn find_users_by_mail(
         &self,
         creds: &BotCredentials,
         mail: &str,
     ) -> Result<Vec<DirectoryUser>, ProtocolError> {
         let filter = format!("mail eq '{}'", mail.replace('\'', "''"));
-        Ok(self.list_users_page(creds, &filter, None).await?.items)
+        let mut items = Vec::new();
+        let mut next_link: Option<String> = None;
+        for _ in 0..crate::_http::MAX_CONTINUATION_PAGES {
+            let page = self
+                .list_users_page(creds, &filter, next_link.as_deref())
+                .await?;
+            items.extend(page.items);
+            next_link = page.next_link;
+            if next_link.is_none() {
+                return Ok(items);
+            }
+        }
+        Err(ProtocolError::Decode {
+            operation: RequestKind::GraphDirectoryUsers.as_str(),
+        })
     }
 
     async fn list_users_page(

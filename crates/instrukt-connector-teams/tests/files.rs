@@ -513,6 +513,7 @@ fn personal_dest() -> TeamsDestination {
         reply_to_activity_id: "act-p-1".to_owned(),
         bot_app_id: APP_ID.to_owned(),
         sender_aad_id: USER_ADA.to_owned(),
+        sender_name: None,
         tenant_id: TENANT_ID.to_owned(),
     }
 }
@@ -539,6 +540,7 @@ fn group_dest() -> TeamsDestination {
         reply_to_activity_id: "act-g-1".to_owned(),
         bot_app_id: APP_ID.to_owned(),
         sender_aad_id: USER_ADA.to_owned(),
+        sender_name: None,
         tenant_id: TENANT_ID.to_owned(),
     }
 }
@@ -555,6 +557,7 @@ fn channel_dest() -> TeamsDestination {
         reply_to_activity_id: "17000005".to_owned(),
         bot_app_id: APP_ID.to_owned(),
         sender_aad_id: USER_ADA.to_owned(),
+        sender_name: None,
         tenant_id: TENANT_ID.to_owned(),
     }
 }

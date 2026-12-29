@@ -626,12 +626,18 @@ impl Connector for TeamsConnector {
     async fn unavailable_notice(
         &self,
         conversation: &str,
-        _member: &str,
+        member: &str,
         text: &str,
         context: RequestContext<'_>,
     ) -> Result<(), ConnectorError> {
-        _outbound::post_unavailable_notice(&self.outbound_inputs(), conversation, text, context)
-            .await
+        _outbound::post_unavailable_notice(
+            &self.outbound_inputs(),
+            conversation,
+            member,
+            text,
+            context,
+        )
+        .await
     }
 
     async fn direct_message(
@@ -677,6 +683,14 @@ impl Connector for TeamsConnector {
         context: RequestContext<'_>,
     ) -> Result<ResolvedTarget, TargetError> {
         _targets::resolve(&self.target_inputs(), spec, context).await
+    }
+
+    async fn confirm_reply_destination(
+        &self,
+        conversation: &str,
+        context: RequestContext<'_>,
+    ) -> Result<(), TargetError> {
+        _targets::confirm_reply_destination(&self.target_inputs(), conversation, context).await
     }
 
     fn linked_message(&self, link: &str) -> Result<MessageAddress, ConnectorError> {

@@ -54,6 +54,7 @@ pub(crate) fn linked_message(tenant: &str, link: &str) -> Result<MessageAddress,
         },
         None => OutreachTarget::Channel {
             channel_id: named.conversation,
+            team_id: None,
         },
     };
     Ok(MessageAddress {
@@ -206,7 +207,7 @@ async fn confirmed_conversation(
     let located = locate(inputs, &spec, context).await?;
     let holding = match located.target {
         // Only the post a thread begins with is a message of the channel itself.
-        OutreachTarget::Channel { channel_id } => OutreachTarget::Thread {
+        OutreachTarget::Channel { channel_id, .. } => OutreachTarget::Thread {
             channel_id,
             root_id: message.to_owned(),
         },

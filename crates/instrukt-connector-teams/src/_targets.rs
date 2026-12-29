@@ -58,6 +58,8 @@ pub(crate) enum OutreachTarget {
     /// A new post at the top of a channel.
     Channel {
         channel_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team_id: Option<String>,
     },
     Thread {
         channel_id: String,
@@ -69,7 +71,7 @@ impl OutreachTarget {
     pub(crate) fn conversation_id(&self) -> String {
         match self {
             Self::Personal { chat_id, .. } | Self::GroupChat { chat_id } => chat_id.clone(),
-            Self::Channel { channel_id } => channel_id.clone(),
+            Self::Channel { channel_id, .. } => channel_id.clone(),
             Self::Thread {
                 channel_id,
                 root_id,
@@ -273,6 +275,25 @@ pub(crate) async fn resolve(
     with_wait_scope(async move { resolved(inputs, locate(inputs, spec, context).await?) }).await
 }
 
+/// Confirm that a held reply destination still stands for an unattended or
+/// cross-conversation reply without replacing its verified reply reference.
+pub(crate) async fn confirm_reply_destination(
+    inputs: &TargetInputs<'_>,
+    conversation: &str,
+    context: RequestContext<'_>,
+) -> Result<(), TargetError> {
+    with_wait_scope(async move {
+        let located = resolve_held(inputs, conversation, context).await?;
+        if located.target.conversation_id() != conversation {
+            return Err(TargetError::NotFound(format!(
+                "`{conversation}` no longer matches its verified destination"
+            )));
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// Find `spec` and have Microsoft confirm it, under the registration and the
 /// held reference of `context`.
 pub(crate) async fn locate(
@@ -467,6 +488,7 @@ async fn resolve_channel(inputs: &TargetInputs<'_>, name: &str) -> Result<Locate
     let address = channel.address();
     let target = OutreachTarget::Channel {
         channel_id: channel.channel.id,
+        team_id: Some(channel.team.id),
     };
     Ok(Located {
         target,
@@ -584,6 +606,7 @@ async fn resolve_listed(inputs: &TargetInputs<'_>, raw: &str) -> Result<Located,
             }
             None => OutreachTarget::Channel {
                 channel_id: channel_id.to_owned(),
+                team_id: Some(team.id),
             },
         };
         return Ok(Located {

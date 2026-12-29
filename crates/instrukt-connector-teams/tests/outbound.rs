@@ -99,6 +99,7 @@ fn personal_destination() -> TeamsDestination {
         reply_to_activity_id: "act-p-1".to_owned(),
         bot_app_id: APP_ID.to_owned(),
         sender_aad_id: USER_ADA.to_owned(),
+        sender_name: Some("Ada Lovelace".to_owned()),
         tenant_id: TENANT_ID.to_owned(),
     }
 }
@@ -112,6 +113,7 @@ fn group_destination() -> TeamsDestination {
         reply_to_activity_id: "g-followup".to_owned(),
         bot_app_id: APP_ID.to_owned(),
         sender_aad_id: USER_ADA.to_owned(),
+        sender_name: Some("Ada Lovelace".to_owned()),
         tenant_id: TENANT_ID.to_owned(),
     }
 }
@@ -128,6 +130,7 @@ fn channel_destination() -> TeamsDestination {
         reply_to_activity_id: "17000005".to_owned(),
         bot_app_id: APP_ID.to_owned(),
         sender_aad_id: USER_ADA.to_owned(),
+        sender_name: Some("Ada Lovelace".to_owned()),
         tenant_id: TENANT_ID.to_owned(),
     }
 }
@@ -592,7 +595,7 @@ async fn turn_away_posts_refusal_to_target_channel_thread() -> TestResult {
 }
 
 #[tokio::test]
-async fn unavailable_notice_posts_notice_to_target_channel_thread() -> TestResult {
+async fn unavailable_notice_mentions_waiting_member_without_fabricating_for_others() -> TestResult {
     let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
     let reg = teams_reg();
     let harness = OutboundHarness::start()?;
@@ -603,19 +606,48 @@ async fn unavailable_notice_posts_notice_to_target_channel_thread() -> TestResul
 
     conn.unavailable_notice(chan_conv, USER_ADA, "Temporarily unavailable", chan_ctx)
         .await?;
-    let recorded = harness
-        .posts
-        .lock()
-        .map_err(|_| std::io::Error::other("lock"))?;
-    let last = recorded.last().ok_or("missing unavailable_notice post")?;
-    assert_eq!(
-        last.url,
-        "/emea/v3/conversations/19%3Achan%40thread.tacv2%3Bmessageid%3D17000001/activities/17000001"
-    );
-    assert_eq!(
-        last.body["attachments"][0]["content"]["body"][0]["text"],
-        "Temporarily unavailable"
-    );
+    {
+        let recorded = harness
+            .posts
+            .lock()
+            .map_err(|_| std::io::Error::other("lock"))?;
+        let last = recorded.last().ok_or("missing unavailable_notice post")?;
+        assert_eq!(
+            last.url,
+            "/emea/v3/conversations/19%3Achan%40thread.tacv2%3Bmessageid%3D17000001/activities/17000001"
+        );
+        let card = &last.body["attachments"][0]["content"];
+        assert_eq!(
+            card["body"][0]["text"],
+            "<at>Ada Lovelace</at> Temporarily unavailable"
+        );
+        assert_eq!(
+            card["msteams"]["entities"],
+            json!([{
+                "type": "mention",
+                "text": "<at>Ada Lovelace</at>",
+                "mentioned": {
+                    "id": USER_ADA,
+                    "name": "Ada Lovelace",
+                }
+            }])
+        );
+    }
+
+    // Waiting member differs from `dest.sender_aad_id` and Graph cannot resolve
+    // them: post the notice cleanly without fabricating a mention for Ada.
+    conn.unavailable_notice(chan_conv, USER_BRAM, "Temporarily unavailable", chan_ctx)
+        .await?;
+    {
+        let recorded = harness
+            .posts
+            .lock()
+            .map_err(|_| std::io::Error::other("lock"))?;
+        let last = recorded.last().ok_or("missing second notice post")?;
+        let card = &last.body["attachments"][0]["content"];
+        assert_eq!(card["body"][0]["text"], "Temporarily unavailable");
+        assert!(card.get("msteams").is_none());
+    }
     Ok(())
 }
 

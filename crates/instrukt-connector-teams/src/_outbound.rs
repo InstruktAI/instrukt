@@ -22,8 +22,8 @@ use instrukt_connector::{
 };
 use serde_json::json;
 use teams_protocol::{
-    ActivityReceipt, BotCredentials, Clock, ConnectorClient, GraphClient, OutboundPayload,
-    ProtocolError, outbound_body_json_len,
+    ActivityReceipt, BotCredentials, CardMention, Clock, ConnectorClient, GraphClient,
+    OutboundPayload, ProtocolError, is_guid, outbound_body_json_len,
 };
 use url::Url;
 
@@ -35,6 +35,7 @@ use crate::_intake::{
 };
 use crate::_outside::{connector_error, with_wait_scope};
 use crate::_personal;
+use crate::_standing::full_member;
 use crate::_targets::{OutreachTarget, TargetInputs, outreach_destination, personal_chat_of};
 
 /// Conservative serialized JSON byte ceiling for one Teams voice transcript
@@ -131,18 +132,8 @@ async fn post_outreach(
     part: &str,
     origin: Option<&PostOrigin>,
 ) -> Result<AnswerReceipt, ConnectorError> {
-    if let OutreachTarget::Personal { recipient, .. } = target
-        && origin.is_some_and(|origin| origin.answer_to.is_some())
-    {
-        _personal::require_readable(inputs.graph, inputs.creds, recipient)
-            .await
-            .map_err(|err| ConnectorError {
-                cause: format!(
-                    "nothing was posted: the answer could not be brought back: {}",
-                    err.cause
-                ),
-                wait: err.wait,
-            })?;
+    if origin.is_some_and(|origin| origin.answer_to.is_some()) {
+        require_answer_return_readable(inputs, target).await?;
     }
     let payload = OutboundPayload::SharedCard {
         text: part.to_owned(),
@@ -157,7 +148,7 @@ async fn post_outreach(
                 .await
         }
         // Addressing the channel itself starts a new post at its top.
-        OutreachTarget::Channel { channel_id } => {
+        OutreachTarget::Channel { channel_id, .. } => {
             inputs
                 .connector
                 .send_chat_message(inputs.creds, service_url, channel_id, &payload)
@@ -181,6 +172,65 @@ async fn post_outreach(
             ))
         }
         Err(error) => Err(connector_error(error)),
+    }
+}
+
+/// Confirm the connector can read discussion history in `target` before
+/// posting an outreach question that promises to bring the answer back.
+async fn require_answer_return_readable(
+    inputs: &OutboundInputs<'_>,
+    target: &OutreachTarget,
+) -> Result<(), ConnectorError> {
+    let wrap = |err: ConnectorError| ConnectorError {
+        cause: format!(
+            "nothing was posted: the answer could not be brought back: {}",
+            err.cause
+        ),
+        wait: err.wait,
+    };
+    match target {
+        OutreachTarget::Personal { recipient, .. } => {
+            _personal::require_readable(inputs.graph, inputs.creds, recipient)
+                .await
+                .map_err(wrap)
+        }
+        OutreachTarget::GroupChat { chat_id } => inputs
+            .graph
+            .list_chat_messages_page(inputs.creds, chat_id, 1, None)
+            .await
+            .map(|_| ())
+            .map_err(|err| {
+                if matches!(err, ProtocolError::Forbidden { status: 403, .. }) {
+                    wrap(ConnectorError::new(
+                        "Teams does not let this app read messages in that group chat; reinstall the app with `ChatMessage.Read.Chat` consent",
+                    ))
+                } else {
+                    wrap(connector_error(err))
+                }
+            }),
+        OutreachTarget::Channel {
+            channel_id,
+            team_id: Some(team_id),
+        } => inputs
+            .graph
+            .list_channel_messages(inputs.creds, team_id, channel_id, 1)
+            .await
+            .map(|_| ())
+            .map_err(|err| {
+                if matches!(err, ProtocolError::Forbidden { status: 403, .. }) {
+                    wrap(ConnectorError::new(
+                        "Teams does not let this app read messages in that channel; reinstall the app with `ChannelMessage.Read.Group` consent",
+                    ))
+                } else {
+                    wrap(connector_error(err))
+                }
+            }),
+        OutreachTarget::Channel { team_id: None, .. } => Err(wrap(ConnectorError::new(
+            "the team of that channel is unknown, so its discussion history cannot be verified",
+        ))),
+        // Target resolution already read the thread root via `get_channel_message`,
+        // proving `ChannelMessage.Read.Group` consent on this channel.
+        OutreachTarget::Thread { .. } => Ok(()),
     }
 }
 
@@ -221,10 +271,13 @@ pub(crate) async fn post_turn_away(
     .await
 }
 
-/// Post a bounded unavailable notice through the verified audience destination.
+/// Post a bounded unavailable notice through the verified audience destination,
+/// mentioning `member` when their verified Entra identity and display name are
+/// known without ever fabricating a mention for another member.
 pub(crate) async fn post_unavailable_notice(
     inputs: &OutboundInputs<'_>,
     conversation: &str,
+    member: &str,
     text: &str,
     context: RequestContext<'_>,
 ) -> Result<(), ConnectorError> {
@@ -236,16 +289,25 @@ pub(crate) async fn post_unavailable_notice(
             conversation,
             context,
         )?;
+        let mention = resolve_notice_mention(inputs, &dest, member).await;
 
         let payload = match &dest.target {
-            TeamsTarget::Personal { .. } => OutboundPayload::PersonalText {
-                text: text.to_owned(),
-                channel_data: None,
-            },
-            TeamsTarget::GroupChat { .. } | TeamsTarget::Channel { .. } => {
-                OutboundPayload::SharedCard {
+            TeamsTarget::Personal { .. } => match mention {
+                Some(mention) => OutboundPayload::NoticeCard {
                     text: text.to_owned(),
                     text_block_id: NOTICE_TEXT_BLOCK_ID.to_owned(),
+                    mention: Some(mention),
+                },
+                None => OutboundPayload::PersonalText {
+                    text: text.to_owned(),
+                    channel_data: None,
+                },
+            },
+            TeamsTarget::GroupChat { .. } | TeamsTarget::Channel { .. } => {
+                OutboundPayload::NoticeCard {
+                    text: text.to_owned(),
+                    text_block_id: NOTICE_TEXT_BLOCK_ID.to_owned(),
+                    mention,
                 }
             }
         };
@@ -256,6 +318,52 @@ pub(crate) async fn post_unavailable_notice(
             .map_err(connector_error)
     })
     .await
+}
+
+/// Resolve an Adaptive Card user mention strictly for `member`. Uses the
+/// activity-recorded display name when `member` matches `dest.sender_aad_id`
+/// (requiring zero Graph calls during an outage); otherwise performs one
+/// best-effort Entra directory lookup and omits the mention if unavailable or
+/// not a full member.
+async fn resolve_notice_mention(
+    inputs: &OutboundInputs<'_>,
+    dest: &TeamsDestination,
+    member: &str,
+) -> Option<CardMention> {
+    if !is_guid(member) {
+        return None;
+    }
+    if dest.sender_aad_id.eq_ignore_ascii_case(member)
+        && let Some(name) = dest.sender_name.as_deref().and_then(sanitize_mention_name)
+    {
+        return Some(CardMention {
+            id: member.to_owned(),
+            name,
+        });
+    }
+    let user = match inputs.graph.get_directory_user(inputs.creds, member).await {
+        Ok(Some(user)) => user,
+        Ok(None) | Err(_) => return None,
+    };
+    let admitted = full_member(user)?;
+    if !admitted.id.eq_ignore_ascii_case(member) {
+        return None;
+    }
+    let name = sanitize_mention_name(&admitted.name)
+        .or_else(|| admitted.email.as_deref().and_then(sanitize_mention_name))?;
+    Some(CardMention {
+        id: admitted.id,
+        name,
+    })
+}
+
+fn sanitize_mention_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|ch| *ch != '<' && *ch != '>' && !ch.is_control())
+        .collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 /// Send a private direct message (such as a personal MCP sign-in link or

@@ -1133,6 +1133,22 @@ impl Connector for Slack {
         _targets::resolve_target(self, spec).await
     }
 
+    async fn confirm_reply_destination(
+        &self,
+        conversation: &str,
+        _context: RequestContext<'_>,
+    ) -> Result<(), TargetError> {
+        let resolved =
+            _targets::resolve_target(self, &TargetSpec::Conversation(conversation.to_owned()))
+                .await?;
+        if resolved.conversation != conversation {
+            return Err(TargetError::NotFound(format!(
+                "conversation `{conversation}` no longer matches its verified destination"
+            )));
+        }
+        Ok(())
+    }
+
     async fn direct_conversation_begun(&self, recipient: &str) -> Result<bool, ConnectorError> {
         _targets::direct_conversation_begun(self, recipient).await
     }
