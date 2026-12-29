@@ -8,20 +8,21 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use instrukt_core::config::Configuration;
+use instrukt_core::config::{Configuration, HomeOwner, home_owner};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName, TodoSlug};
 use instrukt_core::machine::{self, MachineId};
 use instrukt_core::publication::PublishedRecord;
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
+use sha2::{Digest as _, Sha256};
 
 use crate::computer_fleet::{self, LastSeen, Unopened};
 use crate::interfaces::{
     ChosenComputer, HostReply, HostedTodo, Introduction, Offer, OpenOffer, PeerMessage, Placements,
     ProjectRef, TodoPlacement, WorkInterfaceError,
 };
-use crate::runtime::{RuntimeAdapter, RuntimeError};
+use crate::runtime::{RuntimeAdapter, SessionPlace};
 use crate::sessions::SessionsError;
 use crate::transport::peers::{PeerError, Peers};
 
@@ -34,6 +35,9 @@ const HOST_WAIT: Duration = Duration::from_secs(30);
 /// present one writes its entry far more often.
 const PRESENT: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
 
+/// How long it may take to list the sign-ins at its runtime.
+const PROOF_WAIT: Duration = Duration::from_secs(15);
+
 /// How long a computer may take to introduce itself.
 const INTRODUCTION_WAIT: Duration = Duration::from_secs(10);
 
@@ -44,6 +48,7 @@ pub fn introductions(
     home: &Home,
     now: Timestamp,
 ) -> Result<Vec<(MachineId, Option<Introduction>)>, String> {
+    takes_part(home)?;
     let computers = BuildComputers::new(home, true, now);
     let Some((peers, others)) = computers.join()? else {
         return Ok(Vec::new());
@@ -61,6 +66,27 @@ pub fn introductions(
         .collect())
 }
 
+/// Fails with the reason where this home takes no part in what the
+/// developer's computers share: a company's does not, nor one that cannot
+/// tell whose it is.
+fn takes_part(home: &Home) -> Result<(), String> {
+    let guest = Configuration::load_global(home)
+        .and_then(|config| config.installation_guest())
+        .map_err(|error| error.to_string())?;
+    match home_owner(home)? {
+        HomeOwner::Operator if !guest => Ok(()),
+        _ => Err("this is a company's environment".into()),
+    }
+}
+
+/// What a computer answers to show that `sign_in` was made at its own
+/// runtime. It names both computers, so an answer to one says nothing to
+/// another that passes it on.
+pub(crate) fn proof(sign_in: &str, asker: &MachineId, answering: &MachineId) -> String {
+    let named = format!("instrukt sign-in\n{sign_in}\n{asker}\n{answering}");
+    hex::encode(Sha256::digest(named.as_bytes()))
+}
+
 /// Why a todo cannot run on the computer a person named.
 #[derive(Debug, thiserror::Error)]
 pub enum NotAssigned {
@@ -73,7 +99,9 @@ pub enum NotAssigned {
     #[error("`{0}` cannot take the todo: {1}")]
     Declined(String, String),
     #[error("the runtime here cannot start a session on `{0}`: {1}")]
-    Unlinked(String, Box<RuntimeError>),
+    Unlinked(String, String),
+    #[error("no other computer can be used here: {0}")]
+    Alone(String),
     #[error(transparent)]
     Work(#[from] WorkInterfaceError),
 }
@@ -101,6 +129,7 @@ impl Assigning<'_> {
     /// or its identity. Returns its name and what speaks against it.
     pub fn on(&self, named: &str) -> Result<(String, Option<String>), NotAssigned> {
         self.unstarted()?;
+        takes_part(self.home).map_err(NotAssigned::Alone)?;
         let computers = BuildComputers::new(self.home, true, self.now);
         let others = computers.fleet().map_or(&[][..], |(_, others)| others);
         let computer = others
@@ -120,9 +149,9 @@ impl Assigning<'_> {
             }
             Some(Offer::Open(offer)) => *offer,
         };
-        self.adapter
-            .reach(self.home, &offer.place)
-            .map_err(|error| NotAssigned::Unlinked(named.to_owned(), Box::new(error)))?;
+        computers
+            .reach(self.adapter, computer, &offer.place)
+            .map_err(|error| NotAssigned::Unlinked(named.to_owned(), error))?;
         let name = offer.name.clone().unwrap_or_else(|| named.to_owned());
         self.placements.place(
             self.project,
@@ -167,10 +196,10 @@ pub(crate) struct BuildComputers<'a> {
 }
 
 impl<'a> BuildComputers<'a> {
-    pub(crate) fn new(home: &'a Home, takes_part: bool, now: Timestamp) -> Self {
+    pub(crate) fn new(home: &'a Home, allowed: bool, now: Timestamp) -> Self {
         Self {
             home,
-            takes_part,
+            takes_part: allowed && takes_part(home).is_ok(),
             fleet: OnceCell::new(),
             asked: RefCell::default(),
             now,
@@ -300,6 +329,27 @@ impl<'a> BuildComputers<'a> {
             chosen,
         };
         self.ask(computer, &message, OFFER_WAIT)
+    }
+
+    /// Signs in at `place`, which `computer` offered, and makes sure that it
+    /// is that computer's own: it could name any other this one is linked to.
+    pub(crate) fn reach(
+        &self,
+        adapter: &dyn RuntimeAdapter,
+        computer: &MachineId,
+        place: &SessionPlace,
+    ) -> Result<(), String> {
+        let sign_in = adapter
+            .reach(self.home, place)
+            .map_err(|error| error.to_string())?;
+        let me = machine::machine_id(self.home).map_err(|error| error.to_string())?;
+        let proven: Vec<String> = self
+            .ask(computer, &PeerMessage::Prove, PROOF_WAIT)
+            .unwrap_or_default();
+        if proven.contains(&proof(&sign_in, &me, computer)) {
+            return Ok(());
+        }
+        Err("it did not show that the runtime it names is its own".into())
     }
 
     /// The computers that take a todo of `project` now, the one with the

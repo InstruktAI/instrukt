@@ -1,12 +1,12 @@
 ---
-source_sha256: 747a6853d07657037959ad985784f4e0b7c4e8aaf6c9e7e460c56f2aa58b1239
+source_sha256: faf5b7775fb7e3532517926115af69f8ced067a4bb40c4ab0c036f8b53bc994e
 model: claude-opus-5-6
 ---
 - goal = known whether this computer can do one project's work because the work was done here once: code fetched, built, tested, verified; computers handing out todos read the recorded result and choose by it.
 - preconditions = runner delivered `runner.build_readiness_owed` with project, reason and, where known, project's repository; this computer is a build computer: its developer lets todos of their other computers run here.
 ## Steps
 1. MUST read event and present result via `instrukt fleet readiness`; result recorded after this event -> event is answered.
-2. MUST find project's checkout among the runtime's projects on this computer; none -> clone the repository the event names beside the computer's other projects, register it in the runtime, publish with `instrukt sync`; no repository named | no access -> step 8.
+2. MUST find project's checkout among the runtime's projects on this computer; none -> clone the repository the event names beside the computer's other projects, register it in the runtime, publish with `instrukt sync`; no repository named | no access -> record that in step 9.
 3. MUST fetch, work in a one-off worktree of current default branch.
 4. MUST establish project's needs from its own files and documentation: toolchain and tool versions, commands that install, build, lint, test and verify, services those use; note which files state this -- the result depends on them.
 5. MUST install what is missing at versions the project states; MAY install development tools that install without this computer's password; leave settings, services and versions other projects here use as they are.
@@ -20,5 +20,6 @@ model: claude-opus-5-6
 ## Recovery
 - interrupted check continues from what is installed; MUST repeat step 6 work as a whole -- a result stands for one complete run.
 - MUST when default branch moved meanwhile and files of step 4 changed repeat from step 4 before recording.
+- check without result is asked for again after six hours once a todo of the project comes up; MUST then continue from what is recorded in this conversation.
 - MUST when result cannot be recorded report the command's answer; until a result is there no todo of the project starts here.
 - failure mode = result that follows from what is installed instead of work that was done, or that blames the computer for a test failing under load -- both send todos to the wrong place.

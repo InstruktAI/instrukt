@@ -151,6 +151,7 @@ fn answer(commands: &dyn PeerCommands, hosting: &Hosting, question: Question) ->
             serde_json::to_vec(&offer).ok()
         }
         PeerMessage::Introduce => serde_json::to_vec(&hosting.introduce()).ok(),
+        PeerMessage::Prove => serde_json::to_vec(&hosting.prove(&question.from)).ok(),
         PeerMessage::Host(hosted) => {
             serde_json::to_vec(&hosting.host(&question.from, &hosted)).ok()
         }

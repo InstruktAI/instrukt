@@ -32,7 +32,8 @@ wherever it runs.
 - Projects carry no setting of their own. A build computer takes any project it
   is ready for.
 - A build computer runs its own runner. That runner announces the computer and
-  starts readiness checks there. It never hands out another home computer's
+  starts readiness checks there. On both sides installation keeps that runner
+  running (`project/instrukt/spec/feature/runner/module-installation`). It never hands out another home computer's
   todos; todos in its own work record follow its own pickup settings.
 - Withdrawing the designation ends new starts there. Todos already running
   there continue to their end.
@@ -53,7 +54,10 @@ wherever it runs.
 The home computer's runner chooses once, when it picks the todo up. It judges
 every computer that takes part, itself included, by the same conditions:
 
-- it is present, and the runtime can start a session there;
+- it is present, and the runtime can start a session there. A build computer
+  names its own runtime; the home computer signs in to it and uses the computer
+  only once it has shown that it knows of that sign-in, so that none can name
+  another computer (`project/instrukt/spec/domain/runner`);
 - it is ready for the todo's project; the home computer counts as ready;
 - it has room;
 - it is below its own active todo limit for the project
@@ -96,7 +100,9 @@ current result the computer is not ready.
   content under those names. Whoever finds that work failed because of the
   computer itself asks for a new check with `instrukt fleet check`, as a
   developer can. A current result of not ready starts no new check by itself.
-- At most one check runs per project and computer, unless one is asked for.
+- At most one check runs per project and computer, unless one is asked for. A
+  check that brought no result within six hours is asked for again when the next
+  todo of the project comes up.
 - The home computer sends no secret to a build computer, for a check or for a
   todo.
 

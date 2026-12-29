@@ -1601,17 +1601,21 @@ follow a change, and the messaging server vouches for who asks and who answers.
 - The exchange carries what the owner of the operation defined and does not
   repeat a question by itself. Repeating one safely is that owner's rule.
 
-Besides those commands, a home computer asks three things of a build computer
+Besides those commands, a home computer asks four things of a build computer
 (`project/instrukt/spec/feature/runner/build-computers`). Each can be asked
 again without a second effect.
 
 - What it says of itself: whether it is a build computer, and which projects it
   is ready for.
-
 - Whether it takes a todo of a project. A computer that does answers with where
   its runtime starts the session and the model that session runs on, chosen
   there because accounts are that computer's. One that does not names the
   reason.
+- That the runtime it named is its own. The home computer has just signed in
+  there. The build computer answers with a digest of each sign-in its runtime
+  lists, together with the names of both computers. Only the computer signed in
+  to knows the sign-in, and an answer meant for one asker shows another nothing.
+  Without that proof no session starts there.
 - That a todo runs there from now on, before its session starts. The build
   computer fetches the project's code and keeps only which computer holds the
   todo's record.

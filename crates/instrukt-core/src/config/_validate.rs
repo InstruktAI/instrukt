@@ -74,6 +74,9 @@ fn findings_in_scope(
     };
     let this = crate::machine::existing_machine_id(home).ok().flatten();
     let mut found = judge(value, layer.kind(), global.as_ref(), this.as_ref());
+    if layer.kind() == LayerKind::Global {
+        found.extend(build_computer_owner(home, value));
+    }
     if let Layer::Company { name, .. } = layer {
         found.extend(company_identity(name, value));
         if let Some(profiles) = value.get("profiles") {
@@ -284,6 +287,28 @@ fn findings_in_scope(
         .into_iter()
         .map(|finding| finding.into_finding(path.to_path_buf()))
         .collect())
+}
+
+/// A company's environment runs no todos of others' computers, and neither
+/// does one that cannot tell whose it is
+/// (`project/instrukt/spec/feature/runner/build-computers`, "Taking part").
+fn build_computer_owner(home: &Home, value: &Value) -> Option<KeyFinding> {
+    let set = |section: &str, key: &str| {
+        value.get(section).and_then(|section| section.get(key)) == Some(&Value::Bool(true))
+    };
+    if !set("runner", "build_computer") {
+        return None;
+    }
+    let refused = match super::home_owner(home) {
+        Ok(super::HomeOwner::Operator) if !set("installation", "guest") => return None,
+        Ok(_) => "a company's environment cannot be a build computer".to_owned(),
+        Err(reason) => format!("whose environment this is cannot be told: {reason}"),
+    };
+    Some(KeyFinding::new(
+        "runner.build_computer",
+        FindingKind::InvalidValue,
+        refused,
+    ))
 }
 
 /// On the ingress computer, every declared source's signing references

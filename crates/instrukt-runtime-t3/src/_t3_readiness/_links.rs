@@ -17,7 +17,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::_rpc::{Token, rpc_within, stream_while};
+use super::_rpc::{Token, rpc_within, sign_in_of, stream_while};
 use super::{Access, TIMEOUT, refused, server_endpoint};
 
 /// What a session elsewhere needs, and no more: T3 grants a client no scope
@@ -37,6 +37,8 @@ pub(crate) struct Links(Mutex<BTreeMap<String, Arc<Linked>>>);
 pub(crate) struct Linked {
     pub(super) endpoint: url::Url,
     pub(super) secret: String,
+    /// Which sign-in this is, known here and at that server alone.
+    pub(crate) sign_in: String,
     refused: AtomicBool,
 }
 
@@ -98,25 +100,7 @@ fn sign_in(here: Access<'_>, environment: &str) -> Result<Linked, RuntimeError> 
 /// The one this takes is ended by a later one the same way.
 fn tidy(here: Access<'_>, environment: &str) -> Result<(), RuntimeError> {
     let access = sign_in_for(here, environment, TIDYING)?;
-    let deadline = Instant::now() + TIMEOUT;
-    let known = RefCell::new(None);
-    stream_while(
-        &access.endpoint,
-        &access.secret,
-        "subscribeAuthAccess",
-        &json!({}),
-        &|| known.borrow().is_none() && Instant::now() < deadline,
-        &mut |event| {
-            if event["type"] == "snapshot" {
-                let clients = Vec::<Client>::deserialize(&event["payload"]["clientSessions"])
-                    .map_err(|_| refused("unrecognized sign-ins of a linked computer"))?;
-                *known.borrow_mut() = Some(clients);
-            }
-            Ok(())
-        },
-    )
-    .map_err(|error| error.into_dispatch().into_inner())?;
-    let clients = known.into_inner().unwrap_or_default();
+    let clients = clients(&access.endpoint, &access.secret)?;
     let unused = leftovers(&clients, Timestamp::now());
     let mut origin = at(&access.endpoint, "/api/auth/clients/revoke");
     let scheme = if origin.scheme() == "wss" {
@@ -138,6 +122,43 @@ fn tidy(here: Access<'_>, environment: &str) -> Result<(), RuntimeError> {
         }
     }
     Ok(())
+}
+
+/// The sign-ins at this computer's own server.
+pub(crate) fn sign_ins(here: Access<'_>) -> Result<Vec<String>, RuntimeError> {
+    let endpoint = server_endpoint(here.home, here.env)?;
+    let token = Token::issue_scoped(here.issuing, "access:read", "instrukt-sign-ins")?;
+    let known = clients(&endpoint, &token.secret);
+    if let Err(cleanup) = token.revoke_quick() {
+        tracing::warn!(event = "t3_link_token_cleanup_failed", %cleanup);
+    }
+    Ok(known?.into_iter().map(|client| client.session_id).collect())
+}
+
+/// The sign-ins the server at `endpoint` lists.
+fn clients(endpoint: &url::Url, secret: &str) -> Result<Vec<Client>, RuntimeError> {
+    let deadline = Instant::now() + TIMEOUT;
+    let known = RefCell::new(None);
+    stream_while(
+        endpoint,
+        secret,
+        "subscribeAuthAccess",
+        &json!({}),
+        &|| known.borrow().is_none() && Instant::now() < deadline,
+        &mut |event| {
+            if event["type"] == "snapshot" {
+                let clients = Vec::<Client>::deserialize(&event["payload"]["clientSessions"])
+                    .map_err(|_| refused("unrecognized sign-ins of a linked computer"))?;
+                *known.borrow_mut() = Some(clients);
+            }
+            Ok(())
+        },
+    )
+    .map_err(|error| error.into_dispatch().into_inner())?;
+    // An unanswered question is no empty list.
+    known
+        .into_inner()
+        .ok_or_else(|| refused("no answer about the sign-ins of a computer"))
 }
 
 /// A sign-in as the server lists it.
@@ -269,6 +290,8 @@ fn exchange(address: &str, credential: &str, scopes: &str) -> Result<Linked, Run
     }
     let signed_in: SignedIn = serde_json::from_str(&answer.body)
         .map_err(|_| refused("unrecognized sign-in answer of a linked computer"))?;
+    let sign_in = sign_in_of(&signed_in.access_token)
+        .ok_or_else(|| refused("unrecognized token of a linked computer"))?;
     let mut endpoint = at(&origin, "/ws");
     let scheme = if origin.scheme() == "https" {
         "wss"
@@ -282,6 +305,7 @@ fn exchange(address: &str, credential: &str, scopes: &str) -> Result<Linked, Run
     Ok(Linked {
         endpoint,
         secret: signed_in.access_token,
+        sign_in,
         refused: AtomicBool::new(false),
     })
 }

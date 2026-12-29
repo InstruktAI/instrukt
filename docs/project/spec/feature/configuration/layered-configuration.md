@@ -470,7 +470,9 @@ unrelated settings, and the generated editor schema declares the key.
 `runner.build_computer` (boolean) is global only and read by the runner. It
 decides whether this computer runs todos of the developer's other computers
 (`project/instrukt/spec/feature/runner/build-computers`). A project cannot
-switch it on. Its default is `false`.
+switch it on. Its default is `false`. `true` is a finding in a company's
+environment, in a company guest, and where it cannot be told whose environment
+it is.
 
 <!-- /planned:run-todos-on-linked-computers -->
 

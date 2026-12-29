@@ -11,12 +11,17 @@ use instrukt_core::git::{self, GitError};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef};
 use instrukt_core::machine;
-use instrukt_core::state_db::rusqlite::{OptionalExtension as _, Transaction, params};
-use jiff::Timestamp;
+use instrukt_core::state_db::rusqlite::{Transaction, params};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::event_log;
 use crate::events::{BuildReadinessOwed, EmissionContext, EventHomeOwner};
 use crate::state::{self, RunnerState, StateError};
+
+/// How long a check may go without a result before the next todo asks for
+/// it again. The agent that was at it, or waits for its owner, is the one
+/// that is asked.
+const UNANSWERED: SignedDuration = SignedDuration::from_hours(6);
 
 /// What is known of one project on this computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,15 +218,19 @@ impl Standing {
 
 /// What is known of `project` for the code `reference` names in `root`.
 /// Without a checkout there is only a check under way, or one that failed to
-/// get the code.
+/// get the code. A check that brought no result in time counts for nothing.
 pub fn current(
     home: &Home,
     project: &ProjectSlug,
     code: Option<(&Path, &str)>,
+    now: Timestamp,
 ) -> Result<Option<Verdict>, ReadinessError> {
     let Some(standing) = all(home)?.into_iter().find(|s| s.project == *project) else {
         return Ok(None);
     };
+    if standing.verdict == Verdict::Checking && now.duration_since(standing.at) >= UNANSWERED {
+        return Ok(None);
+    }
     let current = match code {
         Some((root, reference)) => standing.is_current(root, reference)?,
         // Nothing to compare: the check goes on, or could not get the code.
@@ -231,16 +240,14 @@ pub fn current(
 }
 
 /// Has an agent on this computer find out whether it can do the work of
-/// `project`. While one is at it no second is started, unless `again` asks
-/// for it. Whether a check was started.
+/// `project`, also when one was asked before.
 pub fn request(
     home: &Home,
     project: &ProjectSlug,
     repository: Option<&str>,
     reason: &str,
-    again: bool,
     now: Timestamp,
-) -> Result<bool, ReadinessError> {
+) -> Result<(), ReadinessError> {
     let context = EmissionContext {
         source: machine::machine_id(home)?.to_string(),
         time: now,
@@ -253,20 +260,7 @@ pub fn request(
         reason: reason.to_owned(),
     }
     .envelope(&context)?;
-    let started = RunnerState::new(home).write::<_, StateError>(|tx| {
-        let path = state::db_path(tx);
-        let checking: bool = tx
-            .query_row(
-                "SELECT verdict = 'checking' FROM build_readiness WHERE project = ?1",
-                params![project.as_str()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(state::sql(&path))?
-            .unwrap_or(false);
-        if checking && !again {
-            return Ok(false);
-        }
+    RunnerState::new(home).write::<_, StateError>(|tx| {
         save(
             tx,
             &Standing {
@@ -279,10 +273,29 @@ pub fn request(
             },
         )?;
         event_log::record_local_on(tx, &owed, now)?;
-        Ok(true)
+        Ok(())
     })?;
-    if started {
-        crate::transport::announce(home, now);
+    crate::transport::announce(home, now);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_check_without_a_result_is_under_way_for_six_hours_and_then_owed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let project = ProjectSlug::parse("demo").unwrap();
+        let asked: Timestamp = "2030-01-01T10:00:00Z".parse().unwrap();
+        request(&home, &project, None, "a todo came up", asked).unwrap();
+        let known = |hours: i64| {
+            let now = asked + SignedDuration::from_hours(hours);
+            current(&home, &project, None, now).unwrap()
+        };
+
+        assert_eq!(known(5), Some(Verdict::Checking));
+        assert_eq!(known(6), None);
     }
-    Ok(started)
 }

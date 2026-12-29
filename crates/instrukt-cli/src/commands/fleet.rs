@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
-use instrukt_core::config::{ConfigError, Configuration, Env};
+use instrukt_core::config::{ConfigError, Configuration};
 use instrukt_core::git;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::machine::{self, MachineId};
@@ -177,7 +177,7 @@ fn found(
             (Some(root), project)
         }
     };
-    let env = Env::from_process();
+    let env = crate::wiring::environment(ctx)?;
     let session = Configuration::load_global(&ctx.home)?.caller(&env)?;
     build_readiness::record(
         &ctx.home,
@@ -210,14 +210,7 @@ fn check(ctx: &mut Ctx, project: Option<ProjectSlug>, reason: &str) -> anyhow::R
         .transpose()?
         .and_then(|config| config.github_repository().ok().flatten().map(str::to_owned));
     let now = ctx.clock.now();
-    build_readiness::request(
-        &ctx.home,
-        &project,
-        repository.as_deref(),
-        reason,
-        true,
-        now,
-    )?;
+    build_readiness::request(&ctx.home, &project, repository.as_deref(), reason, now)?;
     ctx.out.line(&format!(
         "an agent finds out whether this computer can do the work of {project}"
     ))?;

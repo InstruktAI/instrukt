@@ -1,6 +1,7 @@
 ---
 description: Find out by doing it whether this computer can do a project's work, install what is missing within limits, and record the result for the computers that hand it todos.
 visibility: local
+role: build-preparer
 delivered_by:
   - run-todos-on-linked-computers
 subscriptions:
@@ -38,7 +39,7 @@ computers that hand out todos read the recorded result and choose by it.
 2. Find the project's checkout among the runtime's projects on this computer.
    Without one, clone the repository the event names beside the computer's
    other projects, register it in the runtime, and publish it with
-   `instrukt sync`. With no repository named, or no access to it, go to step 8.
+   `instrukt sync`. With no repository named, or no access to it, record that in step 9.
 3. Fetch, and work in a one-off worktree of the current default branch.
 4. Establish what the project needs from its own files and documentation: its
    toolchain and tool versions, the commands that install, build, lint, test
@@ -87,6 +88,9 @@ computers that hand out todos read the recorded result and choose by it.
   step 6 as a whole, since a result stands for one complete run.
 - When the default branch moved meanwhile and the files of step 4 changed,
   repeat from step 4 before recording.
+- A check without a result is asked for again after six hours, once a todo of
+  the project comes up. Continue then from what is recorded in this
+  conversation.
 - When the result cannot be recorded, report the command's answer. Until a
   result is there, no todo of the project starts here.
 

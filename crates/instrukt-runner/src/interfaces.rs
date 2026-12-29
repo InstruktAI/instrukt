@@ -1227,6 +1227,9 @@ pub enum PeerMessage {
     Host(HostedTodo),
     /// Whether it is a build computer, and what it can do the work of.
     Introduce,
+    /// That it is the computer whose runtime was just signed in to. Answered
+    /// with a list of [`crate::build_computers::proof`].
+    Prove,
 }
 
 /// The answer to [`PeerMessage::Introduce`].

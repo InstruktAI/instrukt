@@ -367,7 +367,7 @@ pub fn base_descriptor(path: &[&str]) -> Option<CommandDescriptor> {
         ["fleet", "readiness" | "computers"] => {
             D::excluded(A::InstallationRead, Read, true).strict_inspection()
         }
-        ["fleet", "check"] => D::excluded(A::AttentionRaise, Write, false),
+        ["fleet", "check"] => D::excluded(A::CodeCheck, Write, false),
         ["fleet", "ready" | "not-ready"] => D::excluded(A::InstallationWrite, Write, false),
         ["fleet", "check-removal"] => {
             D::excluded(A::InstallationRead, Read, true).strict_inspection()

@@ -448,9 +448,16 @@ impl RuntimeAdapter for T3 {
         crate::_t3_room::read(self.access(home, None))
     }
 
-    fn reach(&self, home: &Home, place: &SessionPlace) -> Result<(), RuntimeError> {
-        let linked = self.linked(home, Some(place))?;
-        crate::_t3_readiness::environment(self.access(home, linked.as_ref())).map(|_| ())
+    fn reach(&self, home: &Home, place: &SessionPlace) -> Result<String, RuntimeError> {
+        let linked = self
+            .linked(home, Some(place))?
+            .ok_or_else(|| failure("sign-in", "no linked computer was named"))?;
+        crate::_t3_readiness::environment(self.access(home, Some(&linked)))?;
+        Ok(linked.sign_in.clone())
+    }
+
+    fn sign_ins(&self, home: &Home) -> Result<Vec<String>, RuntimeError> {
+        crate::_t3_readiness::sign_ins(self.access(home, None))
     }
 
     fn readiness(&self) -> Option<Box<dyn Readiness>> {

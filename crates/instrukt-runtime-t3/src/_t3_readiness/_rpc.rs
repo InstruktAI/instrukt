@@ -80,6 +80,25 @@ fn command_within(
     })
 }
 
+/// What a T3 token says of itself.
+#[derive(Deserialize)]
+struct Claims {
+    v: u64,
+    kind: String,
+    sid: String,
+}
+
+fn claims(payload: &str) -> Option<Claims> {
+    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// The identity of the sign-in `token` belongs to.
+pub(super) fn sign_in_of(token: &str) -> Option<String> {
+    let claims = claims(token.split_once('.')?.0)?;
+    (!claims.sid.is_empty()).then_some(claims.sid)
+}
+
 pub(crate) struct Token {
     pub(crate) secret: String,
     session: String,
@@ -138,17 +157,7 @@ impl Token {
         if signature.is_empty() || signature.contains('.') {
             return Err(refused("unrecognized issued token envelope"));
         }
-        #[derive(Deserialize)]
-        struct Claims {
-            v: u64,
-            kind: String,
-            sid: String,
-        }
-        let claims: Claims = URL_SAFE_NO_PAD
-            .decode(payload)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .ok_or_else(|| {
+        let claims = claims(payload).ok_or_else(|| {
                 refused(
                     "unrecognized issued token payload; short-lived session may require manual revocation",
                 )

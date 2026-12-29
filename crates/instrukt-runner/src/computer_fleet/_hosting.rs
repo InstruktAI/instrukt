@@ -9,11 +9,12 @@ use instrukt_core::config::{Configuration, Current, Env};
 use instrukt_core::git;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName};
-use instrukt_core::machine::MachineId;
+use instrukt_core::machine::{self, MachineId};
 use instrukt_core::publication::PublishedRecord;
 use jiff::Timestamp;
 
 use crate::active_todos;
+use crate::build_computers::proof;
 use crate::build_readiness::{self, Verdict};
 use crate::host_resources::disk_admits;
 use crate::interfaces::{
@@ -96,6 +97,29 @@ impl Hosting {
         Offer::Closed { reason }
     }
 
+    /// Proof to `asker` of each sign-in at this computer's runtime; none
+    /// unless it is a build computer.
+    pub(super) fn prove(&self, asker: &MachineId) -> Vec<String> {
+        let known = || -> Result<Vec<String>, Declined> {
+            self.designated()?;
+            let me = machine::machine_id(&self.home)?;
+            let admitted = self.current.get();
+            let global = admitted.global();
+            let sessions = Sessions::new(&self.home, global, &self.env, &self.wiring.runtimes);
+            let sign_ins = sessions.adapter()?.sign_ins(&self.home)?;
+            Ok(sign_ins
+                .iter()
+                .map(|sign_in| proof(sign_in, asker, &me))
+                .collect())
+        };
+        known().unwrap_or_else(|declined| {
+            if let Declined::Now(error) = declined {
+                tracing::warn!(event = "build_computer_unproven", %asker, %error);
+            }
+            Vec::new()
+        })
+    }
+
     /// What this computer says of itself.
     pub(super) fn introduce(&self) -> Introduction {
         let admitted = self.current.get();
@@ -162,7 +186,8 @@ impl Hosting {
         let code = code
             .as_ref()
             .map(|(root, reference)| (root.as_path(), reference.as_str()));
-        match build_readiness::current(&self.home, project, code)? {
+        let now = Timestamp::now();
+        match build_readiness::current(&self.home, project, code, now)? {
             Some(Verdict::Ready) => Ok(()),
             Some(Verdict::NotReady { reason }) => Err(Declined::For(format!(
                 "it is not ready for this project: {reason}"
@@ -174,8 +199,7 @@ impl Hosting {
                     project,
                     repository,
                     "a todo of the project came up",
-                    false,
-                    Timestamp::now(),
+                    now,
                 )?;
                 Err(because("it is being made ready for this project"))
             }

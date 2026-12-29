@@ -643,7 +643,11 @@ fn elsewhere(
             // Only now: this signs in at that computer.
             let reached = sessions
                 .adapter()
-                .and_then(|adapter| Ok(adapter.reach(cx.home, &candidate.offer.place)?));
+                .map_err(|error| error.to_string())
+                .and_then(|adapter| {
+                    env.computers
+                        .reach(adapter.as_ref(), computer, &candidate.offer.place)
+                });
             reached
                 .inspect_err(|error| tracing::warn!(event = "build_computer_unlinked", project = %project.slug, %computer, %error))
                 .is_ok()

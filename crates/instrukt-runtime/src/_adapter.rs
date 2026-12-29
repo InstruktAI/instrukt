@@ -129,8 +129,17 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
     }
 
     /// Whether a session can be started at `place` now: the runtime there
-    /// answers and admits this one.
-    fn reach(&self, _home: &Home, _place: &SessionPlace) -> Result<(), RuntimeError> {
+    /// answers and admits this one. Names the sign-in made there, which only
+    /// that computer can know of besides this one.
+    fn reach(&self, _home: &Home, _place: &SessionPlace) -> Result<String, RuntimeError> {
+        Err(RuntimeError::MissingCapability {
+            runtime: self.runtime_name().into(),
+            capability: Capability::LinkedComputers,
+        })
+    }
+
+    /// The sign-ins at this computer's own runtime.
+    fn sign_ins(&self, _home: &Home) -> Result<Vec<String>, RuntimeError> {
         Err(RuntimeError::MissingCapability {
             runtime: self.runtime_name().into(),
             capability: Capability::LinkedComputers,

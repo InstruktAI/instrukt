@@ -940,6 +940,7 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
                 Value::Bool(false),
             );
             insert_at(&mut root, &["installation", "guest"], Value::Bool(false));
+            insert_at(&mut root, &["runner", "build_computer"], Value::Bool(false));
         }
         LayerKind::Project => {
             insert_at(
