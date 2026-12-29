@@ -287,6 +287,9 @@ pub(super) const SCHEMA: Schema = Schema {
              );
              CREATE INDEX todo_remote_commands_name ON todo_remote_commands (operation);",
         ),
+        // Version 79: a build computer takes a todo without finding out
+        // first whether it can do the project's work.
+        Migration::Sql("DROP TABLE build_readiness;"),
     ],
 };
 

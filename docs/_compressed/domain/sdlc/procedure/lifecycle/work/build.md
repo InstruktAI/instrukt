@@ -1,5 +1,5 @@
 ---
-source_sha256: 92f01d1a2ddd253a30c3bc56eba2cb8129987b2ddce61a1e3fe4b23a4b24c19e
+source_sha256: 6aeb1a52bd5124ebdf9a5bfe94db69fa41e34aac109f44b38c237d09cadc1cce
 model: claude-opus-5-6
 ---
 - goal = deliver approved intent cleanly inside `<slug>/work` (by continuing engineering owner under `sdlc/procedure/lifecycle/overview` or delegated `builder`), producing economical, well-tested, review-ready commits.
@@ -26,4 +26,4 @@ model: claude-opus-5-6
 ## Outputs & Recovery
 - outputs = cohesive verified commits in `<slug>/work` + pending contract updates + concise `log` decisions/evidence and optional `deferrals`.
 - MUST if stuck after two attempts on same mechanism stop patching and reconsider design against smaller working extension (peer challenge when consequential, or report blocker to `todo-owner` if delegated); resolve upstream merge conflicts, failed checks or dirty tree in `<slug>/work` before review; surface missing unreconstructable facts explicitly rather than guessing.
-- MUST when work fails because of the computer it runs on (missing | wrong tool), not because of the change, run `instrukt fleet check` there with the reason -> an agent finds out again what that computer can do (`sdlc/procedure/build-readiness`).
+- MUST when work fails because of the computer it runs on (missing | wrong tool), not because of the change, repair that and go on, as first step of `sdlc/procedure/lifecycle/overview` says.

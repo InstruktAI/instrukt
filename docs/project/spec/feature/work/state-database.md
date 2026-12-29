@@ -647,12 +647,18 @@ computer a watched orchestrator runs on has been away
 (`project/instrukt/spec/feature/runner/session-continuity`), `NULL` while it is
 not.
 
+<!-- planned-change:agents-get-their-surroundings-in-shape -->
+
 **`build_readiness`** (added in schema migration 76) — on a build computer,
 whether it can do a project's work
 (`project/instrukt/spec/feature/runner/build-computers`). Key: `project`.
 Columns: `verdict` (`ready`, `not_ready` or `checking`), `reason`, `at`,
 `session`, `checked_commit`, and `needs`, the files the result depends on with
 the Git object each held.
+
+<!-- change:agents-get-their-surroundings-in-shape -->
+
+<!-- /planned-change:agents-get-their-surroundings-in-shape -->
 
 
 ### Runner tables

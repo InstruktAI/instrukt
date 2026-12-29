@@ -144,10 +144,9 @@ fn answer(commands: &dyn PeerCommands, hosting: &Hosting, question: Question) ->
         PeerMessage::Offer {
             project,
             role,
-            repository,
             chosen,
         } => {
-            let offer = hosting.offer(&project, &role, repository.as_deref(), chosen);
+            let offer = hosting.offer(&project, &role, chosen);
             serde_json::to_vec(&offer).ok()
         }
         PeerMessage::Reach => serde_json::to_vec(&()).ok(),

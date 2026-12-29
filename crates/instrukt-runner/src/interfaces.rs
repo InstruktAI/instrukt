@@ -1216,16 +1216,13 @@ pub enum PeerMessage {
     Offer {
         project: ProjectSlug,
         role: RoleName,
-        /// The project's repository on its code host, for a computer that
-        /// does not have the code yet.
-        repository: Option<String>,
         /// A person chose that computer: only what makes the work impossible
         /// there is a reason to decline.
         chosen: bool,
     },
     /// That a todo runs there from now on.
     Host(HostedTodo),
-    /// Whether it is a build computer, and what it can do the work of.
+    /// Whether it is a build computer.
     Introduce,
     /// That it is the computer whose runtime was just signed in to. Answered
     /// with a list of [`crate::build_computers::proof`].
@@ -1264,16 +1261,10 @@ pub struct Introduction {
     /// The name its developer gave it.
     pub name: Option<String>,
     pub build_computer: bool,
-    /// Empty unless it is a build computer.
-    pub projects: Vec<ProjectReadiness>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ProjectReadiness {
-    pub project: ProjectSlug,
-    pub ready: bool,
-    /// Why it is not.
-    pub reason: Option<String>,
+    /// Always empty, and not read: a computer on an earlier version takes an
+    /// answer without this list for none.
+    #[serde(default, skip_deserializing)]
+    pub projects: [(); 0],
 }
 
 /// A todo that runs on a computer which does not hold its record.
@@ -1301,8 +1292,6 @@ pub enum Offer {
 pub struct OpenOffer {
     /// Its name in the runtime.
     pub name: Option<String>,
-    /// What a person who chose it should know.
-    pub caution: Option<String>,
     pub place: crate::runtime::SessionPlace,
     pub selection: instrukt_core::config::AgentSelection,
     /// Its idle processor capacity, in cores.
@@ -2256,6 +2245,21 @@ pub trait GitHubCredentials: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_introduction_is_understood_between_computers_on_different_versions() {
+        let earlier = serde_json::json!({
+            "name": "Laptop", "build_computer": true,
+            "projects": [{"project": "demo", "ready": false, "reason": "no compiler"}],
+        });
+
+        let read: Introduction = serde_json::from_value(earlier).unwrap();
+
+        assert_eq!(read.name.as_deref(), Some("Laptop"));
+        assert!(read.build_computer);
+        let sent = serde_json::to_value(&read).unwrap();
+        assert_eq!(sent["projects"], serde_json::json!([]));
+    }
 
     #[test]
     fn schedules_parse_an_instant_with_offset_or_five_cron_fields() {

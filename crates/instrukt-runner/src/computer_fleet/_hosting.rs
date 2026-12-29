@@ -3,8 +3,6 @@
 //! takes work of a project and as what, and that a todo runs here from now
 //! on. The home computer starts the session itself, through the runtime.
 
-use std::path::PathBuf;
-
 use instrukt_core::config::{Configuration, Current, Env};
 use instrukt_core::git;
 use instrukt_core::home::Home;
@@ -15,11 +13,10 @@ use jiff::Timestamp;
 
 use crate::active_todos;
 use crate::build_computers::proof;
-use crate::build_readiness::{self, Verdict};
 use crate::host_resources::disk_admits;
 use crate::interfaces::{
-    HostReply, HostedTodo, Introduction, ListPresence, ListStanding, Offer, OpenOffer,
-    ProjectReadiness, ProjectRef, RunnerWiring,
+    HostReply, HostedTodo, Introduction, ListPresence, ListStanding, Offer, OpenOffer, ProjectRef,
+    RunnerWiring,
 };
 use crate::runtime::{ExecutionRootMode, HostRoom, SessionPlace};
 use crate::sessions::Sessions;
@@ -63,38 +60,16 @@ impl Hosting {
 
     /// Whether this computer takes a todo of `project` whose orchestrator is
     /// `role`.
-    pub(super) fn offer(
-        &self,
-        project: &ProjectSlug,
-        role: &RoleName,
-        repository: Option<&str>,
-        chosen: bool,
-    ) -> Offer {
-        // A person's choice stands above what this computer would decline
-        // by itself; it is told, though.
-        let caution = match self.ready(project, repository) {
-            Err(Declined::For(reason)) if chosen => Some(reason),
-            Ok(()) => None,
-            Err(declined) => return self.closed(project, declined),
-        };
+    pub(super) fn offer(&self, project: &ProjectSlug, role: &RoleName, chosen: bool) -> Offer {
         match self.open(project, role, chosen) {
-            Ok(mut offer) => {
-                offer.caution = caution;
-                Offer::Open(Box::new(offer))
-            }
-            Err(declined) => self.closed(project, declined),
-        }
-    }
-
-    fn closed(&self, project: &ProjectSlug, declined: Declined) -> Offer {
-        let reason = match declined {
-            Declined::For(reason) => reason,
-            Declined::Now(error) => {
+            Ok(offer) => Offer::Open(Box::new(offer)),
+            Err(Declined::For(reason)) => Offer::Closed { reason },
+            Err(Declined::Now(error)) => {
                 tracing::warn!(event = "build_offer_failed", %project, %error);
-                "it cannot take work now; its log holds the reason".into()
+                let reason = "it cannot take work now; its log holds the reason".into();
+                Offer::Closed { reason }
             }
-        };
-        Offer::Closed { reason }
+        }
     }
 
     /// Proof to `asker` of each sign-in at this computer's runtime; none
@@ -123,23 +98,10 @@ impl Hosting {
     /// What this computer says of itself.
     pub(super) fn introduce(&self) -> Introduction {
         let admitted = self.current.get();
-        let global = admitted.global();
-        let build_computer = global.runner_build_computer().unwrap_or(false);
-        let known = if build_computer {
-            build_readiness::all(&self.home).unwrap_or_else(|error| {
-                tracing::warn!(event = "build_readiness_unreadable", %error);
-                Vec::new()
-            })
-        } else {
-            Vec::new()
-        };
         Introduction {
             name: self.name(),
-            build_computer,
-            projects: known
-                .into_iter()
-                .map(|standing| self.told(standing))
-                .collect(),
+            build_computer: admitted.global().runner_build_computer().unwrap_or(false),
+            projects: [],
         }
     }
 
@@ -166,65 +128,6 @@ impl Hosting {
             serves: !global.runner_build_computer().unwrap_or(true)
                 && !global.receives_only(&self.home),
             has,
-        }
-    }
-
-    fn told(&self, standing: build_readiness::Standing) -> ProjectReadiness {
-        let current = self
-            .code(&standing.project)
-            .map_err(|_| ())
-            .and_then(|(root, reference)| standing.is_current(&root, &reference).map_err(|_| ()));
-        let reason = match standing.verdict {
-            Verdict::Checking => Some("it is being made ready".to_owned()),
-            Verdict::NotReady { reason } => Some(reason),
-            Verdict::Ready if current == Ok(true) => None,
-            Verdict::Ready => Some("the project's needs changed since the last check".to_owned()),
-        };
-        ProjectReadiness {
-            project: standing.project,
-            ready: reason.is_none(),
-            reason,
-        }
-    }
-
-    /// This computer's checkout of `project`, and what its code is there.
-    fn code(&self, project: &ProjectSlug) -> Result<(PathBuf, String), Declined> {
-        let checkout = PublishedRecord::load(&self.home, project)?
-            .ok_or_else(|| because(NO_CODE))?
-            .checkout;
-        let branch = instrukt_core::github::default_branch(&checkout)?;
-        Ok((checkout, format!("origin/{branch}")))
-    }
-
-    /// Whether an agent found that this computer can do the project's work.
-    /// Without a result that still holds, one is asked for.
-    fn ready(&self, project: &ProjectSlug, repository: Option<&str>) -> Result<(), Declined> {
-        self.designated()?;
-        let code = match self.code(project) {
-            Ok(code) => Some(code),
-            Err(Declined::For(_)) => None,
-            Err(now) => return Err(now),
-        };
-        let code = code
-            .as_ref()
-            .map(|(root, reference)| (root.as_path(), reference.as_str()));
-        let now = Timestamp::now();
-        match build_readiness::current(&self.home, project, code, now)? {
-            Some(Verdict::Ready) => Ok(()),
-            Some(Verdict::NotReady { reason }) => Err(Declined::For(format!(
-                "it is not ready for this project: {reason}"
-            ))),
-            Some(Verdict::Checking) => Err(because("it is being made ready for this project")),
-            None => {
-                build_readiness::request(
-                    &self.home,
-                    project,
-                    repository,
-                    "a todo of the project came up",
-                    now,
-                )?;
-                Err(because("it is being made ready for this project"))
-            }
         }
     }
 
@@ -271,7 +174,6 @@ impl Hosting {
         let environment = adapter.environment(&self.home)?;
         Ok(OpenOffer {
             name: environment.label,
-            caution: None,
             place: SessionPlace {
                 environment: environment.id,
                 project: there,

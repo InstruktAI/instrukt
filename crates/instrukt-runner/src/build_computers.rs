@@ -12,7 +12,6 @@ use instrukt_core::config::{Configuration, HomeOwner, home_owner};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName, TodoSlug};
 use instrukt_core::machine::{self, MachineId};
-use instrukt_core::publication::PublishedRecord;
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use sha2::{Digest as _, Sha256};
@@ -159,8 +158,8 @@ impl Assigning<'_> {
     }
 
     /// Has the todo run on the computer `named`, by its name in the runtime
-    /// or its identity. Returns its name and what speaks against it.
-    pub fn on(&self, named: &str) -> Result<(String, Option<String>), NotAssigned> {
+    /// or its identity. Returns its name.
+    pub fn on(&self, named: &str) -> Result<String, NotAssigned> {
         self.unstarted()?;
         takes_part(self.home).map_err(NotAssigned::Alone)?;
         if keeps_its_own(self.home) {
@@ -199,7 +198,7 @@ impl Assigning<'_> {
                 by_person: true,
             },
         )?;
-        Ok((name, offer.caution))
+        Ok(name)
     }
 
     fn unstarted(&self) -> Result<(), NotAssigned> {
@@ -354,15 +353,9 @@ impl<'a> BuildComputers<'a> {
         role: &RoleName,
         chosen: bool,
     ) -> Option<Offer> {
-        let repository = PublishedRecord::load(self.home, project)
-            .ok()
-            .flatten()
-            .and_then(|record| Configuration::load(self.home, Some(&record.checkout)).ok())
-            .and_then(|config| config.github_repository().ok().flatten().map(str::to_owned));
         let message = PeerMessage::Offer {
             project: project.clone(),
             role: role.clone(),
-            repository,
             chosen,
         };
         self.ask(computer, &message, OFFER_WAIT)

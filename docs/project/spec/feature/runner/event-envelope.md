@@ -145,6 +145,8 @@ data holds `channel`, `active_release`, `held_release`, `held_tag`,
 (`project/instrukt/spec/feature/runner/self-update`).
 
 
+<!-- planned-change:agents-get-their-surroundings-in-shape -->
+
 `runner.build_readiness_owed` is an occurrence, declared at version `1`. A build
 computer emits it on itself when a todo of a project came up and no result
 stands, or when a check was asked for
@@ -152,6 +154,10 @@ stands, or when a check was asked for
 project and its home is the platform, since the computer may not have the
 project yet. Data are `project`, `repository`, the project's repository on its
 code host where known, and `reason`.
+
+<!-- change:agents-get-their-surroundings-in-shape -->
+
+<!-- /planned-change:agents-get-their-surroundings-in-shape -->
 
 
 `runner.worktree_submitted` is state (`delivery_kind: state`, version `1`,

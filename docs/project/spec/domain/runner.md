@@ -1604,8 +1604,16 @@ Besides those commands, a home computer asks four things of a build computer
 (`project/instrukt/spec/feature/runner/build-computers`). Each can be asked
 again without a second effect.
 
+<!-- planned-change:agents-get-their-surroundings-in-shape -->
+
 - What it says of itself: whether it is a build computer, and which projects it
   is ready for.
+
+<!-- change:agents-get-their-surroundings-in-shape -->
+
+- What it says of itself: its name and whether it is a build computer.
+
+<!-- /planned-change:agents-get-their-surroundings-in-shape -->
 - Whether it takes a todo of a project. A computer that does answers with where
   its runtime starts the session and the model that session runs on, chosen
   there because accounts are that computer's. One that does not names the

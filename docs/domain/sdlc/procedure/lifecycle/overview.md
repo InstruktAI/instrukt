@@ -368,6 +368,21 @@ a diagnosis challenger or a standing coordinator), read `sdlc/policy/peer-invoca
    native placement instruction and re-enter with `--placement-evidence`. On
    resumption after interruption, kickback, or human approval, read the factual
    ledger first so your next move matches ground truth.
+
+   <!-- planned:agents-get-their-surroundings-in-shape -->
+
+   **Assume the computer and the checkout work, and start.** When something the
+   work needs turns out to be missing or broken (a tool, a hook, a dependency,
+   a service, a connection that is held back,
+   `sdlc/procedure/network-access-rules`), repair it and go on
+   (`general/principle/autonomy`). The repository says how; where it does not,
+   add what you learned there. Leave what other projects on this computer use
+   as it is. Stop only for what a person has to give, such as a password, a
+   licence, an account or a secret, and say exactly what that is. Run tests for
+   a change you made, never to show that unchanged code works.
+
+   <!-- /planned:agents-get-their-surroundings-in-shape -->
+
 2. **Check prerequisites and holds, run the preparation-entry audit, and verify
    pre-planning substrate readiness.** If prerequisites are undelivered or a
    hold is active, preserve state and stop without guessing. Once prerequisites
@@ -631,12 +646,26 @@ a diagnosis challenger or a standing coordinator), read `sdlc/policy/peer-invoca
              omitting already-delivered ones
              (`sdlc/policy/todo-creation-discipline`), and unclaim without a
              hold as above.
+         <!-- planned-change:agents-get-their-surroundings-in-shape -->
+
          - If blocked by external host tooling, missing private raw-evidence
            storage for a public-repo workflow edit/bootstrap, or a brand-new
            external paid/legal third-party credential, place an explicit hold
            with `instrukt todo update`, naming the prerequisite or
            credential-pool request and stating whether the hold waits on a
            person (`sdlc/policy/todo-creation-discipline`).
+
+         <!-- change:agents-get-their-surroundings-in-shape -->
+
+         - If blocked by host tooling, repair it as step 1 says. If blocked by
+           tooling only a person can give, missing private raw-evidence
+           storage for a public-repo workflow edit/bootstrap, or a brand-new
+           external paid/legal third-party credential, place an explicit hold
+           with `instrukt todo update`, naming the prerequisite or
+           credential-pool request and stating whether the hold waits on a
+           person (`sdlc/policy/todo-creation-discipline`).
+
+         <!-- /planned-change:agents-get-their-surroundings-in-shape -->
 5. **Finalize and hand off to `integrate`.** Confirm the worktree is clean,
    no workspace attempt is active, `origin/<slug>/work` matches the exact
    independently approved HEAD commit SHA, the ledger's handoff gate admits
