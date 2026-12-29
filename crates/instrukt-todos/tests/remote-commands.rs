@@ -88,6 +88,7 @@ impl HomeComputer {
             ),
         )?;
         repo::git(&root, ["init", "-q", "-b", "main"])?;
+        repo::git(&root, ["config", "user.name", "Developer"])?;
         repo::git(&root, ["add", "-A"])?;
         repo::git(&root, ["commit", "-q", "-m", "init"])?;
         let origin = dir.path().join("origin.git").display().to_string();
