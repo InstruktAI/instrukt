@@ -986,6 +986,7 @@ async fn uc_tg6_public_visitor_round_trip_preserves_anonymous_identity_and_split
             registration: None,
             reply_reference: None,
             edit: None,
+            channel: None,
         },
         visitor_trigger: Some(VisitorTrigger::VerificationCompleted {
             channel_ref: cref.clone(),
@@ -1385,6 +1386,7 @@ async fn workspace_only_admission_refuses_telegram_fail_closed_without_fetching_
                 registration: None,
                 reply_reference: None,
                 edit: None,
+                channel: None,
             },
             visitor_trigger: None,
         };

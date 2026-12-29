@@ -22,6 +22,8 @@ mod binding_reservation;
 mod blast_radius;
 #[path = "cases/build-computers.rs"]
 mod build_computers;
+#[path = "cases/channel-agent.rs"]
+mod channel_agent;
 #[path = "cases/company-guest-applications.rs"]
 mod company_guest_applications;
 #[path = "cases/company-guests.rs"]

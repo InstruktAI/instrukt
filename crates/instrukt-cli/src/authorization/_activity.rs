@@ -141,6 +141,7 @@ fn extract_subject(
         | CompanyScheduledList
         | CompanyMembers
         | CompanyChannels
+        | CompanyRead
         | CompanyCustomerChannelShow
         | CompanyCustomerChannelEnsure
         | CompanyCustomerChannelInvite

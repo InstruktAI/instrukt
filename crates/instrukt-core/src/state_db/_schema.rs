@@ -287,6 +287,33 @@ pub(super) const SCHEMA: Schema = Schema {
              );
              CREATE INDEX todo_remote_commands_name ON todo_remote_commands (operation);",
         ),
+        // Version 79: a channel can have one agent for all its threads. No
+        // channel had one before, so every recorded turn is its conversation's.
+        // What the agent was given of its channel, and what changed there since.
+        Migration::Sql(
+            "ALTER TABLE conversation_turns ADD COLUMN channel TEXT;
+             CREATE TABLE channel_agents (
+                 company    TEXT NOT NULL,
+                 connector  TEXT NOT NULL,
+                 channel    TEXT NOT NULL,
+                 session    TEXT,
+                 given      TEXT,
+                 offered    TEXT,
+                 offered_by TEXT,
+                 PRIMARY KEY (company, connector, channel)
+             );
+             CREATE TABLE channel_thread_notes (
+                 company    TEXT NOT NULL,
+                 connector  TEXT NOT NULL,
+                 channel    TEXT NOT NULL,
+                 thread     TEXT NOT NULL,
+                 message    TEXT NOT NULL,
+                 author     TEXT,
+                 written_us INTEGER,
+                 noted_us   INTEGER NOT NULL,
+                 PRIMARY KEY (company, connector, channel, thread, message)
+             );",
+        ),
     ],
 };
 

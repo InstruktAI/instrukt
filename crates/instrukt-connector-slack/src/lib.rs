@@ -6,18 +6,19 @@
 //! operations is the connector host's (`instrukt-company`'s
 //! `connector_host`); this crate knows only the connector interface
 //! (`instrukt-connector`).
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use instrukt_connector::{
-    Admission, AnswerError, AnswerReceipt, CUSTOMER_CHANNELS, CapturedSource, ChannelProvisioning,
-    Connector, ConnectorError, ContextDecision, ContextScope, ContextSelector,
-    DEFAULT_CONTEXT_MESSAGES, Declaration, Declared, DeliveryAdmission, DirectMessageError,
-    DirectMessageReceipt, Earlier, EarlierFact, Edit, Field, IdentifierFormat, Inbox, Incoming,
-    Kind, MessageAddress, OriginEvidence, OriginMalformed, Place, PostOrigin, ReachableChannel,
-    ReachableMember, ReactionReceipt, RequestContext, ResolvedTarget, Rule, ScheduledMessage,
-    ScheduledReceipt, SecretResolver, Sender, TargetError, TargetSpec, Transport, VoiceTranscript,
+    Admission, AnswerError, AnswerReceipt, CHANNEL_AGENTS, CUSTOMER_CHANNELS, CapturedSource,
+    ChannelHistory, ChannelProvisioning, Connector, ConnectorError, ContextDecision, ContextScope,
+    ContextSelector, DEFAULT_CONTEXT_MESSAGES, Declaration, Declared, DeliveryAdmission,
+    DirectMessageError, DirectMessageReceipt, Earlier, EarlierFact, Edit, Field, IdentifierFormat,
+    Inbox, Incoming, Kind, MessageAddress, OriginEvidence, OriginMalformed, Place, PostOrigin,
+    ReachableChannel, ReachableMember, ReactionReceipt, RequestContext, ResolvedTarget, Rule,
+    ScheduledMessage, ScheduledReceipt, SecretResolver, Sender, TargetError, TargetSpec, Transport,
+    VoiceTranscript,
 };
 use instrukt_outside::{CallMeter, Gate, Wait};
 use jiff::Timestamp;
@@ -75,6 +76,9 @@ pub const SLACK_MESSAGE_LIMIT: usize = 12_000;
 /// What `context_messages` is, as its finding and editor schema say it.
 const CONTEXT_MESSAGES: &str = "the largest number of earlier messages that accompany an addressed message: a positive whole number; 10 when omitted";
 
+/// What `channel_agents` is, as its finding and editor schema say it.
+const CHANNEL_AGENTS_MEANING: &str = "the channels in which one agent serves the whole channel instead of one for each thread, each by the id `instrukt company channels` shows; none when omitted";
+
 /// What `customer_channels` is, as its finding and editor schema say it.
 const CUSTOMER_CHANNELS_MEANING: &str = "turns on one public internal channel per customer, set up on request, and names who is invited: `[members]` for every full member, or a list of email addresses; off when omitted. It limits invitations, not visibility: every full member can find and read a public channel";
 
@@ -92,6 +96,7 @@ The bot token is issued when the app is installed to the workspace; its referenc
 After any scope change (including upgrading an existing app for `channels:read`, `groups:read`, `im:read`, `files:read`, `reactions:write`, `channels:manage`, or `channels:join`), a person who may manage the workspace's Slack apps opens the app on `api.slack.com/apps`, adds the manifest's scopes under OAuth & Permissions and reinstalls the app to the workspace. If Slack then shows another bot token than the stored one, its holder enters it through private entry (`instrukt secrets set <NAME> --company <name>`); it never goes into a message.
 An app without `files:read` or `reactions:write` keeps serving: `instrukt events status` names what is missing and stops naming it once Slack grants it. To verify reactions, have the agent check off a test message and look at that message in Slack.
 Where `customer_channels` is on, the same holds for `channels:manage` and `channels:join`.
+Where `channel_agents` lists a channel, the app also has to receive the messages of its channels: a person who may manage the app adds `message.channels` and `message.groups` under Event Subscriptions, Subscribe to bot events. No reinstall and no new token is needed. Without them the agent of such a channel learns of an edited or removed reply, and of a new one in a thread older than thirty days, only after the next reconnect. Slack then sends the messages of every channel the app is in; instrukt keeps none of their text and passes over those of other channels.
 The agent hears a channel only once it is in it: a person invites it, or it enters a customer's channel it sets up.",
     manifest: Some(MANIFEST),
     fields: &[
@@ -122,6 +127,14 @@ The agent hears a channel only once it is in it: a person invites it, or it ente
                 required: false,
                 format: IdentifierFormat::Invitee,
                 meaning: CUSTOMER_CHANNELS_MEANING,
+            },
+        },
+        Field {
+            name: CHANNEL_AGENTS,
+            rule: Rule::IdentifierSet {
+                required: false,
+                format: IdentifierFormat::Code { first: "CG" },
+                meaning: CHANNEL_AGENTS_MEANING,
             },
         },
     ],
@@ -739,6 +752,12 @@ impl Kind for SlackKind {
                 .count("context_messages")
                 .unwrap_or(DEFAULT_CONTEXT_MESSAGES),
             customer_channels: declared.set(CUSTOMER_CHANNELS).is_some(),
+            channel_agents: declared
+                .set(CHANNEL_AGENTS)
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect(),
             identities: Arc::clone(&self.identities),
             names: Arc::default(),
         }))
@@ -751,6 +770,8 @@ struct Slack {
     context_messages: u64,
     /// Whether the company turned customer channels on for this connector.
     customer_channels: bool,
+    /// The channels that have one agent each.
+    channel_agents: BTreeSet<String>,
     identities: IdentityCache,
     /// The people's names and emails asked of Slack while this connector is open.
     names: Arc<Mutex<HashMap<String, UserProfile>>>,
@@ -786,6 +807,55 @@ impl Slack {
             api: &self.api,
             known: &self.names,
         }
+    }
+
+    /// The addressed `text` and the `earlier` records, newest first, as the
+    /// agent reads them, with the display facts of `conversation`.
+    async fn captured(
+        &self,
+        conversation: &str,
+        text: &str,
+        earlier: &[Value],
+        me: &Me,
+    ) -> CapturedSource {
+        let mut names = self.names();
+        for user in referenced_users(text, earlier) {
+            let _ = names.of(user).await;
+        }
+        let mut captured = cached_names(&self.names, |lookup| {
+            render_context(text, earlier, me, lookup)
+        });
+        let (channel, thread) = split_conversation(conversation);
+        let info = self
+            .api
+            .read("conversations.info", &[("channel", channel)])
+            .await
+            .ok();
+        captured.display = match info {
+            Some(info) => {
+                let info = &info["channel"];
+                if thread.is_none() {
+                    match info["user"].as_str() {
+                        Some(user) => {
+                            let resolved = names.of(user).await.name;
+                            (resolved != user).then_some(
+                                instrukt_connector::ConversationDisplay::Direct(resolved),
+                            )
+                        }
+                        None => None,
+                    }
+                } else {
+                    info["name"]
+                        .as_str()
+                        .filter(|name| !name.is_empty())
+                        .map(|name| {
+                            instrukt_connector::ConversationDisplay::Channel(name.to_owned())
+                        })
+                }
+            }
+            None => None,
+        };
+        captured
     }
 }
 
@@ -852,6 +922,7 @@ fn own_message(message: &Value, me: &Me) -> bool {
 mod _api;
 mod _channels;
 mod _files;
+mod _history;
 mod _latest;
 mod _manifest;
 mod _outside;
@@ -906,7 +977,7 @@ impl Connector for Slack {
         inbox: Arc<dyn Inbox>,
         shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> Result<(), ConnectorError> {
-        _socket_mode::session(&self.api, inbox, shutdown).await
+        _socket_mode::session(&self.api, &self.channel_agents, inbox, shutdown).await
     }
 
     /// Slack's record of the sender read now decides: one of the company's
@@ -986,44 +1057,7 @@ impl Connector for Slack {
         let selected_raw = read_context(self, conversation, message, &me, limit, selector)
             .await
             .map_err(slack_failed)?;
-        let mut names = self.names();
-        for user in referenced_users(text, &selected_raw) {
-            let _ = names.of(user).await;
-        }
-        let mut captured = cached_names(&self.names, |lookup| {
-            render_context(text, &selected_raw, &me, lookup)
-        });
-        let (channel, thread) = split_conversation(conversation);
-        let info = self
-            .api
-            .read("conversations.info", &[("channel", channel)])
-            .await
-            .ok();
-        captured.display = match info {
-            Some(info) => {
-                let info = &info["channel"];
-                if thread.is_none() {
-                    match info["user"].as_str() {
-                        Some(user) => {
-                            let resolved = names.of(user).await.name;
-                            (resolved != user).then_some(
-                                instrukt_connector::ConversationDisplay::Direct(resolved),
-                            )
-                        }
-                        None => None,
-                    }
-                } else {
-                    info["name"]
-                        .as_str()
-                        .filter(|name| !name.is_empty())
-                        .map(|name| {
-                            instrukt_connector::ConversationDisplay::Channel(name.to_owned())
-                        })
-                }
-            }
-            None => None,
-        };
-        Ok(captured)
+        Ok(self.captured(conversation, text, &selected_raw, &me).await)
     }
 
     async fn answer(
@@ -1119,6 +1153,10 @@ impl Connector for Slack {
 
     async fn list_channels(&self) -> Result<Vec<ReachableChannel>, ConnectorError> {
         _targets::list_channels(self).await
+    }
+
+    fn channel_history(&self) -> Option<&dyn ChannelHistory> {
+        Some(self)
     }
 
     async fn resolve_target(

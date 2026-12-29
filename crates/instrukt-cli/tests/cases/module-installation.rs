@@ -2931,7 +2931,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
   "configuration [GLOBAL]: schema_version 17 is older than this build's 19; run `instrukt install` to back it up and migrate it",
-  "the state database ([DB]): schema version 62 is older than this build's 78; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 62 is older than this build's 79; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
   "runner service: no live service process; run instrukt install"
 ]
@@ -3026,7 +3026,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     "#);
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
     [
-      "migrated the state database ([DB]) from schema version 62 to 78"
+      "migrated the state database ([DB]) from schema version 62 to 79"
     ]
     "#);
     assert!(!older_plain.exists(), "superseded snapshot must be retired");

@@ -589,6 +589,7 @@ fn deliver_group_turn_with_options(
             registration: Some(reg),
             reply_reference: Some(reply_ref),
             edit: None,
+            channel: None,
         },
         visitor_trigger: None,
     };

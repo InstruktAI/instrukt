@@ -1,19 +1,24 @@
 //! Minimal restart-surviving conversation store in `state/instrukt.db`
 //! (`connected_conversations`, `conversation_turns`, and `connector_watermarks`).
+use instrukt_connector::CHANNEL_AGENTS;
 use instrukt_core::config::{ConfigError, SessionScope, company_homes};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
-use instrukt_core::state_db::rusqlite::{OptionalExtension, Params, params};
+use instrukt_core::state_db::rusqlite::{OptionalExtension, Params, Transaction, params};
 use instrukt_runner::interfaces::RoleSession;
 use instrukt_runner::keyed;
 use instrukt_runner::standing::BindingHome;
 use instrukt_runner::state::{self, RunnerState, StateError};
 use jiff::{SignedDuration, Timestamp};
 
+use crate::connector_host::declared_values;
+
 use super::_binding::{
     company_scope_conversation, company_sentinel_for_storage_conversation, semantic_company_key,
 };
+use super::_channel_store::{Offer, offer_within, settle_within};
 use super::_intake::default_binding_title;
+use super::_scope::BindingScope;
 use super::{ConversationError, LOG_TARGET};
 
 /// Lifecycle state of one addressed turn attempt in `conversation_turns`.
@@ -79,7 +84,14 @@ pub(super) struct Conversation {
     pub(super) request: Option<String>,
     pub(super) session: Option<SessionRef>,
     pub(super) role: RoleName,
-    pub(super) session_scope: SessionScope,
+    pub(super) session_scope: BindingScope,
+}
+
+impl Conversation {
+    /// The channel this binding's session serves as its one agent.
+    pub(super) fn channel(&self) -> Option<&str> {
+        (self.session_scope == BindingScope::Channel).then_some(self.conversation.as_str())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -106,6 +118,8 @@ pub(super) struct TurnRecord {
     pub(super) edited_at: Option<Timestamp>,
     /// When the one fixed reply to an edit of this message was made.
     pub(super) edit_feedback_at: Option<Timestamp>,
+    /// The channel whose one agent the turn was dispatched to.
+    pub(super) channel: Option<String>,
     pub(super) updated_at: Timestamp,
 }
 
@@ -120,6 +134,10 @@ pub(super) struct DispatchedTurn<'a> {
     pub(super) boundary: &'a str,
     pub(super) packet_ref: Option<&'a str>,
     pub(super) reply_reference: Option<&'a str>,
+    /// The channel whose one agent receives it.
+    pub(super) channel: Option<&'a str>,
+    /// What it gives that agent of its channel.
+    pub(super) gives: Option<&'a str>,
     pub(super) now: Timestamp,
 }
 
@@ -197,7 +215,7 @@ pub(super) fn conversations(
                     .map_err(|e| ConversationError::Refused(e.to_string()))?,
                 role: RoleName::parse(&raw.role)
                     .map_err(|e| ConversationError::Refused(e.to_string()))?,
-                session_scope: SessionScope::parse(&raw.session_scope).ok_or_else(|| {
+                session_scope: BindingScope::parse(&raw.session_scope).ok_or_else(|| {
                     ConversationError::Refused(format!(
                         "unknown session_scope `{}`",
                         raw.session_scope
@@ -266,7 +284,7 @@ pub(super) fn binding_key_for(
             }
             let comp_owned: bool = conn
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?3 AND session_scope='company') AND EXISTS(SELECT 1 FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?4 AND boundary IS NOT NULL)",
+                    "SELECT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?3 AND session_scope='company') AND EXISTS(SELECT 1 FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?4 AND boundary IS NOT NULL AND channel IS NULL)",
                     params![company.as_str(), connector, company_sentinel, storage_conversation],
                     |row| row.get(0),
                 )
@@ -317,7 +335,7 @@ pub(super) fn ensure_binding(
             SessionScope::Conversation => {
                 let owned: bool = tx
                     .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?3 AND session_scope='company') AND EXISTS(SELECT 1 FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?4 AND boundary IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?4 AND session_scope='conversation')",
+                        "SELECT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?3 AND session_scope='company') AND EXISTS(SELECT 1 FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?4 AND boundary IS NOT NULL AND channel IS NULL) AND NOT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?4 AND session_scope='conversation')",
                         params![company.as_str(), connector, company_sentinel, storage_conversation],
                         |row| row.get(0),
                     )
@@ -341,6 +359,35 @@ pub(super) fn ensure_binding(
     )?
     .pop()
     .ok_or_else(|| ConversationError::Refused("conversation binding disappeared".into()))
+}
+
+/// Ensure the binding of the one agent that serves all of `channel`.
+pub(super) fn ensure_channel_binding(
+    state: &RunnerState,
+    company: &ProjectSlug,
+    connector: &str,
+    channel: &str,
+    role: &RoleName,
+) -> Result<Conversation, ConversationError> {
+    exec(
+        state,
+        "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,role,session_scope) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT DO NOTHING",
+        params![
+            company.as_str(),
+            connector,
+            channel,
+            key(company, connector, channel),
+            role.as_str(),
+            BindingScope::Channel.as_str()
+        ],
+    )?;
+    conversations(
+        state,
+        "WHERE company=?1 AND connector=?2 AND conversation=?3 AND session_scope='channel'",
+        params![company.as_str(), connector, channel],
+    )?
+    .pop()
+    .ok_or_else(|| ConversationError::Refused("channel binding disappeared".into()))
 }
 
 pub(super) fn lock(
@@ -389,12 +436,12 @@ pub(super) fn set_binding_display_title(
     default_title: &str,
 ) -> Result<(), StateError> {
     match c.session_scope {
-        SessionScope::Conversation => exec(
+        BindingScope::Conversation | BindingScope::Channel => exec(
             state,
             "UPDATE connected_conversations SET display_title=?4 WHERE company=?1 AND connector=?2 AND conversation=?3 AND (display_title IS NULL OR display_title=?6) AND (?5 OR display_title IS NULL)",
             params![c.company.as_str(), c.connector, c.conversation, title, has_display, default_title],
         ),
-        SessionScope::Company => exec(
+        BindingScope::Company => exec(
             state,
             "UPDATE connected_conversations SET display_title=?4 WHERE company=?1 AND connector=?2 AND conversation=?3 AND session_scope='company' AND display_title IS NULL",
             params![c.company.as_str(), c.connector, c.conversation, default_binding_title(c.session_scope, &c.connector)],
@@ -425,7 +472,7 @@ pub(super) fn load_turn(
     let raw = state
         .read(|conn, path| {
             conn.query_row(
-                "SELECT sender_name,sender_email,sender_is_admin,attempt_status,dispatch_command_id,observed_run_id,boundary,voice_echo_attempted_at,replied_at,updated_at,edited_at,edit_feedback_at FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
+                "SELECT sender_name,sender_email,sender_is_admin,attempt_status,dispatch_command_id,observed_run_id,boundary,voice_echo_attempted_at,replied_at,updated_at,edited_at,edit_feedback_at,channel FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
                 params![k.company.as_str(), k.connector, k.conversation, k.message],
                 |r| {
                     Ok((
@@ -441,6 +488,7 @@ pub(super) fn load_turn(
                         r.get::<_, String>(9)?,
                         r.get::<_, Option<String>>(10)?,
                         r.get::<_, Option<String>>(11)?,
+                        r.get::<_, Option<String>>(12)?,
                     ))
                 },
             )
@@ -461,6 +509,7 @@ pub(super) fn load_turn(
         updated_at,
         edited_at,
         edit_feedback_at,
+        channel,
     )) = raw
     else {
         return Ok(None);
@@ -494,6 +543,7 @@ pub(super) fn load_turn(
         replied_at,
         edited_at,
         edit_feedback_at,
+        channel,
         updated_at,
     }))
 }
@@ -569,6 +619,7 @@ pub(super) fn settle_declined_edit(
 pub(super) fn turn_may_be_pruned(
     state: &RunnerState,
     k: &TurnKey<'_>,
+    channel: Option<&str>,
     written_at: Timestamp,
 ) -> Result<bool, StateError> {
     let company_owned = super::_binding::company_owned_turns_sql("t", "c.conversation");
@@ -577,11 +628,13 @@ pub(super) fn turn_may_be_pruned(
         "SELECT EXISTS(
             SELECT 1 FROM connected_conversations c
             WHERE c.company=?1 AND c.connector=?2 AND c.turns_pruned=1
-              AND (c.conversation=?3 OR (c.session_scope='company' AND {company_match}))
+              AND (c.conversation=?3 OR (c.session_scope='company' AND {company_match})
+                   OR (c.session_scope='channel' AND c.conversation=?5))
               AND NOT EXISTS(
                 SELECT 1 FROM conversation_turns t
                 WHERE t.company=c.company AND t.connector=c.connector AND t.settled_at < ?4
-                  AND (t.conversation=c.conversation
+                  AND ((t.conversation=c.conversation AND t.channel IS NULL)
+                       OR t.channel=c.conversation
                        OR (c.session_scope='company' AND {company_owned}))))"
     );
     Ok(state
@@ -592,7 +645,8 @@ pub(super) fn turn_may_be_pruned(
                     k.company.as_str(),
                     k.connector,
                     k.conversation,
-                    stamp(written_at)
+                    stamp(written_at),
+                    channel
                 ],
                 |r| r.get::<_, bool>(0),
             )
@@ -636,12 +690,26 @@ pub(super) fn record_dispatched(
     state: &RunnerState,
     turn: &DispatchedTurn<'_>,
 ) -> Result<(), StateError> {
-    exec(
-        state,
-        "INSERT INTO conversation_turns(company,connector,conversation,message,sender,sender_name,sender_email,sender_is_admin,is_direct,attempt_status,retry_count,dispatch_command_id,observed_run_id,boundary,packet_ref,reply_reference,failure,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'dispatched',0,?10,NULL,?11,?12,?13,NULL,?14) ON CONFLICT(company,connector,conversation,message) DO UPDATE SET sender=excluded.sender,sender_name=excluded.sender_name,sender_email=excluded.sender_email,sender_is_admin=excluded.sender_is_admin,is_direct=excluded.is_direct,attempt_status='dispatched',dispatch_command_id=coalesce(excluded.dispatch_command_id,conversation_turns.dispatch_command_id),observed_run_id=NULL,boundary=excluded.boundary,packet_ref=excluded.packet_ref,reply_reference=coalesce(excluded.reply_reference,conversation_turns.reply_reference),failure=NULL,updated_at=excluded.updated_at WHERE conversation_turns.settled_at IS NULL",
-        params![turn.key.company.as_str(), turn.key.connector, turn.key.conversation, turn.key.message, turn.sender, turn.sender_name, turn.sender_email, i32::from(turn.sender_is_admin), i32::from(turn.is_direct), turn.dispatch_command_id, turn.boundary, turn.packet_ref, turn.reply_reference, stamp(turn.now)],
-    )
-    .map(|_| ())
+    state.write(|tx| {
+        tx.execute(
+            "INSERT INTO conversation_turns(company,connector,conversation,message,sender,sender_name,sender_email,sender_is_admin,is_direct,attempt_status,retry_count,dispatch_command_id,observed_run_id,boundary,packet_ref,reply_reference,channel,failure,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'dispatched',0,?10,NULL,?11,?12,?13,?14,NULL,?15) ON CONFLICT(company,connector,conversation,message) DO UPDATE SET sender=excluded.sender,sender_name=excluded.sender_name,sender_email=excluded.sender_email,sender_is_admin=excluded.sender_is_admin,is_direct=excluded.is_direct,attempt_status='dispatched',dispatch_command_id=coalesce(excluded.dispatch_command_id,conversation_turns.dispatch_command_id),observed_run_id=NULL,boundary=excluded.boundary,packet_ref=excluded.packet_ref,reply_reference=coalesce(excluded.reply_reference,conversation_turns.reply_reference),channel=excluded.channel,failure=NULL,updated_at=excluded.updated_at WHERE conversation_turns.settled_at IS NULL",
+            params![turn.key.company.as_str(), turn.key.connector, turn.key.conversation, turn.key.message, turn.sender, turn.sender_name, turn.sender_email, i32::from(turn.sender_is_admin), i32::from(turn.is_direct), turn.dispatch_command_id, turn.boundary, turn.packet_ref, turn.reply_reference, turn.channel, stamp(turn.now)],
+        )
+        .map_err(state::sql(&state::db_path(tx)))?;
+        match turn.channel.zip(turn.gives) {
+            Some((channel, given)) => offer_within(tx, &turn.key, Offer { channel, given }),
+            None => Ok(()),
+        }
+    })
+}
+
+/// Record what a message sent again gives the agent of its channel.
+pub(super) fn record_offer(
+    state: &RunnerState,
+    k: &TurnKey<'_>,
+    offer: Offer<'_>,
+) -> Result<(), StateError> {
+    state.write(|tx| offer_within(tx, k, offer))
 }
 
 pub(super) fn set_dispatch_command_id(
@@ -714,18 +782,44 @@ pub(super) fn set_turn_failure(
     .map(|_| ())
 }
 
+/// Settle the message `k` with `sql`, and with it what the message gave the
+/// agent of its channel. False when it was settled already.
+fn settled(
+    state: &RunnerState,
+    k: &TurnKey<'_>,
+    sql: &str,
+    values: impl Params,
+) -> Result<bool, StateError> {
+    state.write(|tx: &Transaction<'_>| {
+        let changed = tx
+            .execute(sql, values)
+            .map_err(state::sql(&state::db_path(tx)))?;
+        if changed > 0 {
+            settle_within(tx, k)?;
+        }
+        Ok(changed > 0)
+    })
+}
+
 pub(super) fn mark_settled(
     state: &RunnerState,
     k: &TurnKey<'_>,
     failure: Option<&str>,
     now: Timestamp,
 ) -> Result<bool, StateError> {
-    exec(
+    settled(
         state,
+        k,
         "UPDATE conversation_turns SET attempt_status='settled',settled_at=coalesce(settled_at,?5),failure=?6,updated_at=?5 WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4 AND settled_at IS NULL",
-        params![k.company.as_str(), k.connector, k.conversation, k.message, stamp(now), failure],
+        params![
+            k.company.as_str(),
+            k.connector,
+            k.conversation,
+            k.message,
+            stamp(now),
+            failure
+        ],
     )
-    .map(|changed| changed > 0)
 }
 
 pub(super) fn upsert_settled_terminal_error(
@@ -736,17 +830,27 @@ pub(super) fn upsert_settled_terminal_error(
     failure: &str,
     now: Timestamp,
 ) -> Result<bool, StateError> {
-    exec(
+    settled(
         state,
+        k,
         "INSERT INTO conversation_turns(company,connector,conversation,message,sender,is_direct,attempt_status,retry_count,failure,settled_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,'settled',0,?7,?8,?8) ON CONFLICT(company,connector,conversation,message) DO UPDATE SET attempt_status='settled',failure=excluded.failure,settled_at=coalesce(conversation_turns.settled_at,excluded.settled_at),updated_at=excluded.updated_at WHERE conversation_turns.settled_at IS NULL",
-        params![k.company.as_str(), k.connector, k.conversation, k.message, sender, i32::from(is_direct), failure, stamp(now)],
+        params![
+            k.company.as_str(),
+            k.connector,
+            k.conversation,
+            k.message,
+            sender,
+            i32::from(is_direct),
+            failure,
+            stamp(now)
+        ],
     )
-    .map(|changed| changed > 0)
 }
 
 /// Post-effect settlement executed by `instrukt company reply`, preserving
 /// `dispatch_command_id`, `observed_run_id`, `boundary`, `packet_ref`, and
-/// speaker columns until the active turn exits.
+/// speaker columns until the active turn exits. An agent that answers has what
+/// the message gave it.
 pub(super) fn mark_replied(
     state: &RunnerState,
     k: &TurnKey<'_>,
@@ -754,12 +858,14 @@ pub(super) fn mark_replied(
     replied_at: Timestamp,
     now: Timestamp,
 ) -> Result<(), StateError> {
-    exec(
-        state,
-        "UPDATE conversation_turns SET replied_at=coalesce(replied_at,?5),provider_post_id=coalesce(provider_post_id,?6),failure=NULL,updated_at=?7 WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
+    state.write(|tx| {
+        tx.execute(
+            "UPDATE conversation_turns SET replied_at=coalesce(replied_at,?5),provider_post_id=coalesce(provider_post_id,?6),failure=NULL,updated_at=?7 WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
         params![k.company.as_str(), k.connector, k.conversation, k.message, stamp(replied_at), provider_post_id, stamp(now)],
-    )
-    .map(|_| ())
+        )
+        .map_err(state::sql(&state::db_path(tx)))?;
+        settle_within(tx, k)
+    })
 }
 
 pub(super) fn turn_exists(state: &RunnerState, k: &TurnKey<'_>) -> Result<bool, StateError> {
@@ -838,7 +944,7 @@ pub fn prune_settled_turns(home: &Home, now: Timestamp) -> Result<usize, Convers
     let query = format!(
         "WITH resolved AS (
             SELECT t.rowid AS rid, t.company, t.connector, t.settled_at,
-                   coalesce((SELECT c.conversation FROM connected_conversations c
+                   coalesce(t.channel, (SELECT c.conversation FROM connected_conversations c
                     WHERE c.company=t.company AND c.connector=t.connector
                       AND (c.conversation=t.conversation
                            OR (c.session_scope='company' AND {company_match}))
@@ -896,18 +1002,34 @@ pub fn prune_settled_turns(home: &Home, now: Timestamp) -> Result<usize, Convers
 }
 
 /// Retire settled `conversation_turns` and `connector_watermarks` rows for
-/// connectors/companies no longer declared.
+/// connectors/companies no longer declared, and what is kept of a channel that
+/// no longer has one agent.
 pub fn prune_removed_connectors(home: &Home) -> Result<(), ConversationError> {
     let mut configured = Vec::new();
+    // A company that cannot be read keeps what it has.
+    let mut channels: Vec<(String, Option<String>, Option<String>)> = Vec::new();
     for (company, config) in company_homes(home)? {
         match config.and_then(|config| config.connectors()) {
-            Ok(connectors) => configured.extend(
-                connectors
-                    .into_iter()
-                    .map(|c| (company.to_string(), Some(c.key))),
-            ),
+            Ok(connectors) => {
+                for declared in connectors {
+                    let served = declared_values(&declared.entry);
+                    channels.extend(served.set(CHANNEL_AGENTS).into_iter().flatten().map(
+                        |channel| {
+                            (
+                                company.to_string(),
+                                Some(declared.key.clone()),
+                                Some(channel.clone()),
+                            )
+                        },
+                    ));
+                    configured.push((company.to_string(), Some(declared.key)));
+                }
+            }
             Err(ConfigError::NoLayer { .. }) => {}
-            Err(_) => configured.push((company.to_string(), None)),
+            Err(_) => {
+                configured.push((company.to_string(), None));
+                channels.push((company.to_string(), None, None));
+            }
         }
     }
     let configured_json = serde_json::to_string(&configured)?;
@@ -936,6 +1058,7 @@ pub fn prune_removed_connectors(home: &Home) -> Result<(), ConversationError> {
             Ok(())
         })?;
     }
+    super::_channel_store::prune_channels(&state, &serde_json::to_string(&channels)?)?;
     crate::website_chat::_store::prune_removed_connector_conversations(home, &configured_json)?;
     Ok(())
 }

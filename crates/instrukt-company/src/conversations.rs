@@ -12,6 +12,9 @@ mod _administration;
 mod _attachments;
 mod _availability;
 mod _binding;
+mod _channel;
+mod _channel_read;
+mod _channel_store;
 mod _cold_history;
 mod _context;
 mod _customer_channel_store;
@@ -27,6 +30,7 @@ pub(crate) mod _outbound;
 mod _ports;
 mod _reactions;
 mod _scheduled;
+mod _scope;
 mod _speaker;
 mod _status;
 mod _store;
@@ -53,6 +57,8 @@ pub use _availability::{
 pub(crate) use _binding::{
     current_push_registration, current_push_registration_from_home, provider_conversation,
 };
+pub use _channel_read::{ChannelPage, ReadChannelRequest, ReadMessage, read_channel};
+pub(crate) use _channel_store::note_channel_change;
 pub use _customer_channel_store::{CustomerRef, InvalidCustomerRef, RecordedChannel};
 pub use _customer_channels::{
     ChannelRequest, ChannelSource, Colleague, CustomerChannelReport, InviteOutcome, InviteRequest,
@@ -78,6 +84,7 @@ pub use _scheduled::{
     CancelScheduledRequest, CancelledScheduledMessage, ScheduleOutreachRequest, ScheduledOutreach,
     cancel_scheduled_message, list_scheduled_messages, schedule_outreach,
 };
+pub use _scope::BindingScope;
 pub use _speaker::{
     ConversationBinding, SpeakerError, conversation_assignment, conversation_binding, speaker,
     speaker_within,

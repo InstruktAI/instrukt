@@ -11,11 +11,16 @@
 //! - [`Declaration`] and [`Declared`] — the fields a kind's `connectors.<kind>`
 //!   entry takes, as data configuration validates against, and the values one
 //!   company declared.
+mod _channel_history;
 mod _channels;
 mod _connector;
 mod _declaration;
 mod _values;
 
+pub use _channel_history::{
+    CHANNEL_AGENTS, ChannelHistory, ChannelNote, ChannelPost, PostMark, RemovedPost, ThreadListing,
+    TopLevel,
+};
 pub use _channels::{
     ALL_MEMBERS, Account, CUSTOMER_CHANNELS, ChannelConcern, ChannelCreation, ChannelFacts,
     ChannelProvisioning, ChannelRef, RefusedInvitation,

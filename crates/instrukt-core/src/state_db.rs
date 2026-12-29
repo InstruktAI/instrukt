@@ -1422,6 +1422,27 @@ mod tests {
     }
 
     #[test]
+    fn version_79_leaves_every_recorded_turn_with_the_agent_of_its_conversation() {
+        let mut conn = at_version(78);
+        conn.execute_batch(
+            "INSERT INTO conversation_turns (company, connector, conversation, message, sender, is_direct, attempt_status, retry_count, boundary, updated_at)
+             VALUES ('acme', 'slack', 'C1/1.0', '1.0', 'U1', 0, 'dispatched', 0, 'b', '2030-01-01T00:00:00Z');",
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+
+        let turn: (String, String, Option<String>) = conn
+            .query_row(
+                "SELECT conversation, attempt_status, channel FROM conversation_turns",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(turn, ("C1/1.0".into(), "dispatched".into(), None));
+    }
+
+    #[test]
     fn version_64_drops_poll_deferrals_and_key_locks_backfills_feedback_age_and_merges_agent_quota()
     {
         let mut conn = at_version_63();

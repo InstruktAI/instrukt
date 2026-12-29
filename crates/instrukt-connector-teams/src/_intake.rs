@@ -431,6 +431,7 @@ fn translate(
         registration: Some(route.registration().to_owned()),
         reply_reference: Some(reply_reference),
         edit,
+        channel: None,
     })
 }
 

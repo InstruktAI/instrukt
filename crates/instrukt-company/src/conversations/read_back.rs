@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use instrukt_connector::{Connector, ConnectorError};
+use instrukt_connector::{ChannelNote, Connector, ConnectorError, ThreadListing};
 use instrukt_core::config::{Admitted, Env};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
@@ -12,11 +12,13 @@ use instrukt_runner::interfaces::{CompanyPorts, ConversationPublisher};
 use instrukt_runner::state::RunnerState;
 use jiff::{SignedDuration, Timestamp};
 
+use super::_channel::thread_changed;
+use super::_channel_store::{given_in_channel, note_channel_change};
 use super::_intake::retain_incoming;
 use super::_store::{
     TurnKey, advance_watermark, micros, read_watermark, record_watermark_failure, turn_exists,
 };
-use super::LOG_TARGET;
+use super::{ConversationError, LOG_TARGET};
 
 /// Window back from the scan start within which offline addressed messages are
 /// published for answering (`conversations` spec).
@@ -65,6 +67,28 @@ pub(crate) fn blocking<R>(work: impl FnOnce() -> R) -> R {
     }
 }
 
+/// Note a thread in which something changed while nothing was connected, for
+/// the agent of its channel. An agent that was given nothing yet is given what
+/// the channel shows when it is first called.
+fn note_changed_thread(
+    state: &RunnerState,
+    company: &ProjectSlug,
+    connector: &str,
+    listing: &ThreadListing,
+    now: Timestamp,
+) -> Result<(), ConversationError> {
+    let given = given_in_channel(state, company, connector, &listing.channel)?;
+    if !given.is_some_and(|given| thread_changed(&given, listing)) {
+        return Ok(());
+    }
+    let note = ChannelNote {
+        channel: listing.channel.clone(),
+        thread: listing.thread.clone(),
+        removed: None,
+    };
+    Ok(note_channel_change(state, company, connector, &note, now)?)
+}
+
 /// Run one reconnect read-back scan for `(company, key)`:
 /// - Absent/`NULL` watermark starts at `scan_started - ANSWERING_BOUND`.
 /// - Saved watermark starts at `watermark_us - SCAN_OVERLAP`.
@@ -73,6 +97,8 @@ pub(crate) fn blocking<R>(work: impl FnOnce() -> R) -> R {
 /// - Older addressed messages (`occurred_at() < scan_started - ANSWERING_BOUND`)
 ///   discovered when a prior watermark exists are surfaced via operator
 ///   anomaly notification without a persistent 30-day ledger.
+/// - A thread of a channel with one agent that differs from what that agent was
+///   given is noted for it.
 /// - Only a completed scan advances `connector_watermarks.watermark_us`.
 pub(crate) async fn scan(args: ScanArgs<'_>) -> Result<Scanned, ConnectorError> {
     let ScanArgs {
@@ -126,6 +152,10 @@ pub(crate) async fn scan(args: ScanArgs<'_>) -> Result<Scanned, ConnectorError> 
             return Ok(Scanned::Done);
         }
 
+        for listing in &page.threads {
+            blocking(|| note_changed_thread(&state, company, key, listing, clock()))
+                .map_err(failed)?;
+        }
         for (item, link) in page.items {
             if item.connector != key {
                 let err = failed("unexpected connector during read-back");
@@ -253,7 +283,11 @@ mod tests {
             let idx: usize = position.as_deref().map_or(0, |p| p.parse().unwrap());
             let items = self.pages.get(idx).cloned().unwrap_or_default();
             let next = (idx + 1 < self.pages.len()).then(|| (idx + 1).to_string());
-            Ok(ReadBackPage { items, next })
+            Ok(ReadBackPage {
+                items,
+                threads: Vec::new(),
+                next,
+            })
         }
         async fn admit(&self, _: &str) -> Admission {
             Admission::NotOwn
@@ -344,6 +378,7 @@ mod tests {
             registration: None,
             reply_reference: None,
             edit: None,
+            channel: None,
         }
     }
 

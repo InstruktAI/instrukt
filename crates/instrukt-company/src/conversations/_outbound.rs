@@ -28,7 +28,7 @@ use instrukt_connector::{
     AnswerDisposition, AnswerReceipt, Connector, ConnectorError, PostOrigin, ReachableChannel,
     ReachableMember, RequestContext, ResolvedTarget, SecretResolver, TargetKind, TargetSpec,
 };
-use instrukt_core::config::{Configuration, SecretSource, SessionScope, resolve_secret_from};
+use instrukt_core::config::{Configuration, SecretSource, resolve_secret_from};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SessionRef};
 use instrukt_outside::{Gate, Report};
@@ -47,6 +47,7 @@ use super::_binding::{
     verify_binding_registration,
 };
 use super::_delivery_identity::create_post_origin;
+use super::_scope::BindingScope;
 use super::_speaker::{
     ConversationBinding, SpeakerError, conversation_binding, resolve_active_turn_within,
     validate_target_conversation,
@@ -89,6 +90,8 @@ const REPLY_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ReplyOrigin {
     AddressedTurn {
+        /// Where the message being answered stands.
+        conversation: String,
         message: String,
         /// The speaker's provider identity, when the provider reports them as
         /// a workspace administrator.
@@ -446,22 +449,49 @@ pub(super) fn open_outreach_connector(
     })
 }
 
+/// Where the agent of `channel` replies: under the message that calls it, at
+/// the top level when none does, or in the place of the channel it names.
+fn place_in_channel(
+    connector: &dyn Connector,
+    channel: &str,
+    requested: Option<&str>,
+    origin: &ReplyOrigin,
+) -> Result<String, ConversationError> {
+    let Some(requested) = requested.map(str::trim) else {
+        return Ok(match origin {
+            ReplyOrigin::AddressedTurn { conversation, .. } => conversation.clone(),
+            ReplyOrigin::DirectOrCrossConversation => channel.to_owned(),
+        });
+    };
+    if connector
+        .channel_history()
+        .is_some_and(|history| history.channel_of(requested) == channel)
+    {
+        return Ok(requested.to_owned());
+    }
+    Err(ConversationError::Refused(format!(
+        "conversation `{requested}` is outside this session's channel `{channel}`"
+    )))
+}
+
 fn resolve_reply_origin(
     home: &Home,
     caller: &SessionRef,
     binding: &ConversationBinding,
-    target_conversation: &str,
+    target_conversation: Option<&str>,
     adapter: &dyn RuntimeAdapter,
 ) -> Result<ReplyOrigin, ConversationError> {
     match resolve_active_turn_within(home, caller, adapter, REPLY_OBSERVATION_TIMEOUT) {
         Ok(Some(active)) => {
-            if binding.session_scope == SessionScope::Company
-                && active.conversation != target_conversation
+            // The agent of a channel may answer in another of its threads.
+            if binding.session_scope == BindingScope::Company
+                && Some(active.conversation.as_str()) != target_conversation
             {
                 Ok(ReplyOrigin::DirectOrCrossConversation)
             } else {
                 let speaker = active.speaker;
                 Ok(ReplyOrigin::AddressedTurn {
+                    conversation: active.conversation,
                     message: active.message,
                     administrator: speaker.identity.filter(|_| speaker.is_admin),
                 })
@@ -631,7 +661,6 @@ fn unchanged_registration(
 struct PostedSettlement<'a> {
     home: &'a Home,
     binding: &'a ConversationBinding,
-    target: &'a str,
     origin: &'a ReplyOrigin,
     receipts: &'a [AnswerReceipt],
     now: Timestamp,
@@ -641,12 +670,16 @@ fn record_posted_reply(settlement: PostedSettlement<'_>) -> Result<(), Conversat
     let PostedSettlement {
         home,
         binding,
-        target,
         origin,
         receipts,
         now,
     } = settlement;
-    let ReplyOrigin::AddressedTurn { message, .. } = origin else {
+    let ReplyOrigin::AddressedTurn {
+        conversation,
+        message,
+        ..
+    } = origin
+    else {
         return Ok(());
     };
     let replied_at = receipts
@@ -659,7 +692,7 @@ fn record_posted_reply(settlement: PostedSettlement<'_>) -> Result<(), Conversat
     let key = TurnKey {
         company: &binding.company,
         connector: &binding.connector,
-        conversation: target,
+        conversation,
         message,
     };
     mark_replied(
@@ -792,8 +825,32 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
     let current_reg =
         current_push_registration_from_home(home, &binding.company, &binding.connector)?;
     verify_binding_registration(&binding.conversation, current_reg.as_deref())?;
-    let target = validate_target_conversation(home, &binding, requested_conversation)?;
-    let origin = resolve_reply_origin(home, caller, &binding, &target, adapter)?;
+    let named =
+        match binding.session_scope {
+            BindingScope::Channel => None,
+            BindingScope::Conversation | BindingScope::Company => Some(
+                validate_target_conversation(home, &binding, requested_conversation)?,
+            ),
+        };
+    let origin = resolve_reply_origin(home, caller, &binding, named.as_deref(), adapter)?;
+    let connector = open_connector_for_binding(
+        home,
+        &binding,
+        builders,
+        env_lookup,
+        meter,
+        "company.reply",
+        now,
+    )?;
+    let target = match named {
+        Some(target) => target,
+        None => place_in_channel(
+            connector.as_ref(),
+            &binding.conversation,
+            requested_conversation,
+            &origin,
+        )?,
+    };
     let exact_message = match &origin {
         ReplyOrigin::AddressedTurn { message, .. } => Some(message.as_str()),
         ReplyOrigin::DirectOrCrossConversation => None,
@@ -821,15 +878,6 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
             )
         })
         .transpose()?;
-    let connector = open_connector_for_binding(
-        home,
-        &binding,
-        builders,
-        env_lookup,
-        meter,
-        "company.reply",
-        now,
-    )?;
     let parts = split(text, connector.limits().message_chars);
     if parts.is_empty() {
         return Err(ConversationError::Refused(
@@ -874,7 +922,6 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
     record_posted_reply(PostedSettlement {
         home,
         binding: &binding,
-        target: &target,
         origin: &origin,
         receipts: &receipts,
         now,

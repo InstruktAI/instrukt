@@ -6,11 +6,12 @@
 //! acking; `instrukt-outside` owns backoff and outage timing, and
 //! `connector_host` owns reconnect scheduling and `ConnectionState::Failed`
 //! reporting (see `project/instrukt/adr/0001-slack-socket-mode-transport`).
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use instrukt_connector::{ConnectorError, Inbox, Incoming};
+use instrukt_connector::{ChannelNote, ConnectorError, Inbox, Incoming};
 use instrukt_outside::{Attempted, Extent, Reason, Settings, Tried, Unavailable};
 use serde_json::{Value, json};
 use slack_morphism::prelude::SlackEventCallbackBody;
@@ -20,6 +21,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tracing::instrument::WithSubscriber as _;
 
+use crate::_history::{changed, in_channel};
 use crate::_outside::{socket_judgment, token_key};
 use crate::{
     AddressEvidence, EDITED, LOG_TARGET, Me, SlackApi, WEB_API_TIMEOUT, addressed_sender,
@@ -201,6 +203,7 @@ async fn open_socket(
 /// pacing and `ConnectionState::Failed`.
 pub(crate) async fn session(
     api: &SlackApi,
+    channel_agents: &BTreeSet<String>,
     inbox: Arc<dyn Inbox>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<(), ConnectorError> {
@@ -293,6 +296,14 @@ pub(crate) async fn session(
                         None => Ok(()),
                     }
                 }
+                // A message that addresses the agent in a channel arrives as an
+                // `app_mention` of its own.
+                Some(raw_event) if in_channel(raw_event) => {
+                    match changed(raw_event, &me, channel_agents) {
+                        Some(note) => record_change(&inbox, note).await,
+                        None => Ok(()),
+                    }
+                }
                 Some(raw_event) => {
                     match serde_json::from_value::<SlackEventCallbackBody>(raw_event.clone())
                         .map_err(|error| error.to_string())
@@ -349,6 +360,15 @@ pub(crate) async fn session(
                 unretained = true;
             }
         }
+    }
+}
+
+/// Hand `note` to the host, returning once it is durably recorded.
+async fn record_change(inbox: &Arc<dyn Inbox>, note: ChannelNote) -> Result<(), String> {
+    let inbox = Arc::clone(inbox);
+    match tokio::task::spawn_blocking(move || inbox.channel_changed(note)).await {
+        Ok(recorded) => recorded.map_err(|error| error.to_string()),
+        Err(error) => Err(format!("change recording task failed: {error}")),
     }
 }
 
@@ -434,6 +454,7 @@ pub(crate) fn receive(
         registration: None,
         reply_reference: None,
         edit: addressing_edit(record)?,
+        channel: thread.map(|_| channel.to_owned()),
     };
     Ok(Some(incoming))
 }

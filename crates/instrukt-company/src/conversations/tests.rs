@@ -317,6 +317,7 @@ fn sample_turn(dispatch_id: &str, replied_at: Option<Timestamp>) -> TurnRecord {
         replied_at,
         edited_at: None,
         edit_feedback_at: None,
+        channel: None,
         updated_at: t0,
     }
 }
@@ -727,6 +728,8 @@ fn speaker_enforces_three_outcomes_and_fail_closed_packet_ref_matching() {
             boundary,
             packet_ref: Some(real_packet.as_str()),
             reply_reference: None,
+            channel: None,
+            gives: None,
             now: "2026-11-20T10:00:00Z".parse().unwrap(),
         },
     )
@@ -1085,6 +1088,8 @@ fn seed_dispatched<'a>(
             boundary: "0123456789abcdef0123456789abcdef",
             packet_ref,
             reply_reference: None,
+            channel: None,
+            gives: None,
             now,
         },
     )
@@ -1296,6 +1301,8 @@ fn prune_settled_turns_batches_old_settled_rows_sets_turns_pruned_and_keeps_unse
                 boundary: "0123456789abcdef0123456789abcdef",
                 packet_ref: None,
                 reply_reference: None,
+                channel: None,
+                gives: None,
                 now: ts,
             },
         )
@@ -1436,6 +1443,8 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
             boundary: "0123456789abcdef0123456789abcdef",
             packet_ref: None,
             reply_reference: None,
+            channel: None,
+            gives: None,
             now: old_ts,
         },
     )
@@ -1460,6 +1469,8 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
             boundary: "0123456789abcdef0123456789abcdef",
             packet_ref: Some("pkt-2"),
             reply_reference: None,
+            channel: None,
+            gives: None,
             now,
         },
     )
@@ -1514,12 +1525,12 @@ fn a_message_may_have_a_pruned_turn_only_when_no_kept_turn_settled_before_it() {
         conversation: "C1",
         message: "m-edited",
     };
-    assert!(!turn_may_be_pruned(&state, &edited, pruned_at).unwrap());
+    assert!(!turn_may_be_pruned(&state, &edited, None, pruned_at).unwrap());
 
     assert_eq!(prune_settled_turns(&home, now).unwrap(), 1);
 
-    assert!(turn_may_be_pruned(&state, &edited, pruned_at).unwrap());
-    assert!(!turn_may_be_pruned(&state, &edited, now).unwrap());
+    assert!(turn_may_be_pruned(&state, &edited, None, pruned_at).unwrap());
+    assert!(!turn_may_be_pruned(&state, &edited, None, now).unwrap());
 }
 
 #[test]
@@ -1620,3 +1631,75 @@ fn stored_states_read_back_as_their_variants() {
 
 #[path = "_turn_file_tests.rs"]
 mod turn_file_flow;
+
+#[test]
+fn a_channels_changes_count_as_given_once_their_message_is_answered_and_not_when_it_fails() {
+    use super::_channel_store::{given, note_channel_change, notes};
+    use super::_store::{ensure_channel_binding, mark_replied, mark_retry_pending};
+    use instrukt_connector::ChannelNote;
+
+    let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+    let home = Home::at_user_home(root.path().to_path_buf());
+    let state = RunnerState::new(&home);
+    let acme = ProjectSlug::parse("acme").unwrap();
+    let role = RoleName::parse(COMPANY_AGENT_ROLE).unwrap();
+    let session: SessionRef = "t3:thread-1".parse().unwrap();
+    let binding = ensure_channel_binding(&state, &acme, "slack", "C1", &role).unwrap();
+    set_binding_session(&state, &binding, &session).unwrap();
+    let now: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
+    let noted = |thread: &str, at: Timestamp| {
+        let note = ChannelNote {
+            channel: "C1".into(),
+            thread: thread.into(),
+            removed: None,
+        };
+        note_channel_change(&state, &acme, "slack", &note, at).unwrap();
+    };
+    noted("before-the-reading", now - SignedDuration::from_secs(1));
+    noted("after-the-reading", now + SignedDuration::from_secs(1));
+    let k = TurnKey {
+        company: &acme,
+        connector: "slack",
+        conversation: "C1/1.0",
+        message: "1.0",
+    };
+    let read_us = now.as_microsecond();
+    let gives = format!(
+        r#"{{"read_us":{read_us},"called_us":1,"top":{{"through_us":1,"replies":0,"posts":{{}}}},"threads":{{}}}}"#
+    );
+    record_dispatched(
+        &state,
+        &DispatchedTurn {
+            key: k.clone(),
+            sender: "U1",
+            sender_name: "Anna",
+            sender_email: None,
+            sender_is_admin: false,
+            is_direct: false,
+            dispatch_command_id: Some("cmd-1"),
+            boundary: "0123456789abcdef",
+            packet_ref: None,
+            reply_reference: None,
+            channel: Some("C1"),
+            gives: Some(&gives),
+            now,
+        },
+    )
+    .unwrap();
+    let held = |receiver: &SessionRef| {
+        given(&state, &acme, "slack", "C1", Some(receiver))
+            .unwrap()
+            .map(|given| given.read_us())
+    };
+    mark_retry_pending(&state, &k, "the turn failed", now).unwrap();
+    assert_eq!(held(&session), None);
+    assert_eq!(notes(&state, &acme, "slack", "C1").unwrap().len(), 2);
+
+    mark_replied(&state, &k, None, now, now).unwrap();
+    assert_eq!(held(&session), Some(read_us));
+    let waiting = notes(&state, &acme, "slack", "C1").unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].thread, "after-the-reading");
+    // A session that takes its place was never called there.
+    assert_eq!(held(&"t3:thread-2".parse().unwrap()), None);
+}
