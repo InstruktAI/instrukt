@@ -32,6 +32,7 @@ mod _feedback;
 mod _generation;
 mod _github_org;
 mod _helpdesk;
+mod _home_owner;
 mod _identity;
 mod _interpolate;
 mod _jailed;
@@ -134,6 +135,7 @@ pub use _helpdesk::{
     HelpdeskHandoverConfig, HelpdeskRetentionConfig, INTERNAL_HANDOVER_CONNECTOR_KINDS,
     withholds_helpdesk,
 };
+pub use _home_owner::{HomeOwner, home_owner};
 pub use _identity::{
     COMPANY_NAME_KEY, CatalogOwner, CatalogOwnerFinding, CompanyIdentity, CompanyName,
     CompanyNameError, IdentityFinding, catalog_owner, company_identity,

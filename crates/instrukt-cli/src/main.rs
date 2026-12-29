@@ -105,7 +105,7 @@ enum Command {
     Tick(runner::TickArgs),
     /// Scheduled tick status.
     Ticks(runner::TicksArgs),
-    /// Read the live fleet membership record and capability-removal readiness.
+    /// The developer's computers: fleet membership, and which projects each can build.
     Fleet(fleet::FleetArgs),
     /// Inspect active and settled native runtime threads.
     Sessions(runner::SessionsArgs),

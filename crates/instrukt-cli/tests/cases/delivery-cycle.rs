@@ -1110,6 +1110,12 @@ fn v63_upgrade_retires_unbound_drivers_migrates_bound_driver_and_preserves_resum
     fn downgrade_to_v62(db: &Connection) {
         db.execute_batch(
             "DROP TABLE customer_channels;
+             DROP TABLE build_readiness;
+             ALTER TABLE executions DROP COLUMN absence;
+             DROP TABLE hosted_todos;
+             DROP TABLE todo_remote_commands;
+             DROP TABLE todo_placement_history;
+             DROP TABLE todo_placements;
              ALTER TABLE conversation_turns DROP COLUMN edited_at;
              ALTER TABLE conversation_turns DROP COLUMN edit_feedback_at;
              ALTER TABLE conversation_turns DROP COLUMN voice_echo_attempted_at;

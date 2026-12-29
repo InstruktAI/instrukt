@@ -19,6 +19,7 @@ use jiff::{SignedDuration, Timestamp};
 use super::_envelope::status_name as status_word;
 use super::_error::WorkError;
 use super::_model::{TodoAddress, TodoId, TodoRecord, TodoRef};
+use super::_placement;
 use super::_reflect;
 use super::_store::{self, LocalItem, Refusal, Store};
 use super::Work;
@@ -28,7 +29,8 @@ use crate::evidence::{Actor, ModelIdentity, ModelProvenance, TodoStatus};
 pub(crate) const RECOVERY_WINDOW: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 /// Why reflection is pending.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PendingReason {
     /// The machine has no usable App credentials.
     NoCredentials,
@@ -44,7 +46,8 @@ pub enum PendingReason {
 }
 
 /// Where an item's reflection stands, read from the local state database.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReflectionStatus {
     Reflected,
     Pending(PendingReason),
@@ -72,6 +75,8 @@ pub(crate) struct Session<'w> {
     pub docs_changed: Vec<std::path::PathBuf>,
     /// A group parent's pending documentation owed to its first child.
     pub pending_transfer: Option<(TodoSlug, TodoSlug)>,
+    /// The commit under way records what a refusal leaves behind.
+    refusing: bool,
 }
 
 impl<'w> Session<'w> {
@@ -80,7 +85,9 @@ impl<'w> Session<'w> {
     /// an older database once under the writer lock, and purges withdrawn work
     /// past its recovery window.
     pub fn open(work: &'w Work, project: &ProjectRef) -> Result<Self, WorkError> {
-        Self::open_parts(work, project, true).map(|(session, _, _)| session)
+        // A session elsewhere acts on its own todo alone; expired work of
+        // others is purged by the commands issued here.
+        Self::open_parts(work, project, work.remote().is_none()).map(|(session, _, _)| session)
     }
 
     /// Loads the project's local record for a read-only command or port:
@@ -99,8 +106,11 @@ impl<'w> Session<'w> {
     ) -> Result<(Self, String, String), WorkError> {
         let store = Store::new(work.home(), &project.slug);
         let config = Configuration::load(work.home(), Some(&project.root))?;
-        if let Some(finding) =
-            instrukt_core::config::validate_todos_screening(work.home(), Some(&project.root))?
+        let unready =
+            instrukt_core::config::validate_todos_screening(work.home(), Some(&project.root))?;
+        // In the checkout of a todo recorded elsewhere none is recorded here.
+        if let Some(finding) = unready
+            && !work.runs_for_another(&project.root)?
         {
             return Err(WorkError::TodosScreeningNotReady {
                 reason: finding.message,
@@ -138,6 +148,7 @@ impl<'w> Session<'w> {
             purged: Vec::new(),
             docs_changed: Vec::new(),
             pending_transfer: None,
+            refusing: false,
         };
         if purge {
             session.purge()?;
@@ -172,9 +183,9 @@ impl<'w> Session<'w> {
     }
 
     /// The session the caller runs in: the active runtime's, when one is
-    /// active.
+    /// active, or for a command from another computer the session there.
     pub fn caller_session(&self) -> Result<Option<SessionRef>, WorkError> {
-        Ok(self.config.caller(self.work.env())?)
+        self.work.acting(&self.config)
     }
 
     /// The model a stamp by `actor` records: for a session, what its
@@ -184,6 +195,10 @@ impl<'w> Session<'w> {
         let Actor::Session(session) = actor else {
             return (None, ModelProvenance::OutsideSession);
         };
+        // This computer's runtime knows nothing of a session elsewhere.
+        if self.work.remote().is_some() {
+            return (None, ModelProvenance::Unknown);
+        }
         match Sessions::new(
             self.work.home(),
             &self.config,
@@ -230,7 +245,15 @@ impl<'w> Session<'w> {
     /// The local item `slug` addresses. A todo this computer's record does
     /// not hold is unknown. Reads nothing from GitHub.
     pub fn enter(&mut self, slug: &TodoSlug) -> Result<usize, WorkError> {
-        let Some(index) = self.find(slug, false) else {
+        let found = self.find(slug, false);
+        if let Some(remote) = self.work.remote() {
+            _placement::admit_todo(
+                &self.store,
+                remote,
+                found.map(|index| &self.items[index].record.id),
+            )?;
+        }
+        let Some(index) = found else {
             return Err(self.absent(slug));
         };
         if self.target.is_none() {
@@ -289,6 +312,20 @@ impl<'w> Session<'w> {
         change: impl FnOnce(&mut Self) -> Result<T, WorkError>,
     ) -> Result<T, WorkError> {
         self.commit_with_events(what, None, change)
+    }
+
+    /// [`Session::commit`] for what a refusal leaves behind, such as the
+    /// wait it names. The command itself is not applied: sent again from
+    /// another computer, it is judged and refused again.
+    pub fn commit_refusal<T>(
+        &mut self,
+        what: &'static str,
+        change: impl FnOnce(&mut Self) -> Result<T, WorkError>,
+    ) -> Result<T, WorkError> {
+        self.refusing = true;
+        let committed = self.commit(what, change);
+        self.refusing = false;
+        committed
     }
 
     /// [`Session::commit`], appending `events` to the runner's event log in
@@ -476,7 +513,16 @@ impl<'w> Session<'w> {
                 super::_assignment::newly_recorded(&mine.bindings, base)
             })
             .collect();
+        let remote = self.work.remote();
         let result = self.store.write(|tx, path, project| {
+            if let Some(remote) = remote {
+                let written: Vec<(&TodoId, u64)> = changed
+                    .iter()
+                    .map(|&index| &self.items[index].record)
+                    .map(|record| (&record.id, record.revision))
+                    .collect();
+                _placement::apply(tx, path, remote, &written, self.refusing)?;
+            }
             // Check membership admission and reactivation detachment against
             // live transaction state before saving new members so a stale
             // attachment cannot join a completed/qualifying group and a
@@ -862,6 +908,19 @@ impl<'w> Session<'w> {
     /// `<slug>@<prefix>` the exact entry, retained ones included. A plain
     /// slug with only retained entries is refused naming their addresses.
     pub fn locate(&self, address: &TodoAddress) -> Result<usize, WorkError> {
+        let found = self.locate_here(address);
+        if let Some(remote) = self.work.remote() {
+            let entered = found.as_ref().ok();
+            _placement::admit_todo(
+                &self.store,
+                remote,
+                entered.map(|&index| &self.items[index].record.id),
+            )?;
+        }
+        found
+    }
+
+    fn locate_here(&self, address: &TodoAddress) -> Result<usize, WorkError> {
         let slug = &address.slug;
         if address.identity.is_none() {
             if let Some(index) = self.find(slug, false) {
@@ -874,6 +933,15 @@ impl<'w> Session<'w> {
 
     /// The error for a todo this computer's record does not hold.
     pub fn absent(&self, slug: &TodoSlug) -> WorkError {
+        match self.work.elsewhere(&self.project, slug) {
+            Ok(Some(_)) => {
+                return WorkError::refused(format!(
+                    "`{slug}` runs here and is recorded on its home computer; run this command there"
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => return error,
+        }
         WorkError::UnknownTodo {
             project: self.project.slug.clone(),
             todo: slug.clone(),

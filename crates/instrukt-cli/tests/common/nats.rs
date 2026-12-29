@@ -16,6 +16,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(200);
 const STDERR_CAPTURE_LIMIT: usize = 8 * 1024;
 
 pub struct NatsServer {
+    /// The seed of each computer's key, by its machine id, on a server that
+    /// grants every key its own rights.
+    seeds: std::collections::BTreeMap<String, String>,
     pub url: String,
     child: Child,
     args: Vec<String>,
@@ -86,6 +89,7 @@ impl NatsServer {
         let child = start(&args, port)
             .unwrap_or_else(|failure| panic!("disposable NATS failed to start: {failure}"));
         NatsServer {
+            seeds: std::collections::BTreeMap::new(),
             url: format!("nats://127.0.0.1:{port}"),
             child,
             args,
@@ -105,6 +109,7 @@ impl NatsServer {
             )
         });
         NatsServer {
+            seeds: std::collections::BTreeMap::new(),
             url: format!("nats://127.0.0.1:{port}"),
             child,
             args,
@@ -148,6 +153,7 @@ impl NatsServer {
             panic!("disposable authorized NATS failed to start: {failure}")
         });
         NatsServer {
+            seeds: std::collections::BTreeMap::new(),
             url: format!("nats://127.0.0.1:{port}"),
             child,
             args,
@@ -155,6 +161,78 @@ impl NatsServer {
             _store: Some(store),
             _port_hold: Some(port_hold),
         }
+    }
+
+    /// A server the developer's `computers` share, by their machine ids. Each
+    /// key may do what the platform needs of a developer's own computer, and
+    /// speak and listen as itself alone.
+    pub fn shared_by(computers: &[&str]) -> Self {
+        let store = tempfile::Builder::new()
+            .prefix("instrukt-nats-shared-")
+            .tempdir()
+            .unwrap();
+        let mut seeds = std::collections::BTreeMap::new();
+        let mut users = String::new();
+        for computer in computers {
+            let key = nkeys::KeyPair::new_user();
+            let id = instrukt_core::machine::MachineId::parse(computer).unwrap();
+            let own = instrukt_runner::transport::peers::rights(&id);
+            let shared = [
+                "instrukt.local.>",
+                "instrukt.cluster.>",
+                "instrukt.fleet.>",
+                "instrukt.relay.>",
+            ];
+            let publish = ["$JS.API.>", "$JS.ACK.>", "$KV.>"];
+            let quoted = |subjects: Vec<&str>| {
+                let quoted: Vec<String> = subjects
+                    .iter()
+                    .map(|subject| format!("{subject:?}"))
+                    .collect();
+                quoted.join(", ")
+            };
+            let speak = own.publish.iter().map(String::as_str);
+            let hear = own.subscribe.iter().map(String::as_str);
+            users.push_str(&format!(
+                "    {{ nkey: {:?}, permissions: {{ publish: [{}], subscribe: [{}] }} }}\n",
+                key.public_key(),
+                quoted(shared.into_iter().chain(publish).chain(speak).collect()),
+                quoted(shared.into_iter().chain(["_INBOX.>"]).chain(hear).collect()),
+            ));
+            seeds.insert((*computer).to_owned(), key.seed().unwrap());
+        }
+        let (port_hold, port) = PortHold::new();
+        let config = store.path().join("nats.conf");
+        std::fs::write(
+            &config,
+            format!(
+                "host: \"127.0.0.1\"\nport: {port}\njetstream {{ store_dir: {:?} }}\nauthorization {{ users: [\n{users}] }}\n",
+                store.path().join("js")
+            ),
+        )
+        .unwrap();
+        let args = vec!["-c".into(), config.display().to_string()];
+        let child = start(&args, port)
+            .unwrap_or_else(|failure| panic!("disposable shared NATS failed to start: {failure}"));
+        NatsServer {
+            seeds,
+            url: format!("nats://127.0.0.1:{port}"),
+            child,
+            args,
+            port,
+            _store: Some(store),
+            _port_hold: Some(port_hold),
+        }
+    }
+
+    /// The seed of the key of `computer`, on a server that grants rights.
+    pub fn seed(&self, computer: &str) -> Option<&str> {
+        self.seeds.get(computer).map(String::as_str)
+    }
+
+    /// A connection with the key of `computer`.
+    pub fn client_of(&self, computer: &str) -> instrukt_runner::transport::NatsClient {
+        client_with_seed(&self.url, self.seed(computer).unwrap())
     }
 
     /// The loopback TCP port this server listens on.

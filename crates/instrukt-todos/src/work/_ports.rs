@@ -23,6 +23,7 @@ use super::_envelope::ShownStatus;
 use super::_error::WorkError;
 use super::_model::{Binding, Claim, TodoId, TodoRecord};
 use super::_reflection_session::ReflectionSession;
+use super::_remote::RemoteOperation;
 use super::_session::{self, Session};
 use super::_store;
 use super::Work;
@@ -96,10 +97,12 @@ impl Pickup for Work {
         &self,
         project: &ProjectRef,
     ) -> Result<Vec<ActiveTodoSummary>, WorkInterfaceError> {
-        let s = Session::open_read(self, project)?;
-        let machine = s.machine()?;
+        // Read from the record alone: a computer that runs only others' todos
+        // has nothing set up for todos of its own.
+        let items = _store::Store::new(self.home(), &project.slug).items()?;
+        let machine = instrukt_core::machine::machine_id(self.home()).map_err(WorkError::from)?;
         let mut out = Vec::new();
-        for item in &s.items {
+        for item in &items {
             let record = &item.record;
             if record.status != TodoStatus::Active || record.hold.is_some() {
                 continue;
@@ -122,6 +125,9 @@ impl Claims for Work {
         todo: &TodoSlug,
         claimant: &Claimant,
     ) -> Result<ClaimOutcome, WorkInterfaceError> {
+        if let Some(home) = self.elsewhere(project, todo)? {
+            return Ok(home.claim()?);
+        }
         let mut s = Session::open(self, project)?;
         let index = s.enter(todo)?;
         let machine = s.machine()?;
@@ -460,6 +466,9 @@ impl SessionBindings for Work {
         let mut s = Session::open(self, project)?;
         let index = s.enter(todo)?;
         let machine = s.machine()?;
+        // A placed todo's checkout is on its computer: no path or branch
+        // here says anything about it.
+        let placed = self.placement(project, todo)?.is_some();
         let record = &s.items[index].record;
         if record.status != TodoStatus::Active
             || record.hold.is_some()
@@ -482,7 +491,9 @@ impl SessionBindings for Work {
                     && b.attempt.assignment == AssignmentKind::Driver
                     && b.attempt.lane == Some(*lane)
                     && b.session.is_some()
-                    && b.worktree.as_ref().is_some_and(|tree| tree.is_dir())
+                    && b.worktree
+                        .as_ref()
+                        .is_some_and(|tree| placed || tree.is_dir())
                     && b.attempt.failed_at.is_none()
             })
             .cloned()
@@ -561,15 +572,17 @@ impl SessionBindings for Work {
                         .to_string(),
                 }));
             }
-            if instrukt_core::git::succeeds(
-                &project.root,
-                [
-                    "show-ref",
-                    "--verify",
-                    "--quiet",
-                    &format!("refs/heads/{branch}"),
-                ],
-            )? {
+            if !placed
+                && instrukt_core::git::succeeds(
+                    &project.root,
+                    [
+                        "show-ref",
+                        "--verify",
+                        "--quiet",
+                        &format!("refs/heads/{branch}"),
+                    ],
+                )?
+            {
                 return Err(WorkError::refused(format!(
                     "todo branch `{branch}` already exists; no replacement worktree is created"
                 )));
@@ -1147,6 +1160,10 @@ impl WorkEvidence for Work {
         project: &ProjectRef,
         todo: &TodoSlug,
     ) -> Result<Option<TodoEvidence>, WorkInterfaceError> {
+        if let Some(home) = self.elsewhere(project, todo)? {
+            let view: super::TodoView = home.read(RemoteOperation::Show)?;
+            return Ok(Some(to_evidence(view.record, view.expanded_prerequisites)));
+        }
         let s = Session::open_read(self, project)?;
         let Some(index) = s.find(todo, true) else {
             return Ok(None);
@@ -1277,7 +1294,11 @@ impl TodoTargetWorkspace for Work {
             .map_err(StateDbError::sqlite(state.path()))
             .map_err(|e| failed(e.to_string()))?
         else {
-            return Ok(None);
+            // A todo recorded elsewhere has its checkout here while it runs
+            // here.
+            let runs_here = super::_hosted::hosted_here(&state, project, slug)
+                .map_err(|e| failed(e.to_string()))?;
+            return Ok(runs_here.then(TodoTargetRecord::default));
         };
         let branch: Option<String> = state
             .conn()

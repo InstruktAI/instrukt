@@ -3,6 +3,7 @@
 
 pub mod _conversation_relay;
 pub mod nats;
+pub mod peers;
 
 pub use _conversation_relay as conversation_relay;
 

@@ -65,7 +65,7 @@ impl Purge for T3 {
         let mut changed = false;
         let mut unsupported = None;
         let dispatched = _t3_readiness::dispatch(
-            self.access(&home),
+            self.access(&home, None),
             "instrukt-retention",
             "purge",
             serde_json::json!({"type":"thread.delete", "commandId":command.as_str(), "threadId":observed.root.id.as_str()}),

@@ -396,6 +396,10 @@ pub fn runner(env: &TestEnv) -> Runner {
 /// its global layer, with the machine id `id`.
 pub fn join_cluster(env: &TestEnv, cluster: &crate::common::nats::NatsServer, id: &str) {
     computer(env, id);
+    if let Some(seed) = cluster.seed(id) {
+        let home = instrukt_core::home::Home::at_user_home(env.home().into());
+        instrukt_core::config::set_secret(&home, "INSTRUKT_NATS_SEED", seed).unwrap();
+    }
     let path = env.instrukt_home().join("instrukt.yaml");
     let mut global = std::fs::read_to_string(&path).unwrap();
     global.push_str(&cluster.declaration(env, None));
@@ -408,7 +412,12 @@ pub fn cluster_client(env: &TestEnv) -> instrukt_runner::transport::NatsClient {
         &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
     )
     .unwrap();
-    crate::common::nats::client(config["nats"]["local"]["url"].as_str().unwrap())
+    let url = config["nats"]["local"]["url"].as_str().unwrap();
+    let home = instrukt_core::home::Home::at_user_home(env.home().into());
+    match instrukt_core::config::resolve_secret(&home, "${INSTRUKT_NATS_SEED}") {
+        Ok(seed) => crate::common::nats::client_with_seed(url, &seed),
+        Err(_) => crate::common::nats::client(url),
+    }
 }
 
 /// `instrukt run` on `env`'s computer, once its evaluation responder has

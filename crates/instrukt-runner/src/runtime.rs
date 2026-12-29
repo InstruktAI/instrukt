@@ -5,13 +5,13 @@ use instrukt_core::ids::SessionRef;
 pub use instrukt_runtime::{
     ActiveTurn, Capability, CapacityOutcome, CapacityReport, CapacityResult, CapacityWatch,
     DeliveryRealization, DispatchError, ExecutionRootCause, ExecutionRootMode, ExecutionRootStatus,
-    InputObservation, InputState, LaunchInteractionMode, LaunchRuntimeMode, NativeActivity,
-    NativeCause, NativeDiagnostic, NativeLaunch, ObservedSnapshot, ObservedTurn, OpeningInput,
-    OpeningText, Presence, ProviderFacts, ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, Readiness,
-    ReportedModel, ResolvedLaunchModes, RuntimeAdapter, RuntimeError, RuntimeFactory,
-    RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread,
-    ThreadLifecycle, TurnFile, TurnState, TypedInput, UsageWindow, WorktreeRequest, diagnose,
-    reference,
+    HostRoom, InputObservation, InputState, LaunchInteractionMode, LaunchRuntimeMode,
+    NativeActivity, NativeCause, NativeDiagnostic, NativeLaunch, ObservedSnapshot, ObservedTurn,
+    OpeningInput, OpeningText, Presence, ProviderFacts, ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT,
+    Readiness, ReportedModel, ResolvedLaunchModes, RuntimeAdapter, RuntimeError, RuntimeFactory,
+    RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence, SessionPlace, SessionPlaces,
+    SessionState, Thread, ThreadLifecycle, TurnFile, TurnState, TypedInput, UsageWindow,
+    WorktreeRequest, diagnose, reference,
 };
 pub use instrukt_runtime::{cold_text, purge};
 

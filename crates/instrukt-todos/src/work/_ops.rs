@@ -21,6 +21,7 @@ use super::_model::{
     Artifact, Delivery, ReleasedHold, SCHEMA, TodoAddress, TodoId, TodoRecord, TodoRef, Version,
     digest_of, valid_artifact_name,
 };
+use super::_remote::RemoteOperation;
 use super::_session::{ReflectionStatus, Session, exact_local, find_in, past_recovery, status_of};
 use super::_stamps::{self, StampInputs, StampRequest};
 use super::_store::{LocalItem, Store};
@@ -36,7 +37,7 @@ use crate::evidence::{
 
 /// A manual dispatch hold with its required causal reason and person-wait
 /// statement (`dependencies-and-holds`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ManualHold {
     pub reason: String,
     pub needs_human: bool,
@@ -59,13 +60,16 @@ pub struct CreateRequest {
 }
 
 /// `instrukt todo update`: every given change, applied together.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct UpdateRequest {
     pub slug: Option<TodoSlug>,
     pub kind: Option<TodoKind>,
     /// `Some(None)` clears the schedule.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "given")]
     pub schedule: Option<Option<TaskSchedule>>,
     /// `Some(None)` leaves the group.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "given")]
     pub group: Option<Option<TodoSlug>>,
     /// Replaces the whole prerequisite set; empty clears it.
     pub after: Option<Vec<TodoSlug>>,
@@ -77,6 +81,15 @@ pub struct UpdateRequest {
     pub unclaim: bool,
     /// Permits permanent orphan-artifact handling during a kind migration.
     pub force: bool,
+}
+
+/// A field that is present, whose own value may be none.
+fn given<'de, T, D>(value: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(value).map(Some)
 }
 
 /// A listing selection; the active set is the default.
@@ -98,7 +111,7 @@ pub struct StampOptions<'a> {
 }
 
 /// A change's result and where its reflection stands.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Outcome<T> {
     pub value: T,
     pub reflection: ReflectionStatus,
@@ -109,19 +122,19 @@ pub struct Outcome<T> {
 }
 
 /// What `instrukt todo update` changed, with the warnings it raised.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UpdateReport {
     pub record: TodoRecord,
     pub warnings: Vec<String>,
 }
 
 /// A todo as `instrukt todo show` presents it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TodoView {
     pub record: TodoRecord,
     /// The record status — active, iceboxed, held, delivered or withdrawn —
     /// exactly as reflection writes it to GitHub.
-    pub record_status: &'static str,
+    pub record_status: String,
     /// Where the todo's reflection stands.
     pub reflection: ReflectionStatus,
     pub issue: Option<u64>,
@@ -136,7 +149,7 @@ pub struct TodoView {
 }
 
 /// One prerequisite with the status this computer knows of it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PrerequisiteView {
     pub slug: TodoSlug,
     pub status: Option<TodoStatus>,
@@ -312,6 +325,9 @@ impl Work {
     /// Reads only this computer's local record without contacting GitHub
     /// or acquiring locks on a current-schema database.
     pub fn show(&self, project: &ProjectRef, address: &TodoAddress) -> Result<TodoView, WorkError> {
+        if let Some(home) = self.elsewhere(project, &address.slug)? {
+            return home.read(RemoteOperation::Show);
+        }
         let s = Session::open_read(self, project)?;
         let index = s.locate(address)?;
         Ok(view(&s, index))
@@ -417,6 +433,9 @@ impl Work {
         request: UpdateRequest,
         events: Option<&dyn EventLog>,
     ) -> Result<Outcome<UpdateReport>, WorkError> {
+        if let Some(home) = self.elsewhere(project, slug)? {
+            return home.update(request);
+        }
         let mut s = Session::open(self, project)?;
         let index = s.enter(slug)?;
         let actor = s.actor()?;
@@ -516,6 +535,16 @@ impl Work {
         s.take_written(index, row, "removed");
         if let Some(ref branch) = prepared.branch {
             delete_released_branch(&checkout, branch);
+        }
+        let id = &s.items[index].record.id;
+        let exchanged = github::tracked_remote(&checkout, &s.base)
+            .map_err(WorkError::from)
+            .and_then(|remote| match remote {
+                Some(remote) => super::_handover::forget(&checkout, &remote, id),
+                None => Ok(()),
+            });
+        if let Err(error) = exchanged {
+            tracing::warn!(event = "work_withdrawal_exchange_left", todo = %slug, %error);
         }
         drop(releasing);
         Ok(Outcome {
@@ -695,6 +724,9 @@ impl Work {
         events: Option<&dyn EventLog>,
         options: &StampOptions<'_>,
     ) -> Result<Outcome<StampRecord>, WorkError> {
+        if let Some(home) = self.elsewhere(project, slug)? {
+            return home.stamp(request);
+        }
         // Check active-turn provenance outside `writer.lock` before admitting
         // local human approvals (`--by human`) or `--carry-from` (`approvals`).
         if matches!(
@@ -717,7 +749,7 @@ impl Work {
             )));
         }
         let completed_head = completion
-            .map(|index| _attempts::completion_head(&record.bindings[index], cwd))
+            .map(|index| _attempts::completion_head(&record.bindings[index], self.checkouts(), cwd))
             .transpose()?
             .flatten();
         let mut workspace_head = completed_head.as_ref();
@@ -728,8 +760,13 @@ impl Work {
         ) {
             let irreversible_sign_off = s.config.workflow_irreversible_sign_off()?;
             if matches!(request, StampRequest::FinalizeReady) {
-                ready_head =
-                    _attempts::readiness(&record, cwd, &project.root, irreversible_sign_off)?;
+                ready_head = _attempts::readiness(
+                    &record,
+                    self.checkouts(),
+                    cwd,
+                    &project.root,
+                    irreversible_sign_off,
+                )?;
                 let owner_approval_required = s.config.review_owner_approval()?;
                 if let Some(pull_number) = s.items[index].reflection.pull {
                     let lacks_owner = super::review::_coreview_store::head_lacks_owner_approval(
@@ -773,7 +810,7 @@ impl Work {
                         let eval_fingerprint =
                             EvalFingerprint::current(self.home())?.map(|f| f.fingerprint);
                         let now = s.now;
-                        s.commit("irreversibility wait", |s| {
+                        s.commit_refusal("irreversibility wait", |s| {
                             let rec = &mut s.items[index].record;
                             let sequence = rec.next_sequence();
                             rec.stamps.push(StampRecord {
@@ -817,7 +854,7 @@ impl Work {
                     let plan = record
                         .current_digest(artifact_names::IMPLEMENTATION_PLAN)
                         .cloned();
-                    s.commit("work gate held", |s| {
+                    s.commit_refusal("work gate held", |s| {
                         place_work_gate_hold(&mut s.items[index].record, plan, &meta);
                         Ok(())
                     })?;
@@ -854,6 +891,7 @@ impl Work {
             request,
             &record,
             &StampInputs {
+                checkouts: self.checkouts(),
                 cwd,
                 project_root: &project.root,
                 base_branch: &base,
@@ -1086,7 +1124,7 @@ impl Work {
         }
         if completion.is_none() {
             let replay = if _attempts::completes_attempt(request) {
-                completion_replay(&record, cwd, &stamp)?
+                completion_replay(&record, self.checkouts(), cwd, &stamp)?
             } else {
                 None
             };
@@ -1254,6 +1292,9 @@ impl Work {
         if content.trim().is_empty() {
             return Err(WorkError::refused("an artifact version needs content"));
         }
+        if let Some(home) = self.elsewhere(project, slug)? {
+            return home.write_artifact(name, content);
+        }
         let mut s = Session::open(self, project)?;
         let index = s.enter(slug)?;
         let record = &s.items[index].record;
@@ -1378,6 +1419,10 @@ impl Work {
         project: &ProjectRef,
         address: &TodoAddress,
     ) -> Result<Vec<Artifact>, WorkError> {
+        if let Some(home) = self.elsewhere(project, &address.slug)? {
+            let view: TodoView = home.read(RemoteOperation::Show)?;
+            return Ok(view.record.artifacts);
+        }
         Ok(self.local_record(project, address)?.artifacts)
     }
 
@@ -1388,6 +1433,9 @@ impl Work {
         address: &TodoAddress,
         name: &str,
     ) -> Result<String, WorkError> {
+        if let Some(home) = self.elsewhere(project, &address.slug)? {
+            return home.read(RemoteOperation::ReadArtifact { name: name.into() });
+        }
         let record = self.local_record(project, address)?;
         let version = record
             .artifact(name)
@@ -1408,6 +1456,13 @@ impl Work {
         old: &str,
         new: &str,
     ) -> Result<Vec<DiffLine>, WorkError> {
+        if let Some(home) = self.elsewhere(project, &address.slug)? {
+            return home.read(RemoteOperation::DiffArtifact {
+                name: name.into(),
+                old: old.into(),
+                new: new.into(),
+            });
+        }
         let record = self.local_record(project, address)?;
         let slug = &address.slug;
         let artifact = record
@@ -2054,6 +2109,7 @@ fn writable(record: &TodoRecord) -> Result<(), WorkError> {
 /// An unchanged completion can replay the retained stamp of the caller's attempt.
 fn completion_replay<'r>(
     record: &'r TodoRecord,
+    checkouts: super::Checkouts<'_>,
     cwd: &Path,
     proposed: &StampRecord,
 ) -> Result<Option<&'r StampRecord>, WorkError> {
@@ -2115,7 +2171,10 @@ fn completion_replay<'r>(
         }
         _ => prior.fact == proposed.fact,
     };
-    if same_fact && prior.actor == proposed.actor && _attempts::matches_completion(binding, cwd)? {
+    if same_fact
+        && prior.actor == proposed.actor
+        && _attempts::matches_completion(binding, checkouts, cwd)?
+    {
         Ok(Some(prior))
     } else {
         Ok(None)
@@ -2211,7 +2270,7 @@ fn view(s: &Session<'_>, index: usize) -> TodoView {
         .collect();
     children.sort_by(|a, b| a.slug.cmp(&b.slug).then_with(|| a.id.cmp(&b.id)));
     TodoView {
-        record_status: super::_envelope::record_status(&record).as_str(),
+        record_status: super::_envelope::record_status(&record).as_str().to_owned(),
         reflection: s.status(index),
         issue: item.reflection.issue.map(|i| i.number),
         pull: item.reflection.pull,

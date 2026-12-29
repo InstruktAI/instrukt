@@ -426,6 +426,7 @@ fn wake_approval_wait_orchestrator(
         key: Some(&dispatch_key),
         base: placement.as_ref().map(|p| p.base.as_str()),
         from: placement.as_ref().map(|p| p.from.as_str()),
+        elsewhere: None,
     };
     let started = match existing {
         Some(binding) => env.sessions.followup(
@@ -511,6 +512,7 @@ fn record_mention_execution(env: &HandoverEnv<'_>, todo: &TodoSlug, session: &Se
         state,
         recovery_sent: false,
         anomaly_raised: false,
+        absence: Default::default(),
     }) {
         tracing::warn!(
             event = "execution_unrecorded",

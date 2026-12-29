@@ -1575,6 +1575,51 @@ The fleet membership record is durable state (`sdlc/policy/state-storage`):
 | Durability | As the cluster NATS server persists its JetStream store on disk. |
 | Bound and retirement | One bounded entry (a few hundred bytes, capped at decode) per computer identity that ever ran a runner with a cluster endpoint; a re-created identity adds an entry. Entries are not retired. |
 
+
+### Questions between a developer's computers
+
+A question asks one computer of the developer to act on what it holds and to
+say what came of it, such as a command on a todo from the computer it runs on
+(`project/instrukt/spec/feature/work/todos`). It travels over the cluster NATS
+endpoint beside the fleet query and differs from it in two ways: the answer may
+follow a change, and the messaging server vouches for who asks and who answers.
+
+- Each subject names both computers. The server grants a computer's key only
+  the subjects that name it as the one asking or answering, and only those
+  addressed to it for listening. A key without this grant, as a company
+  environment's, neither reaches a computer nor learns of one.
+- Before a computer asks or answers anything, it tries whether the server lets
+  it speak under another name or hear what is meant for another one. While it
+  does, the computer takes no part, and `instrukt fleet computers` says so.
+- A key that may manage the server's streams can have the server itself pass on
+  a message under any name. Every computer of the developer needs that right for
+  its events. No key of a company environment holds it.
+- Nothing is kept on the endpoint. A question reaches a computer that listens
+  at that moment. Without an answer in time the asker reports the outcome as
+  unconfirmed, never as refused.
+- The exchange carries what the owner of the operation defined and does not
+  repeat a question by itself. Repeating one safely is that owner's rule.
+
+Besides those commands, a home computer asks four things of a build computer
+(`project/instrukt/spec/feature/runner/build-computers`). Each can be asked
+again without a second effect.
+
+- What it says of itself: whether it is a build computer, and which projects it
+  is ready for.
+- Whether it takes a todo of a project. A computer that does answers with where
+  its runtime starts the session and the model that session runs on, chosen
+  there because accounts are that computer's. One that does not names the
+  reason.
+- That the runtime it named is its own. The home computer has just signed in
+  there. The build computer answers with a digest of each sign-in its runtime
+  lists, together with the names of both computers. Only the computer signed in
+  to knows the sign-in, and an answer meant for one asker shows another nothing.
+  Without that proof no session starts there.
+- That a todo runs there from now on, before its session starts. The build
+  computer fetches the project's code and keeps only which computer holds the
+  todo's record.
+
+
 ### Home backup and guarded restore
 
 `instrukt backup run`, `instrukt backup list`, and `instrukt backup restore`

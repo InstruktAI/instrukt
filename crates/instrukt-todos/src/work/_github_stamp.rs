@@ -37,14 +37,15 @@ use crate::evidence::{
 };
 
 /// Result of posting an orchestrator reply via `instrukt todo reply`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GitHubReplyOutcome {
     pub comment_url: String,
     pub comment_id: u64,
 }
 
 /// Gate decision recorded from a live-verified owner GitHub mention.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GitHubDecisionKind {
     Approve(ApprovalGate),
     RequestChanges(ApprovalGate),
@@ -59,7 +60,7 @@ impl GitHubDecisionKind {
 }
 
 /// Parameters for `instrukt todo stamp <slug> ... --github-comment <comment-key>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GitHubCommentStampRequest {
     pub kind: GitHubDecisionKind,
     pub comment_key: String,
@@ -86,6 +87,9 @@ impl Work {
         comment_key_raw: &str,
         body: &str,
     ) -> Result<GitHubReplyOutcome, WorkError> {
+        if let Some(home) = self.elsewhere(project, slug)? {
+            return home.reply(comment_key_raw, body);
+        }
         let trimmed_body = body.trim();
         if trimmed_body.is_empty() {
             return Err(WorkError::refused("reply `--body` must not be empty"));
@@ -102,7 +106,7 @@ impl Work {
                 "this project has no `github.repository` configured; cannot reply on GitHub",
             )
         })?;
-        let caller = config.caller(&self.env)?.ok_or_else(|| {
+        let caller = self.acting(&config)?.ok_or_else(|| {
             WorkError::refused(
                 "`instrukt todo reply` requires an active bound `todo-owner` session",
             )
@@ -168,7 +172,7 @@ impl Work {
         slug: &TodoSlug,
     ) -> Result<(), WorkError> {
         let config = Configuration::load(&self.home, Some(&project.root))?;
-        let Some(caller) = config.caller(&self.env)? else {
+        let Some(caller) = self.acting(&config)? else {
             return Ok(());
         };
         check_not_github_mention_turn(
@@ -230,6 +234,9 @@ impl Work {
         slug: &TodoSlug,
         request: &GitHubCommentStampRequest,
     ) -> Result<Outcome<StampRecord>, WorkError> {
+        if let Some(home) = self.elsewhere(project, slug)? {
+            return home.decide(request);
+        }
         let cited_key = CommentKey::parse(&request.comment_key).ok_or_else(|| {
             WorkError::refused(format!(
                 "invalid `--github-comment` key `{}`; expected `issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`",
@@ -257,7 +264,7 @@ impl Work {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let caller = config.caller(&self.env)?.ok_or_else(|| {
+        let caller = self.acting(&config)?.ok_or_else(|| {
             WorkError::refused(
                 "`--github-comment` requires an active `todo-owner` session handling a GitHub mention for this todo",
             )

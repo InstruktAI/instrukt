@@ -210,7 +210,59 @@ pub(super) const SCHEMA: Schema = Schema {
             "ALTER TABLE conversation_turns ADD COLUMN edited_at TEXT;
              ALTER TABLE conversation_turns ADD COLUMN edit_feedback_at TEXT;",
         ),
-        // Version 75: which channel of the messaging workspace is a
+        // Version 75: the other computer a todo's sessions run on, with the
+        // name it has in the runtime, whether a person chose it, since when, and the
+        // generation that fences off commands of an earlier placement, the
+        // computers of earlier generations, and the commands from there that
+        // were applied. No earlier todo ran elsewhere, so none has a row.
+        Migration::Sql(
+            "CREATE TABLE todo_placements (
+                 todo_id    TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE,
+                 computer   TEXT,
+                 name       TEXT,
+                 chosen     INTEGER NOT NULL DEFAULT 0,
+                 at         TEXT NOT NULL,
+                 generation INTEGER NOT NULL
+             );
+             CREATE TABLE todo_placement_history (
+                 todo_id    TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+                 generation INTEGER NOT NULL,
+                 computer   TEXT NOT NULL,
+                 PRIMARY KEY (todo_id, generation)
+             );
+             CREATE TABLE todo_remote_commands (
+                 todo_id   TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+                 operation TEXT NOT NULL,
+                 request   TEXT NOT NULL,
+                 revision  INTEGER NOT NULL,
+                 PRIMARY KEY (todo_id, operation)
+             );",
+        ),
+        // Version 76: the todos whose sessions run here while their record is
+        // on another computer, and how long the computer a watched execution
+        // runs on has been away. None ran elsewhere before. And whether
+        // this computer can do a project's work, which nobody asked before.
+        Migration::Sql(
+            "CREATE TABLE hosted_todos (
+                 todo_id    TEXT PRIMARY KEY,
+                 project    TEXT NOT NULL,
+                 slug       TEXT NOT NULL,
+                 home       TEXT NOT NULL,
+                 generation INTEGER NOT NULL
+             );
+             CREATE UNIQUE INDEX hosted_todos_name ON hosted_todos (project, slug);
+             ALTER TABLE executions ADD COLUMN absence TEXT;
+             CREATE TABLE build_readiness (
+                 project        TEXT PRIMARY KEY,
+                 verdict        TEXT NOT NULL,
+                 reason         TEXT,
+                 at             TEXT NOT NULL,
+                 session        TEXT,
+                 checked_commit TEXT,
+                 needs          TEXT NOT NULL
+             );",
+        ),
+        // Version 77: which channel of the messaging workspace is a
         // customer's. One channel per customer, one customer per channel.
         Migration::Sql(
             "CREATE TABLE customer_channels (

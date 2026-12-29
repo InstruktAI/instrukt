@@ -237,6 +237,49 @@ pub struct ResolvedLaunchModes {
     pub source: String,
 }
 
+/// A resource of a computer that work on it is short of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostStrain {
+    Processor,
+    Memory,
+    Disk,
+}
+
+impl fmt::Display for HostStrain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Processor => "processor",
+            Self::Memory => "memory",
+            Self::Disk => "disk",
+        })
+    }
+}
+
+/// What the runtime says of its computer's room for more work.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostRoom {
+    /// What it is short of now; with nothing in it the computer has room.
+    pub strains: Vec<HostStrain>,
+    /// Idle processor capacity, in cores.
+    pub idle_cores: f64,
+}
+
+/// How the runtimes of a developer's computers know one of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeEnvironment {
+    pub id: String,
+    /// The name its developer gave it there.
+    pub label: Option<String>,
+}
+
+/// Where a session is that is not on this computer, in the runtime's own
+/// names: one of the environments it is linked to, and the project there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionPlace {
+    pub environment: String,
+    pub project: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeLaunch {
     pub command_id: String,
@@ -272,6 +315,9 @@ pub struct RuntimeStart {
     pub title: String,
     pub brief: String,
     pub worktree: Option<WorktreeRequest>,
+    /// The linked computer the session starts on; `None` is this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<SessionPlace>,
     /// Current role choices for a possible fresh launch. Only the chosen
     /// model is part of the durable capture.
     #[serde(skip)]
@@ -333,6 +379,8 @@ pub enum Capability {
     BehavioralActivity,
     ChangeSelection,
     ContinueRun,
+    LinkedComputers,
+    HostRoom,
 }
 
 impl fmt::Display for Capability {
@@ -349,6 +397,8 @@ impl fmt::Display for Capability {
             Self::BehavioralActivity => "behavioral activity",
             Self::ChangeSelection => "selection change of a live session",
             Self::ContinueRun => "continuation of a run that ended on its quota",
+            Self::LinkedComputers => "sessions on linked computers",
+            Self::HostRoom => "reading of the computer's room",
         })
     }
 }

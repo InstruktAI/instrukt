@@ -403,6 +403,7 @@ fn schema() -> Node {
                     Leaf(GlobalOnly, Shape::DiskHeadroomFloor),
                 ),
                 ("max_active_todos", Leaf(Both, Shape::MaxActiveTodos)),
+                ("build_computer", Leaf(GlobalOnly, Shape::Bool)),
             ]),
         ),
         (
@@ -939,6 +940,7 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
                 Value::Bool(false),
             );
             insert_at(&mut root, &["installation", "guest"], Value::Bool(false));
+            insert_at(&mut root, &["runner", "build_computer"], Value::Bool(false));
         }
         LayerKind::Project => {
             insert_at(

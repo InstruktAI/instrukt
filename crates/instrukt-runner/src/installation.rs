@@ -713,7 +713,7 @@ fn boot_prerequisite(request: &Request<'_>, demand: &_demand::Demand, report: &m
     ]
     .into_iter()
     .filter(|(kind, _)| {
-        (*kind == ResourceKind::Runner && !demand.conversations.is_empty())
+        (*kind == ResourceKind::Runner && !demand.runner_service().is_empty())
             || (*kind == ResourceKind::Tunnel && _tunnel::designated_here(request.home))
             || _services::registered(request, *kind)
     })
@@ -762,11 +762,12 @@ fn fleet_permissions(request: &Request<'_>, demand: &Demand, report: &mut Report
     }
 }
 
-/// The owned service that keeps `instrukt run` running while a company
-/// home declares a connector; withdrawn when that
-/// demand ends. Its state is recorded in the report as it was found.
+/// The owned service that keeps `instrukt run` running while a company home
+/// declares a connector or this computer shares todos with others; withdrawn
+/// when that demand ends. Its state is recorded in the report as it was found.
 fn runner_service(request: &Request<'_>, demand: &Demand, report: &mut Report) {
     let desired = _services::runner(request);
+    let demanded = demand.runner_service();
     let paths = desired.files.keys().cloned().collect::<Vec<_>>();
     let status = |state, cause: Option<String>| ServiceStatus {
         state,
@@ -777,13 +778,13 @@ fn runner_service(request: &Request<'_>, demand: &Demand, report: &mut Report) {
         let cause = demand.conversation_blockers.join("; ");
         report.finding(ResourceKind::Runner, &cause);
         status(ServiceState::Unmet, Some(cause))
-    } else if demand.conversations.is_empty() && !demand.unreadable_homes.is_empty() {
+    } else if demanded.is_empty() && !demand.unreadable_homes.is_empty() {
         // An unreadable home may declare a connector: the demand is
         // unresolved and nothing is withdrawn on the strength of it.
         let cause = demand.unreadable_homes.join("; ");
         report.finding(ResourceKind::Runner, &cause);
         status(ServiceState::Unmet, Some(cause))
-    } else if demand.conversations.is_empty() {
+    } else if demanded.is_empty() {
         if !_services::registered(request, ResourceKind::Runner) {
             status(ServiceState::NoDemand, None)
         } else {
@@ -792,7 +793,7 @@ fn runner_service(request: &Request<'_>, demand: &Demand, report: &mut Report) {
             {
                 Ok(()) if check => status(
                     ServiceState::Obsolete,
-                    Some("no company home declares a connector".into()),
+                    Some("no company home declares a connector and no todos are shared with other computers".into()),
                 ),
                 Ok(()) => status(ServiceState::NoDemand, None),
                 Err(error) => {
@@ -807,10 +808,10 @@ fn runner_service(request: &Request<'_>, demand: &Demand, report: &mut Report) {
             ResourceKind::Runner,
             Disposition::Unmet,
             vec![],
-            &demand.conversations,
+            &demanded,
             "no service manager keeps a process running",
         );
-        let cause = "conversations need a service manager that keeps `instrukt run` running: launchd on macOS or a systemd user manager on Linux; cron cannot keep a process running";
+        let cause = "conversations and todos on several computers need a service manager that keeps `instrukt run` running: launchd on macOS or a systemd user manager on Linux; cron cannot keep a process running";
         report.finding(ResourceKind::Runner, cause);
         status(ServiceState::Unmet, Some(cause.into()))
     } else {
@@ -827,7 +828,7 @@ fn runner_service(request: &Request<'_>, demand: &Demand, report: &mut Report) {
             request,
             &desired,
             demand.complete,
-            &demand.conversations,
+            &demanded,
             report,
         ) {
             Ok(None) => (ServiceState::Running, None),

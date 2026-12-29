@@ -106,6 +106,7 @@ impl WorktreeReclamation for Work {
         };
         // The worktree goes first: while it stays, so does its branch.
         if release.worktree()? {
+            super::_handover::forget(&project.root, REMOTE, todo)?;
             release.branches()?;
         }
         Ok(DeliveredRelease::Done {

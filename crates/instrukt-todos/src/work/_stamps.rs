@@ -13,6 +13,7 @@ use jiff::Timestamp;
 
 use super::_error::WorkError;
 use super::_model::{Binding, TodoRecord, TodoRef};
+use super::Checkouts;
 use crate::evidence::{
     Actor, ApprovalGate, ApprovedBy, ArtifactName, BuildVerdict, ContentDigest, DriftClass,
     Grounding, PreparationReview, ReviewVerdict, StampFact, TaskResult, VerificationDisposition,
@@ -20,7 +21,8 @@ use crate::evidence::{
 };
 
 /// One admitted stamp form, as `instrukt todo stamp <slug>` takes it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StampRequest {
     /// `--verdict approve|needs_work --phase prd_review|architecture_review|plan_review`.
     PreparationVerdict {
@@ -88,6 +90,8 @@ pub enum StampRequest {
 
 /// What resolving a form needs besides the record.
 pub(crate) struct StampInputs<'a> {
+    /// Where the facts of the caller's checkout come from.
+    pub checkouts: Checkouts<'a>,
     /// The caller's working directory: the worktree whose head commit-bound
     /// stamps name.
     pub cwd: &'a Path,
@@ -131,7 +135,25 @@ impl StampInputs<'_> {
     fn commit(&self) -> Result<CommitSha, WorkError> {
         self.workspace_head
             .cloned()
-            .map_or_else(|| head(self.cwd), Ok)
+            .map_or_else(|| self.checkouts.head(self.checkout()?.as_path()), Ok)
+    }
+
+    /// The root of the caller's checkout.
+    fn checkout(&self) -> Result<std::path::PathBuf, WorkError> {
+        self.checkouts.containing(self.cwd)?.ok_or_else(|| {
+            WorkError::refused("this stamp names the head of a checkout; run it inside one")
+        })
+    }
+
+    /// The caller's work branch.
+    fn work_branch(&self) -> Result<String, WorkError> {
+        let branch = self.checkouts.branch(&self.checkout()?)?;
+        if branch.is_empty() {
+            return Err(WorkError::refused(
+                "a build starts on a work branch; HEAD is detached",
+            ));
+        }
+        Ok(branch)
     }
 }
 
@@ -350,12 +372,12 @@ pub(crate) fn resolve(
                     .find_map(|b| b.worktree.as_ref().and(b.attempt.base_head.clone()))
                 {
                     Some(base) => base,
-                    None => merge_base(inputs.cwd, inputs.base_branch)?,
+                    None => merge_base(inputs.project_root, &inputs.commit()?, inputs.base_branch)?,
                 },
             };
             Resolved {
                 fact: StampFact::BuildStarted { base, plan },
-                branch: record.branch.clone().or(Some(branch(inputs.cwd)?)),
+                branch: record.branch.clone().or(Some(inputs.work_branch()?)),
                 already_recorded: false,
                 releases_claim: false,
                 delivers_task: false,
@@ -367,7 +389,7 @@ pub(crate) fn resolve(
             let base = binding.and_then(|binding| binding.attempt.base_head.as_ref());
             let commits = if let (Some(base), Some(head)) = (base, head) {
                 git::run(
-                    inputs.cwd,
+                    inputs.project_root,
                     ["log", "--format=%H", &format!("{base}..{head}")],
                 )?
                 .lines()
@@ -418,7 +440,7 @@ pub(crate) fn resolve(
                 })
                 .unwrap_or(false);
             Resolved {
-                branch: record.branch.clone().or_else(|| branch(inputs.cwd).ok()),
+                branch: record.branch.clone().or_else(|| inputs.work_branch().ok()),
                 already_recorded,
                 ..plain(StampFact::FinalizeReady { commit })
             }
@@ -774,23 +796,8 @@ fn task_only(record: &TodoRecord) -> Result<(), WorkError> {
     }
 }
 
-pub(super) fn head(cwd: &Path) -> Result<CommitSha, WorkError> {
-    let sha = git::run(cwd, ["rev-parse", "--verify", "HEAD^{commit}"])?;
-    CommitSha::parse(sha.trim()).map_err(|err| WorkError::refused(err.to_string()))
-}
-
-fn branch(cwd: &Path) -> Result<String, WorkError> {
-    match git::run(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]) {
-        Ok(name) => Ok(name.trim().to_owned()),
-        Err(git::GitError::Failed { .. }) => Err(WorkError::refused(
-            "a build starts on a work branch; HEAD is detached",
-        )),
-        Err(err) => Err(err.into()),
-    }
-}
-
-fn merge_base(cwd: &Path, base_branch: &str) -> Result<CommitSha, WorkError> {
-    let sha = match git::run(cwd, ["merge-base", "HEAD", base_branch]) {
+fn merge_base(root: &Path, head: &CommitSha, base_branch: &str) -> Result<CommitSha, WorkError> {
+    let sha = match git::run(root, ["merge-base", head.as_str(), base_branch]) {
         Ok(sha) => sha,
         Err(git::GitError::Failed { .. }) => {
             return Err(WorkError::refused(format!(
@@ -845,7 +852,7 @@ mod tests {
         ] {
             git::run(dir, args.iter().copied()).unwrap();
         }
-        let sha = head(dir).unwrap();
+        let sha = super::super::_attempts::head(dir, "HEAD").unwrap();
         (repo, sha)
     }
 
@@ -868,6 +875,7 @@ mod tests {
             follow_up: named.map(|slug| TodoSlug::parse(slug).unwrap()),
         };
         let inputs = StampInputs {
+            checkouts: Checkouts::Here,
             cwd,
             project_root: cwd,
             base_branch: "main",
@@ -1005,6 +1013,7 @@ mod tests {
                 from,
             };
             let inputs = StampInputs {
+                checkouts: Checkouts::Here,
                 cwd: Path::new("."),
                 project_root: Path::new("."),
                 base_branch: "main",
@@ -1172,6 +1181,7 @@ mod tests {
             }],
         });
         let inputs = StampInputs {
+            checkouts: Checkouts::Here,
             cwd: Path::new(NOWHERE),
             project_root: Path::new(NOWHERE),
             base_branch: "main",
@@ -1215,6 +1225,7 @@ mod tests {
             }],
         });
         let inputs = StampInputs {
+            checkouts: Checkouts::Here,
             cwd: Path::new(NOWHERE),
             project_root: Path::new(NOWHERE),
             base_branch: "main",

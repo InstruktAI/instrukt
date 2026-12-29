@@ -202,7 +202,8 @@ pub enum Claimant {
 }
 
 /// The outcome of recording an execution claim.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ClaimOutcome {
     /// The claim is recorded in this computer's record: this computer holds
     /// it, whether or not GitHub answered its reflection.
@@ -1088,6 +1089,7 @@ pub struct WorkPorts {
     pub reclamation: Arc<dyn WorktreeReclamation>,
     pub open_sessions: Arc<dyn OpenWorkSessions>,
     pub fleet: Arc<dyn FleetRecord>,
+    pub placements: Arc<dyn Placements>,
 }
 
 impl std::fmt::Debug for WorkPorts {
@@ -1104,6 +1106,203 @@ impl std::fmt::Debug for WorkPorts {
 /// fails, and its request is left unanswered.
 pub trait EvaluationAnswers: Send + Sync {
     fn answer(&self, request: serde_json::Value) -> Result<serde_json::Value, serde_json::Error>;
+}
+
+/// The one other computer a todo's sessions run on. The generation rises
+/// with every change of it, so that what an earlier one still sends is told
+/// apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoPlacement {
+    /// The todo's identity.
+    pub todo: String,
+    pub computer: instrukt_core::machine::MachineId,
+    /// A person chose it, above its limit, room and readiness.
+    pub chosen: bool,
+    /// Since when it is placed there.
+    pub at: Timestamp,
+    pub generation: u32,
+}
+
+/// What is settled about where a todo runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacementStanding {
+    /// The other computer it runs on, if it runs on one.
+    pub placed: Option<TodoPlacement>,
+    /// Nothing of it was started on any computer yet, so that its computer
+    /// can still be chosen.
+    pub unstarted: bool,
+    /// A person chose its computer, this one or the other.
+    pub by_person: bool,
+}
+
+/// The other computer a todo is to run on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChosenComputer {
+    pub computer: instrukt_core::machine::MachineId,
+    /// Its name in the runtime.
+    pub name: Option<String>,
+    /// A person chose it, not the runner.
+    pub by_person: bool,
+}
+
+/// What an orchestrator that continues a todo needs of work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Continuation {
+    /// The key of the assignment it takes over.
+    pub key: String,
+    pub worktree: crate::runtime::WorktreeRequest,
+}
+
+/// Work's record of which todos run on another computer than the one that
+/// holds their record, on both sides
+/// (`project/instrukt/spec/feature/runner/build-computers`).
+pub trait Placements: Send + Sync {
+    /// The other computer `todo` runs on, if it runs on one.
+    fn placement(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+    ) -> Result<Option<TodoPlacement>, WorkInterfaceError>;
+
+    /// What is settled about the computer of `todo`.
+    fn standing(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+    ) -> Result<PlacementStanding, WorkInterfaceError>;
+
+    /// Places `todo` on that computer, whose commands on it are accepted from
+    /// here on, and no other's.
+    fn place(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+        on: &ChosenComputer,
+    ) -> Result<TodoPlacement, WorkInterfaceError>;
+
+    /// Keeps that a person chose this computer for `todo`.
+    fn choose_here(&self, project: &ProjectRef, todo: &TodoSlug) -> Result<(), WorkInterfaceError>;
+
+    /// Takes `todo` back to this computer.
+    fn take_back(&self, project: &ProjectRef, todo: &TodoSlug) -> Result<(), WorkInterfaceError>;
+
+    /// Takes `todo` back from the computer `stopped` ran on, which is away,
+    /// for a new orchestrator on this one. From then on what comes from
+    /// there changes nothing, and the workers open there count as failed.
+    /// The successor starts from the last commits that arrived.
+    fn continue_here(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+        stopped: &SessionRef,
+    ) -> Result<Continuation, WorkInterfaceError>;
+
+    /// Keeps that `hosted` runs here for its home computer `home`, in place
+    /// of an earlier stay.
+    fn host(
+        &self,
+        home: &instrukt_core::machine::MachineId,
+        hosted: &HostedTodo,
+    ) -> Result<(), WorkInterfaceError>;
+}
+
+/// What one of the developer's computers asks another.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerMessage {
+    /// A command on a todo recorded there, in work's own form.
+    Work(serde_json::Value),
+    /// Whether it takes a todo of `project` whose orchestrator is `role`.
+    Offer {
+        project: ProjectSlug,
+        role: RoleName,
+        /// The project's repository on its code host, for a computer that
+        /// does not have the code yet.
+        repository: Option<String>,
+        /// A person chose that computer: only what makes the work impossible
+        /// there is a reason to decline.
+        chosen: bool,
+    },
+    /// That a todo runs there from now on.
+    Host(HostedTodo),
+    /// Whether it is a build computer, and what it can do the work of.
+    Introduce,
+    /// That it is the computer whose runtime was just signed in to. Answered
+    /// with a list of [`crate::build_computers::proof`].
+    Prove,
+}
+
+/// The answer to [`PeerMessage::Introduce`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Introduction {
+    /// The name its developer gave it.
+    pub name: Option<String>,
+    pub build_computer: bool,
+    /// Empty unless it is a build computer.
+    pub projects: Vec<ProjectReadiness>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectReadiness {
+    pub project: ProjectSlug,
+    pub ready: bool,
+    /// Why it is not.
+    pub reason: Option<String>,
+}
+
+/// A todo that runs on a computer which does not hold its record.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HostedTodo {
+    pub project: ProjectSlug,
+    /// The todo's identity.
+    pub todo: String,
+    pub slug: TodoSlug,
+    /// The placement its commands are given under.
+    pub generation: u32,
+}
+
+/// The answer to [`PeerMessage::Offer`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Offer {
+    Open(Box<OpenOffer>),
+    Closed { reason: String },
+}
+
+/// Where a todo's orchestrator starts on the computer that answers, and what
+/// it runs on: accounts are that computer's, so it chooses there.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OpenOffer {
+    /// Its name in the runtime.
+    pub name: Option<String>,
+    /// What a person who chose it should know.
+    pub caution: Option<String>,
+    pub place: crate::runtime::SessionPlace,
+    pub selection: instrukt_core::config::AgentSelection,
+    /// Its idle processor capacity, in cores.
+    pub idle_cores: f64,
+    /// The todos of the project it works on at once, less those of its own
+    /// it works on now.
+    pub places: usize,
+}
+
+/// The answer to [`PeerMessage::Host`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostReply {
+    Hosted,
+    Refused {
+        reason: String,
+    },
+    /// Not known to be kept; asking again settles it.
+    Pending,
+}
+
+/// Work's answer to a command on a todo from the computer it runs on
+/// (`project/instrukt/spec/feature/work/todos`), as it travels. `None`
+/// leaves the command unconfirmed for its sender.
+pub trait PeerCommands: Send + Sync {
+    fn answer(&self, question: &crate::transport::peers::Question) -> Option<Vec<u8>>;
 }
 
 /// Exact execution coverage requested from the independent extraction owner.
@@ -1329,6 +1528,8 @@ pub struct RunnerWiring {
     /// Work's answers to other computers' evaluation requests, apart from
     /// `work` because answering does not depend on todos pickup.
     pub evaluation: Option<Arc<dyn EvaluationAnswers>>,
+    /// Work's answers to commands from the developer's other computers.
+    pub peer_commands: Option<Arc<dyn PeerCommands>>,
     /// Stateless untrusted-text screening port supplied by the CLI composition root.
     pub screening: Option<Arc<dyn TextScreening>>,
 }

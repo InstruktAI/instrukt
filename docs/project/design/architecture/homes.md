@@ -112,12 +112,27 @@ reusing `instrukt backup`, `instrukt events alert`, and `hosting/fleet-smoke.sh`
 without adding a generic execution engine, OAuth broker, or satellite SQLite
 store to `instrukt`.
 
+
+**A todo that runs on another computer.** Its home computer keeps deciding and
+recording: pickup chooses the computer, the work record holds which one it is,
+and the watch, the input log and recovery work as for a session here. The
+runtime alone starts, reads and messages the session there. Its adapter finds
+in the recorded start which computer a session is on, so nothing above it tells
+the two apart, and a computer that cannot be reached is an unknown observation,
+never a session that is gone. Between the computers themselves goes only what
+the runtime cannot know: whether the other takes a todo, that a todo runs there
+now, and the commands of its sessions on the home record
+(`project/instrukt/spec/feature/runner/build-computers`,
+`project/instrukt/spec/domain/runner`,
+`project/instrukt/spec/feature/runtime/adapter`).
+
+
 ### No home yet
 
 A change that needs one of these returns it to its dispatcher as an architecture gap.
 
 - A change across several files that must happen entirely or not at all.
-- Moving a todo's work, or a project, to another computer.
+- Moving a todo's record, or a project, to another computer.
 - Live queries and on-demand commands between interactive CLI invocations and a
   running runner (in-memory runtime status and foreground triggers without
   disk-file or SQLite IPC).

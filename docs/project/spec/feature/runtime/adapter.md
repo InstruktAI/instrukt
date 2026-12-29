@@ -57,6 +57,32 @@ declared limits; the adapter refuses a file outside them as a permanent
 refusal, never a transient failure, and never drops one
 (`project/instrukt/spec/domain/runtime`).
 
+
+### Sessions on linked computers
+
+A runtime can be linked to the runtime of another computer. A start may name
+such a place: the linked computer and the project there, in the runtime's own
+names. Every live operation on a session then goes to the computer it was
+started on, with the contract it has here.
+
+- The adapter learns where a session is from the caller's durable start record.
+  A record that cannot be read is an observation error; the session never
+  passes for one on this computer.
+- A linked computer that cannot be reached is an observation error, never
+  `gone`.
+- Placement there is verified from what that runtime reports, since the
+  repository is on that computer.
+- No link opening the session is supplied for it.
+- An adapter without this ability reports the missing capability.
+
+### Room for more work
+
+An adapter can report the room its runtime sees on this computer: which of
+processor, memory and disk are under pressure, as the runtime grades it over
+time, and how much processor capacity is idle. The runtime is the only judge.
+Without a reading the adapter reports an error, never room.
+
+
 ### Neutral state, presence, delivery, and activity vocabulary
 
 - **Operational state:** `running`, `waiting`, `needs-input`, `input-ready`,

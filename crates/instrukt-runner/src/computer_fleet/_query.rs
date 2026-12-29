@@ -357,6 +357,11 @@ impl Fleet {
         self.endpoints.endpoint(EventScope::Cluster)
     }
 
+    /// The cluster endpoint for an exchange that keeps nothing there.
+    pub fn client(&self) -> Result<NatsClient, NatsError> {
+        self.endpoint()
+    }
+
     /// The cluster endpoint, the fleet's stream made sure of.
     pub(crate) fn cluster(&self) -> Result<NatsClient, NatsError> {
         let cluster = self.endpoint()?;

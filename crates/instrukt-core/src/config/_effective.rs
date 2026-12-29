@@ -813,6 +813,14 @@ impl Configuration {
         }
     }
 
+    /// Whether this computer runs todos of the developer's other computers
+    /// (`runner.build_computer`, default off).
+    pub fn runner_build_computer(&self) -> Result<bool, ConfigError> {
+        Ok(self
+            .bool_at(&["runner", "build_computer"])?
+            .unwrap_or(false))
+    }
+
     /// `runner.max_active_todos` (defaults to
     /// [`super::DEFAULT_MAX_ACTIVE_TODOS`]).
     pub fn runner_max_active_todos(&self) -> Result<std::num::NonZeroU32, ConfigError> {

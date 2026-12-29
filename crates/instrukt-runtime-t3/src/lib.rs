@@ -14,6 +14,7 @@ mod _t3_home;
 mod _t3_options;
 mod _t3_purge;
 mod _t3_readiness;
+mod _t3_room;
 
 use instrukt_core::config::{
     MediaTypeByteLimit, NativeCapabilities, RuntimeDeclaration, TurnFileLimits,

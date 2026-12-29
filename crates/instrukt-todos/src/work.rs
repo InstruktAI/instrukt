@@ -20,6 +20,7 @@ mod _apps;
 mod _assignment;
 mod _attempts;
 mod _board;
+mod _checkout;
 mod _company_repos;
 mod _diff;
 mod _envelope;
@@ -32,11 +33,14 @@ mod _github_stamp;
 mod _github_surfaces;
 mod _graph;
 pub(crate) mod _grounding;
+mod _handover;
+mod _hosted;
 mod _mentions;
 mod _mentions_db;
 mod _model;
 mod _native_issue;
 mod _ops;
+mod _placement;
 pub(crate) mod _ports;
 mod _positions;
 mod _proposals;
@@ -45,6 +49,7 @@ mod _reclamation;
 mod _reflect;
 mod _reflection_inbound;
 mod _reflection_session;
+mod _remote;
 mod _session;
 mod _stamps;
 mod _store;
@@ -56,6 +61,7 @@ use std::sync::Arc;
 
 use instrukt_core::config::{Configuration, Env};
 use instrukt_core::home::Home;
+use instrukt_core::ids::SessionRef;
 use instrukt_runner::interfaces::ProjectRef;
 use jiff::Timestamp;
 
@@ -65,6 +71,8 @@ pub use _attempts::{
     AttemptRequest, AttemptResolution, DriverPlacement, NativeAssignment, NativeBinding,
     PriorSession, ReservedAttempt, StoppedChild, WorkspaceEntry, WorkspaceRequest,
 };
+pub use _checkout::Checkout;
+pub(crate) use _checkout::Checkouts;
 pub use _diff::DiffLine;
 pub(crate) use _envelope::ShownStatus;
 pub use _error::WorkError;
@@ -74,6 +82,7 @@ pub use _github_surfaces::{
     CollaboratorRole, CommentKey, CommentWriter, ConditionalList, FetchedComment, RepoPermission,
     ThreadRef,
 };
+pub use _handover::publish;
 pub use _mentions_db::MentionCursor;
 pub use _model::{
     AddressError, Artifact, Attempt, Binding, Claim, Delivery, ReleasedHold, Removal, TodoAddress,
@@ -83,8 +92,12 @@ pub use _ops::{
     CreateRequest, ListEntry, ListPhase, Listing, ManualHold, Outcome, PrerequisiteView,
     RecordedWork, Selection, StampOptions, TodoView, UpdateReport, UpdateRequest,
 };
+pub use _placement::{Placement, RemoteCommand};
 pub use _ports::WorkExistence;
 pub(crate) use _ports::waits_on_person;
+pub use _remote::{
+    CommitAuthor, RemoteCommands, RemoteError, RemoteOperation, RemoteReply, RemoteRequest, send,
+};
 pub use _session::{PendingReason, ReflectionStatus, describe};
 pub use _stamps::StampRequest;
 
@@ -99,6 +112,8 @@ pub struct Work {
     env: Env,
     clock: Clock,
     runtimes: instrukt_runtime::RuntimeRegistry,
+    /// The command of another computer's session this record is used for.
+    remote: Option<RemoteCommand>,
 }
 
 impl Work {
@@ -124,6 +139,7 @@ impl Work {
             github,
             screening_gate,
             runtimes,
+            remote: None,
         }
     }
 
@@ -163,6 +179,26 @@ impl Work {
 
     pub(crate) fn runtimes(&self) -> &instrukt_runtime::RuntimeRegistry {
         &self.runtimes
+    }
+
+    /// The session that acts: the one a command from elsewhere names, else
+    /// the caller here.
+    pub(crate) fn acting(&self, config: &Configuration) -> Result<Option<SessionRef>, WorkError> {
+        match &self.remote {
+            Some(command) => Ok(Some(command.session.clone())),
+            None => Ok(config.caller(&self.env)?),
+        }
+    }
+
+    pub(crate) fn remote(&self) -> Option<&RemoteCommand> {
+        self.remote.as_ref()
+    }
+
+    /// Where the facts of the caller's checkout come from.
+    pub(crate) fn checkouts(&self) -> Checkouts<'_> {
+        self.remote.as_ref().map_or(Checkouts::Here, |command| {
+            Checkouts::Sent(command.checkout.as_ref())
+        })
     }
 
     pub(crate) fn now(&self) -> Timestamp {

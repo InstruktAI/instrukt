@@ -14,8 +14,11 @@ model and quota admission so future host ceilings (such as RAM pressure) plug
 into the same home without introducing a second mechanism
 (`project/instrukt/principle/one-home-per-concern`).
 
-Disk headroom is the concrete ceiling active under this contract. CPU and RAM
-throttling are not performed.
+
+Two ceilings are active under this contract: disk headroom, which the runner
+measures and restores itself, and the pressure the runtime reports on the
+computer.
+
 
 ## Canonical fields
 
@@ -26,6 +29,23 @@ throttling are not performed.
   admission (`project/instrukt/spec/feature/runner/work-dispatch`).
 - The decision, cleanup, maintenance transitions and operator delivery run
   without an agent turn, including when provider quota is exhausted.
+
+
+### Pressure reported by the runtime
+
+- Before the runner starts a todo it has not claimed yet, in any phase, it
+  reads the room the runtime reports for the computer
+  (`project/instrukt/spec/feature/runtime/adapter`). While that names pressure
+  on processor, memory or disk, or cannot be read, the todo waits unclaimed and
+  is considered again on a later wake.
+- The reading is made only when such a todo has a free place, and serves the
+  whole wake.
+- It decides about new todos alone. Claimed todos, running sessions, task runs,
+  standing agents and maintenance go on. No cleanup, transition or alert
+  belongs to it.
+- A build computer applies both ceilings to itself before it takes a todo
+  (`project/instrukt/spec/feature/runner/build-computers`).
+
 
 ### Disk headroom measurement and threshold
 
