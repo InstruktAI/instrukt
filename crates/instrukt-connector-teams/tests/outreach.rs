@@ -285,7 +285,13 @@ impl Microsoft {
     fn start(tenant: Tenant) -> Result<Self, Box<dyn std::error::Error>> {
         let tenant = Arc::new(Mutex::new(tenant));
         let serving = Arc::clone(&tenant);
-        let (server, _) = MockMicrosoftServer::start(Arc::new(move |host, url, _, body| {
+        let (server, _) = MockMicrosoftServer::start(Arc::new(move |host, url, headers, body| {
+            let stated_empty = headers
+                .iter()
+                .any(|(name, value)| name == "content-length" && value == "0");
+            if url.contains("/reactions/") && !stated_empty {
+                return Some((411, vec![], vec![]));
+            }
             let mut tenant = lock(&serving);
             let (status, value) = answer(&mut tenant, host, url, body);
             let lost = url.contains("/reactions/")

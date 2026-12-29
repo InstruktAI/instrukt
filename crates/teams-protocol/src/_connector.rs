@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use http::HeaderMap;
-use http::header::{AUTHORIZATION, CONTENT_TYPE};
+use http::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
@@ -248,13 +248,17 @@ impl ConnectorClient {
             .tokens
             .bot_token(creds, TokenAudience::BotFramework)
             .await?;
+        // A PUT without a length is refused by some servers, and the HTTP
+        // client states none for a request without a body.
+        let mut headers = bearer_headers(&token)?;
+        headers.insert(CONTENT_LENGTH, http::HeaderValue::from_static("0"));
         let resp = self
             .transport
             .send(HttpRequest {
                 kind,
                 method: HttpMethod::Put,
                 url,
-                headers: bearer_headers(&token)?,
+                headers,
                 body: None,
                 max_response_bytes: MAX_JSON_RESPONSE_BYTES,
             })
