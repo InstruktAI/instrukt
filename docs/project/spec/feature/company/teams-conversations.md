@@ -142,8 +142,8 @@ evidence, because Microsoft Graph returns that evidence from a card alone.
 In a personal chat the connector supplies the outreach posted there since the
 member last wrote. The answers given there are not supplied again, and neither
 is a private platform message. When Microsoft does not let the connector read
-that chat, nothing earlier is supplied and the message is delivered all the
-same. Only a temporary failure makes it wait.
+that chat, nothing earlier is supplied, the operator's log says why, and the
+message is delivered all the same. Only a temporary failure makes it wait.
 
 <!-- /planned-change:teams-outreach-parity -->
 

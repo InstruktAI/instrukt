@@ -4,7 +4,8 @@
 //! - Reading needs the tenant's `Chat.Read.WhereInstalled` consent, which is
 //!   optional. A chat that cannot be read is never taken for an empty one.
 //! - A member's message reaches the agent whether or not the chat can be read.
-//!   Only a temporary failure makes it wait, as in a shared conversation.
+//!   Only a temporary failure makes it wait, as in a shared conversation. When
+//!   it goes on with less than the chat holds, one log record says why.
 //! - Graph returns no `channelData`, so only the bot's posts that carry their
 //!   marker in an Adaptive Card element can be told apart there. Every other
 //!   post of the bot's in a personal chat is an answer to that person or a
@@ -27,6 +28,9 @@ use crate::_context::{
 use crate::_intake::message_time;
 use crate::_outbound::OUTREACH_TEXT_BLOCK_ID;
 use crate::_outside::{BoundedPager, PageLoopError, connector_error};
+
+/// Tracing target the connectors share.
+const LOG_TARGET: &str = "instrukt_runner::connectors";
 
 /// Why a personal chat could not be read.
 pub(crate) enum Unreadable {
@@ -150,11 +154,64 @@ fn is_person(message: &GraphChatMessage) -> bool {
         && matches!(message.from, GraphMessageAuthor::User { .. })
 }
 
+/// Why a member's message went on with less than their chat holds.
+#[derive(Clone, Copy)]
+enum Reduced {
+    NotConsented,
+    UnknownChat,
+    ReadFailed,
+    PageBound,
+    PageCycle,
+}
+
+impl Reduced {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotConsented => "not_consented",
+            Self::UnknownChat => "unknown_chat",
+            Self::ReadFailed => "read_failed",
+            Self::PageBound => "page_bound",
+            Self::PageCycle => "page_cycle",
+        }
+    }
+
+    /// Leave the one record of it. A consent that was never given is a setup a
+    /// company can choose, not an anomaly.
+    fn record(
+        self,
+        inputs: &CaptureInputs<'_>,
+        conversation: &str,
+        message: &str,
+        error: Option<&ConnectorError>,
+    ) {
+        macro_rules! record {
+            ($level:ident) => {
+                tracing::$level!(
+                    target: LOG_TARGET,
+                    event = "personal_chat_context_reduced",
+                    company = inputs.company,
+                    connector = inputs.connector_name,
+                    conversation,
+                    message,
+                    item = "earlier_messages",
+                    cause = self.as_str(),
+                    error = error.map(tracing::field::display),
+                )
+            };
+        }
+        match self {
+            Self::NotConsented => record!(info),
+            _ => record!(warn),
+        }
+    }
+}
+
 /// Offer what the bot was made to say in this chat since the person last wrote,
 /// newest first. The text and files of the addressed message are those of the
 /// notification.
 pub(crate) async fn capture(
     inputs: &CaptureInputs<'_>,
+    conversation: &str,
     member: &str,
     message_id: &str,
     text: &str,
@@ -162,19 +219,27 @@ pub(crate) async fn capture(
     selector: &mut dyn ContextSelector,
 ) -> Result<CapturedSource, ConnectorError> {
     let written_at = message_time(message_id).unwrap_or(activity_at);
+    let reduced = |cause: Reduced, error: Option<&ConnectorError>| {
+        cause.record(inputs, conversation, message_id, error);
+    };
     let earlier = match offer_earlier(inputs, member, message_id, written_at, selector).await {
-        Ok(earlier) => earlier,
-        Err(Unreadable::Temporary(error)) => return Err(error),
-        Err(unreadable) => {
-            if !matches!(unreadable, Unreadable::NotConsented) {
-                let error = ConnectorError::from(unreadable);
-                tracing::warn!(
-                    target: "instrukt::connector::teams",
-                    event = "personal_chat_unreadable",
-                    message = message_id,
-                    error = %error,
-                );
+        Ok((earlier, cut_short)) => {
+            if let Some(cause) = cut_short {
+                reduced(cause, None);
             }
+            earlier
+        }
+        Err(Unreadable::Temporary(error)) => return Err(error),
+        Err(Unreadable::NotConsented) => {
+            reduced(Reduced::NotConsented, None);
+            Vec::new()
+        }
+        Err(Unreadable::Unknown) => {
+            reduced(Reduced::UnknownChat, None);
+            Vec::new()
+        }
+        Err(Unreadable::Failed(error)) => {
+            reduced(Reduced::ReadFailed, Some(&error));
             Vec::new()
         }
     };
@@ -193,7 +258,7 @@ async fn offer_earlier(
     message_id: &str,
     written_at: Timestamp,
     selector: &mut dyn ContextSelector,
-) -> Result<Vec<Earlier>, Unreadable> {
+) -> Result<(Vec<Earlier>, Option<Reduced>), Unreadable> {
     let mut pager = BoundedPager::new();
     let mut addressed_seen = false;
     let mut taken = Vec::new();
@@ -206,10 +271,11 @@ async fn offer_earlier(
             .await;
         let page = match page {
             Ok(Some(page)) => page,
-            Ok(None) => return Ok(taken),
+            Ok(None) => return Ok((taken, None)),
             Err(PageLoopError::Inner(error)) => return Err(Unreadable::from_protocol(error)),
             // Whatever lies further back than the page bound is left out.
-            Err(PageLoopError::BudgetExceeded | PageLoopError::Cycle) => return Ok(taken),
+            Err(PageLoopError::BudgetExceeded) => return Ok((taken, Some(Reduced::PageBound))),
+            Err(PageLoopError::Cycle) => return Ok((taken, Some(Reduced::PageCycle))),
         };
         let addressed = if addressed_seen {
             None
@@ -247,7 +313,7 @@ async fn offer_earlier(
                     answer_to: None,
                 }),
                 ContextDecision::Skip => {}
-                ContextDecision::Stop => return Ok(taken),
+                ContextDecision::Stop => return Ok((taken, None)),
             }
         }
         addressed_seen |= addressed.is_some();

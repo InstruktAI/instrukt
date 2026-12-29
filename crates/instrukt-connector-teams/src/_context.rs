@@ -166,6 +166,8 @@ fn has_bot_mention(msg: &GraphChatMessage, bot_app_id: &str) -> bool {
 
 /// Inputs for reading a Teams discussion.
 pub(crate) struct CaptureInputs<'a> {
+    pub company: &'a str,
+    pub connector_name: &'a str,
     pub registration: &'a str,
     pub tenant_id: &'a str,
     pub bot_app_id: &'a str,
@@ -202,6 +204,7 @@ pub(crate) async fn capture_discussion(
             TeamsTarget::Personal { .. } => {
                 _personal::capture(
                     inputs,
+                    conversation,
                     &dest.sender_aad_id,
                     message_id,
                     notified_text,

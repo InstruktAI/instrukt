@@ -169,8 +169,8 @@ impl Kind for TeamsKind {
 
     fn open(
         &self,
-        _company: &str,
-        _connector: &str,
+        company: &str,
+        connector: &str,
         declared: &Declared,
         secrets: &dyn SecretResolver,
     ) -> Result<Box<dyn Connector>, ConnectorError> {
@@ -220,6 +220,8 @@ impl Kind for TeamsKind {
         let cache = self.cache_for(&registration, cred_gen)?;
 
         Ok(Box::new(TeamsConnector {
+            company: company.to_owned(),
+            name: connector.to_owned(),
             registration,
             app_id,
             context_messages,
@@ -441,6 +443,8 @@ fn combined_credential_generation(bot_gen: u64, reader_gen: Option<u64>) -> [u8;
 
 /// Company-scoped Microsoft Teams push connector.
 pub struct TeamsConnector {
+    company: String,
+    name: String,
     registration: String,
     app_id: String,
     context_messages: usize,
@@ -473,6 +477,8 @@ impl TeamsConnector {
 
     fn capture_inputs(&self) -> _context::CaptureInputs<'_> {
         _context::CaptureInputs {
+            company: &self.company,
+            connector_name: &self.name,
             registration: &self.registration,
             tenant_id: &self.standing.tenant_id,
             bot_app_id: &self.app_id,
