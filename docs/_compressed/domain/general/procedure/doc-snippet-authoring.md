@@ -1,5 +1,5 @@
 ---
-source_sha256: 300c5cb24df9b85d43c860c46846f87a542ecce11f5403a4f153140ddff3994e
+source_sha256: 25f344075e243e63f8be8901bd3c41ce7ea009f02caf9e960df37c178bd79a53
 model: gpt-6.3-astra
 ---
 - Required reads = [general/policy/agent-facing-text](../policy/agent-facing-text.md), [general/policy/documentation-discipline](../policy/documentation-discipline.md), [general/policy/snippet-value-contract](../policy/snippet-value-contract.md).
@@ -20,7 +20,7 @@ model: gpt-6.3-astra
 9. MUST edit published snippet at its source checkout (`instrukt docs index --domain <x>` / `instrukt docs get <id>`) and commit there.
 10. working-tree edits publish nothing; git hooks on committed `main` and `instrukt sync` publish (grants no authoring/commit authority).
 11. leave new snippets out of `index.yaml` by default; changing `index.yaml` or project extension points -> read `general/procedure/index-curation` and `general/spec/snippet-authoring-schema` first.
-12. Omit `activation_trigger` by default. MUST apply `general/procedure/index-curation` to cues added, changed, removed or relied on incl. existing cues. Compare each affected reader's before/after instructions incl. compressed units and standalone skills. Explain route, cue necessity and coverage change in change description.
+12. Omit `activation_trigger` by default. MUST apply `general/procedure/index-curation` to cues added, changed, removed or relied on incl. existing cues. Compare each affected reader's before/after instructions incl. compressed units and standalone skills. Frontmatter-only change -> check compressed body for old cue even with current digest. Explain route, cue necessity and coverage change in change description.
 13. MUST before editing live parent `<stem>.md` glob `ls docs/.../<stem>.*`: mirror edits into any non-empty sibling `<stem>.<slug>.md` or coordinate ownership, NEVER write into zero-byte retirement companion; authoring a brand-new pending snippet (`delivered_by`) or changing/aligning/ordering/retiring pending todo carriers -> read `general/procedure/pending-snippet-carriers` first.
 14. MUST every normative rule reach its reason in 1 hop (invariant/failure, not restatement): `principle`/`policy` Rationale or 1 clause; `concept` Why; `adr` decision sections; `procedure`/`spec`/`design` cite principle/policy/ADR only (`general/policy/snippet-value-contract`).
 15. current-state snippets hold no reasoning logs; default no ADR -> consult `general/policy/adr-discipline`.
