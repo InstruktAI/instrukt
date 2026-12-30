@@ -7,7 +7,7 @@
 # CI's macOS check (project/instrukt/policy/testing). No pull request and no
 # push to main runs it: edge-release.yml calls it nightly for the full
 # workspace on the selected eligible main revision, release.yml calls it for
-# the full workspace on a tagged revision, and workflow_dispatch runs it by
+# the full workspace on a judged main revision, and workflow_dispatch runs it by
 # hand (with optional stt_timings and test_filter inputs for diagnostic or
 # filtered runs; default dispatch and workflow_call run the full suite).
 name: macos
@@ -26,7 +26,8 @@ on:
         type: string
         default: ""
   # edge-release.yml passes ref and edge_verified_sha for the selected nightly
-  # green main revision (full workspace); release.yml omits them.
+  # green main revision (full workspace); release.yml passes ref for the judged
+  # main revision.
   workflow_call:
     inputs:
       ref:

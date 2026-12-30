@@ -115,6 +115,7 @@ the `skills` command installs.
   and runner commands the cockpit runs, GitHub Actions scheduling, manual
   dispatch and workflow results (`ci` and `macos`), GitHub Releases, the
   Agent Skills format and the `skills` command.
+<!-- planned-change:release-through-shared-workflow -->
 - **Implementation roots:** `.github/workflows/build-release.yml`,
   `.github/workflows/release.yml`, `.github/workflows/edge-release.yml`,
   `scripts/release-linux-arm64-baseline.env`,
@@ -125,6 +126,19 @@ the `skills` command installs.
   `scripts/publish-edge-release.sh`, `scripts/edge-release-state.sh`,
   `scripts/release-targets.sh`, `scripts/workspace-version.sh`,
   `scripts/install.sh`, `skills/instrukt/`, `hosting/`.
+<!-- change:release-through-shared-workflow -->
+- **Implementation roots:** `.github/workflows/build-release.yml`,
+  `.github/workflows/release.yml`, `.github/workflows/edge-release.yml`,
+  `scripts/release-linux-arm64-baseline.env`,
+  `scripts/build-linux-arm64-gnu.sh`,
+  `scripts/verify-linux-arm64-gnu-archive.sh`,
+  `scripts/check-release-version.sh`, `scripts/release-commit.sh`,
+  `scripts/release-handoff.py`, `scripts/package-release.sh`,
+  `scripts/publish-release.sh`, `scripts/prepare-edge-release.sh`,
+  `scripts/publish-edge-release.sh`, `scripts/edge-release-state.sh`,
+  `scripts/release-targets.sh`, `scripts/workspace-version.sh`,
+  `scripts/install.sh`, `skills/instrukt/`, `hosting/`.
+<!-- /planned-change:release-through-shared-workflow -->
 
 ## Canonical fields
 
@@ -137,12 +151,24 @@ the `skills` command installs.
 - **Contains:** the archive of each build it holds, with `instrukt` and
   `README.md` in one folder named for the archive; `SHA256SUMS`; `install.sh`.
 - **Invariants:**
+<!-- planned-change:release-through-shared-workflow -->
   - Every build comes from a revision on which every check
     `project/instrukt/policy/testing` runs for its target passed, through the
     shared build workflow. For a `stable` release those are the checks run on a
     tagged revision. For `edge` a Linux target needs a green `main` commit, and
     the macOS target needs the full hosted macOS suite on that commit as well.
     Only the publication step after a build writes to the repository.
+<!-- change:release-through-shared-workflow -->
+  - Every build comes from a revision on which every check
+    `project/instrukt/policy/testing` runs for its target passed, through the
+    shared build workflow. For a `stable` release those are the checks run on
+    the judged `main` revision (and the tagged release commit may differ from
+    that judged revision only in the stamped version fields of `Cargo.toml`,
+    `Cargo.lock`, and `skills/instrukt/SKILL.md`). For `edge` a Linux target
+    needs a green `main` commit, and the macOS target needs the full hosted
+    macOS suite on that commit as well. Only the publication step after a build
+    writes to the repository.
+<!-- /planned-change:release-through-shared-workflow -->
   - A `stable` release is all or nothing: while a check of any supported target
     has not passed or its archive is missing, nothing is published.
   - An `edge` target moves on its own evidence. While its checks or build have
@@ -151,10 +177,22 @@ the `skills` command installs.
   - `SHA256SUMS` has exactly one line for each supported target, naming the
     archive of its current build. Until every supported target has a verified
     build, no `edge` release is published.
+<!-- planned-change:release-through-shared-workflow -->
   - A `stable` release's `<version>` equals the workspace version and the
     cockpit skill's `metadata.version` at the tagged commit. It becomes visible,
     and GitHub's latest release, only with all its assets, and is never changed
     once published.
+<!-- change:release-through-shared-workflow -->
+  - A `stable` release is decided on `main` through `InstruktAI/workflows`'s
+    `judged-release` workflow (automatically or via an explicit paired version
+    and summary; dry runs publish nothing). Workspace and cockpit skill
+    versions must agree on the judged commit, and `<version>` equals the
+    workspace version and the cockpit skill's `metadata.version` at the tagged
+    release commit. It becomes visible with its judged release notes (attaching
+    `release-notes.md` when truncated for GitHub's release body limit), and
+    becomes GitHub's latest release, only with all its assets, and is never
+    changed once published.
+<!-- /planned-change:release-through-shared-workflow -->
   - The `edge` prerelease never becomes GitHub's latest release. A refresh,
     nightly or dispatched on `main`, selects at most one candidate; a
     dispatch from any other ref starts no refresh. Starting at the observed
@@ -219,9 +257,16 @@ the `skills` command installs.
     that finds every target it may move already at its build changes nothing,
     so a rebuilt archive never replaces a published one.
 - **Identifier:** the release tag.
+<!-- planned-change:release-through-shared-workflow -->
 - **Lifecycle:** a version tag publishes one `stable` release. The first
   complete `edge` build, nightly or dispatched, creates `edge` and subsequent
   eligible builds refresh it in place.
+<!-- change:release-through-shared-workflow -->
+- **Lifecycle:** a scheduled or dispatched `stable` release run on `main`
+  decides, verifies, builds, tags, and publishes one immutable `stable`
+  release when warranted. The first complete `edge` build, nightly or
+  dispatched, creates `edge` and subsequent eligible builds refresh it in place.
+<!-- /planned-change:release-through-shared-workflow -->
 
 The release binary carries publication's company-base source and
 release-carried platform documentation (`docs/system/`, every ordinary
@@ -300,9 +345,16 @@ This context emits no events.
 - **GitHub Releases → distribution — Conformist:** both channels' releases and
   the installer use GitHub's release asset URLs, prerelease status and latest
   release as they are.
+<!-- planned-change:release-through-shared-workflow -->
 - **GitHub Actions → distribution — Conformist:** the nightly schedule, or an
   operator's manual dispatch on `main`, starts the refresh. Actions supplies
   the `ci` push results and the result of the refresh's call to `macos`.
+<!-- change:release-through-shared-workflow -->
+- **GitHub Actions → distribution — Conformist:** schedules and manual
+  dispatches on `main` start both the `stable` release workflow (composing
+  `InstruktAI/workflows`'s `judged-release` workflow) and the `edge` refresh.
+  Actions supplies the `ci` and `macos` workflow results and artifact handoff.
+<!-- /planned-change:release-through-shared-workflow -->
 
 ## Known caveats
 

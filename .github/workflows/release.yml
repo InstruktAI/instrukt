@@ -1,65 +1,124 @@
-# A declared local variant of InstruktAI/workflows
-# (project/instrukt/policy/shared-workflows, sdlc/policy/ci-pipeline-conventions).
-# InstruktAI/workflows v1.3.1 has no multi-target Rust binary release builder
-# and no intelligence-operated-release. The way back: release-through-shared-
-# workflow (#268) adopts intelligence-operated-release for stable, and the
-# multi-target Rust build (build-release.yml) moves into InstruktAI/workflows
-# when a second Rust binary repository needs it.
+# Composes InstruktAI/workflows judged-release.yml at released @v1 for stable
+# release decisioning and calls the local multi-target Rust builder
+# (build-release.yml, a declared local variant until a second Rust binary
+# repository needs it; project/instrukt/policy/shared-workflows,
+# sdlc/policy/ci-pipeline-conventions).
 #
-# Publishes the stable release of a pushed v<version> tag once its version
-# check, ci and macos pass on the tagged revision.
+# Evaluates default-branch changes since the last completed stable release via
+# Claude, runs full Linux and macOS checks on the judged commit only when a
+# live release is due, builds all three targets, tags the release commit, and
+# publishes the GitHub release as latest.
 name: release
 
 on:
-  push:
-    tags: ["v*"]
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Release operation (release or dry-run)
+        type: choice
+        options: [release, dry-run]
+        default: release
+      version:
+        description: Optional explicit stable SemVer (requires summary)
+        type: string
+        default: ''
+      summary:
+        description: User-facing release summary (requires version)
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   validate:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      workspace_version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: verify release versions
-        run: scripts/check-release-version.sh "$GITHUB_REF_NAME"
+        with:
+          persist-credentials: false
+      - name: verify workspace and skill version agreement
+        id: version
+        run: |
+          scripts/check-release-version.sh
+          echo "version=$(scripts/workspace-version.sh)" >> "$GITHUB_OUTPUT"
 
-  # The checks main requires, on the tagged revision: a release is built only
-  # from a revision that passed them, wherever the tag was pushed. Grant
-  # actions: read alongside contents: read so ci.yml's changes job does not
-  # fail reusable-workflow permission elevation; other ci.yml jobs stay at
-  # contents: read.
+  judge:
+    needs: [validate]
+    permissions:
+      contents: read
+    uses: InstruktAI/workflows/.github/workflows/judged-release.yml@v1
+    with:
+      operation: ${{ inputs.operation || 'release' }}
+      version: ${{ inputs.version || '' }}
+      summary: ${{ inputs.summary || '' }}
+      initial-version: ${{ needs.validate.outputs.workspace_version }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  # The checks main requires, on the exact judged revision: a release is built
+  # only from a revision that passed them. Grant actions: read alongside
+  # contents: read so ci.yml's changes job does not fail reusable-workflow
+  # permission elevation; other ci.yml jobs stay at contents: read.
   checks:
+    needs: [judge]
+    if: ${{ needs.judge.outputs.released == 'true' && needs.judge.outputs.dry-run != 'true' }}
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/ci.yml
 
-  # The full macOS suite, which no pull request runs, on the tagged revision:
+  # The full macOS suite, which no pull request runs, on the judged revision:
   # a red run blocks this release (project/instrukt/policy/testing).
   macos:
+    needs: [judge]
+    if: ${{ needs.judge.outputs.released == 'true' && needs.judge.outputs.dry-run != 'true' }}
     uses: ./.github/workflows/macos.yml
+    with:
+      ref: ${{ needs.judge.outputs.commit }}
 
   build:
-    needs: [validate, checks, macos]
+    needs: [judge, checks, macos]
+    if: ${{ needs.judge.outputs.released == 'true' && needs.judge.outputs.dry-run != 'true' }}
     uses: ./.github/workflows/build-release.yml
     with:
-      ref: ${{ github.ref }}
+      ref: ${{ needs.judge.outputs.commit }}
       targets: all
-      release_label: ${{ github.ref_name }}
+      release_label: ${{ needs.judge.outputs.tag }}
 
   publish:
-    needs: [validate, build]
+    needs: [judge, checks, macos, build]
+    if: ${{ needs.judge.outputs.released == 'true' && needs.judge.outputs.dry-run != 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.judge.outputs.commit }}
+          fetch-depth: 0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          pattern: instrukt-*
           merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.judge.outputs.notes-artifact }}
+          path: ${{ runner.temp }}/release-handoff
       - name: release
         env:
+          RELEASE_TAG: ${{ needs.judge.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.judge.outputs.commit }}
+          RELEASE_HANDOFF_DIR: ${{ runner.temp }}/release-handoff
           GH_TOKEN: ${{ github.token }}
         run: scripts/publish-release.sh

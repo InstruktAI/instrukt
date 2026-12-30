@@ -39,6 +39,7 @@ all three supported targets (`aarch64-apple-darwin`,
 | `SHA256SUMS` | one line per supported target, for the archive of its current build, `<sha256 hex>  <archive name>`, in the format `sha256sum -c` reads |
 | `install.sh` | the POSIX release installer from the published commit; on `edge`, from the newest one |
 
+<!-- planned-change:release-through-shared-workflow -->
 - **`stable` channel (default):** a push of a tag `v<version>` builds and
   publishes the GitHub release of that tag. Publication is refused, and nothing
   is published, unless `<version>` equals the workspace version and the
@@ -46,6 +47,28 @@ all three supported targets (`aarch64-apple-darwin`,
   tagged commit. A published `stable` release is never changed; a fix is a new
   version, and the latest `stable` release is always the repository's default
   (`latest`) release.
+<!-- change:release-through-shared-workflow -->
+- **`stable` channel (default):** the scheduled or manually dispatched release
+  workflow on `main` composes `InstruktAI/workflows`'s `judged-release`
+  workflow to decide whether changes since the last completed stable release
+  warrant a release and at which SemVer version (starting from the declared
+  workspace version on the first release, or accepting an explicit paired
+  version and summary, or running as a dry run without publishing). Agreement
+  between the workspace version in `Cargo.toml` and `metadata.version` in
+  `skills/instrukt/SKILL.md` is a release precondition on the judged commit.
+  When a live release is due, full Linux and macOS checks run on the judged
+  commit, all three targets build from the release commit (the judged commit
+  itself when its versions already match, or a deterministic release commit
+  updating `Cargo.toml`, `Cargo.lock`, and `skills/instrukt/SKILL.md` so the
+  tagged commit, binary, and skill carry the decided version), and the GitHub
+  release is published with the judged release notes (attaching
+  `release-notes.md` when the full commit list exceeds GitHub's release body
+  limit) as the repository's default (`latest`) release. Publication is
+  refused, and nothing is published, unless `<version>` equals the workspace
+  version and the `metadata.version` of `skills/instrukt/SKILL.md` at the
+  tagged release commit. A published `stable` release is never changed; a fix
+  is a new version.
+<!-- /planned-change:release-through-shared-workflow -->
 - **Rolling `edge` channel.** The installer offers the last verified build of
   the computer's target from the nightly refresh
   (`project/instrukt/spec/domain/distribution`).

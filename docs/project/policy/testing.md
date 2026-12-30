@@ -99,10 +99,18 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   integration candidate, once for the commit they protect. The checks that did
   less or did not run carry names that are not required, so GitHub refuses that
   commit on `main` until a pull request from another branch has checked it.
+<!-- planned-change:release-through-shared-workflow -->
 - A push to `main` still produces a `ci` result for that commit. It reuses
   successful pull-request verification only for the same commit, repository,
   integration base and check scope. Without that evidence it runs the checks
   itself. A tagged release runs all Linux and macOS checks on the tag.
+<!-- change:release-through-shared-workflow -->
+- A push to `main` still produces a `ci` result for that commit. It reuses
+  successful pull-request verification only for the same commit, repository,
+  integration base and check scope. Without that evidence it runs the checks
+  itself. A live stable release run runs all Linux and macOS checks on the
+  judged `main` revision before building and publishing.
+<!-- /planned-change:release-through-shared-workflow -->
 - `scripts/ci-changes.sh` selects checks from the union of changed inputs,
   counting both paths of a move and the old path of a deletion. A change to
   the pipeline, its selector or its tool pins runs everything. Unreadable

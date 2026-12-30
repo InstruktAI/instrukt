@@ -23,14 +23,14 @@ on:
   # defers carry other names there, so its commit lacks required checks and
   # GitHub refuses it on main.
   pull_request:
-  # A release runs all Linux checks on the tagged revision before it builds.
+  # A release runs all Linux checks on the judged main revision before it builds.
   workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:

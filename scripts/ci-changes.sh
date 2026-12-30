@@ -70,7 +70,8 @@ is_pipeline_override() {
         scripts/release-targets.sh | scripts/workspace-version.sh | \
         scripts/prepare-edge-release.sh | scripts/publish-edge-release.sh | \
         scripts/edge-release-state.sh | scripts/publish-release.sh | \
-        scripts/check-release-version.sh)
+        scripts/check-release-version.sh | scripts/release-commit.sh | \
+        scripts/release-handoff.py)
         return 0 ;;
     *) return 1 ;;
     esac

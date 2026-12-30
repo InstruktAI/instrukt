@@ -1,20 +1,24 @@
 ---
 source: crates/instrukt-cli/tests/cases/release-installer.rs
-expression: calls
+expression: rendered
 ---
+api
+repos/fixture/project/releases?per_page=100&page=1
 release
 create
 v0.1.0
 instrukt-v0.1.0-aarch64-apple-darwin.tar.gz
-instrukt-v0.1.0-aarch64-unknown-linux-gnu.tar.gz
 instrukt-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+instrukt-v0.1.0-aarch64-unknown-linux-gnu.tar.gz
 SHA256SUMS
 [SCRIPTS]/install.sh
 --repo
 fixture/project
---generate-notes
+--title
+v0.1.0
+--notes-file
+[HANDOFF]/github-release-body.md
 --draft
---verify-tag
 release
 edit
 v0.1.0
@@ -22,3 +26,4 @@ v0.1.0
 fixture/project
 --draft=false
 --latest
+--verify-tag
