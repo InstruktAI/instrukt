@@ -181,7 +181,7 @@ struct CreateArgs {
     #[arg(long)]
     kind: TodoKind,
     /// Write the todo record.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     approved: bool,
     /// Set the initial status to iceboxed.
     #[arg(long)]
