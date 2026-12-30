@@ -33,7 +33,7 @@ darwin-libproc = "=0.1.2"
 jsonwebtoken = { version = "=10.4.0", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 pem = "=3.0.6"
 ring = "=0.17.14"
-rustls = { version = "=0.23.46", default-features = false, features = ["ring"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
 rustls-platform-verifier = "=0.7.1"
 instrukt-core = { path = "crates/instrukt-core", version = "0.1.0" }
 instrukt-blueprint = { path = "crates/instrukt-blueprint", version = "0.1.0" }
@@ -54,7 +54,7 @@ teams-protocol = { path = "crates/teams-protocol", version = "0.1.0" }
 instrukt-ai-logging = "=0.10.4"
 
 anyhow = "=1.0.105"
-async-nats = { version = "=0.53.0", default-features = false, features = ["jetstream", "kv", "nkeys", "nuid", "ring", "server_2_10"] }
+async-nats = { version = "=0.53.0", default-features = false, features = ["jetstream", "kv", "nkeys", "nuid", "aws-lc-rs", "server_2_10"] }
 async-trait = "=0.1.95"
 backon = { version = "=1.6.0", default-features = false, features = ["std", "std-blocking-sleep", "tokio-sleep"] }
 base64 = "=0.23.1"
@@ -65,10 +65,10 @@ hyper = { version = "=1.13.1", default-features = false, features = ["http1", "s
 hyper-util = { version = "=0.1.22", default-features = false, features = ["client-legacy", "tokio"] }
 tower-service = "=0.3.3"
 oauth2 = { version = "=5.0.0", default-features = false }
-octocrab = { version = "=0.54.9", default-features = false, features = ["follow-redirect", "rustls", "rustls-ring", "jwt-aws-lc-rs", "tracing", "reqwest"] }
+octocrab = { version = "=0.54.9", default-features = false, features = ["follow-redirect", "rustls", "rustls-aws-lc-rs", "jwt-aws-lc-rs", "tracing", "reqwest"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json", "form", "query", "stream", "multipart"] }
 rmcp = { version = "=3.12.0", default-features = false, features = ["client", "auth", "reqwest", "transport-streamable-http-client", "transport-streamable-http-client-reqwest", "transport-child-process"] }
-slack-morphism = { version = "=2.34.0", features = ["hyper"] }
+slack-morphism = { version = "=2.34.0", features = ["hyper-base"] }
 tokio = { version = "=1.54.1", features = ["full"] }
 tokio-tungstenite = { version = "=0.30.0", features = ["rustls-tls-native-roots"] }
 lettre = { version = "=0.11.26", default-features = false }
@@ -96,7 +96,7 @@ signal-hook = "=0.3.18"
 rusqlite = { version = "=0.41.1", features = ["bundled", "serialize", "fallible_uint", "backup"] }
 age = "=0.11.5"
 aws-sdk-s3 = { version = "=1.162.0", default-features = false, features = ["http-1x", "rt-tokio", "behavior-version-latest"] }
-aws-smithy-http-client = { version = "=1.5.3", default-features = false, features = ["rustls-ring"] }
+aws-smithy-http-client = { version = "=1.5.3", default-features = false, features = ["rustls-aws-lc"] }
 rpassword = "=7.5.5"
 tar = "=0.4.46"
 zeroize = "=1.9.1"
@@ -120,10 +120,10 @@ assert_cmd = "=2.2.2"
 insta = { version = "=1.49.0", features = ["yaml", "json", "filters"] }
 multer = "=3.1.0"
 proptest = "=1.12.0"
-rcgen = { version = "=0.14.11", default-features = false, features = ["crypto", "pem", "ring"] }
+rcgen = { version = "=0.14.11", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 regress = "=0.12.0"
 tiny_http = "=0.12.2"
-tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
