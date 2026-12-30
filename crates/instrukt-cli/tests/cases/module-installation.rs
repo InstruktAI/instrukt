@@ -32,7 +32,7 @@ if [ "$operation" = list ] && [ "$#" -eq 1 ]; then
     exit 0
 fi
 if [ "$operation" = show ] && [ "${{2:-}}" = --property=UnitPath ]; then printf '"%s"\n' "$SYSTEMD_UNIT_PATH"; exit 0; fi
-if [ "$operation" = show ] && [ "$3" = --property=MainPID ]; then echo "$SERVICE_PID"; exit 0; fi
+if [ "$operation" = show ] && [ "$3" = --property=MainPID ]; then unit=$2; if [ -f '{dir}/unit-'"$unit" ] || [ -f '{dir}/unit-'"${{unit%.service}}.socket" ]; then echo "$SERVICE_PID"; else echo 0; fi; exit 0; fi
 if [ "$operation" = show ]; then unit=$2; if [ -f '{dir}/unit-'"$unit" ]; then echo loaded; else echo not-found; fi; exit 0; fi
 case $operation in daemon-reload|debug|print) exit 0;; esac
 for argument in "$@"; do unit=$argument; done
@@ -260,6 +260,10 @@ fn todos_install_shared_wakeup_and_event_transport_without_receiver() {
             .filter(|r| **r == ResourceKind::WakeUp)
             .count(),
         1
+    );
+    assert!(
+        resources.contains(&ResourceKind::Runner),
+        "todos on a configured runtime must demand the owned runner service for standing pressure watch: {resources:?}"
     );
     assert!(!resources.contains(&ResourceKind::Receiver));
     assert!(env.path("runtime-bin/active").exists());

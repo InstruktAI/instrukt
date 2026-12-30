@@ -9,5 +9,5 @@ reused: runtime project | [TMP]/assistance-docs | projects: project assistance-d
 reused: runtime project | [TMP]/home/.instrukt/companies/acme | projects: company acme | runtime project [PROJECT]
 installed: runtime project | [TMP]/home/.instrukt/platform | projects: platform | created runtime project [PROJECT]
 unmet: wake-up | [TMP]/home/.instrukt-crontab | projects: assistance-docs | file_only: not registered
-unmet: runner service: conversations and todos on several computers need a service manager that keeps `instrukt run` running: launchd on macOS or a systemd user manager on Linux; cron cannot keep a process running
+unmet: runner service: conversations and todos on a runtime need a service manager that keeps `instrukt run` running: launchd on macOS or a systemd user manager on Linux; cron cannot keep a process running
 unmet: wake-up: file_only: cron table is materialized but not registered; configure native scheduling for wake-up

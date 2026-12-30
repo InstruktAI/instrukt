@@ -1,6 +1,6 @@
 ---
-source_sha256: 790957084409906c2f50fac22c5b0a2ebd48e958d68d46f22730c3e2ca1992d4
-model: gpt-6.3-astra
+source_sha256: 30062bcdd99eb34dc16b05a08cd1eb203ca1690edc719ec1600d473bc28bf132
+model: gemini-4-neon
 ---
 - MUST keep >=20 GiB free across shared machine regardless project.
 - MUST creator of worktree/clone/review copy/temp `HOME`/scratch remove regenerable output at work end (Rust `target/`, `node_modules`, `.venv`, build/test caches, temp homes), checkout once unneeded; preserve committed/nonregenerable work.
@@ -16,4 +16,6 @@ model: gpt-6.3-astra
 - MUST track ephemeral server/container/load/reproduction group from launch and tear down via guaranteed cleanup (`trap` / `finally` / process-group kill) immediately on evidence capture or attempt failure.
 - MUST verify tracked group empty before moving on -- CPU sample can miss live worker.
 - MUST at launch limit synthetic load concurrency to test needs on shared machine and give each worker a wall-clock deadline effective even on controller loss or cleanup failure.
+- MUST run builds and tests through project's configured parallelism and memory bounds without raising them on shared computer -- raising bounds multiplies runnable threads and memory footprints across shared cores; instrukt's own bounded release build is driven by background service and not throttled by this rule.
+- MUST before starting full workspace build, test suite or multi-container test stack on shared computer check whether another heavy build or test run is already active there; if so, wait for it or run only narrowest targeted check needed instead of piling a second heavy run onto shared processor and memory.
 - scope = all agents/sessions/projects/machines; reviewer process miss = required cleanup omitted or orphan ephemeral process; no exceptions.

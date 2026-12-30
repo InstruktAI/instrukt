@@ -1839,3 +1839,64 @@ fn runner_admits_only_committed_default_branch_project_configuration() {
         );
     }
 }
+
+// spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD10
+#[test]
+fn omitted_max_active_todos_has_no_built_in_limit_and_relies_on_host_room() {
+    use common::t3_readiness::_room;
+
+    let project = Tracked::new(true);
+    let effective = project
+        .env
+        .run(project.repo.path(), ["config", "get"])
+        .success();
+    let effective_text = String::from_utf8_lossy(&effective.get_output().stdout);
+    assert!(
+        !effective_text.contains("max_active_todos"),
+        "omitted runner.max_active_todos must have no built-in default:\n{effective_text}"
+    );
+
+    for index in 1..=6 {
+        project.todo([
+            "create",
+            &format!("item-{index}"),
+            "Deliver the approved change.",
+            "--kind",
+            "change",
+            "--approved",
+        ]);
+    }
+
+    project.tick();
+    assert_eq!(
+        project.rt.started_count(),
+        6,
+        "without runner.max_active_todos, calm host room must admit past the former default of 5: {:?}",
+        project.rt.calls()
+    );
+
+    // Host pressure alone stops new starts once the computer has no room.
+    _room::grade(&project.env, "cpu", "elevated");
+    project.todo([
+        "create",
+        "item-7",
+        "Wait until pressure clears.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    project.tick();
+    assert_eq!(
+        project.rt.started_count(),
+        6,
+        "elevated pressure must still hold back new starts when no count limit is set"
+    );
+
+    _room::grade(&project.env, "cpu", "none");
+    project.tick();
+    assert_eq!(
+        project.rt.started_count(),
+        7,
+        "new starts must resume once pressure returns to none"
+    );
+}

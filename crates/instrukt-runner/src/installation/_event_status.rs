@@ -205,6 +205,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     let backup = crate::backup::events_status_json(request.home, request.now);
     let self_update = crate::self_update::events_status_json(request.home);
     let disk_headroom = crate::host_resources::events_status_json(request.home);
+    let host_pressure = crate::host_resources::host_pressure_events_status_json(request.home);
     let outside_pull_requests = pending_outside_pull_requests_json(request.home);
     let jailed_runtime = crate::jailed::events_status_json(request.home);
     let github_sweep_only_projects = candidate
@@ -232,6 +233,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
                 "backup": backup,
                 "self_update": self_update,
                 "disk_headroom": disk_headroom,
+                "host_pressure": host_pressure,
                 "outside_pull_requests": outside_pull_requests,
                 "jailed_runtime": jailed_runtime,
             }),
@@ -313,6 +315,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
             "backup": backup,
             "self_update": self_update,
             "disk_headroom": disk_headroom,
+            "host_pressure": host_pressure,
             "outside_pull_requests": outside_pull_requests,
             "jailed_runtime": jailed_runtime,
         }),

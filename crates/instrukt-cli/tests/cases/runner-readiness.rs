@@ -89,10 +89,22 @@ fn a_stop_during_a_renewal_revokes_the_token_kept_then() -> anyhow::Result<()> {
     let second = "00000000-0000-4000-8000-000000000002";
     fixture.process.stop();
     // The stop revokes the token kept then, once, and not the earlier one
-    // again.
+    // again — and every watch token held at stop is revoked as well.
     assert!(t3_readiness::revoked(&fixture.env, second));
     assert_eq!(fixture.runtime.revoke_attempts(second), 1);
     assert_eq!(fixture.runtime.revoke_attempts(&first), 1);
+    for entry in std::fs::read_dir(fixture.env.path("t3-readiness/tokens"))? {
+        let path = entry?.path();
+        if path.file_stem().and_then(std::ffi::OsStr::to_str) == Some(first.as_str()) {
+            continue;
+        }
+        let session = IssuedSession::read(&path);
+        assert!(
+            session.revoked,
+            "every token held at runner stop must be revoked: {}",
+            path.display()
+        );
+    }
     Ok(())
 }
 

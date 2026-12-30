@@ -9,17 +9,21 @@ pub mod behavioral;
 pub mod cold_text;
 pub mod purge;
 
-pub use _adapter::{CapacityReport, CapacityWatch, Readiness, RuntimeAdapter, SessionPlaces};
+pub use _adapter::{
+    CapacityReport, CapacityWatch, PressureReport, PressureWatch, Readiness, RuntimeAdapter,
+    SessionPlaces,
+};
 pub use _diagnostics::{NativeCause, NativeDiagnostic, diagnose, reference};
 pub use _error::{DispatchError, ExecutionRootCause, RuntimeError};
 pub use _lifecycle::ThreadLifecycle;
 pub use _registry::{RuntimeFactory, RuntimeRegistry};
 pub use _types::{
     ActiveTurn, Capability, CapacityOutcome, CapacityResult, DeliveryRealization,
-    ExecutionRootMode, ExecutionRootStatus, HostRoom, HostStrain, InputObservation, InputState,
-    LaunchInteractionMode, LaunchRuntimeMode, NativeActivity, NativeLaunch, ObservedSnapshot,
-    ObservedTurn, OpeningInput, OpeningText, Presence, ProjectClone, ProviderFacts,
-    ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, ReportedModel, ResolvedLaunchModes,
-    RuntimeEnvironment, RuntimeStart, SelectionOperation, SendEvidence, SessionPlace, SessionState,
-    Thread, TurnFile, TurnState, TypedInput, UsageWindow, WorktreeActivity, WorktreeRequest,
+    ExecutionRootMode, ExecutionRootStatus, HostPressure, HostRoom, HostStrain, InputObservation,
+    InputState, LaunchInteractionMode, LaunchRuntimeMode, NativeActivity, NativeLaunch,
+    ObservedSnapshot, ObservedTurn, OpeningInput, OpeningText, Presence, PressureLevel,
+    ProjectClone, ProviderFacts, ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, ReportedModel,
+    ResolvedLaunchModes, RuntimeEnvironment, RuntimeStart, SelectionOperation, SendEvidence,
+    SessionPlace, SessionState, Thread, TurnFile, TurnState, TypedInput, UsageWindow,
+    WorktreeActivity, WorktreeRequest,
 };

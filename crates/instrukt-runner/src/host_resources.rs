@@ -5,6 +5,7 @@
 
 pub(crate) mod _directories;
 pub(crate) mod _measure;
+pub(crate) mod _pressure;
 
 use instrukt_core::config::{
     Admitted, BYTES_PER_GIB, DISK_HEADROOM_RECOVERY_MARGIN_GIB, DiskHeadroomThresholds, Env,
@@ -28,6 +29,7 @@ use crate::runner::Considered;
 use crate::state::RunnerState;
 
 pub use _directories::{ResolvedRoot, is_valid_root_label, project_root_label, resolve_local_root};
+pub use _pressure::{HOST_PRESSURE_SUSTAINED, host_pressure_events_status_json};
 
 /// Ceiling-only constant identity for a disk headroom breach episode so
 /// repeated wakes while pressure persists never emit duplicate stalled
@@ -101,6 +103,10 @@ pub struct WakeAdmissionContext<'a> {
     pub wiring: &'a RunnerWiring,
     pub now: Timestamp,
     pub deferred_reclamation_busy: bool,
+    /// True while `instrukt run`'s standing pressure watch owns host-pressure
+    /// observation; when false (e.g. `instrukt tick`), `evaluate_wake` falls
+    /// back to a one-shot runtime reading.
+    pub pressure_watch_active: bool,
 }
 
 /// Pure action derived from comparing prior disk-headroom standing against
@@ -183,6 +189,16 @@ pub(crate) fn disk_admits(
 ///    owed stalled/recovered transition, and returns whether fresh unattended
 ///    `work`-phase pickup is permitted on this wake.
 pub fn evaluate_wake(cx: WakeAdmissionContext<'_>) -> HostResourceAdmission {
+    if !cx.pressure_watch_active {
+        _pressure::evaluate_wake_pressure(
+            cx.home,
+            cx.state,
+            cx.env,
+            cx.admitted,
+            cx.wiring,
+            cx.now,
+        );
+    }
     let thresholds = match cx.admitted.global().runner_disk_headroom() {
         Ok(thresholds) => thresholds,
         Err(error) => {

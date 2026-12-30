@@ -1,5 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/event-discovery.rs
+assertion_line: 11
 expression: "String::from_utf8_lossy(&run.get_output().stdout)"
 ---
 company.member_joined v1 — A person joined a company's messaging workspace as one of its own; `member` is their id in `instrukt company members --json`. (subject: member, delivery: occurrence)
@@ -38,6 +39,10 @@ instrukt.upkeep.graph_handoff.recovered v1 — A project's revision handoff to b
   instrukt events schema instrukt.upkeep.graph_handoff.recovered
 instrukt.upkeep.graph_handoff.stalled v1 — Handing a project's canonical revision to blueprint graph generation failed. (subject: project, delivery: state)
   instrukt events schema instrukt.upkeep.graph_handoff.stalled
+instrukt.upkeep.host_pressure.recovered v1 — This computer's processor and memory pressure returned to normal. (subject: install, delivery: state)
+  instrukt events schema instrukt.upkeep.host_pressure.recovered
+instrukt.upkeep.host_pressure.stalled v1 — This computer's processor or memory remained severely overloaded past the sustained threshold. (subject: install, delivery: state)
+  instrukt events schema instrukt.upkeep.host_pressure.stalled
 instrukt.upkeep.proposals.recovered v1 — A company home's knowledge proposal upkeep proceeded again. (subject: project, delivery: state)
   instrukt events schema instrukt.upkeep.proposals.recovered
 instrukt.upkeep.proposals.stalled v1 — A company home's knowledge proposals could not be opened or handed off. (subject: project, delivery: state)
