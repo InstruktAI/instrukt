@@ -389,14 +389,18 @@ a diagnosis challenger or a standing coordinator), read `sdlc/policy/peer-invoca
    initial entry, an unchanged `input` returning after an earlier unresolved
    entry stop (such as after an operator confirmation), or a materially revised
    `input` — load `sdlc/policy/todo-creation-discipline` on demand and execute
-   its preparation-entry audit (verifying human-lineage `input` fidelity
-   against its originating conversation before deriving work).
+   its preparation-entry audit. Independently establish the outcome and
+   challenge added requirements before designing or asking a peer for advice.
+   For both changes and features, you own the investigation and technical
+   design. Test any suggested approach against the existing system and the
+   smallest alternative under `sdlc/policy/preparation-artifact-quality`.
 
    **Correct a feature/change mismatch.** You own the kind decision at that
    audit, during your own intake and when the planner returns new evidence. Apply
-   `sdlc/policy/todo-creation-discipline` in either direction. For a settled
-   change, proceed on the continuing-owner delivery route (or dispatch optional
-   specialist planning when warranted). A capability
+   `sdlc/policy/todo-creation-discipline` in either direction. Establish the
+   project basis for a change before confirming or switching to that kind.
+   For a settled change, proceed on the continuing-owner delivery route
+   (or dispatch optional specialist planning when warranted). A capability
    needing product decisions goes to feature intake.
    Once intake develops that intent, finish the feature route through PRD
    approval. Keep adjacent suggestions outside the requested outcome.

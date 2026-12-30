@@ -128,6 +128,20 @@ fn withdrawal_releases_the_working_copy_and_branch_and_refuses_while_work_would_
     );
 }
 
+#[test]
+fn create_shows_the_filing_questions_without_recording_work() {
+    let project = Project::new();
+    let questions = project.ok([
+        "create",
+        "nested-lists",
+        "Keep the depth of nested lists when parsing Markdown.",
+        "--kind",
+        "feature",
+    ]);
+    insta::assert_snapshot!(project.ok(["list"]), @"no todos");
+    insta::assert_snapshot!("todo-create-questions", questions);
+}
+
 // spec: project/instrukt/spec/feature/work/todos UC-TD1
 #[test]
 fn a_request_filed_with_its_kind_is_retained_as_a_todo_with_a_durable_identity() {

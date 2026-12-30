@@ -37,13 +37,13 @@ observation privately to the governing session and stop before filing
 1. **Bug or wish.** Name the current contract the behaviour breaks: a
    snippet, or the declared outcome of the surface that misbehaved. A failure
    shows that something happened, not that it is wrong. Where no current
-   contract states otherwise it is not a bug: file a change only when the
-   behaviour is wanted, and otherwise nothing.
+   contract states otherwise, treat wanted behaviour as a request. First
+   decide whether it needs a todo at all. For other behaviour file nothing.
 2. **Report or fix in context.** When your procedure routes what you notice
    outside your job to a governing session, report the observation there and
    stop: that session decides it and files. Otherwise, when the repair is a
    bounded finding (`general/policy/commits`), make it yourself and file
-   nothing; a company's agent reports instead.
+   nothing. An agent acting for a company member reports instead.
 3. **Open the front door.** Start with a publishable `<description>` that
    satisfies `system/policy/public-surface-privacy` (the command derives the
    default slug from it), and run `instrukt bugs report '<description>'`. It

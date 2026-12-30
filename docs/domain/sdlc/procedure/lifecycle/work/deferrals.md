@@ -43,8 +43,8 @@ visibility: local
    defense against one, is decided as an observation under any label.
    - **A deferred task or ratchet candidate** — apply
      `sdlc/policy/todo-creation-discipline`. When it warrants its own work,
-     create a new, independent todo with
-     `instrukt todo create <new_slug> '<content>' --kind <kind> --approved` — never `--group {slug}`.
+     follow the questions from `instrukt todo create` for an independent
+     todo. Never use `--group {slug}`.
      Grouping is reserved for prepare-phase scope-splitting (a planner
      decomposing an oversized plan into children); it strips the parent's
      lifecycle state and must never be used to attach a deferred follow-up to a

@@ -45,6 +45,8 @@ pub struct TodoArgs {
 #[derive(Debug, clap::Subcommand)]
 enum TodoCommand {
     /// Record a new todo with its kind and intent.
+    ///
+    /// By default, show the filing questions without writing a record.
     Create(CreateArgs),
     /// The project's work: active by default, or iceboxed, removed or delivered.
     List(ListArgs),
@@ -887,8 +889,11 @@ impl Session<'_> {
         }
         if !args.approved {
             ctx.out.line(&format!(
-                "No todo created for `{}`. Pass --approved to write the record.",
-                args.slug
+                "No todo created for `{}`. Before filing (sdlc/policy/todo-creation-discipline):\n\n{}\n\n\
+                 Only if filing is warranted, repeat the request with --approved.\n\
+                 This acknowledges the questions. It grants no human approval.",
+                args.slug,
+                creation_questions()?
             ))?;
             return Ok(ExitCode::SUCCESS);
         }
@@ -1286,6 +1291,26 @@ fn verdict_request(
             }
         },
     }
+}
+
+/// Render the release's own policy, independent of the caller's checkout.
+fn creation_questions() -> anyhow::Result<String> {
+    let (_, bytes) = instrukt_platform_docs::files()
+        .iter()
+        .find(|(path, _)| path == "docs/domain/sdlc/policy/todo-creation-discipline.md")
+        .context("missing embedded todo creation policy")?;
+    let questions = std::str::from_utf8(bytes)
+        .context("invalid UTF-8 in the embedded todo creation policy")?
+        .lines()
+        .skip_while(|line| *line != "### Before filing")
+        .skip(1)
+        .take_while(|line| !line.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if questions.trim().is_empty() {
+        bail!("missing or empty Before filing section in the embedded todo creation policy");
+    }
+    Ok(questions.trim().to_owned())
 }
 
 fn slugs(list: Option<&str>) -> anyhow::Result<Vec<TodoSlug>> {

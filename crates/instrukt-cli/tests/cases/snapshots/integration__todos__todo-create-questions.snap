@@ -1,0 +1,33 @@
+---
+source: crates/instrukt-cli/tests/cases/todos.rs
+expression: questions
+---
+No todo created for `nested-lists`. Before filing (sdlc/policy/todo-creation-discipline):
+
+1. Can you finish it here? Do authorized documentation work and bounded
+   edits with a known approach directly under `general/policy/commits`.
+   If you need no plan, builder or handoff for that edit, file nothing.
+2. Is the need already covered? Check existing capabilities and live work
+   under `general/procedure/repository-authoring`. Reuse or amend what fits.
+3. Which project owns the missing behavior? Establish that before filing.
+   If you lack evidence, investigate or ask for the missing fact.
+4. What outcome is authorized, for whom and why? What have you added?
+   Trace each requirement to its source. Remove unsupported requirements.
+   Preserve the origin and explicit constraints. Leave proposed solutions
+   out of features and changes. The todo owner investigates and designs.
+5. Which kind fits?
+   - Feature: the goal is agreed but product choices still need the human.
+     Name the open choices.
+   - Change: read the target project's current `AGENTS.md` in full. Identify
+     the relevant contracts and existing behavior that establish the scope.
+     The functional difference must be settled. If you cannot establish
+     that, investigate before filing. Missing context alone is no reason
+     to file a feature.
+   - Defect: use `instrukt bugs report` with the broken contract and evidence.
+   - Task: a prepared external action with no repository edits.
+6. What must happen first? Use prerequisites for other todos, a hold for a
+   concrete outside condition and the icebox for parked ideas. Keep an
+   unsettled goal out of active work.
+
+Only if filing is warranted, repeat the request with --approved.
+This acknowledges the questions. It grants no human approval.

@@ -1,22 +1,16 @@
 ---
 source: crates/instrukt-cli/tests/cases/todos.rs
-expression: "stderr(&project, &shown)"
+expression: project.env.normalized_stderr(&shown)
 ---
 Nothing was filed. Face each question before filing this defect:
 
-- Fix in context or file: is the repair documentation-only, or a bounded
-  code change of about five minutes: the approach known, the edit bounded,
-  needing neither a plan, a builder nor a handoff
-  (general/policy/commits)?
-  Then make it yourself now in a short-lived one-off worktree and file
-  nothing; finding it supplies the authority. A change whose correctness is
-  contested belongs in the lifecycle. A company's agent never holds repair
-  authority: for it the answer is always to report.
-- Bug or change: which current contract does the behaviour break? A failure
-  shows that something happened, not that it is wrong. Where no current
-  contract states otherwise it is not a bug: file a change with
-  `instrukt todo create <slug> <content> --kind change --approved` only when
-  the behaviour is wanted, and otherwise file nothing. A report whose premise
+- Fix in context or file: can you resolve the finding directly under
+  general/policy/commits? Handle documentation and bounded fixes with a
+  known approach yourself and file nothing. For company members, the
+  company's agent reports software defects instead.
+- Bug or change: which current contract does the behaviour break? If none,
+  stop this report. For wanted behaviour, use the questions in
+  sdlc/policy/todo-creation-discipline. A report whose premise
   is that nothing followed up first establishes whether the sanctioned
   recovery was attempted.
 - Validity: has the intended outcome converged? A todo enters the lifecycle

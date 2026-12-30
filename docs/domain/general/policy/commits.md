@@ -70,16 +70,17 @@ All Committizen types are allowed.
   produced a stable change it is authorized to materialize. A dispatched worker
   or an agent-owned autonomous session does not ask the human for routine commit
   permission.
-- **A bounded finding is fixed where it is found.** An agent that finds a
-  documentation-only change, or a bounded code change of about five minutes
-  (approach known, edit bounded, needing neither a plan, a builder nor a
-  handoff), makes it itself at once as ad hoc work and files nothing; finding
-  it supplies the authority. Importance does not decide this boundary;
-  remaining judgment does. A repair that still requires an exposure decision
-  under `general/policy/leadership` is outside that authority.
-  A change whose correctness is genuinely contested
-  goes through a todo. A company's agent never holds repair authority and
-  reports instead.
+- **A bounded finding is fixed where it is found.** Handle documentation-only
+  work and settled, bounded code edits directly as ad hoc work. File nothing.
+  A code edit qualifies when the approach is known, correctness is uncontested
+  and the work needs no separate plan, builder or handoff. Judge the remaining
+  decisions, regardless of elapsed time or estimated effort. Finding a bounded
+  repair supplies authority within the agent's remit. Normal worktree, review
+  and integration rules still apply. A repair that still requires an exposure
+  decision under `general/policy/leadership` is outside that authority.
+  A code change whose correctness is genuinely contested goes through a todo.
+  When serving company members, the company's agent reports software defects
+  and has no repair authority.
 - **Automation reports commit state; it never creates commit authority.** A
   checkpoint, stop hook, or tool result may require attention
   under its governing contract, but it does not turn a forming human
