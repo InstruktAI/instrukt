@@ -43,9 +43,12 @@ computer.
 - For admission it decides about new todos alone: claimed todos, running
   sessions, task runs, standing agents and maintenance go on.
 - Separately from admission, the runner watches the runtime's processor and
-  memory pressure grades for sustained overload (over the runtime's standing
-  pressure report while `instrukt run` is active, and via the wake's reading
-  when running one-shot ticks):
+  memory pressure grades for sustained overload over the runtime's standing
+  pressure report while `instrukt run` is active (demanded by `instrukt install`
+  for every computer running todos on a configured runtime,
+  `project/instrukt/spec/feature/runner/module-installation`, so the standing
+  watch stays connected whether or not another runtime client is subscribed),
+  and via the wake's reading when running standalone `instrukt tick`:
   - Only the runtime's `severe` grade on processor or memory opens an overload
     episode — `elevated` blocks new todo pickup without waking an agent, and
     disk pressure keeps its dedicated `disk_headroom` route directly to the

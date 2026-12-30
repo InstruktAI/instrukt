@@ -111,6 +111,9 @@ pub(super) struct Demand {
     /// That this computer shares todos with the developer's others, which a
     /// running runner answers: it demands the runner service.
     pub shared_todos: Vec<String>,
+    /// That this computer runs todos on a configured runtime and therefore
+    /// needs `instrukt run` to keep the standing host-pressure watch connected.
+    pub watched_todos: Vec<String>,
     /// Company homes declaring an MCP server with sign-in, as
     /// `company:<name>`: they demand messaging.
     pub sign_in: Vec<String>,
@@ -126,7 +129,12 @@ pub(super) struct Demand {
 impl Demand {
     /// What demands the runner service.
     pub fn runner_service(&self) -> Vec<String> {
-        [self.conversations.as_slice(), &self.shared_todos].concat()
+        [
+            self.conversations.as_slice(),
+            &self.shared_todos,
+            &self.watched_todos,
+        ]
+        .concat()
     }
 
     /// Whether `request` covers a demand for the messaging endpoints:
@@ -163,7 +171,9 @@ impl Demand {
             super::InstallScope::All => history || events || wake_up || service,
             super::InstallScope::History => history,
             super::InstallScope::Events => events,
-            super::InstallScope::Todos => wake_up,
+            super::InstallScope::Todos => {
+                wake_up || !self.watched_todos.is_empty() || !self.shared_todos.is_empty()
+            }
             super::InstallScope::Conversations => service,
         })
     }
@@ -193,6 +203,7 @@ pub(super) fn read(
         sources: vec![],
         conversations: vec![],
         shared_todos: vec![],
+        watched_todos: vec![],
         sign_in: vec![],
         conversation_blockers: vec![],
         unreadable_homes: vec![],
@@ -340,10 +351,24 @@ pub(super) fn read(
         demand
             .shared_todos
             .push("todos on several computers".into());
+    } else if watches_todos(home, &global, !demand.todos.is_empty())? {
+        demand.watched_todos.push("todos on this computer".into());
     }
     companies(home, &mut demand, report)?;
     platform(home, &mut demand, report)?;
     Ok(demand)
+}
+
+/// Whether this computer runs todos on a configured runtime and needs the
+/// owned runner service (`instrukt run`) to keep the standing host-pressure
+/// watch connected whether or not another runtime client is subscribed
+/// (`project/instrukt/spec/feature/runner/host-resource-admission`,
+/// `project/instrukt/spec/feature/runner/module-installation`).
+fn watches_todos(home: &Home, global: &Configuration, todos: bool) -> anyhow::Result<bool> {
+    Ok(todos
+        && global.ticks_enabled()?
+        && global.runner_runtime_configured()?
+        && !global.receives_only(home))
 }
 
 /// Whether this computer shares todos with the developer's others over the
@@ -645,6 +670,28 @@ mod tests {
     }
 
     #[test]
+    fn single_computer_todos_with_runtime_demands_runner_service_for_host_pressure_watch() {
+        let (_dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n"
+        ));
+        let global = Configuration::load_global(&home).unwrap();
+        assert!(watches_todos(&home, &global, true).unwrap());
+        assert!(!watches_todos(&home, &global, false).unwrap());
+
+        let (_dir_cli, home_cli) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\n"
+        ));
+        let global_cli = Configuration::load_global(&home_cli).unwrap();
+        assert!(!watches_todos(&home_cli, &global_cli, true).unwrap());
+
+        let (_dir_off, home_off) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nticks: off\nrunner: {{runtime: t3}}\n"
+        ));
+        let global_off = Configuration::load_global(&home_off).unwrap();
+        assert!(!watches_todos(&home_off, &global_off, true).unwrap());
+    }
+
+    #[test]
     fn declared_company_connectors_demand_local_nats_even_before_nats_is_written() {
         let (_dir, home) = setup_home(&format!(
             "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\n"
@@ -660,6 +707,7 @@ mod tests {
             sources: vec![],
             conversations: vec!["company:acme".into()],
             shared_todos: vec![],
+            watched_todos: vec![],
             sign_in: vec![],
             conversation_blockers: vec![],
             unreadable_homes: vec![],

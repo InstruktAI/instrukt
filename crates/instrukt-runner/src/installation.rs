@@ -420,7 +420,9 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
     if matches!(
         request.scope,
         InstallScope::All | InstallScope::Conversations
-    ) || (request.migrated && _services::registered(request, ResourceKind::Runner))
+    ) || (request.scope == InstallScope::Todos
+        && (!demand.watched_todos.is_empty() || !demand.shared_todos.is_empty()))
+        || (request.migrated && _services::registered(request, ResourceKind::Runner))
     {
         runner_service(request, &demand, &mut report);
     }
@@ -809,7 +811,7 @@ fn runner_service(request: &Request<'_>, demand: &Demand, report: &mut Report) {
             {
                 Ok(()) if check => status(
                     ServiceState::Obsolete,
-                    Some("no company home declares a connector and no todos are shared with other computers".into()),
+                    Some("no company home declares a connector and no todos demand the runner service".into()),
                 ),
                 Ok(()) => status(ServiceState::NoDemand, None),
                 Err(error) => {
