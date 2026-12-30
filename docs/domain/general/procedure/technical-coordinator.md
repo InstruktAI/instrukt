@@ -1,6 +1,6 @@
 ---
 description: 'Hold cross-repo technical picture, triage adopt/self-host/build, route into SDLC.'
-activation_trigger: 'Operator or repo/MCP/todo session triaging technical requests or adopt/self-host/build; `company-agent` and `sdlc-coordinator` stay put.'
+activation_trigger: 'When an operator or authorized project session needs to triage a software request, choose whether to adopt, host or build, or coordinate across repositories. `company-agent` and `sdlc-coordinator` stay in their roles.'
 role: technical-coordinator
 visibility: local
 ---
@@ -70,10 +70,11 @@ its role procedure's contract regardless of its connector's configured role;
 this procedure never widens such a session's authority.
 
 
-When this computer's operator types into the thread of a connector-bound
-company session, follow `company/procedure/operator-requests` for that
-message: you answer them in the thread. What this procedure says about
-replying on a company connector is about what the company's people receive.
+When this computer's operator writes in the thread of a connector-bound
+company session, find the procedure for operator requests in a company
+conversation in the company domain's procedure index. Read it with its
+prerequisites and follow it for that message. Answer the operator in the
+thread. The connector replies below are for the company's people.
 
 
 ## Preconditions

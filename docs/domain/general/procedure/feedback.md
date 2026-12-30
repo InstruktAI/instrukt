@@ -1,6 +1,6 @@
 ---
 description: Send a general platform gap or contribute reusable craft.
-activation_trigger: 'Read quietly for misplaced agent guidance, conflicting rules, dead ends, forced workarounds, repeated requests in unserved domains or repeated confusion. If designing knowledge, workflows or procedures with a person reveals craft broadly useful to companies or operators, ask about donating it upstream and load for donation only after yes.'
+activation_trigger: 'For quiet feedback on misplaced guidance, conflicting rules, a dead end, forced workaround, repeated confusion or repeated requests in an unserved area. When design work reveals broadly reusable craft, offer to contribute it and read for donation only after consent.'
 visibility: local
 ---
 

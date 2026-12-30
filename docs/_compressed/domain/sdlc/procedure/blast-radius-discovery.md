@@ -1,9 +1,9 @@
 ---
-source_sha256: 984054ec45bee2de5939cd5c70418d7e55a062813aefd4453a2829c959cc4c70
+source_sha256: 4ac4a4b3447d34fd0eca6f4a69e979fa3378fdb254fcacc1c9649e175aba08b4
 model: gpt-6.3-astra
 ---
 - goal = identify affected callers and use cases before changing existing code or concluding symbol/file has no dependents.
-- trigger = before editing, refactoring or exploring existing code beyond a trivial one-line change, before concluding no dependents exist; excludes brand-new standalone file without callers; requires project `blueprint` module.
+- preconditions = changing existing code | checking whether a file or symbol has dependents. Excludes new standalone file with no callers. Requires project `blueprint` module on.
 - MUST query graph through `instrukt blueprint` commands, never engine directly.
 1. MUST when starting from use case run `instrukt specs trace` with spec and use-case ids for binding tests and code reached. Keep use-case ids only in specs and test bindings (`sdlc/spec/codebase-blueprint`).
 2. MUST run `instrukt blueprint affected` for every touched file; use latest complete graph as given, never check freshness; answer names mapped remote main revision, excludes branch-only and uncommitted changes; use `instrukt blueprint status` if last generation outcome needed.
