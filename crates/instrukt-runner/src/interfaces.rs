@@ -1216,8 +1216,9 @@ pub enum PeerMessage {
     Offer {
         project: ProjectSlug,
         role: RoleName,
-        /// The project's repository on its code host, for a computer that
-        /// does not have the code yet.
+        /// The project's repository address, for a build computer that does
+        /// not have the code yet. Never carries credentials.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         repository: Option<String>,
         /// A person chose that computer: only what makes the work impossible
         /// there is a reason to decline.
@@ -1225,7 +1226,7 @@ pub enum PeerMessage {
     },
     /// That a todo runs there from now on.
     Host(HostedTodo),
-    /// Whether it is a build computer, and what it can do the work of.
+    /// Whether it is a build computer.
     Introduce,
     /// That it is the computer whose runtime was just signed in to. Answered
     /// with a list of [`crate::build_computers::proof`].
@@ -1258,22 +1259,34 @@ pub enum ListPresence {
     Todos,
 }
 
+/// A project a build computer is currently fetching or could not fetch.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectFetchStatus {
+    pub project: ProjectSlug,
+    #[serde(flatten)]
+    pub state: ProjectFetchState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ProjectFetchState {
+    Fetching,
+    Failed { reason: String },
+}
+
 /// The answer to [`PeerMessage::Introduce`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Introduction {
     /// The name its developer gave it.
     pub name: Option<String>,
     pub build_computer: bool,
-    /// Empty unless it is a build computer.
-    pub projects: Vec<ProjectReadiness>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ProjectReadiness {
-    pub project: ProjectSlug,
-    pub ready: bool,
-    /// Why it is not.
-    pub reason: Option<String>,
+    /// Always empty, and not read: a computer on an earlier version takes an
+    /// answer without this list for none.
+    #[serde(default, skip_deserializing)]
+    pub projects: [(); 0],
+    /// Projects this build computer is fetching or could not fetch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fetches: Vec<ProjectFetchStatus>,
 }
 
 /// A todo that runs on a computer which does not hold its record.
@@ -1306,8 +1319,6 @@ pub const UNLIMITED_PLACES: usize = u32::MAX as usize;
 pub struct OpenOffer {
     /// Its name in the runtime.
     pub name: Option<String>,
-    /// What a person who chose it should know.
-    pub caution: Option<String>,
     pub place: crate::runtime::SessionPlace,
     pub selection: instrukt_core::config::AgentSelection,
     /// Its idle processor capacity, in cores.
@@ -1567,6 +1578,8 @@ pub struct RunnerWiring {
     pub peer_commands: Option<Arc<dyn PeerCommands>>,
     /// Stateless untrusted-text screening port supplied by the CLI composition root.
     pub screening: Option<Arc<dyn TextScreening>>,
+    /// Core module wiring for publishing a newly fetched project checkout.
+    pub publication: instrukt_core::interfaces::CoreWiring,
 }
 
 /// Outcome returned across the runner/screening port.
@@ -2261,6 +2274,71 @@ pub trait GitHubCredentials: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_introduction_is_understood_between_computers_on_different_versions() {
+        let earlier = serde_json::json!({
+            "name": "Laptop", "build_computer": true,
+            "projects": [{"project": "demo", "ready": false, "reason": "no compiler"}],
+        });
+
+        let read: Introduction = serde_json::from_value(earlier).unwrap();
+
+        assert_eq!(read.name.as_deref(), Some("Laptop"));
+        assert!(read.build_computer);
+        assert!(read.fetches.is_empty());
+        let sent = serde_json::to_value(&read).unwrap();
+        assert_eq!(sent["projects"], serde_json::json!([]));
+        assert!(sent.get("fetches").is_none());
+
+        let with_fetch = Introduction {
+            name: Some("Laptop".into()),
+            build_computer: true,
+            projects: [],
+            fetches: vec![ProjectFetchStatus {
+                project: ProjectSlug::parse("demo").unwrap(),
+                state: ProjectFetchState::Failed {
+                    reason: "permission denied".into(),
+                },
+            }],
+        };
+        let encoded = serde_json::to_value(&with_fetch).unwrap();
+        assert_eq!(encoded["projects"], serde_json::json!([]));
+        let decoded: Introduction = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, with_fetch);
+    }
+
+    #[test]
+    fn an_offer_accepts_both_absent_and_present_repository() {
+        let without = serde_json::json!({
+            "offer": { "project": "demo", "role": "todo-owner", "chosen": false }
+        });
+        let read: PeerMessage = serde_json::from_value(without).unwrap();
+        assert!(matches!(
+            read,
+            PeerMessage::Offer {
+                repository: None,
+                ..
+            }
+        ));
+        let with = serde_json::json!({
+            "offer": {
+                "project": "demo",
+                "role": "todo-owner",
+                "repository": "acme/demo",
+                "chosen": true
+            }
+        });
+        let read: PeerMessage = serde_json::from_value(with).unwrap();
+        assert!(matches!(
+            read,
+            PeerMessage::Offer {
+                repository: Some(ref repo),
+                chosen: true,
+                ..
+            } if repo == "acme/demo"
+        ));
+    }
 
     #[test]
     fn schedules_parse_an_instant_with_offset_or_five_cron_fields() {

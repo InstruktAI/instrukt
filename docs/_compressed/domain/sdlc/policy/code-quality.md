@@ -1,6 +1,6 @@
 ---
-source_sha256: 5c50078ca5570b9039d0b22c90afeda93d2d70b061bb4367aee6c905fc6a885e
-model: gemini-4-neon
+source_sha256: 985b2b467b1df22bef8b6d5ee33a2067e5c3f752f3cfdae6a2482d8035abab17
+model: gpt-6.3-astra
 ---
 ## Engineering judgment hierarchy
 
@@ -13,6 +13,7 @@ model: gemini-4-neon
 ## Core standards
 
 - MUST honor repo config and established conventions.
+- MUST where Blueprint is enabled follow `sdlc/procedure/blast-radius-discovery` before a nontrivial change to existing code | concluding a file or symbol has no dependents.
 - MUST consult specialist policies on demand when changed surface triggers them: `sdlc/policy/code-quality-practices` for implementation craft; `sdlc/policy/testing` when planning, changing or reviewing tests (using synthetic fixtures at smallest real boundary exposing failure under project testing ruling); `sdlc/policy/<language>/core` and `sdlc/policy/<language>/testing` for each language touched; `sdlc/principle/design-fundamentals` and `sdlc/principle/module-depth` on structural decisions; `sdlc/policy/ci-pipeline-conventions` when adding or changing a pipeline.
 - MUST encode invariants explicitly, validate at boundaries, preserve contract fidelity across call chains, fail fast on contract violations with clear diagnostics.
 - MUST place every domain rule in its single bounded-context owner and access only via its published contract.

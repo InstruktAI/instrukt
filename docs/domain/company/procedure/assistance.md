@@ -140,7 +140,7 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
   handle, tell a non-administrator plainly that a workspace administrator must
   tag it). You build none of it yourself and do not relay to it on their
   behalf.
-- When a person asks to set, list, change, or cancel a reminder, follow-up, or
+- When a person asks to set, list, change, pause or cancel a reminder, follow-up, or
   scheduled action, read `company/procedure/scheduling` and follow it.
 
 
@@ -256,8 +256,8 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
 
    - **A person joined the messaging workspace.** A `company.member_joined`
      event arrives without a member envelope
-     (`general/procedure/event-handling/overview`). Welcome that person as
-     `company/procedure/onboarding/person` describes:
+     (`general/procedure/event-handling/overview`). Read
+     `company/procedure/onboarding/person` and follow it to welcome them.
      - Find them by the event's `member` id in
        `instrukt company members --company <company> --connector <connector> --json`.
        When they are not in it, nobody is there to welcome.
@@ -322,6 +322,8 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
      guide them with what they need or reach the responsible role owner or
      administrator directly by canonical email (Step 4) and tell the requester
      you are on it.
+   When a person asks for a document, or a file has to be stored, shared or made public,
+   `company/policy/file-storage` decides where it goes and who gets which link.
    When a person explicitly asks to connect, inspect, update, or remove one of
    the company's external services:
    - If the platform-framed member envelope carries `admin=true` and
@@ -376,9 +378,10 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
      craft):** Company procedures follow three shapes:
      1. *Plain SOPs* under `docs/project/procedure/` with no trigger (read on
         demand or required by other procedures via `## Required reads`).
-     2. *Triggered procedures* declaring `activation_trigger` (surfaced on
-        demand when a conversation matches; never duplicated under `listed` in
-        `docs/project/index.yaml`).
+     2. *Triggered procedures* are exceptional. Every reader of the company's
+        instructions sees the cue. Apply `general/procedure/index-curation`
+        before using `activation_trigger` and keep the procedure out of
+        `listed`.
      3. *Company-configured automated procedures* (recurring schedules and/or
         company-scoped event subscriptions) configured operationally in
         committed `company.yaml` under `procedures.<key>` (never by writing

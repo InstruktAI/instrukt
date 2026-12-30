@@ -573,6 +573,7 @@ make check          # lint, the whole test suite, coverage and the audit by hand
 - Commit checks use the `pre-commit` framework at the version pinned in [`scripts/test-tools.env`](scripts/test-tools.env) (`uv tool install pre-commit==<version>`). [`.pre-commit-config.yaml`](.pre-commit-config.yaml) maps each check to its files, and in CI a pull request runs the checks and Rust packages its changed files reach, a todo's own pull request (`<slug>/work`) runs the fast ones and leaves the test shards to integration, while a push to `main` reuses matching pull-request verification or runs the full checks without it.
 - `make hooks` installs the pinned `ruff` and `mypy` hooks into `~/.cache/pre-commit` and needs network access. A commit made before that, or after a pinned tool changes, installs what it needs itself.
 - Command-line integration tests run the compiled binary against temporary application roots and temporary git repositories ([`crates/instrukt-cli/tests/common`](crates/instrukt-cli/tests/common)). A write fence over your live home fails any test in which instrukt would write there.
+- Tests that exchange messages need the pinned `nats-server` on `PATH`. `scripts/install-nats-server.sh <folder>` puts it in a folder; leave that folder off your own `PATH`, since `instrukt install` uses a `nats-server` it finds there.
 
 ---
 

@@ -1,5 +1,4 @@
 ---
-activation_trigger: Use when you are about to edit, refactor, or explore existing code beyond a trivial one-line change — before making the edit or concluding no dependents exist.
 description: Derive the blast radius of an intended code change via the codebase Blueprint before editing existing code or drawing conclusions from manual exploration.
 visibility: local
 ---
@@ -13,7 +12,8 @@ concluding that a symbol or file has no dependents.
 
 ## Preconditions
 
-- The change touches existing code (not a brand-new, standalone file with no callers).
+- You are changing existing code or checking whether a file or symbol has
+  dependents. A new standalone file with no callers is outside this procedure.
 - The project's `blueprint` module is on. Use the `instrukt blueprint` commands
   for graph queries, never the underlying engine directly.
 

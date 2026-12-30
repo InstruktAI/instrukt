@@ -7,7 +7,9 @@ visibility: internal
 
 ## Principle
 
-Prime agents by using precise, activating language that expands capability and aligns focus toward a shared horizon.
+Give the reader what changes their decision at the moment they make it. Precise
+language helps them recognize the work and act on it. Every other invitation
+competes for the same attention.
 
 ## Rationale
 

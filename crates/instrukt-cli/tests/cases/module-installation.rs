@@ -125,14 +125,20 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     repo.commit("configure fixture");
     repo
 }
-/// `text` with the test's folder shown as `[TMP]` and a runtime project's
-/// id, derived from its folder, as `[PROJECT]`: both differ per run.
+/// `text` with the test's folder shown as `[TMP]`, a runtime project's id
+/// (derived from its folder) as `[PROJECT]`, and the pinned Graphify release
+/// version as `[GRAPHIFY_PIN]` so unrelated dependency bumps do not churn
+/// installation snapshots.
 fn masked(env: &TestEnv, text: &str) -> String {
     let folder = env.path("");
     let canonical = folder.canonicalize().unwrap_or_else(|_| folder.clone());
     let mut text = text
         .replace(canonical.to_str().unwrap().trim_end_matches('/'), "[TMP]")
-        .replace(folder.to_str().unwrap().trim_end_matches('/'), "[TMP]");
+        .replace(folder.to_str().unwrap().trim_end_matches('/'), "[TMP]")
+        .replace(
+            &format!("release pin {}", instrukt_blueprint::graphify_version()),
+            "release pin [GRAPHIFY_PIN]",
+        );
     while let Some(at) = text.find("project project-") {
         let id = at + "project ".len();
         let end = id + "project-".len() + 64;
@@ -2935,7 +2941,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
   "configuration [GLOBAL]: schema_version 17 is older than this build's 19; run `instrukt install` to back it up and migrate it",
-  "the state database ([DB]): schema version 62 is older than this build's 79; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 62 is older than this build's 80; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
   "runner service: no live service process; run instrukt install"
 ]
@@ -3030,7 +3036,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     "#);
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
     [
-      "migrated the state database ([DB]) from schema version 62 to 79"
+      "migrated the state database ([DB]) from schema version 62 to 80"
     ]
     "#);
     assert!(!older_plain.exists(), "superseded snapshot must be retired");

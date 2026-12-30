@@ -385,57 +385,6 @@ impl ReleaseHeld {
     }
 }
 
-/// Another computer of the developer wants to run a todo of a project here,
-/// and nobody knows yet whether this one can do its work.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BuildReadinessOwed {
-    pub project: ProjectSlug,
-    /// The project's repository on its code host, for a computer without it.
-    pub repository: Option<String>,
-    pub reason: String,
-}
-
-impl BuildReadinessOwed {
-    pub const EVENT_TYPE: &'static str = "runner.build_readiness_owed";
-
-    pub fn declaration() -> EventDeclaration {
-        EventDeclaration {
-            name: Self::EVENT_TYPE.into(),
-            delivery_kind: instrukt_core::event_type::DeliveryKind::Occurrence,
-            version: 1,
-            description:
-                "It is not known whether this build computer can do a project's work, or a check was asked for."
-                    .into(),
-            subject_kind: Some(ReferenceKind::Project),
-            home_kinds: Vec::new(),
-            data_fields: vec![
-                DataField::of::<ProjectSlug>("project"),
-                DataField::of::<Option<String>>("repository"),
-                DataField::of::<String>("reason"),
-            ],
-            related_kinds: Vec::new(),
-            state: None,
-        }
-    }
-
-    pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
-        let Value::Object(data) = serde_json::to_value(self)? else {
-            return Err(EnvelopeError::Declaration(
-                "build readiness facts must be an object".into(),
-            ));
-        };
-        let subject = EventRef::new(ReferenceKind::Project, self.project.as_str())?;
-        let mut producer = ProducerEvent::new(Self::declaration(), subject, EventHome::None, data);
-        producer.id = Some(occurrence_id(&[
-            Self::EVENT_TYPE,
-            &context.source,
-            self.project.as_str(),
-            &context.time.to_string(),
-        ]));
-        producer.emit(context, String::new)
-    }
-}
-
 /// What a role starts on in one home is no longer what it was: another
 /// candidate, order, model, effort or option, whether the configuration was
 /// edited or an upgrade shipped other defaults. The event names the role only;

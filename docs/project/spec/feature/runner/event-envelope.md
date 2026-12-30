@@ -150,13 +150,7 @@ data holds `channel`, `active_release`, `held_release`, `held_tag`,
 (`project/instrukt/spec/feature/runner/self-update`).
 
 
-`runner.build_readiness_owed` is an occurrence, declared at version `1`. A build
-computer emits it on itself when a todo of a project came up and no result
-stands, or when a check was asked for
-(`project/instrukt/spec/feature/runner/build-computers`). Its subject is the
-project and its home is the platform, since the computer may not have the
-project yet. Data are `project`, `repository`, the project's repository on its
-code host where known, and `reason`.
+
 
 
 `runner.worktree_submitted` is state (`delivery_kind: state`, version `1`,

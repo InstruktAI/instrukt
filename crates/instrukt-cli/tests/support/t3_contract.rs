@@ -16,8 +16,8 @@ use instrukt_core::{
 use instrukt_runner::process;
 use instrukt_runtime::{
     Capability, CapacityReport, DispatchError, ExecutionRootMode, InputState, NativeLaunch,
-    RuntimeAdapter, RuntimeError, RuntimeStart, SessionState, TurnFile, WorktreeActivity,
-    cold_text::Role,
+    ProjectClone, RuntimeAdapter, RuntimeError, RuntimeStart, SessionState, TurnFile,
+    WorktreeActivity, cold_text::Role,
 };
 use instrukt_runtime_t3::T3;
 use serde_json::{Value, json};
@@ -2533,6 +2533,7 @@ pub fn real(root: &Path) -> Result<()> {
     let project = find_project()?.context("registered temporary project")?;
     let native_launch = native_launch_contract(root, &project)?;
     let projects = project_boundary(&adapter, root, &root.join("project"))?;
+    let project_clone = project_clone_contract(&adapter, root, &root.join("project"))?;
     let id = "contract-thread";
     rpc(
         &token.secret,
@@ -2739,10 +2740,99 @@ pub fn real(root: &Path) -> Result<()> {
     );
     fs::write(
         root.join("real.json"),
-        json!({"authenticated_environment":advertised,"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"selection_change":selection_change,"exhausted_run":exhausted_run,"behavioral_activity":behavioral_activity})
+        json!({"authenticated_environment":advertised,"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"project_clone":project_clone,"worktree_activity":worktree_activity,"selection_change":selection_change,"exhausted_run":exhausted_run,"behavioral_activity":behavioral_activity})
             .to_string(),
     )?;
     Ok(())
+}
+
+pub fn project_clone_contract(adapter: &T3, root: &Path, project: &Path) -> Result<Value> {
+    use std::io::Write as _;
+
+    ensure!(
+        adapter.supports(Capability::ProjectClone),
+        "T3 adapter must advertise ProjectClone"
+    );
+    let home = Home::from_env()?;
+    let t3_projects = Path::new(&std::env::var("T3CODE_HOME")?).join("projects");
+    let remotes = root.join("clone-remotes");
+    fs::create_dir_all(remotes.join("contract"))?;
+    let mut gitconfig = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(std::env::var("GIT_CONFIG_GLOBAL")?)?;
+    writeln!(
+        gitconfig,
+        "\n[url \"{}/\"]\n\tinsteadOf = git@github.com:\n\tinsteadOf = https://github.com/",
+        remotes.display()
+    )?;
+    drop(gitconfig);
+
+    let source = remotes.join("contract/clone-source.git");
+    instrukt_core::git::run(
+        project,
+        ["clone", "--quiet", "--bare", ".", source.to_str().unwrap()],
+    )?;
+    let cloned = adapter
+        .ensure_project(&home, "contract/clone-source", &|| true)?
+        .context("completed clone")?;
+    let repeated = adapter
+        .ensure_project(&home, "contract/clone-source", &|| true)?
+        .context("repeated clone")?;
+
+    // Pre-existing empty project at the destination: T3 reuses its projectId.
+    let reused_source = remotes.join("contract/clone-reused.git");
+    instrukt_core::git::run(
+        project,
+        [
+            "clone",
+            "--quiet",
+            "--bare",
+            ".",
+            reused_source.to_str().unwrap(),
+        ],
+    )?;
+    let reused_dest = t3_projects.join("clone-reused");
+    fs::create_dir_all(&reused_dest)?;
+    let existing_id = adapter
+        .execution_root(&reused_dest, ExecutionRootMode::Ensure)?
+        .project_id
+        .context("pre-registered empty project id")?;
+    let reused = adapter
+        .ensure_project(&home, "contract/clone-reused", &|| true)?
+        .context("reused project clone")?;
+
+    // Failing clone reports its cause; a later call retries and recovers once
+    // the repository becomes reachable.
+    let failed_has_reason = match adapter.ensure_project(&home, "contract/missing", &|| true) {
+        Err(error) => !error.to_string().trim().is_empty(),
+        other => bail!("expected failure for missing source, got {other:?}"),
+    };
+    let recovered_source = remotes.join("contract/missing.git");
+    instrukt_core::git::run(
+        project,
+        [
+            "clone",
+            "--quiet",
+            "--bare",
+            ".",
+            recovered_source.to_str().unwrap(),
+        ],
+    )?;
+    let recovered = adapter
+        .ensure_project(&home, "contract/missing", &|| true)?
+        .context("retried clone recovery")?;
+    let ProjectClone { project_id, root } = cloned;
+
+    Ok(json!({
+        "supports": true,
+        "has_project_id": !project_id.is_empty(),
+        "under_new_projects_root": root.starts_with(&t3_projects),
+        "repeated_same": repeated.project_id == project_id && repeated.root == root,
+        "reused_existing_project_id": reused.project_id == existing_id,
+        "failed_has_reason": failed_has_reason,
+        "retried_after_failure": recovered.root.starts_with(&t3_projects),
+    }))
 }
 
 pub fn behavioral_activity(adapter: &T3, project: &Path, expected_thread: &str) -> Result<Value> {

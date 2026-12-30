@@ -30,7 +30,7 @@ reflect concrete findings from the analyzed repository, not generic templates.
 - The required reads above provide the snippet-authoring discipline (`general/procedure/doc-snippet-authoring`,
   which transitively pulls in the value contract, documentation discipline, agent-facing text, and referencing rules;
   read `general/spec/snippet-authoring-schema` and `general/procedure/index-curation` on demand when authoring
-  `docs/project/index.yaml` or specialized frontmatter, and run `instrukt docs schema` for folder sections), and the
+  `docs/project/index.yaml`, specialized frontmatter or a route to an existing procedure, and run `instrukt docs schema` for folder sections), and the
   agent-artifact governance (for the agent bootstrap decision in Step 15).
 - The session runs inside the project root with full filesystem read access.
 

@@ -1,6 +1,6 @@
 ---
 activation_trigger: 'Use when delivering a program that runs on its own and uses the network, when a firewall prompts for or holds back a connection, or before asking a person to change anything in a firewall'
-description: "Let agents and the programs a project installs reach the network where a firewall asks about each connection — one rule file per computer for the agents, one rule in the repository of a program that runs on its own. Optional and host-dependent; a no-op where no such firewall runs."
+description: "Let agents and the programs a project installs reach the network where a firewall asks about each connection — which programs a rule can hold for, one rule in the repository of a program that runs on its own, and what to do about tools no rule holds for. Optional and host-dependent; a no-op where no such firewall runs."
 visibility: local
 ---
 
@@ -23,26 +23,50 @@ the identity half is `sdlc/procedure/macos-stable-code-signing`.
     never holds an outgoing one back.
   - **None of these** — nothing to declare and nothing to apply. That is a
     no-op, not a skipped step.
+- Whether Little Snitch asks there is known. In silent mode that allows, it
+  records and asks nothing, and no program needs a rule to connect.
 
 ## Steps
 
-### 1. Tell whose connection it is
+### 1. Tell which program the firewall judges
 
-A connection belongs to the program that started the one making it. What an
-agent runs in any project — git, a package manager, a test, a build — counts as
-the application the agent runs in. A rule for that application without `via`
-covers all of it.
+The alert's details name the connecting program, how it is signed and, where the
+firewall recognised one, the parent application. Go by that, not by the command
+that was typed: git connects through `git-remote-http`, and a framework Python
+through a program inside `Python.app`.
 
-A project therefore declares nothing for what agents run. It declares a program
-that runs on its own: a service, or anything the system starts.
+A rule for an application is documented to cover the tools it starts. In Little
+Snitch 6.6 it did not cover tools that Homebrew signs ad hoc, or a freshly built
+program, whether agents ran in a desktop application or in a background service.
+Expect such a tool to be judged by itself.
 
-### 2. Have the agents' applications in the computer's rule file
+A project declares nothing for what agents run. It declares a program that runs
+on its own: a service, or anything the system starts.
 
-Each computer has one rule file. It allows the applications that agents run in
-to connect to any server. An application signed with a team identifier is named
-by its code identity, `identifier.TEAM_ID/IDENTIFIER`, which stays the same
-across updates; one application can hold several programs with an identity of
-their own, such as a background server.
+### 2. Tell whether a rule can hold
+
+What a rule for a program can rest on is its signature:
+
+- **Signed by its maker, or by Apple.** Its code identity,
+  `identifier.TEAM_ID/IDENTIFIER`, stays the same across updates, and one rule
+  keeps working. An application can hold several programs with an identity of
+  their own, such as a background server.
+- **Signed with one lasting certificate that Apple did not issue**, such as the
+  computer's own signing authority. The rule names the resolved path, and Little
+  Snitch is documented to accept each build that carries the same key and
+  identifier (`sdlc/procedure/macos-stable-code-signing`).
+- **Signed ad hoc, or not at all**, as programs from Homebrew are. Little Snitch
+  ties a rule for it to the fingerprint of the one build it saw, also when the
+  rule names a path with the version left open. After an update the rule no
+  longer applies. No form of a subscribed rule was found that allows such a
+  program across updates.
+
+Where agents work with such tools all day, a firewall that asks interrupts them
+after every update, and a list of those tools needs renewal without end. Put the
+choice to the computer's owner: answer after updates, or have Little Snitch
+allow and record (silent mode) and have the record read. Do not build a list for
+it. Programs of the first two kinds can go into the computer's one rule file,
+allowed to connect to any server.
 
 A rule names programs. One that matches any process removes the firewall.
 
@@ -80,7 +104,9 @@ For the syntax, read the vendor's own format documentation (See Also).
   hand a person a file to open. Its command line replaces the whole set of rules
   or none.
 - **The operator's own HTTPS server serves the file.** A computer's file names
-  home directories, so its source is private.
+  home directories, so its source is private. Little Snitch asks with `HEAD`
+  whether the file changed: a server that refuses it leaves every computer on
+  the version it first fetched.
 - **OpenSnitch takes a file** in the daemon's rules directory. On Linux hosts the
   project's install flow puts it there.
 - **The firewall built into macOS** takes a program from the command line, with
@@ -94,15 +120,21 @@ in use: a service and an agent are different programs to the firewall.
 
 ## Outputs
 
-- One rule file per computer that lets its agents connect.
+- Where the firewall asks: one rule file per computer, for the applications a rule
+  can hold for.
 - A committed rule in the repository of each program that runs on its own.
 - The connection, made.
 
 ## Recovery
 
 - **A connection neither completes nor fails, while another program on the same
-  computer reaches the same server:** a firewall is waiting for an answer. Find
-  out which program started it, and add that one.
+  computer reaches the same server:** a firewall is waiting for an answer. Read
+  in its alert which program it judges, and continue at step 2.
+- **A program cannot connect, no alert appears, and Little Snitch is in silent
+  mode:** an old rule names the program and its stored fingerprint no longer
+  fits. `littlesnitch export-model` shows both. Once the rule and the
+  fingerprint are gone, silent mode allows the program again. The rules are the
+  owner's: change them only on their word, after a backup.
 - **A person is asked again after a rebuild:** the path or the signed identity
   changed. Restore it per `sdlc/procedure/macos-stable-code-signing`; an ad-hoc
   or unsigned program presents a new identity on every build.
@@ -111,9 +143,9 @@ in use: a service and an agent are different programs to the firewall.
 
 ## Discipline
 
-The committed file is the source and the firewall follows it. An agent that
-meets a prompt changes the file: a rule entered by hand lives on one computer
-and is lost to every other. What a person installs for themselves, they answer
+The committed file is the source and the firewall follows it. For a program
+a rule can hold for, an agent that meets a prompt changes the file: a rule
+entered by hand lives on one computer and is lost to every other. What a person installs for themselves, they answer
 for themselves. Where no such firewall runs, this procedure does nothing.
 
 ## See Also
@@ -121,4 +153,5 @@ for themselves. Where no such firewall runs, this procedure does nothing.
 - [sdlc/procedure/macos-stable-code-signing](macos-stable-code-signing.md) — the identity half: a rule survives a rebuild only when the program's identity does.
 - https://help.obdev.at/littlesnitch6/adv-lsrules-file-format — Little Snitch `.lsrules` format reference.
 - https://help.obdev.at/littlesnitch6/adv-code-identity — Little Snitch code identity: team identifier and signing identifier.
+- https://help.obdev.at/littlesnitch6/concepts-opmodes — Little Snitch operation modes: asking, and silently allowing while recording.
 - https://github.com/evilsocket/opensnitch/wiki/Rules — OpenSnitch rule format reference.

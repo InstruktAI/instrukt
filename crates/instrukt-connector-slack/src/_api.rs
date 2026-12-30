@@ -9,7 +9,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use instrukt_connector::{
     AnswerReceipt, DirectMessageReceipt, PermissionCheck, PostOrigin, VoiceTranscript,
 };
-use instrukt_outside::http::{ClientConfig, build_client, send_metered};
+use instrukt_outside::http::{ClientConfig, build_client, platform_tls_config, send_metered};
 use instrukt_outside::{Attempted, CallKey, ChargeRule, Settings, Tried};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -120,9 +120,8 @@ impl SlackApi {
         instrukt_outside::http::ensure_crypto_provider();
         let mut http = HttpConnector::new();
         http.enforce_http(false);
-        let tls_builder = HttpsConnectorBuilder::new()
-            .with_native_roots()
-            .map_err(|error| api_error("client setup", error))?;
+        let tls_config = platform_tls_config().map_err(|error| api_error("client setup", error))?;
+        let tls_builder = HttpsConnectorBuilder::new().with_tls_config(tls_config.clone());
         let tls = if endpoint.local {
             tls_builder
                 .https_or_http()
@@ -161,6 +160,7 @@ impl SlackApi {
             app_token: SlackApiToken::new(app_token.into()),
             bot_token: SlackApiToken::new(bot_token.into()),
             client: Arc::new(SlackClient::new(sdk_connector)),
+            socket_tls: Arc::new(tls_config),
             admission_client,
             download_client,
         })

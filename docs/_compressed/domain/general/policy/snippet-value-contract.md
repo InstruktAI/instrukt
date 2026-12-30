@@ -1,6 +1,6 @@
 ---
-source_sha256: bffbec500803132211a4ba525539635e3cd1afad1496a0d2dca24dc21a414902
-model: claude-fable-5-2
+source_sha256: df8ed4280fa66977abec67b8cd2ba0b642cf72768783cf2c9adf38b8b16969de
+model: gpt-6.3-astra
 ---
 ## Required reads
 
@@ -22,7 +22,7 @@ model: claude-fable-5-2
 - MUST test consumer restatement by deleting every `Then` clause or sentence whose outcome another context's spec owns; actor/surface/transport/location words (operator, view, row, pane, command, adapter, computer, relay) not predicate; if nothing remains remove use case, cite owner once in prose; if own gesture/request contents/display remains, use case only if falsifiable without owner's outcome in `Then` clauses, else at most one sentence + owner id (`general/policy/referencing-doc-snippets`); deciding context = domain ownership question; pending owner's rule discover via `instrukt docs index` slug suffix, render `instrukt docs get <id> --target <slug>`.
 - NEVER layer bleed: principle owns disposition/reasons/tensions not enforcement-grade rules; operational policy owns rules not procedure mechanics; procedure owns steps.
 - MUST ambient `index.yaml` `expanded` + closure (every session position reaches) | `agents` (every session of CLI) hold dispositions and universally acted-on rules only; declaration schemas, catalogs, role mechanics, lookup tables on demand, named by always-on rule when applicable.
-- MUST earn ambient `listed` line or procedure `activation_trigger` by knowledge agents need to know exists before task names it; never ADRs, feature specs, subsystem designs, position-wide catalog (discover via `instrukt docs index`) -- each ambient character costs all reached sessions (`docs/system/` every adopting computer session; domain incl. `docs/domain/general/` every loading session; `docs/project/` every repo session).
+- MUST reserve `listed` for references readers need to know exist before task names them. Procedure `activation_trigger` for independent recognition of an operation MUST pass stricter `general/procedure/index-curation` test. Neither for ADRs, feature specs, subsystem designs or position-wide catalog -- each ambient character costs all reached sessions (`docs/system/` every adopting computer session; domain incl. `docs/domain/general/` every loading session; `docs/project/` every repo session).
 - NEVER generic language/framework facts already covered by global language policy.
 - NEVER vendor restatement as own contract; third-party behavior conditional on vendor version/config/state, cite vendor source in one depending bounded context, never universalize one observation.
 - NEVER fill taxonomy slots for coverage; discovery-to-taxonomy = shapes worth considering not checklist.
@@ -40,7 +40,7 @@ model: claude-fable-5-2
 - MUST CLI commands in inline code spans or fenced blocks (`general/spec/snippet-authoring-schema`); project snippets exempt shared retrieval/`--flag` restrictions.
 ## Statement ownership
 - MUST split mixed-owner statement before placement; owner decides home.
-- own surface guarantee = domain's surface spec verified by feature spec; third-party behavior = vendor source/docs cited by depending procedure; operating safeguard = procedure atom if shared by scenarios, step if one; deployment fact = owning project, procedure names needed capability not version; outcome decided by another context = deciding context spec, observer spec at most one sentence of own contribution + owner id.
+- own surface guarantee = domain's surface spec verified by feature spec; third-party behavior = vendor source/docs cited by depending procedure; rule across activities = owning policy available at each decision; operation within task = procedure step or shared procedure named by callers; deployment fact = owning project, procedure names needed capability not version; outcome decided by another context = deciding context spec, observer spec at most one sentence of own contribution + owner id.
 - MUST spec state current delivered behavior; undelivered intent only pending section under delivering slug.
 ## Value creators
 - durable intent code cannot express = constraint reasons, defenses, trade-offs; non-obvious gotchas = avoid wrong path; live tech debt/drift = known intent-implementation divergences/deprecation phases; reverse pointers = implementing project points to global policy ID instead of duplicating contract, adds only local extension if any.

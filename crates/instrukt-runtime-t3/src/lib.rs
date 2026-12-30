@@ -7,6 +7,7 @@ mod _t3_attachments;
 mod _t3_behavioral;
 mod _t3_capacity;
 mod _t3_capacity_watch;
+mod _t3_clone;
 mod _t3_conversations;
 mod _t3_diagnostics;
 mod _t3_fingerprint;

@@ -889,3 +889,25 @@ fn a_tag_added_to_the_last_reply_of_a_thread_reaches_the_agent_while_the_channel
         }]
     );
 }
+
+// spec: project/instrukt/spec/feature/company/slack-connector UC-SL11
+#[cfg(target_os = "macos")]
+#[test]
+fn a_member_is_answered_while_macos_cannot_list_the_certificates_it_trusts() {
+    let mut c = Company::new("");
+    // Only a listing of the trusted certificates reads this file on macOS.
+    let missing = c.env.path("no-such-certificates.pem");
+    c.env
+        .set_env("SSL_CERT_FILE", &missing.display().to_string());
+    c.run();
+    c.slack.direct("D1", "UANNA", "Are you there?");
+    let session = c.session();
+    let answer = "Yes, I am here.";
+    c.finish_turn(&session, 0, answer);
+    wait("the member's answer", || {
+        c.slack
+            .posts()
+            .iter()
+            .any(|post| post.markdown.as_deref() == Some(answer))
+    });
+}

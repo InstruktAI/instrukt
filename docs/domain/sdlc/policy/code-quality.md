@@ -36,6 +36,9 @@ order — higher tiers outrank lower ones:
 ### Core standards
 
 - Honor repository configuration and established conventions.
+- Where Blueprint is enabled, follow `sdlc/procedure/blast-radius-discovery`
+  before a nontrivial change to existing code or concluding that a file or
+  symbol has no dependents.
 - Consult specialist policies on demand when the changed surface triggers them:
   `sdlc/policy/code-quality-practices` for implementation craft,
   `sdlc/policy/testing` when planning, changing, or reviewing tests (using

@@ -90,6 +90,17 @@ as the runtime reports it until stopped. The default is none. The consumer
 decides what follows (`project/instrukt/spec/feature/runner/host-resource-admission`).
 
 
+### Project cloning
+
+An adapter can bring a repository (`owner/name`) to a finished, registered
+project in its runtime's own folder for projects (`ensure_project`, declared as
+`Capability::ProjectClone`), returning the runtime's project identity and
+folder, returning `None` when the caller asks to stop before completion, or
+failing with the cause. Repeating the call never makes a second clone or
+project; an adapter without this ability reports the missing capability.
+
+
+
 ### Neutral state, presence, delivery, and activity vocabulary
 
 - **Operational state:** `running`, `waiting`, `needs-input`, `input-ready`,

@@ -335,7 +335,6 @@ impl EventCatalog {
         declarations.push(super::DeadLettered::declaration());
         declarations.push(super::EventLost::declaration());
         declarations.push(super::ReleaseHeld::declaration());
-        declarations.push(super::BuildReadinessOwed::declaration());
         declarations.push(super::AgentsReconfigured::declaration());
         declarations.push(super::AgentsExhausted::declaration());
         declarations.push(super::AgentsRestored::declaration());

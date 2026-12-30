@@ -219,7 +219,10 @@ A finding is valid only when all four hold:
    on is shown by an observation of current substrate — the file, the command
    output — never asserted (`general/principle/grounding`). A condition the
    target leaves as it was, or restores to its previously delivered behavior,
-   is not introduced by the target;
+   is not introduced by the target. Placing new direction behind an existing
+   cue or reference does introduce a dependency on that route. Judge whether
+   it delivers the new direction under the documentation hygiene check in
+   `sdlc/policy/definition-of-done-lanes`.
 4. it states the closure condition as a state of the target within the frozen
    scope, without prescribing implementation. When an upstream artifact itself
    prescribes a standing-principle violation or an unreachable premise, state

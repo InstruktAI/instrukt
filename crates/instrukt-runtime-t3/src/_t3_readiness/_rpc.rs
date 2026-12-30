@@ -139,6 +139,8 @@ impl Token {
     ) -> Result<Self, RuntimeError> {
         let operation = if scopes == ["orchestration:read"] {
             "cannot issue read-scoped token"
+        } else if scopes == ["source-control:write"] {
+            "cannot issue source-control-scoped token"
         } else {
             "cannot issue operate-scoped token"
         };
@@ -695,6 +697,8 @@ fn decode_rpc_exit_error(
             | "orchestration.getThreadFamily"
             | "attachments.createUploadUrl"
             | "attachments.delete"
+            | "projectClone.start"
+            | "projectClone.retry"
     ) {
         let detail = exit
             .pointer("/cause/0/error/detail")
@@ -739,6 +743,9 @@ fn decode_rpc_exit_error(
                     command_id,
                     detail: detail.into(),
                 };
+            }
+            if error_tag == Some("EnvironmentAuthorizationError") {
+                return refused("the server refused authorization for this operation");
             }
             if matches!(
                 error_tag,

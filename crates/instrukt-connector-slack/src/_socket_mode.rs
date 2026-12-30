@@ -18,7 +18,7 @@ use slack_morphism::prelude::SlackEventCallbackBody;
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 use tracing::instrument::WithSubscriber as _;
 
 use crate::_history::{changed, in_channel};
@@ -98,8 +98,13 @@ async fn open_socket(
             };
             // Suppress tracing/log-bridged events during the WebSocket handshake
             // so `tungstenite`'s trace log never writes the `?ticket=` URL.
-            let connect = tokio_tungstenite::connect_async(url)
-                .with_subscriber(tracing::subscriber::NoSubscriber::default());
+            let connect = tokio_tungstenite::connect_async_tls_with_config(
+                url,
+                None,
+                false,
+                Some(Connector::Rustls(Arc::clone(&api.socket_tls))),
+            )
+            .with_subscriber(tracing::subscriber::NoSubscriber::default());
             let mut stream = tokio::select! {
                 _ = wait_shutdown(shutdown) => {
                     return Tried::Defect("stopped before Socket Mode connected".into());

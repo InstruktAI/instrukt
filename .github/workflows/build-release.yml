@@ -79,7 +79,7 @@ jobs:
         run: sudo apt-get install -y musl-tools
       - name: Keep the pinned Debian 12 baseline image between runs
         if: matrix.target == 'aarch64-unknown-linux-gnu'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/debian-12-slim.tar
           key: debian-12-slim-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/release-linux-arm64-baseline.env') }}

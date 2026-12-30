@@ -455,6 +455,15 @@ impl RuntimeAdapter for T3 {
         crate::_t3_room::read(self.access(home, None))
     }
 
+    fn ensure_project(
+        &self,
+        home: &Home,
+        repository: &str,
+        keep_going: &dyn Fn() -> bool,
+    ) -> Result<Option<instrukt_runtime::ProjectClone>, RuntimeError> {
+        crate::_t3_clone::ensure(self, self.access(home, None), repository, keep_going)
+    }
+
     fn reach(&self, home: &Home, place: &SessionPlace) -> Result<String, RuntimeError> {
         let linked = self
             .linked(home, Some(place))?
@@ -678,7 +687,8 @@ impl RuntimeAdapter for T3 {
             | Capability::ChangeSelection
             | Capability::ContinueRun
             | Capability::LinkedComputers
-            | Capability::HostRoom => true,
+            | Capability::HostRoom
+            | Capability::ProjectClone => true,
         }
     }
 

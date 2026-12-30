@@ -89,20 +89,16 @@ restart, then check the logs` is directive. One string reaching a human and an
   that classification from the assignment: it judges from the diff what a wrong
   version of the change would cost and sizes its review to that.
 
-  Every check is reviewer judgment, never prose scanning. Documentation curation
-  and mechanical edits that leave rule semantics unchanged and do not expand
-  any ambient set — demoting an `index.yaml` entry from `expanded` to `listed`,
-  removing an `index.yaml` entry or `activation_trigger`, reordering index entries, relocating snippets,
-  removing dead or obsolete snippets, wiring `Required reads` on snippets
-  outside every `expanded` or `agents` closure, typos, formatting, and link repairs —
-  change neither what a snippet establishes nor what it directs;
-  `instrukt docs validate` checks structural validity (references, schema, and
-  closure overlap) and they owe no independent review
-  (`general/policy/commits`). Adding or promoting a snippet into an ambient set
-  (`expanded`, `listed`, `agents`, a procedure's `activation_trigger`, or the
-  transitive `Required reads` closure of an `expanded` or `agents` snippet) —
-  other than demoting an existing entry from `expanded` to `listed` — remains
-  subject to independent review. Company home knowledge (a company repository's ordinary project snippets
+  Every check is reviewer judgment, never prose scanning. Apply
+  `general/policy/commits` to curation as well as wording. Adding or promoting
+  knowledge into an ambient set requires independent review. This includes
+  `expanded` and its prerequisite closure, `listed`, `agents` and its closure,
+  and a procedure's `activation_trigger`. For a demotion, removal, relocation
+  or change of prerequisites, establish what the affected readers actually
+  receive. Within that curation, only mechanical changes that preserve meaning and effective
+  delivery without expanding the ambient set are exempt. Structural validation
+  alone cannot establish that the reader still reaches the work.
+  Company home knowledge (a company repository's ordinary project snippets
   and their index) is governed
   content: it renders into the company's committed `AGENTS.md` and published
   skills, so its content follows `general/policy/snippet-value-contract`,

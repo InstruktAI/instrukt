@@ -14,8 +14,9 @@ use crate::cold_text::ColdTextSource;
 use crate::{
     Capability, CapacityOutcome, DeliveryRealization, DispatchError, ExecutionRootMode,
     ExecutionRootStatus, HostPressure, HostRoom, InputObservation, NativeDiagnostic,
-    ObservedSnapshot, ProviderSnapshot, RuntimeEnvironment, RuntimeError, RuntimeStart,
-    SelectionOperation, SendEvidence, SessionPlace, Thread, TurnFile, WorktreeActivity, diagnose,
+    ObservedSnapshot, ProjectClone, ProviderSnapshot, RuntimeEnvironment, RuntimeError,
+    RuntimeStart, SelectionOperation, SendEvidence, SessionPlace, Thread, TurnFile,
+    WorktreeActivity, diagnose,
 };
 
 /// A runtime's readiness kept by the runner: refreshed on the runner's own wake,
@@ -181,6 +182,21 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         Err(RuntimeError::MissingCapability {
             runtime: self.runtime_name().into(),
             capability: Capability::HostRoom,
+        })
+    }
+
+    /// Brings `repository` (`owner/name`) to a finished, registered project in
+    /// the runtime's own folder for projects, returning `Ok(None)` when
+    /// `keep_going` asks to stop before completion.
+    fn ensure_project(
+        &self,
+        _home: &Home,
+        _repository: &str,
+        _keep_going: &dyn Fn() -> bool,
+    ) -> Result<Option<ProjectClone>, RuntimeError> {
+        Err(RuntimeError::MissingCapability {
+            runtime: self.runtime_name().into(),
+            capability: Capability::ProjectClone,
         })
     }
 

@@ -1,5 +1,5 @@
 ---
-description: Whole todos run on other computers a developer designates — how a computer is chosen, how it becomes ready for a project, and what happens to its todos when it goes away — while each todo keeps one record on its home computer.
+description: Whole todos run on other computers a developer designates — how a computer is chosen and what happens to its todos when it goes away — while each todo keeps one record on its home computer.
 visibility: internal
 ---
 
@@ -33,12 +33,29 @@ wherever it runs.
   computer fleet (`project/instrukt/spec/domain/runner`), designates nothing.
 - The home computer always takes part and needs no designation. Without a build
   computer, todos run on the home computer.
-- Projects carry no setting of their own. A build computer takes any project it
-  is ready for.
-- A build computer runs its own runner. That runner announces the computer and
-  starts readiness checks there. On both sides installation keeps that runner
-  running (`project/instrukt/spec/feature/runner/module-installation`). It
-  never hands out another home computer's todos; todos in its own work record
+- Projects carry no setting of their own. A build computer takes any project
+  whose code it has: a checkout there that is published on that computer
+  (`project/instrukt/spec/domain/publication`). When a build computer lacks a
+  project's published code and the project has a GitHub repository (from
+  `github.repository` or the remote its default branch tracks), the build
+  computer makes sure of the repository through its runtime into the runtime's
+  own folder for projects, publishes a finished clone through the existing
+  publication path, and declines offers meanwhile — also when a person chose
+  that computer — without holding up the home computer's offer window. A project
+  without a GitHub repository is not fetched and is declined for lacking the
+  code. Where projects are kept on a build computer is its runtime's: the home
+  computer only names the repository (`owner/name`), the clone address is built
+  from that name alone and carries no credential, and instrukt neither chooses
+  nor stores a folder and has no setting for it. A failed fetch or publication
+  waits before retrying so a refused sign-in is not tried every minute, while
+  recovering once the cooldown passes or the runner restarts.
+- Nothing is run first to find out whether a computer can do a project's work.
+  The agent that takes up a todo there repairs what turns out to be missing
+  (`sdlc/procedure/lifecycle/overview`).
+- The home computer sends no secret to a build computer.
+- A build computer runs its own runner, which announces the computer. On both
+  sides installation keeps that runner running
+  (`project/instrukt/spec/feature/runner/module-installation`). It never hands out another home computer's todos; todos in its own work record
   follow its own pickup settings.
 - Withdrawing the designation ends new starts there. Todos already running
   there continue to their end.
@@ -84,7 +101,7 @@ every computer that takes part, itself included, by the same conditions:
   names its own runtime; the home computer signs in to it and uses the computer
   only once it has shown that it knows of that sign-in, so that none can name
   another computer (`project/instrukt/spec/domain/runner`);
-- it is ready for the todo's project; the home computer counts as ready;
+- it has the code of the todo's project;
 - it has room;
 - it is below its own active todo limit for the project when one is configured
   (`project/instrukt/spec/feature/runner/work-dispatch`); without one, no count
@@ -109,31 +126,6 @@ Task todos run on their home computer. They carry no checkout, and their run
 continues the conversation that prepared them
 (`project/instrukt/spec/feature/work/todos`).
 
-### Readiness for a project
-
-Whether a build computer can do a project's work is a recorded result per
-project and computer: **ready**, or **not ready** with the reason. Without a
-current result the computer is not ready.
-
-- When a todo comes up for a project a build computer has no current result
-  for, the runner starts a readiness check there and the todo starts elsewhere
-  without waiting. A developer can also ask for a check.
-- An agent carries the check out on the build computer under
-  `sdlc/procedure/build-readiness`, started by the event
-  `runner.build_readiness_owed`, and records the result with
-  `instrukt fleet ready` or `instrukt fleet not-ready`. It names the files and
-  folders that state what the project needs. Which these are is the agent's
-  judgment.
-- A result stops being current when the project's code there holds other
-  content under those names. Whoever finds that work failed because of the
-  computer itself asks for a new check with `instrukt fleet check`, as a
-  developer can. A current result of not ready starts no new check by itself.
-- At most one check runs per project and computer, unless one is asked for. A
-  check that brought no result within six hours is asked for again when the next
-  todo of the project comes up.
-- The home computer sends no secret to a build computer, for a check or for a
-  todo.
-
 ### A todo on a build computer
 
 - Its orchestrator and workers record and read through the home computer's work
@@ -146,9 +138,9 @@ current result the computer is not ready.
   (`project/instrukt/spec/feature/workflow/integration-gate`). Integration runs
   on the home computer.
 - The home computer names the computer each active todo runs on. With
-  `instrukt fleet computers` it lists the build computers and, per project,
-  whether each is ready and otherwise why. Computers go by the name they have in
-  the runtime.
+  `instrukt fleet computers` it lists the build computers, naming any project a
+  build computer is fetching or could not fetch, with the cause the runtime or
+  Git reports. Computers go by the name they have in the runtime.
 
 - After a finalize-ready handoff the build computer's runner treats the todo's
   checkout there as a submitted worktree
@@ -177,18 +169,19 @@ current result the computer is not ready.
 ### Assigning a todo to a computer
 
 A person can name the computer a todo runs on: its home computer or a build
-computer. Their choice stands above the active todo limit, the room available
-and the readiness result; the start reports a result that is not ready. It is
-refused, with the reason, when that computer does not take part, is away, or
-lacks the project's code. The refused todo stays as it was and waits for no
-computer. An assigned todo follows the same rules once its computer goes away.
+computer. Their choice stands above the active todo limit and the room
+available. It is refused, with the reason, when that computer does not take
+part, is away, or lacks the project's code — naming when the project is being
+fetched or could not be, with the cause. The refused todo stays as it was and
+waits for no computer. An assigned todo follows the same rules once its
+computer goes away.
 
 ## Use cases
 
 ### UC-BC1: Run a project's todos on a second computer
 
 ```gherkin
-Given a developer has designated a second computer as a build computer that is ready for their project
+Given a developer has designated a second computer as a build computer that has the code of their project
 And more todos are ready for pickup than their home computer works on at once
 When the runner picks up work while the second computer is present and has room
 Then a waiting todo runs there as a whole, in one checkout
@@ -200,14 +193,13 @@ Then no todo waits for it
 ### UC-BC2: Put a computer to work without setting up each project
 
 ```gherkin
-Given a developer has designated a build computer that has no readiness result for their project
-When a todo of that project comes up for pickup
-Then the todo starts on another computer that has room, without waiting
-And a readiness check for the project starts on the build computer
-When the check records that the computer is ready
-Then a later todo of that project can run there
-But when it records that the computer is not ready
-Then the developer sees the reason and the project's todos keep running elsewhere
+Given a developer has designated a build computer that does not have their project's code yet
+When a todo of that project comes up for pickup while that computer has the most room
+Then the build computer starts fetching the project through its runtime and declines the todo meanwhile
+And the todo starts on another computer that has room, without waiting
+When the fetch finishes and the build computer publishes the project
+And another todo of that project comes up for pickup while that computer has the most room
+Then that todo starts there, and nothing was run first to find out whether it can
 ```
 
 ### UC-BC4: Take a computer away while it works on a todo

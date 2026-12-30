@@ -159,8 +159,8 @@ impl Assigning<'_> {
     }
 
     /// Has the todo run on the computer `named`, by its name in the runtime
-    /// or its identity. Returns its name and what speaks against it.
-    pub fn on(&self, named: &str) -> Result<(String, Option<String>), NotAssigned> {
+    /// or its identity. Returns its name.
+    pub fn on(&self, named: &str) -> Result<String, NotAssigned> {
         self.unstarted()?;
         takes_part(self.home).map_err(NotAssigned::Alone)?;
         if keeps_its_own(self.home) {
@@ -199,7 +199,7 @@ impl Assigning<'_> {
                 by_person: true,
             },
         )?;
-        Ok((name, offer.caution))
+        Ok(name)
     }
 
     fn unstarted(&self) -> Result<(), NotAssigned> {
@@ -357,8 +357,11 @@ impl<'a> BuildComputers<'a> {
         let repository = PublishedRecord::load(self.home, project)
             .ok()
             .flatten()
-            .and_then(|record| Configuration::load(self.home, Some(&record.checkout)).ok())
-            .and_then(|config| config.github_repository().ok().flatten().map(str::to_owned));
+            .and_then(|record| {
+                let config = Configuration::load(self.home, Some(&record.checkout)).ok()?;
+                let api_url = config.github_api_url().ok()?;
+                instrukt_core::github::repository(&config, api_url, &record.checkout).ok()
+            });
         let message = PeerMessage::Offer {
             project: project.clone(),
             role: role.clone(),

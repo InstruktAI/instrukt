@@ -1,4 +1,5 @@
 //! T3's local WebSocket endpoint, owned by the temporary test machine.
+pub mod _clone;
 pub mod _links;
 pub mod _quota;
 mod _retention;
@@ -46,6 +47,8 @@ pub enum SessionLabel {
     ProjectSnapshot,
     #[serde(rename = "instrukt-thread-read")]
     ThreadRead,
+    #[serde(rename = "instrukt-project-clone")]
+    ProjectClone,
     #[serde(other)]
     Other,
 }
@@ -56,6 +59,8 @@ pub enum SessionScope {
     Read,
     #[serde(rename = "orchestration:operate")]
     Operate,
+    #[serde(rename = "source-control:write")]
+    SourceControlWrite,
     /// A linked computer's sign-in, which may read and operate.
     #[serde(rename = "orchestration:read orchestration:operate")]
     Linked,
@@ -104,11 +109,12 @@ impl Server {
             };
             providers.push(json!({"instanceId":profile.instance,"driver":driver,"enabled":true,"installed":true,"status":"ready","auth":{"status":"authenticated"},"availability":"available","models":models.into_iter().map(|slug|json!({"slug":slug})).collect::<Vec<_>>() }));
         }
+        let t3_projects = Path::new(env.injected("T3CODE_HOME").unwrap()).join("projects");
         // A restarted endpoint keeps the snapshot it served before.
         if !dir.join("snapshot.json").exists() {
             std::fs::write(
                 dir.join("snapshot.json"),
-                json!({"environment":{"environmentId":_links::environment(&dir),"label":"Test computer"},"providers":providers,"settings":{"providerInstances":{},"defaultRuntimeMode":"full-access","projectSettingsOverrides":{}}}).to_string(),
+                json!({"environment":{"environmentId":_links::environment(&dir),"label":"Test computer"},"newProjectsRoot":t3_projects,"providers":providers,"settings":{"providerInstances":{},"defaultRuntimeMode":"full-access","projectSettingsOverrides":{}}}).to_string(),
             )
             .unwrap();
         }
@@ -348,6 +354,37 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
                 .is_none_or(|path| path.exists() && !IssuedSession::read(path).revoked)
         };
         _room::stream(dir, &mut socket, &request, &authorized);
+        let _ = socket.close(None);
+        return;
+    }
+    if request["tag"] == "subscribeProjectClones" {
+        let sid = authenticated.unwrap();
+        let token = IssuedSession::read(&dir.join(format!("tokens/{sid}.json")));
+        if !matches!(token.scope, SessionScope::Read | SessionScope::Linked) {
+            let reply = json!({
+                "_tag": "Exit",
+                "requestId": request["id"],
+                "exit": _clone::unauthorized("orchestration:read")
+            });
+            let _ = socket.send(tungstenite::Message::Text(reply.to_string().into()));
+            let _ = socket.close(None);
+            return;
+        }
+        _clone::stream(dir, &mut socket, &request);
+        return;
+    }
+    if request["tag"] == "projectClone.start" || request["tag"] == "projectClone.retry" {
+        let sid = authenticated.unwrap();
+        let token = IssuedSession::read(&dir.join(format!("tokens/{sid}.json")));
+        let exit = if token.scope != SessionScope::SourceControlWrite {
+            _clone::unauthorized("source-control:write")
+        } else if request["tag"] == "projectClone.start" {
+            _clone::start(dir, &request["payload"])
+        } else {
+            _clone::retry(dir, &request["payload"])
+        };
+        let reply = json!({"_tag":"Exit","requestId":request["id"],"exit":exit});
+        let _ = socket.send(tungstenite::Message::Text(reply.to_string().into()));
         let _ = socket.close(None);
         return;
     }

@@ -1,7 +1,7 @@
 ---
 description: 'Establish or revise a project’s marketing positioning, top-down commercial essence, audience profiles, proof inventory, voice brief, and per-section surface strategy.'
 visibility: internal
-activation_trigger: 'Establishing or revising a project’s marketing positioning, audience profiles, proof inventory, voice brief, or surface-to-audience strategy — including before building a new website or public-facing product.'
+activation_trigger: 'When establishing or revising positioning, audience, proof, voice or the strategy for a public surface, including when a new surface lacks one of these.'
 ---
 
 # Positioning and Strategy — Procedure

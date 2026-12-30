@@ -1,5 +1,5 @@
 ---
-activation_trigger: 'After a non-trivial architectural or design decision needing a durable record.'
+activation_trigger: When choosing between real architectural alternatives whose rationale future work needs, before or alongside the change.
 description: 'Author an ADR recording a contestable decision, rationale, and impact.'
 visibility: internal
 ---

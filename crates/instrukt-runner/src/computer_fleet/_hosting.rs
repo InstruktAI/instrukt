@@ -3,27 +3,35 @@
 //! takes work of a project and as what, and that a todo runs here from now
 //! on. The home computer starts the session itself, through the runtime.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use instrukt_core::config::{Configuration, Current, Env};
 use instrukt_core::git;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName};
 use instrukt_core::machine::{self, MachineId};
-use instrukt_core::publication::PublishedRecord;
-use jiff::Timestamp;
+use instrukt_core::publication::{self, PublishedRecord, SyncOutcome, SyncRequest};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::active_todos;
 use crate::build_computers::proof;
-use crate::build_readiness::{self, Verdict};
 use crate::host_resources::disk_admits;
 use crate::interfaces::{
     HostReply, HostedTodo, Introduction, ListPresence, ListStanding, Offer, OpenOffer,
-    ProjectReadiness, ProjectRef, RunnerWiring, UNLIMITED_PLACES,
+    ProjectFetchState, ProjectFetchStatus, ProjectRef, RunnerWiring, UNLIMITED_PLACES,
 };
 use crate::runtime::{ExecutionRootMode, HostPressure, HostRoom, SessionPlace};
 use crate::sessions::Sessions;
 use crate::state::RunnerState;
+
+const RETRY_AFTER: SignedDuration = SignedDuration::from_mins(15);
+
+enum FetchRecord {
+    Fetching,
+    Failed { reason: String, at: Timestamp },
+}
 
 /// What this computer needs to answer for itself.
 pub(super) struct Hosting {
@@ -31,6 +39,14 @@ pub(super) struct Hosting {
     env: Env,
     current: Current,
     wiring: RunnerWiring,
+    stop: Arc<AtomicBool>,
+    fetches: Arc<Mutex<BTreeMap<ProjectSlug, FetchRecord>>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Why a question cannot be answered with yes.
@@ -52,12 +68,20 @@ impl<E: std::fmt::Display> From<E> for Declined {
 }
 
 impl Hosting {
-    pub(super) fn new(home: &Home, env: &Env, current: &Current, wiring: &RunnerWiring) -> Self {
+    pub(super) fn new(
+        home: &Home,
+        env: &Env,
+        current: &Current,
+        wiring: &RunnerWiring,
+        stop: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             home: home.clone(),
             env: env.clone(),
             current: current.clone(),
             wiring: wiring.clone(),
+            stop,
+            fetches: Arc::default(),
         }
     }
 
@@ -70,31 +94,15 @@ impl Hosting {
         repository: Option<&str>,
         chosen: bool,
     ) -> Offer {
-        // A person's choice stands above what this computer would decline
-        // by itself; it is told, though.
-        let caution = match self.ready(project, repository) {
-            Err(Declined::For(reason)) if chosen => Some(reason),
-            Ok(()) => None,
-            Err(declined) => return self.closed(project, declined),
-        };
-        match self.open(project, role, chosen) {
-            Ok(mut offer) => {
-                offer.caution = caution;
-                Offer::Open(Box::new(offer))
-            }
-            Err(declined) => self.closed(project, declined),
-        }
-    }
-
-    fn closed(&self, project: &ProjectSlug, declined: Declined) -> Offer {
-        let reason = match declined {
-            Declined::For(reason) => reason,
-            Declined::Now(error) => {
+        match self.open(project, role, repository, chosen) {
+            Ok(offer) => Offer::Open(Box::new(offer)),
+            Err(Declined::For(reason)) => Offer::Closed { reason },
+            Err(Declined::Now(error)) => {
                 tracing::warn!(event = "build_offer_failed", %project, %error);
-                "it cannot take work now; its log holds the reason".into()
+                let reason = "it cannot take work now; its log holds the reason".into();
+                Offer::Closed { reason }
             }
-        };
-        Offer::Closed { reason }
+        }
     }
 
     /// Proof to `asker` of each sign-in at this computer's runtime; none
@@ -123,23 +131,34 @@ impl Hosting {
     /// What this computer says of itself.
     pub(super) fn introduce(&self) -> Introduction {
         let admitted = self.current.get();
-        let global = admitted.global();
-        let build_computer = global.runner_build_computer().unwrap_or(false);
-        let known = if build_computer {
-            build_readiness::all(&self.home).unwrap_or_else(|error| {
-                tracing::warn!(event = "build_readiness_unreadable", %error);
-                Vec::new()
-            })
+        let build_computer = admitted.global().runner_build_computer().unwrap_or(false);
+        let fetches = if build_computer {
+            let mut map = lock(&self.fetches);
+            map.retain(|slug, _| {
+                PublishedRecord::load(&self.home, slug)
+                    .ok()
+                    .flatten()
+                    .is_none()
+            });
+            map.iter()
+                .map(|(project, record)| ProjectFetchStatus {
+                    project: project.clone(),
+                    state: match record {
+                        FetchRecord::Fetching => ProjectFetchState::Fetching,
+                        FetchRecord::Failed { reason, .. } => ProjectFetchState::Failed {
+                            reason: reason.clone(),
+                        },
+                    },
+                })
+                .collect()
         } else {
             Vec::new()
         };
         Introduction {
             name: self.name(),
             build_computer,
-            projects: known
-                .into_iter()
-                .map(|standing| self.told(standing))
-                .collect(),
+            projects: [],
+            fetches,
         }
     }
 
@@ -169,72 +188,20 @@ impl Hosting {
         }
     }
 
-    fn told(&self, standing: build_readiness::Standing) -> ProjectReadiness {
-        let current = self
-            .code(&standing.project)
-            .map_err(|_| ())
-            .and_then(|(root, reference)| standing.is_current(&root, &reference).map_err(|_| ()));
-        let reason = match standing.verdict {
-            Verdict::Checking => Some("it is being made ready".to_owned()),
-            Verdict::NotReady { reason } => Some(reason),
-            Verdict::Ready if current == Ok(true) => None,
-            Verdict::Ready => Some("the project's needs changed since the last check".to_owned()),
-        };
-        ProjectReadiness {
-            project: standing.project,
-            ready: reason.is_none(),
-            reason,
-        }
-    }
-
-    /// This computer's checkout of `project`, and what its code is there.
-    fn code(&self, project: &ProjectSlug) -> Result<(PathBuf, String), Declined> {
-        let checkout = PublishedRecord::load(&self.home, project)?
-            .ok_or_else(|| because(NO_CODE))?
-            .checkout;
-        let branch = instrukt_core::github::default_branch(&checkout)?;
-        Ok((checkout, format!("origin/{branch}")))
-    }
-
-    /// Whether an agent found that this computer can do the project's work.
-    /// Without a result that still holds, one is asked for.
-    fn ready(&self, project: &ProjectSlug, repository: Option<&str>) -> Result<(), Declined> {
-        self.designated()?;
-        let code = match self.code(project) {
-            Ok(code) => Some(code),
-            Err(Declined::For(_)) => None,
-            Err(now) => return Err(now),
-        };
-        let code = code
-            .as_ref()
-            .map(|(root, reference)| (root.as_path(), reference.as_str()));
-        let now = Timestamp::now();
-        match build_readiness::current(&self.home, project, code, now)? {
-            Some(Verdict::Ready) => Ok(()),
-            Some(Verdict::NotReady { reason }) => Err(Declined::For(format!(
-                "it is not ready for this project: {reason}"
-            ))),
-            Some(Verdict::Checking) => Err(because("it is being made ready for this project")),
-            None => {
-                build_readiness::request(
-                    &self.home,
-                    project,
-                    repository,
-                    "a todo of the project came up",
-                    now,
-                )?;
-                Err(because("it is being made ready for this project"))
-            }
-        }
-    }
-
     fn open(
         &self,
         project: &ProjectSlug,
         role: &RoleName,
+        repository: Option<&str>,
         chosen: bool,
     ) -> Result<OpenOffer, Declined> {
-        let config = self.checkout(project)?;
+        self.designated()?;
+        let Some(record) = PublishedRecord::load(&self.home, project)? else {
+            let repo = repository.ok_or(because(NO_CODE))?;
+            return Err(Declined::For(self.ensure_fetched(project, repo)));
+        };
+        lock(&self.fetches).remove(project);
+        let config = Configuration::load(&self.home, Some(&record.checkout))?;
         let sessions = Sessions::new(&self.home, &config, &self.env, &self.wiring.runtimes);
         let adapter = sessions.adapter()?;
         let root = config.project_root().ok_or(because(NO_CODE))?;
@@ -279,7 +246,6 @@ impl Hosting {
         let environment = adapter.environment(&self.home)?;
         Ok(OpenOffer {
             name: environment.label,
-            caution: None,
             place: SessionPlace {
                 environment: environment.id,
                 project: there,
@@ -288,6 +254,93 @@ impl Hosting {
             idle_cores: room.idle_cores,
             places,
         })
+    }
+
+    fn ensure_fetched(&self, project: &ProjectSlug, repository: &str) -> String {
+        let now = Timestamp::now();
+        let mut fetches = lock(&self.fetches);
+        match fetches.get(project) {
+            Some(FetchRecord::Fetching) => return format!("it is fetching `{project}`"),
+            Some(FetchRecord::Failed { reason, at }) if now.duration_since(*at) < RETRY_AFTER => {
+                return format!("it could not fetch `{project}`: {reason}");
+            }
+            _ => {}
+        }
+        fetches.insert(project.clone(), FetchRecord::Fetching);
+        drop(fetches);
+        self.spawn_fetch(project.clone(), repository.to_owned());
+        format!("it is fetching `{project}`")
+    }
+
+    fn spawn_fetch(&self, project: ProjectSlug, repository: String) {
+        let home = self.home.clone();
+        let env = self.env.clone();
+        let current = self.current.clone();
+        let wiring = self.wiring.clone();
+        let stop = Arc::clone(&self.stop);
+        let fetches = Arc::clone(&self.fetches);
+        let target = project.clone();
+        let spawn = std::thread::Builder::new()
+            .name(format!("project-fetch-{project}"))
+            .spawn(move || {
+                let keep_going = || !stop.load(Ordering::Relaxed);
+                let admitted = current.get();
+                let sessions = Sessions::new(&home, admitted.global(), &env, &wiring.runtimes);
+                let fetched = || -> Result<(), String> {
+                    let adapter = sessions.adapter().map_err(|error| error.to_string())?;
+                    let Some(cloned) = adapter
+                        .ensure_project(&home, &repository, &keep_going)
+                        .map_err(|error| error.to_string())?
+                    else {
+                        return Ok(());
+                    };
+                    // Publishing takes the project the checkout names, which
+                    // would put this one's documents in place of another's.
+                    let named = Configuration::load(&home, Some(&cloned.root))
+                        .and_then(|config| config.project())
+                        .map_err(|error| error.to_string())?;
+                    match named {
+                        Some(slug) if slug == target => {}
+                        Some(slug) => {
+                            return Err(format!(
+                                "the cloned repository is project `{slug}`, not `{target}`"
+                            ));
+                        }
+                        None => return Err("the cloned repository is no instrukt project".into()),
+                    }
+                    let published = publication::sync(&SyncRequest {
+                        home: &home,
+                        cwd: &cloned.root,
+                        wiring: &wiring.publication,
+                        now: Timestamp::now(),
+                    })
+                    .map_err(|error| error.error.to_string())?;
+                    match published.outcome {
+                        SyncOutcome::Refused { refusal, .. } => Err(refusal.to_string()),
+                        _ => Ok(()),
+                    }
+                };
+                match fetched() {
+                    Ok(()) => {
+                        lock(&fetches).remove(&target);
+                    }
+                    Err(reason) => {
+                        tracing::warn!(event = "build_project_fetch_failed", project = %target, %reason);
+                        let at = Timestamp::now();
+                        lock(&fetches).insert(target, FetchRecord::Failed { reason, at });
+                    }
+                }
+            });
+        if let Err(error) = spawn {
+            tracing::warn!(event = "project_fetch_spawn_failed", %project, %error);
+            lock(&self.fetches).insert(
+                project,
+                FetchRecord::Failed {
+                    reason: error.to_string(),
+                    at: Timestamp::now(),
+                },
+            );
+        }
     }
 
     /// Keeps that `hosted` runs here for its home computer `from`, with the

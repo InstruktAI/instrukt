@@ -1,6 +1,5 @@
 ---
 description: Set up, carry out, list, and stop reminders, follow-ups, and scheduled actions in company conversations — a timer on the conversation for anything people ask for, and the published company routines an administrator turns on.
-activation_trigger: A person asks to set, list, change, pause, or cancel a reminder, follow-up, or scheduled action in a company conversation, or an unattended scheduled task fires in that conversation.
 visibility: local
 ---
 
@@ -140,7 +139,7 @@ for that (`general/principle/agent-boundaries`,
        reviewed company configuration path so runner admission activates it:
        - **Turn on a shared domain routine out of the box:** Reference its
          canonical domain ID directly (for example
-         `erpnext/procedure/overdue-invoice-digest`) with no wrapper file.
+         `<domain>/procedure/<name>`) with no wrapper file.
        - **Pause or resume a routine:** Patch `procedures.<key>.enabled` to
          `false` (or `true`) while preserving its procedure, schedule,
          subscriptions, and catch-up settings (`enabled: false` pauses both

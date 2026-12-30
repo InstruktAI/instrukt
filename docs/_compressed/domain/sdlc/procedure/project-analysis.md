@@ -1,9 +1,9 @@
 ---
-source_sha256: fcdafd08accdc2f9e4a6f744e234b021ab726284dc83363f603626425ccb248f
-model: gemini-4-neon
+source_sha256: 4d15c3340061dce9a9c55ce6540eac29d126f48e1c4cedbfd0e9918620e2d5a9
+model: gpt-6.3-astra
 ---
 - goal = systematic codebase analysis -> durable repository-specific snippets legible to AI from first session; every snippet grounded in concrete findings, not templates.
-- prerequisites = nonempty source tree, adoption via `instrukt init` (`instrukt.yaml` with `project` slug, `docs/project`, hook sections), snippet-authoring (`general/procedure/doc-snippet-authoring` transitively bringing value contract, doc discipline, agent-facing text and referencing; read `general/spec/snippet-authoring-schema` and `general/procedure/index-curation` on demand for `index.yaml`/specialized frontmatter, `instrukt docs schema` for folder sections) and agent-artifact governance reads, project-root session with full filesystem read access.
+- prerequisites = nonempty source tree, adoption via `instrukt init` (`instrukt.yaml` with `project` slug, `docs/project`, hook sections), snippet-authoring (`general/procedure/doc-snippet-authoring` transitively bringing value contract, doc discipline, agent-facing text and referencing; read `general/spec/snippet-authoring-schema` and `general/procedure/index-curation` on demand for `docs/project/index.yaml`, specialized frontmatter or route to existing procedure, `instrukt docs schema` for folder sections) and agent-artifact governance reads, project-root session with full filesystem read access.
 - MUST on rerun read existing `docs/project` and compare git history; NEVER track analysis with markers/metadata files.
 ### 1. Orientation
 - MUST inspect `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `Gemfile`, `pom.xml`, `build.gradle` or equivalent for language/package manager; list root for structure; check `instrukt.yaml`, `docs/project/`, `AGENTS.md` for integration state.

@@ -5,24 +5,19 @@
 //! from the machine layer alone. What blocks a removal is the runner's
 //! decision; this module words the facts.
 //!
-//! Beside them, whether this computer can do a project's work
-//! (`project/instrukt/spec/feature/runner/build-computers`), which is known
-//! on the computer itself and needs no fleet.
+//! Beside them, the developer's build computers
+//! (`project/instrukt/spec/feature/runner/build-computers`).
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
 use instrukt_core::config::{ConfigError, Configuration};
-use instrukt_core::git;
-use instrukt_core::ids::ProjectSlug;
 use instrukt_core::machine::{self, MachineId};
-use instrukt_core::publication::PublishedRecord;
 use instrukt_runner::build_computers;
-use instrukt_runner::build_readiness::{self, Verdict};
 use instrukt_runner::computer_fleet::{
     self, Blocking, Capability, Compatibility, LastSeen, MembersUnread, RemovalView, Unopened,
 };
+use instrukt_runner::interfaces::ProjectFetchState;
 use serde_json::json;
 
 use crate::context::Ctx;
@@ -50,44 +45,11 @@ enum FleetCommand {
         #[arg(long)]
         json: bool,
     },
-    /// The developer's other computers seen lately: which are build computers, what they are ready for, and why not.
+    /// The developer's other computers seen lately, and which are build computers.
     Computers {
         /// Render as JSON.
         #[arg(long)]
         json: bool,
-    },
-    /// Which projects this computer can do the work of, as found by doing it, and why not.
-    Readiness {
-        /// Render as JSON.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Have an agent find out whether this computer can do a project's work: at first, or again when work failed because of the computer.
-    Check {
-        /// The project; the current one when omitted.
-        #[arg(long)]
-        project: Option<ProjectSlug>,
-        /// Why, for the agent that finds out.
-        #[arg(long)]
-        reason: String,
-    },
-    /// Record that this computer can do the work of the current checkout's project.
-    Ready {
-        /// The files and folders that state what the project needs, from the checkout's root. A change of them ends this result.
-        #[arg(long, required = true, num_args = 1..)]
-        needs: Vec<String>,
-    },
-    /// Record that this computer cannot do a project's work, and why.
-    NotReady {
-        /// What stands in the way, for the project's developer.
-        #[arg(long)]
-        reason: String,
-        /// The files and folders that state what the project needs, as for `ready`.
-        #[arg(long, num_args = 1..)]
-        needs: Vec<String>,
-        /// The project, when its code could not be had here.
-        #[arg(long, conflicts_with = "needs")]
-        project: Option<ProjectSlug>,
     },
 }
 
@@ -99,14 +61,6 @@ fn capability(value: &str) -> Result<Capability, String> {
 pub fn run(args: FleetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let command = match args.command {
         FleetCommand::Computers { json } => return computers(ctx, json),
-        FleetCommand::Readiness { json } => return readiness(ctx, json),
-        FleetCommand::Check { project, reason } => return check(ctx, project, &reason),
-        FleetCommand::Ready { needs } => return found(ctx, None, None, &needs),
-        FleetCommand::NotReady {
-            reason,
-            needs,
-            project,
-        } => return found(ctx, Some(&reason), project, &needs),
         command => command,
     };
     let fleet = match Configuration::load_global(&ctx.home) {
@@ -146,75 +100,8 @@ pub fn run(args: FleetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 ExitCode::FAILURE
             })
         }
-        FleetCommand::Computers { .. }
-        | FleetCommand::Readiness { .. }
-        | FleetCommand::Check { .. }
-        | FleetCommand::Ready { .. }
-        | FleetCommand::NotReady { .. } => unreachable!("answered without the fleet"),
+        FleetCommand::Computers { .. } => unreachable!("answered without the fleet"),
     }
-}
-
-/// The current checkout's root and project.
-fn here(ctx: &Ctx) -> anyhow::Result<(PathBuf, ProjectSlug)> {
-    let root = git::worktree_root(&ctx.cwd)?
-        .ok_or_else(|| anyhow::anyhow!("run this inside the project's checkout"))?;
-    let project = Configuration::load(&ctx.home, Some(&root))?
-        .project()?
-        .ok_or_else(|| anyhow::anyhow!("this checkout belongs to no instrukt project"))?;
-    Ok((root, project))
-}
-
-fn found(
-    ctx: &mut Ctx,
-    obstacle: Option<&str>,
-    project: Option<ProjectSlug>,
-    needs: &[String],
-) -> anyhow::Result<ExitCode> {
-    let (checkout, project) = match project {
-        Some(project) => (None, project),
-        None => {
-            let (root, project) = here(ctx)?;
-            (Some(root), project)
-        }
-    };
-    let env = crate::wiring::environment(ctx)?;
-    let session = Configuration::load_global(&ctx.home)?.caller(&env)?;
-    build_readiness::record(
-        &ctx.home,
-        &build_readiness::Found {
-            project: &project,
-            obstacle,
-            checkout: checkout.as_deref(),
-            needs,
-            session: session.as_ref(),
-        },
-        ctx.clock.now(),
-    )?;
-    let verdict = if obstacle.is_some() {
-        "not ready"
-    } else {
-        "ready"
-    };
-    ctx.out
-        .line(&format!("this computer is {verdict} for {project}"))?;
-    Ok(ExitCode::SUCCESS)
-}
-
-fn check(ctx: &mut Ctx, project: Option<ProjectSlug>, reason: &str) -> anyhow::Result<ExitCode> {
-    let project = match project {
-        Some(project) => project,
-        None => here(ctx)?.1,
-    };
-    let repository = PublishedRecord::load(&ctx.home, &project)?
-        .map(|record| Configuration::load(&ctx.home, Some(&record.checkout)))
-        .transpose()?
-        .and_then(|config| config.github_repository().ok().flatten().map(str::to_owned));
-    let now = ctx.clock.now();
-    build_readiness::request(&ctx.home, &project, repository.as_deref(), reason, now)?;
-    ctx.out.line(&format!(
-        "an agent finds out whether this computer can do the work of {project}"
-    ))?;
-    Ok(ExitCode::SUCCESS)
 }
 
 fn computers(ctx: &mut Ctx, json: bool) -> anyhow::Result<ExitCode> {
@@ -243,54 +130,15 @@ fn computers(ctx: &mut Ctx, json: bool) -> anyhow::Result<ExitCode> {
             "no build computer"
         };
         ctx.out.line(&format!("{name} · {part}"))?;
-        for project in &said.projects {
-            let state = match &project.reason {
-                None => "ready".to_owned(),
-                Some(reason) => format!("not ready: {reason}"),
+        for fetch in &said.fetches {
+            let state = match &fetch.state {
+                ProjectFetchState::Fetching => "fetching".to_owned(),
+                ProjectFetchState::Failed { reason } => format!("could not fetch: {reason}"),
             };
-            ctx.out.line(&format!("  {} · {state}", project.project))?;
+            ctx.out.line(&format!("  {} · {state}", fetch.project))?;
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-fn readiness(ctx: &mut Ctx, json: bool) -> anyhow::Result<ExitCode> {
-    let known = build_readiness::all(&ctx.home)?;
-    if json {
-        let rows: Vec<_> = known
-            .iter()
-            .map(|standing| {
-                let (verdict, reason) = verdict(&standing.verdict);
-                json!({
-                    "project": standing.project, "verdict": verdict, "reason": reason,
-                    "at": standing.at, "commit": standing.commit, "session": standing.session,
-                })
-            })
-            .collect();
-        ctx.out.json(&json!({ "projects": rows }))?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    if known.is_empty() {
-        ctx.out
-            .line("nobody found out yet what this computer can do")?;
-    }
-    for standing in &known {
-        let (verdict, reason) = verdict(&standing.verdict);
-        let reason = reason.map(|r| format!(": {r}")).unwrap_or_default();
-        ctx.out.line(&format!(
-            "{} · {verdict} since {}{reason}",
-            standing.project, standing.at
-        ))?;
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
-fn verdict(verdict: &Verdict) -> (&'static str, Option<&str>) {
-    match verdict {
-        Verdict::Ready => ("ready", None),
-        Verdict::NotReady { reason } => ("not ready", Some(reason)),
-        Verdict::Checking => ("being checked", None),
-    }
 }
 
 fn members(

@@ -1,5 +1,5 @@
 ---
-activation_trigger: 'Use when a new project/repository is about to be created — a design handoff arrived, a reference repo was named, or the human asks to build a new site, app, service, or tool from scratch.'
+activation_trigger: When preparing to create a new project or repository, including from a design handoff or a reference project.
 description: 'The "what do you want me to build?" game for new projects: apply adopt-before-build triage first, harvest, classify the workload, run the branching checklist, present the brief as the contract, then scaffold via the flavor''s own generator.'
 ---
 

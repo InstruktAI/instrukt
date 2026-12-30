@@ -11,10 +11,13 @@ use instrukt_core::config::Env;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
+use instrukt_core::publication::PublishedRecord;
 use instrukt_runner::interfaces::{
     HostReply, HostedTodo, Offer, PeerMessage, Placements as _, ProjectRef,
 };
 use instrukt_runner::runtime::RuntimeRegistry;
+use instrukt_runner::state::RunnerState;
+use instrukt_runner::ticks;
 use instrukt_runner::transport::peers::{PeerError, Peers, Question};
 use instrukt_todos::evidence::Actor;
 use instrukt_todos::work::review;
@@ -22,7 +25,7 @@ use instrukt_todos::work::{RemoteOperation, RemoteReply, RemoteRequest, TodoAddr
 
 use crate::common::TestEnv;
 use crate::common::nats::NatsServer;
-use crate::common::t3_readiness::{_links, _room};
+use crate::common::t3_readiness::{self, _clone, _links, _room};
 use crate::common::wait_until;
 use crate::fixtures::documented::sync;
 use crate::fixtures::flavor::{Tracked, change};
@@ -229,14 +232,23 @@ fn offer_of(cluster: &NatsServer, id: &str) -> anyhow::Result<Option<Offer>> {
 }
 
 /// `instrukt run` on the computer `id` of `project`, once it answers the
-/// others.
+/// others and has completed its startup wake.
 fn answering(cluster: &NatsServer, project: &Tracked, id: &str) -> anyhow::Result<fleet::Runner> {
+    let home = Home::at_user_home(project.env.home().to_path_buf());
+    let state = RunnerState::new(&home);
+    let prior_sweep = ticks::last_sweep(&state)?;
     let runner = fleet::evaluation_runner(&project.env);
     wait_until(
         "answers to other computers",
         Duration::from_secs(30),
         || offer_of(cluster, id).is_ok_and(|offer| offer.is_some()),
     );
+    wait_until("startup wake settles", Duration::from_secs(30), || {
+        ticks::last_sweep(&state)
+            .ok()
+            .flatten()
+            .is_some_and(|sweep| prior_sweep != Some(sweep))
+    });
     Ok(runner)
 }
 
@@ -256,7 +268,6 @@ fn a_todo_the_home_computer_has_no_place_for_runs_on_a_build_computer() -> anyho
 
     drop(undesignated);
     set_runner(&laptop.env, "build_computer", true.into())?;
-    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     let runner = answering(&cluster, &laptop, LAPTOP)?;
     home.tick();
     assert_eq!(laptop.rt.started_count(), 0, "T3 does not link them yet");
@@ -341,7 +352,6 @@ fn an_orchestrator_on_a_build_computer_works_as_one_at_home() -> anyhow::Result<
     let (home, laptop) = home_and_laptop(&cluster)?;
     crate::common::agent_profiles(&home.env, "roles: {todo-owner: {github_app: author}}");
     set_runner(&laptop.env, "build_computer", true.into())?;
-    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     _links::link(&home.env, &laptop.env);
     let laptop_service = answering(&cluster, &laptop, LAPTOP)?;
     change(&home, "there");
@@ -904,7 +914,6 @@ fn no_other_computer_is_used_while_the_server_does_not_say_truly_who_speaks() ->
     let cluster = NatsServer::new();
     let (home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&laptop.env, "build_computer", true.into())?;
-    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     _links::link(&home.env, &laptop.env);
     _room::load(&laptop.env, 32, 0.0);
     let _runner = fleet::evaluation_runner(&laptop.env);
@@ -928,7 +937,6 @@ fn a_build_computer_cannot_pass_another_linked_one_off_as_its_own() -> anyhow::R
     let (home, laptop) = home_and_laptop(&cluster)?;
     let undesignated = Tracked::without_nats(false);
     set_runner(&laptop.env, "build_computer", true.into())?;
-    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     _links::link(&home.env, &laptop.env);
     _links::link(&home.env, &undesignated.env);
     _room::load(&laptop.env, 32, 0.0);
@@ -1008,17 +1016,14 @@ fn a_person_can_choose_the_computer_a_todo_runs_on() -> anyhow::Result<()> {
     _links::link(&home.env, &laptop.env);
     let runner = answering(&cluster, &laptop, LAPTOP)?;
     let running = || (home.rt.started_count(), laptop.rt.started_count());
-    // The laptop would decline: it is not ready and under pressure.
+    // The laptop would decline: it is under pressure.
     _room::grade(&laptop.env, "cpu", "severe");
     change(&home, "chosen");
     change(&home, "stays");
 
     let told = assign(&home, "chosen", "test computer").success();
     let told = String::from_utf8(told.get_output().stdout.clone())?;
-    insta::assert_snapshot!(told, @r#"
-    chosen starts on Test computer next
-    warning: it is being made ready for this project
-    "#);
+    insta::assert_snapshot!(told.trim_end(), @"chosen starts on Test computer next");
     home.tick();
     assert_eq!(running(), (1, 1), "{:?}", laptop.rt.calls());
     insta::assert_snapshot!(first_lines(&home.todo(["list"]), 2), @r#"
@@ -1045,7 +1050,6 @@ fn a_start_whose_answer_never_came_does_not_strand_the_todo() -> anyhow::Result<
     let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
     let (mut home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&laptop.env, "build_computer", true.into())?;
-    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     _links::link(&home.env, &laptop.env);
     _room::load(&laptop.env, 32, 0.0);
     let _runner = answering(&cluster, &laptop, LAPTOP)?;
@@ -1068,7 +1072,7 @@ fn a_start_whose_answer_never_came_does_not_strand_the_todo() -> anyhow::Result<
 
 // spec: project/instrukt/spec/feature/runner/build-computers UC-BC2
 #[test]
-fn a_build_computer_is_made_ready_for_a_project_without_anyone_waiting() -> anyhow::Result<()> {
+fn a_build_computer_takes_a_project_it_has_the_code_of_without_a_check() -> anyhow::Result<()> {
     let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
     let (home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&home.env, "max_active_todos", 9.into())?;
@@ -1101,20 +1105,6 @@ fn a_build_computer_is_made_ready_for_a_project_without_anyone_waiting() -> anyh
     ");
     _links::link(&home.env, &laptop.env);
     _room::load(&laptop.env, 32, 0.0);
-    let _runner = answering(&cluster, &laptop, LAPTOP)?;
-    let running = || (home.rt.started_count(), laptop.rt.started_count());
-    let owed = || -> anyhow::Result<u32> {
-        let db = laptop.env.instrukt_home().join("state/instrukt.db");
-        let db = instrukt_core::state_db::rusqlite::Connection::open(db)?;
-        let sql = "SELECT count(*) FROM events WHERE name = 'runner.build_readiness_owed'";
-        Ok(db.query_row(sql, [], |row| row.get(0))?)
-    };
-
-    change(&home, "first");
-    home.tick();
-    home.tick();
-    assert_eq!(running(), (1, 0), "nobody waits for the laptop");
-    assert_eq!(owed()?, 1, "one check, however often it is asked");
 
     // The project's documentation is ahead of a todo only its home knows of.
     let planned = "---\ndescription: Lists.\n---\n\n# Lists — Spec\n\n\
@@ -1128,68 +1118,254 @@ fn a_build_computer_is_made_ready_for_a_project_without_anyone_waiting() -> anyh
         );
     home.repo.commit("docs: write ahead");
     home.repo.git(["push", "--quiet", "origin", "main"]);
-    laptop.repo.git(["pull", "-q", "origin", "main"]);
-    laptop
-        .env
-        .instrukt(laptop.repo.path())
-        .arg("sync")
-        .assert()
-        .success();
 
-    insta::assert_snapshot!(computers(&home, ["computers"])?, @r#"
-    Test computer · build computer
-      demo · not ready: it is being made ready
-    "#);
+    let remotes = laptop.env.path("remotes");
+    std::fs::create_dir_all(remotes.join("acme"))?;
+    let origin = home.repo.git(["remote", "get-url", "origin"]);
+    std::os::unix::fs::symlink(origin.trim(), remotes.join("acme/demo.git"))?;
+    redirect_github(&laptop.env, &remotes)?;
 
-    let no_compiler = [
-        "not-ready",
-        "--reason",
-        "no compiler",
-        "--needs",
-        "instrukt.yaml",
-    ];
-    computers(&laptop, no_compiler)?;
+    let laptop_home = Home::at_user_home(laptop.env.home().to_path_buf());
+    let published = laptop_home.publication_state_dir();
+    std::fs::remove_dir_all(&published)?;
+    t3_readiness::withdraw_project(laptop.env.home(), laptop.repo.path());
+    _clone::hold(&laptop.env);
+
+    let _runner = answering(&cluster, &laptop, LAPTOP)?;
+    let running = || (home.rt.started_count(), laptop.rt.started_count());
+
+    // Without the project's code it starts fetching through its runtime and
+    // declines meanwhile, so the first todo starts at home without waiting.
+    change(&home, "first");
+    home.tick();
+    assert_eq!(running(), (1, 0));
+    change(&home, "chosen");
+    insta::assert_snapshot!(
+        refusal(assign(&home, "chosen", "test computer"))?,
+        @"instrukt: `test computer` cannot take the todo: it is fetching `demo`"
+    );
+    insta::assert_snapshot!(
+        computers(&home, ["computers"])?.trim_end(),
+        @r"
+        Test computer · build computer
+          demo · fetching
+        "
+    );
+
+    // Once the clone finishes in T3, the build computer's worker observes it
+    // and publishes it on its own into T3's own projects folder without any
+    // second offer in between.
+    _clone::release(&laptop.env);
+    let demo = ProjectSlug::parse("demo")?;
+    wait_until(
+        "build computer publishes fetched project",
+        Duration::from_secs(30),
+        || {
+            instrukt_core::publication::PublishedRecord::load(&laptop_home, &demo)
+                .ok()
+                .flatten()
+                .is_some()
+        },
+    );
+    let record = instrukt_core::publication::PublishedRecord::load(&laptop_home, &demo)?
+        .context("published record for fetched project")?;
+    let t3_projects =
+        std::path::Path::new(laptop.env.injected("T3CODE_HOME").context("T3CODE_HOME")?)
+            .join("projects");
+    assert!(
+        record.checkout.starts_with(&t3_projects),
+        "fetched checkout {} must live inside T3's projects folder {}",
+        record.checkout.display(),
+        t3_projects.display()
+    );
+    insta::assert_snapshot!(computers(&home, ["computers"])?.trim_end(), @"Test computer · build computer");
+    home.todo(["freeze", "chosen"]);
+
+    // Now the later todo starts on the build computer without any check first.
     change(&home, "second");
     home.tick();
-    assert_eq!(running(), (2, 0));
-    assert_eq!(owed()?, 1, "a result that stands is not checked again");
-    insta::assert_snapshot!(computers(&home, ["computers"])?, @r#"
-    Test computer · build computer
-      demo · not ready: no compiler
-    "#);
+    assert_eq!(running(), (1, 1), "{:?}", laptop.rt.calls());
+    laptop.tick();
+    assert_eq!(laptop.rt.fake().threads().len(), 1, "only the todo's own");
+    Ok(())
+}
 
-    laptop
-        .env
-        .instrukt(laptop.repo.path())
-        .env("T3CODE_THREAD_ID", "preparer")
-        .args(["fleet", "ready", "--needs", "instrukt.yaml"])
-        .assert()
-        .success();
-    let recorded: serde_json::Value =
-        serde_json::from_str(&computers(&laptop, ["readiness", "--json"])?)?;
-    assert_eq!(
-        recorded["projects"][0]["session"], "t3:preparer",
-        "{recorded}"
-    );
-    change(&home, "third");
-    home.tick();
-    assert_eq!(running(), (2, 1), "it can do the work now");
-    insta::assert_snapshot!(computers(&home, ["computers"])?, @r#"
-    Test computer · build computer
-      demo · ready
-    "#);
+/// Rewrites GitHub URLs in `env`'s isolated `.gitconfig` to `remotes/` so
+/// clones stay offline and local.
+fn redirect_github(env: &TestEnv, remotes: &std::path::Path) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    let mut cfg = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(env.home().join(".gitconfig"))?;
+    writeln!(
+        cfg,
+        "\n[url \"{}/\"]\n\tinsteadOf = git@github.com:\n\tinsteadOf = https://github.com/",
+        remotes.display()
+    )?;
+    Ok(())
+}
 
-    // The project asks for something else.
-    let config = home.repo.read("instrukt.yaml");
+#[test]
+fn a_failed_project_fetch_is_reported_and_waits_before_retrying() -> anyhow::Result<()> {
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    _links::link(&home.env, &laptop.env);
+    _room::load(&laptop.env, 32, 0.0);
+
+    let remotes = laptop.env.path("remotes");
+    std::fs::create_dir_all(&remotes)?;
+    redirect_github(&laptop.env, &remotes)?;
+    let laptop_home = Home::at_user_home(laptop.env.home().to_path_buf());
+    std::fs::remove_dir_all(laptop_home.publication_state_dir())?;
+    t3_readiness::withdraw_project(laptop.env.home(), laptop.repo.path());
+
+    // Omit `github.repository` on the home checkout so the offer must derive
+    // `acme/demo` from the tracked remote instead of an explicit setting.
+    let config_path = home.repo.path().join("instrukt.yaml");
+    let without_repo: String = std::fs::read_to_string(&config_path)?
+        .lines()
+        .filter(|line| !line.starts_with("github:"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&config_path, without_repo)?;
     home.repo
-        .write("instrukt.yaml", &format!("{config}regenerable: [out]\n"));
-    home.repo.commit("chore: another need");
-    home.repo.git(["push", "--quiet", "origin", "main"]);
-    laptop.repo.git(["fetch", "-q", "origin"]);
-    change(&home, "fourth");
+        .git(["remote", "set-url", "origin", "git@127.0.0.1:acme/demo.git"]);
+
+    let _runner = answering(&cluster, &laptop, LAPTOP)?;
+    let write_tokens = || {
+        laptop
+            .rt
+            .calls()
+            .iter()
+            .filter(|call| call.contains("source-control:write"))
+            .count()
+    };
+
+    // Without a named repository, the build computer declines for lacking the
+    // code and starts no fetch.
+    assert_eq!(
+        offer_of(&cluster, LAPTOP)?,
+        Some(Offer::Closed {
+            reason: "it does not have the project's code".into(),
+        })
+    );
+    assert_eq!(write_tokens(), 0);
+
+    // With a repository derived from the tracked remote that cannot be cloned,
+    // the worker records the failure on its own and waits before retrying.
+    change(&home, "first");
     home.tick();
-    assert_eq!(running(), (3, 1));
-    assert_eq!(owed()?, 2, "the earlier result no longer stands");
+    let mut listed = String::new();
+    wait_until(
+        "failed fetch shown by fleet computers",
+        Duration::from_secs(30),
+        || {
+            listed = computers(&home, ["computers"]).unwrap_or_default();
+            listed.contains("demo · could not fetch: ")
+        },
+    );
+
+    change(&home, "chosen");
+    let denied = refusal(assign(&home, "chosen", "test computer"))?;
+    assert!(
+        denied.contains("it could not fetch `demo`: "),
+        "unexpected refusal: {denied}"
+    );
+
+    // A later round within the cooldown must not start or retry the clone again.
+    assert_eq!(write_tokens(), 1);
+    change(&home, "second");
+    home.tick();
+    assert_eq!(
+        write_tokens(),
+        1,
+        "a failed clone must not be retried every round"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_failed_project_publication_stays_visible_and_waits_before_retrying() -> anyhow::Result<()> {
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    _links::link(&home.env, &laptop.env);
+    _room::load(&laptop.env, 32, 0.0);
+
+    // Serve a valid repository whose `instrukt.yaml` names a different project
+    // slug so T3 finishes cloning and `publication::sync` rejects it.
+    let wrong = laptop.env.git_repo("wrong-project");
+    wrong.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: other\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    wrong.commit("init: wrong project slug");
+    let remotes = laptop.env.path("remotes");
+    std::fs::create_dir_all(remotes.join("acme"))?;
+    let bare = remotes.join("acme/demo.git");
+    wrong.git([
+        "clone",
+        "-q",
+        "--bare",
+        ".",
+        bare.to_str().context("utf-8")?,
+    ]);
+    redirect_github(&laptop.env, &remotes)?;
+
+    let laptop_home = Home::at_user_home(laptop.env.home().to_path_buf());
+    std::fs::remove_dir_all(laptop_home.publication_state_dir())?;
+    t3_readiness::withdraw_project(laptop.env.home(), laptop.repo.path());
+
+    let _runner = answering(&cluster, &laptop, LAPTOP)?;
+    change(&home, "first");
+    home.tick();
+    let expected = "the cloned repository is project `other`, not `demo`";
+    let mut listed = String::new();
+    wait_until("failed publication shown", Duration::from_secs(30), || {
+        listed = computers(&home, ["computers"]).unwrap_or_default();
+        listed.contains(&format!("demo · could not fetch: {expected}"))
+    });
+
+    let other = ProjectSlug::parse("other")?;
+    let published = PublishedRecord::load(&laptop_home, &other)?;
+    assert!(published.is_none(), "nothing of the other project is taken");
+
+    let clone_calls = || {
+        laptop
+            .rt
+            .calls()
+            .iter()
+            .filter(|call| call.contains("instrukt-project-clone"))
+            .count()
+    };
+    let calls_before = clone_calls();
+
+    // Subsequent offers and assignments keep reporting the publication failure
+    // instead of flipping back to `fetching` or re-running the worker.
+    change(&home, "chosen");
+    insta::assert_snapshot!(
+        refusal(assign(&home, "chosen", "test computer"))?,
+        @"instrukt: `test computer` cannot take the todo: it could not fetch `demo`: the cloned repository is project `other`, not `demo`"
+    );
+    insta::assert_snapshot!(
+        computers(&home, ["computers"])?.trim_end(),
+        @r"
+        Test computer · build computer
+          demo · could not fetch: the cloned repository is project `other`, not `demo`
+        "
+    );
+    change(&home, "second");
+    home.tick();
+    assert_eq!(
+        clone_calls(),
+        calls_before,
+        "a failed publication must not retry on every offer within cooldown"
+    );
     Ok(())
 }
 
@@ -1206,7 +1382,6 @@ fn started_on_laptop() -> anyhow::Result<(
     let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
     let (home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&laptop.env, "build_computer", true.into())?;
-    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     _links::link(&home.env, &laptop.env);
     _room::load(&laptop.env, 32, 0.0);
     let runner = answering(&cluster, &laptop, LAPTOP)?;
@@ -1362,7 +1537,6 @@ fn a_todo_starts_on_the_computer_with_the_most_room() -> anyhow::Result<()> {
     let (home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&home.env, "max_active_todos", 3.into())?;
     set_runner(&laptop.env, "build_computer", true.into())?;
-    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     _links::link(&home.env, &laptop.env);
     let _runner = answering(&cluster, &laptop, LAPTOP)?;
     let running = || (home.rt.started_count(), laptop.rt.started_count());
@@ -1458,7 +1632,6 @@ fn unlimited_build_computer_keeps_wire_offer_compatible_and_admits_past_five() -
     let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
     let (home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&laptop.env, "build_computer", true.into())?;
-    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
     _links::link(&home.env, &laptop.env);
     let _runner = answering(&cluster, &laptop, LAPTOP)?;
 

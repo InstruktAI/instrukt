@@ -79,8 +79,6 @@ runner.attention.main_advanced v1 — Canonical main advanced to a newer remote 
   instrukt events schema runner.attention.main_advanced
 runner.attention.raised v1 — An agent raised a condition about active todos of the project it works in. (subject: todo, delivery: occurrence)
   instrukt events schema runner.attention.raised
-runner.build_readiness_owed v1 — It is not known whether this build computer can do a project's work, or a check was asked for. (subject: project, delivery: occurrence)
-  instrukt events schema runner.build_readiness_owed
 runner.candidate_held v1 — The active integration candidate is held: either for uncovered commits whose named sessions are answered, or for commits held by a revised change request or unsatisfied pull-request owner gate. (subject: repository_ref, delivery: occurrence)
   instrukt events schema runner.candidate_held
 runner.ci_completed v1 — The integrate candidate CI completed, including a no-CI observation. (subject: commit, delivery: state)
