@@ -95,11 +95,13 @@ An example, for someone who starts at a company that has automatic hours:
    such as a freelancer, works under their own address. When an administrator asked, find
    each connected service's own procedure for adding a person among the published
    procedures (`instrukt docs index`) and run it on that address for whoever has no
-   account there. Two parts are a person's. Hand both over in one message to whoever
-   asked, ready to do:
-   - **A company mailbox.** Whoever administers the company's mail creates it; give them
-     the name and the address. It is yours again when they say the mailbox exists, and you
-     add the person then, so that every mail reaches them there.
+   account there. Two parts are a person's. Hand each over ready to do, in one message,
+   to whoever asked. Where the company's knowledge names someone else who does that
+   part, hand it to them and tell whoever asked:
+   - **A company mailbox.** Whoever administers the company's mail creates it and sends
+     the person how to get into it, on an address the person already reads; give them
+     the name and the address to create. It is yours again when they say both are done,
+     and you add the person then, so that every mail reaches them there and is read.
    - **Joining the messaging workspace.** Where the company's knowledge says the workspace
      admits the company's mail domain, someone on a company address joins by themselves
      at the workspace's address. Where the procedure of a service you add them to says
