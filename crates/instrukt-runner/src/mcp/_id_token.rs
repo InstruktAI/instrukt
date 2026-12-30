@@ -2,8 +2,8 @@
 //! signing-algorithm vocabulary for MCP speaker sign-in (`mcp-access`).
 //!
 //! Serves both the token-endpoint ID token and (in the signed-return profile)
-//! the front-channel authorization-response ID token on `jsonwebtoken` 9.3.1
-//! over `ring`. Every failure maps to a closed static cause string containing
+//! the front-channel authorization-response ID token on `jsonwebtoken` 10.4.0
+//! (`aws_lc_rs`). Every failure maps to a closed static cause string containing
 //! no token, claim, key, or URL text.
 
 use std::time::Duration;
@@ -21,14 +21,14 @@ use subtle::ConstantTimeEq as _;
 use super::_http;
 
 /// Small clock-skew allowance for ID-token `exp`, `nbf`, and `iat` checks
-/// (OpenID Connect Core 1.0 §3.1.3.7; matches `jsonwebtoken` 9.3.1 default).
+/// (OpenID Connect Core 1.0 §3.1.3.7; matches `jsonwebtoken` 10.4.0 default).
 pub(crate) const ID_TOKEN_CLOCK_SKEW_SECS: u64 = 60;
 
 /// Single-owner closed set of supported asymmetric ID-token signing algorithms.
 ///
 /// Explicitly excludes symmetric `HS*` algorithms as well as `EdDSA` (whose
 /// `c_hash` digest depends on curve) and `ES512` (absent from `jsonwebtoken`
-/// 9.3.1). Every discovery, pinning, and verification path consumes this set.
+/// 10.4.0). Every discovery, pinning, and verification path consumes this set.
 const SUPPORTED_ASYMMETRIC_ALGS: &[(&str, Algorithm)] = &[
     ("RS256", Algorithm::RS256),
     ("RS384", Algorithm::RS384),
@@ -915,6 +915,33 @@ g4JoLMbCV58vgEuvphdo2Y6tZA==
     }
 
     #[test]
+    fn token_endpoint_verifier_rejects_malformed_nbf_claim() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, jwks, rsa_hdr) = single_rsa_fixture();
+        let claims = json!({
+            "iss": "https://id.example",
+            "sub": "user-1",
+            "aud": "client-1",
+            "exp": now + 300,
+            "nbf": "9999999999",
+        });
+        let tok = encode(&rsa_hdr, &claims, &rsa_enc).unwrap();
+
+        assert_eq!(
+            verify_token_endpoint_with_jwks(
+                &tok,
+                "https://id.example",
+                "client-1",
+                None,
+                None,
+                &jwks
+            )
+            .unwrap_err(),
+            CAUSE_INVALID_CLAIMS
+        );
+    }
+
+    #[test]
     fn compute_c_hash_sha256_matches_left_half_vector() {
         // Independent SHA-256("abc") left 128 bits base64url (no pad).
         assert_eq!(
@@ -1119,6 +1146,22 @@ g4JoLMbCV58vgEuvphdo2Y6tZA==
         assert_eq!(
             verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
             CAUSE_NOT_YET_VALID
+        );
+    }
+
+    #[test]
+    fn signed_return_verifier_rejects_malformed_nbf_claim() {
+        let now = jiff::Timestamp::now().as_second();
+        let (rsa_enc, jwks, hdr) = single_rsa_fixture();
+        let algs = vec!["RS256".into()];
+        let nonce = now.to_string();
+        let expect = signed_return_expect(&algs, &nonce, "code-time", now);
+        let mut claims = signed_return_claims(Algorithm::RS256, now, "code-time", &nonce);
+        claims["nbf"] = json!("9999999999");
+        let tok = encode(&hdr, &claims, &rsa_enc).unwrap();
+        assert_eq!(
+            verify_signed_return_with_jwks(&tok, &expect, &jwks).unwrap_err(),
+            CAUSE_INVALID_CLAIMS
         );
     }
 
