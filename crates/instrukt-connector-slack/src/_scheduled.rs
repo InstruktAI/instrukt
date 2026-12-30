@@ -84,8 +84,12 @@ struct DeleteScheduledMessageRequest<'a> {
     scheduled_message_id: &'a str,
 }
 
+/// `ok` is required: the client library passes on an empty body, and an
+/// `ok: false` that names no error, as a decoded answer.
 #[derive(Deserialize)]
-struct DeleteScheduledMessageResponse {}
+struct DeleteScheduledMessageResponse {
+    ok: bool,
+}
 
 pub(crate) async fn schedule_message(
     slack: &Slack,
@@ -157,11 +161,16 @@ pub(crate) async fn cancel_scheduled_message(
         channel: &channel,
         scheduled_message_id: id,
     };
-    let _: DeleteScheduledMessageResponse = slack
+    let response: DeleteScheduledMessageResponse = slack
         .api
         .post_json("chat.deleteScheduledMessage", &request)
         .await
         .map_err(map_cancel_error)?;
+    if !response.ok {
+        return Err(ConnectorError::new(
+            "Slack chat.deleteScheduledMessage did not confirm cancellation",
+        ));
+    }
     Ok(channel)
 }
 
@@ -205,10 +214,12 @@ async fn list_pages(
             .and_then(|meta| meta.next_cursor)
             .filter(|next| !next.is_empty());
         if cursor.is_none() {
-            break;
+            return Ok(items);
         }
     }
-    Ok(items)
+    Err(ConnectorError::new(format!(
+        "Slack lists more scheduled messages than the {MAX_SCHEDULED_PAGES} pages read"
+    )))
 }
 
 async fn find_channel_for_scheduled_id(slack: &Slack, id: &str) -> Result<String, ConnectorError> {

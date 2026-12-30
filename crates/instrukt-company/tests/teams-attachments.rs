@@ -563,6 +563,7 @@ fn deliver_group_turn_with_options(
         reply_to_activity_id: "msg-1".to_owned(),
         bot_app_id: APP_ID.to_owned(),
         sender_aad_id: USER_ADA.to_owned(),
+        sender_name: None,
         tenant_id: TENANT_ID.to_owned(),
     };
     let reply_ref = serde_json::to_string(&ReplyReferenceEnvelope {

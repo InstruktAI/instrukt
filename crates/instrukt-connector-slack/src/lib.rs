@@ -1167,6 +1167,14 @@ impl Connector for Slack {
         _targets::resolve_target(self, spec).await
     }
 
+    async fn confirm_reply_destination(
+        &self,
+        conversation: &str,
+        _context: RequestContext<'_>,
+    ) -> Result<(), TargetError> {
+        _targets::confirm_reply_destination(self, conversation).await
+    }
+
     async fn direct_conversation_begun(&self, recipient: &str) -> Result<bool, ConnectorError> {
         _targets::direct_conversation_begun(self, recipient).await
     }

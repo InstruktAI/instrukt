@@ -1369,6 +1369,7 @@ impl CaptureFixture {
             reply_to_activity_id: "17000005".to_owned(),
             bot_app_id: APP_ID.to_owned(),
             sender_aad_id: USER_ADA.to_owned(),
+            sender_name: None,
             tenant_id: TENANT_ID.to_owned(),
         };
         Ok(serde_json::to_string(&ReplyReferenceEnvelope {
@@ -1450,6 +1451,7 @@ async fn group_chat_capture_enriches_only_taken_messages_and_sets_empty_attachme
         reply_to_activity_id: "g-3".to_owned(),
         bot_app_id: APP_ID.to_owned(),
         sender_aad_id: USER_ADA.to_owned(),
+        sender_name: None,
         tenant_id: TENANT_ID.to_owned(),
     };
     let grp_env = serde_json::to_string(&ReplyReferenceEnvelope {
@@ -1552,6 +1554,7 @@ async fn group_chat_capture_preserves_verified_connector_media()
         reply_to_activity_id: "g-3".to_owned(),
         bot_app_id: APP_ID.to_owned(),
         sender_aad_id: USER_ADA.to_owned(),
+        sender_name: None,
         tenant_id: TENANT_ID.to_owned(),
     };
     let grp_env = serde_json::to_string(&ReplyReferenceEnvelope {
@@ -1662,6 +1665,7 @@ async fn group_chat_capture_excludes_earlier_messages_without_timestamp()
         reply_to_activity_id: "g-3".to_owned(),
         bot_app_id: APP_ID.to_owned(),
         sender_aad_id: USER_ADA.to_owned(),
+        sender_name: None,
         tenant_id: TENANT_ID.to_owned(),
     };
     let grp_env = serde_json::to_string(&ReplyReferenceEnvelope {
@@ -1766,6 +1770,7 @@ async fn speaker_email_enrichment_surfaces_forbidden_directory_failure()
         reply_to_activity_id: "g-3".to_owned(),
         bot_app_id: APP_ID.to_owned(),
         sender_aad_id: USER_ADA.to_owned(),
+        sender_name: None,
         tenant_id: TENANT_ID.to_owned(),
     };
     let grp_env = serde_json::to_string(&ReplyReferenceEnvelope {
@@ -1842,6 +1847,7 @@ impl DiscussionFixture {
                 reply_to_activity_id: EDITED_ID.to_owned(),
                 bot_app_id: APP_ID.to_owned(),
                 sender_aad_id: USER_ADA.to_owned(),
+                sender_name: None,
                 tenant_id: TENANT_ID.to_owned(),
             })?,
         })?)

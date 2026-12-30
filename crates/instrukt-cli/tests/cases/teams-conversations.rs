@@ -10,49 +10,12 @@ use std::time::Duration;
 use instrukt_company::conversations::EDIT_AFTER_ACCEPTANCE;
 use serde_json::json;
 
+use crate::common::parse_logfmt_fields;
 use crate::fixtures::teams::{
     APP_ID, BOT_ID, ChannelThread, DRIVE_ADA_ID, HostedFile, SHAREPOINT_ORIGIN, TENANT_ID,
     TeamChannel, TeamsCompany, USER_ADA_ID, USER_BOB_ID, channel_activity, edited,
     group_chat_activity, next_activity_id, personal_activity, wait_condition,
 };
-
-fn parse_logfmt_fields(line: &str) -> BTreeMap<String, String> {
-    let mut fields = BTreeMap::new();
-    let mut rest = line.trim();
-    while !rest.is_empty() {
-        rest = rest.trim_start();
-        let Some((key, after_eq)) = rest.split_once('=') else {
-            break;
-        };
-        let key_token = key.rsplit_once(char::is_whitespace).map_or(key, |(_, k)| k);
-        if let Some(quoted) = after_eq.strip_prefix('"') {
-            let mut value = String::new();
-            let mut chars = quoted.chars();
-            let mut consumed = 0usize;
-            while let Some(ch) = chars.next() {
-                consumed += ch.len_utf8();
-                if ch == '\\'
-                    && let Some(escaped) = chars.next()
-                {
-                    consumed += escaped.len_utf8();
-                    value.push(escaped);
-                    continue;
-                }
-                if ch == '"' {
-                    break;
-                }
-                value.push(ch);
-            }
-            fields.insert(key_token.to_owned(), value);
-            rest = &quoted[consumed..];
-        } else {
-            let end = after_eq.find(char::is_whitespace).unwrap_or(after_eq.len());
-            fields.insert(key_token.to_owned(), after_eq[..end].to_owned());
-            rest = &after_eq[end..];
-        }
-    }
-    fields
-}
 
 // spec: project/instrukt/spec/feature/company/teams-conversations UC-TM1
 #[test]

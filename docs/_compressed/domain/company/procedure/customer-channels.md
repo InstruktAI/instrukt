@@ -1,6 +1,6 @@
 ---
-source_sha256: 164e2cc6be6cb0d198ae3cf5508ab23089700557d0a47f0f9d77d83d3cb1e2c3
-model: claude-opus-5-6
+source_sha256: 92e099e255a1d6591b1891d7e85286ca6bd3376f3344b6eda9f024e73848b6fc
+model: gemini-4-neon
 ---
 - MUST read company/principle/working-in-the-open.
 - goal = a customer has one channel inside company, right people in it, whoever asked knows what happened.
@@ -24,8 +24,9 @@ model: claude-opus-5-6
 
 ## Recovery
 
-- customer channels off | messaging app lacks a permission for them -> tell a workspace administrator what it would give company, that everyone in workspace can find and read such a channel, that their operator can turn it on; tell person who asked that you did.
-- messaging app does not let you create a channel -> ask a workspace administrator to create it, public, under the name you give; adopt once they say it is there.
+- connector does not support customer channels (e.g. Microsoft Teams) -> tell person plainly automatic customer-channel provisioning is unsupported on this messaging app; NEVER tell them an operator can simply enable a setting or create a public channel for adoption.
+- customer channels off | messaging app lacks a permission for them on a supporting connector (e.g. Slack) -> tell a workspace administrator what it would give company, that everyone in workspace can find and read such a channel, that their operator can turn it on; tell person who asked that you did.
+- supporting messaging app does not let you create a channel -> ask a workspace administrator to create it, public, under the name you give; adopt once they say it is there.
 - channel cannot be used (command names every reason) -> post nothing in it, invite nobody, go on helping the person where they asked; archived -> a workspace administrator restores it; private, shared or someone from outside in it -> tell an administrator privately what you found; whether it changes or customer gets another channel is theirs to decide.
 - recorded channel not found -> ask a workspace administrator to look; only when they say it is gone run `instrukt company customer-channel forget` for that customer and set up another.
 - reference changed (two customers merged | record got another identifier) -> forget channel under old reference, adopt under new one.

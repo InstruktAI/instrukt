@@ -1835,6 +1835,25 @@ impl FakeSlack {
         self.workspace.lock().unwrap().refuse_replies = refused;
     }
 
+    /// Removes message `ts` from Slack's stored history (simulating a deleted
+    /// thread root with no remaining tombstone).
+    pub fn delete_message(&self, ts: &str) {
+        self.workspace
+            .lock()
+            .unwrap()
+            .messages
+            .retain(|m| m["ts"].as_str() != Some(ts));
+    }
+
+    /// Marks message `ts` as a Slack `tombstone` (deleted thread root with
+    /// replies remaining).
+    pub fn tombstone_message(&self, ts: &str) {
+        let mut w = self.workspace.lock().unwrap();
+        if let Some(msg) = w.messages.iter_mut().find(|m| m["ts"].as_str() == Some(ts)) {
+            msg["subtype"] = json!("tombstone");
+        }
+    }
+
     pub fn hold_reads(&self) {
         self.workspace.lock().unwrap().hold_reads = true;
     }

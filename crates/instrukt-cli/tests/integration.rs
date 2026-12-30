@@ -38,6 +38,8 @@ mod compressed_units;
 mod computer_fleet_compatibility;
 #[path = "cases/configuration-editing.rs"]
 mod configuration_editing;
+#[path = "cases/connector-parity.rs"]
+mod connector_parity;
 #[path = "cases/contributor-pull-requests.rs"]
 mod contributor_pull_requests;
 #[path = "cases/conversations.rs"]

@@ -127,6 +127,8 @@ pub struct TeamsDestination {
     pub reply_to_activity_id: String,
     pub bot_app_id: String,
     pub sender_aad_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_name: Option<String>,
     pub tenant_id: String,
 }
 
@@ -379,6 +381,7 @@ fn translate(
         reply_to_activity_id: msg.id().to_owned(),
         bot_app_id: msg.bot_app_id().to_owned(),
         sender_aad_id: msg.sender().aad_object_id.clone(),
+        sender_name: msg.sender().name.clone(),
         tenant_id: msg.tenant_id().to_owned(),
     };
     let destination_json = serde_json::to_string(&destination)
