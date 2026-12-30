@@ -313,6 +313,96 @@ async fn bot_verifier_rejects_mismatched_service_url() -> TestResult {
 }
 
 #[tokio::test]
+async fn bot_verifier_rejects_expired_token() -> TestResult {
+    let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let (_, clock) = movable_clock(start);
+    let key1 = EphemeralRsa::generate()?;
+    let jwks = json!({ "keys": [key1.jwk("k1", &[MSTEAMS_ENDORSEMENT])] });
+    let transport = ScriptedTransport::new(vec![openid_response(), json_ok(jwks)]);
+    let verifier = BotTokenVerifier::new(transport, clock);
+    let expected_url = Url::parse(SERVICE_URL)?;
+
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("k1".to_owned());
+    let claims = json!({
+        "iss": BOT_CONNECTOR_ISSUER,
+        "aud": BOT_APP_ID,
+        "exp": start.as_second() - 300,
+        "nbf": start.as_second() - 600,
+        "iat": start.as_second() - 600,
+        "serviceurl": SERVICE_URL,
+    });
+    let expired = encode(&header, &claims, &key1.encoding_key()?)?;
+    assert!(matches!(
+        verifier
+            .verify_bearer(&format!("Bearer {expired}"), BOT_APP_ID, &expected_url)
+            .await,
+        Err(ProtocolError::AuthFailed("token expired"))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn bot_verifier_rejects_future_nbf_beyond_clock_skew() -> TestResult {
+    let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let (_, clock) = movable_clock(start);
+    let key1 = EphemeralRsa::generate()?;
+    let jwks = json!({ "keys": [key1.jwk("k1", &[MSTEAMS_ENDORSEMENT])] });
+    let transport = ScriptedTransport::new(vec![openid_response(), json_ok(jwks)]);
+    let verifier = BotTokenVerifier::new(transport, clock);
+    let expected_url = Url::parse(SERVICE_URL)?;
+
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("k1".to_owned());
+    let claims = json!({
+        "iss": BOT_CONNECTOR_ISSUER,
+        "aud": BOT_APP_ID,
+        "exp": start.as_second() + 3600,
+        "nbf": start.as_second() + 301,
+        "iat": start.as_second(),
+        "serviceurl": SERVICE_URL,
+    });
+    let immature = encode(&header, &claims, &key1.encoding_key()?)?;
+    assert!(matches!(
+        verifier
+            .verify_bearer(&format!("Bearer {immature}"), BOT_APP_ID, &expected_url)
+            .await,
+        Err(ProtocolError::AuthFailed("token not yet valid"))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn bot_verifier_rejects_malformed_nbf_claim() -> TestResult {
+    let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
+    let (_, clock) = movable_clock(start);
+    let key1 = EphemeralRsa::generate()?;
+    let jwks = json!({ "keys": [key1.jwk("k1", &[MSTEAMS_ENDORSEMENT])] });
+    let transport = ScriptedTransport::new(vec![openid_response(), json_ok(jwks)]);
+    let verifier = BotTokenVerifier::new(transport, clock);
+    let expected_url = Url::parse(SERVICE_URL)?;
+
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("k1".to_owned());
+    let claims = json!({
+        "iss": BOT_CONNECTOR_ISSUER,
+        "aud": BOT_APP_ID,
+        "exp": start.as_second() + 3600,
+        "nbf": "9999999999",
+        "iat": start.as_second(),
+        "serviceurl": SERVICE_URL,
+    });
+    let malformed = encode(&header, &claims, &key1.encoding_key()?)?;
+    assert!(matches!(
+        verifier
+            .verify_bearer(&format!("Bearer {malformed}"), BOT_APP_ID, &expected_url)
+            .await,
+        Err(ProtocolError::AuthFailed("invalid JWT signature or issuer"))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
 async fn bot_verifier_rotates_jwks_after_ttl_and_drops_stale_keys() -> TestResult {
     let start: Timestamp = "2026-12-16T12:00:00Z".parse()?;
     let (clock_cell, clock) = movable_clock(start);
