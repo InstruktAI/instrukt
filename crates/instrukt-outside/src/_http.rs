@@ -33,11 +33,10 @@ impl Default for ClientConfig {
     }
 }
 
-/// Installs the workspace's `rustls` `ring` crypto provider once so mixed
-/// transitive crate features (`ring` + `aws-lc-rs`) never panic when a TLS
-/// client initializes.
+/// Installs the workspace's `rustls` `aws_lc_rs` crypto provider once so TLS
+/// clients initialize deterministically with post-quantum key exchange support.
 pub fn ensure_crypto_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// The TLS client configuration of an SDK that brings its own transport, with
@@ -46,7 +45,7 @@ pub fn ensure_crypto_provider() {
 /// the one chain in hand. Listing every certificate the computer trusts, as
 /// native root loading does, fails there while the system is busy.
 pub fn platform_tls_config() -> Result<rustls::ClientConfig, rustls::Error> {
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
     Ok(
         rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(provider))
             .with_safe_default_protocol_versions()?
@@ -778,5 +777,28 @@ mod tests {
         let err = client.get("not a valid url").send().await.unwrap_err();
         assert!(!super::reqwest_error_reached_wire(&err));
         assert!(!super::error_chain_reached_wire(&err));
+    }
+
+    #[test]
+    fn crypto_provider_installs_aws_lc_rs_with_post_quantum_kx() {
+        super::ensure_crypto_provider();
+        let installed = rustls::crypto::CryptoProvider::get_default()
+            .expect("default crypto provider installed");
+        assert_eq!(
+            installed.kx_groups.first().map(|group| group.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768),
+            "installed default provider should prefer post-quantum X25519MLKEM768"
+        );
+
+        let tls_config = super::platform_tls_config().expect("platform TLS config builds");
+        assert_eq!(
+            tls_config
+                .crypto_provider()
+                .kx_groups
+                .first()
+                .map(|group| group.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768),
+            "platform TLS config should prefer post-quantum X25519MLKEM768"
+        );
     }
 }

@@ -24,7 +24,7 @@ instrukt-outside.workspace = true
 instrukt-runner.workspace = true
 instrukt-runtime.workspace = true
 jiff.workspace = true
-lettre = { workspace = true, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
+lettre = { workspace = true, features = ["builder", "smtp-transport", "tokio1-rustls", "webpki-roots", "aws-lc-rs"] }
 minijinja.workspace = true
 pulldown-cmark.workspace = true
 reqwest.workspace = true
