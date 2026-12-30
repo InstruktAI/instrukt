@@ -44,10 +44,11 @@ wherever it runs.
   that computer — without holding up the home computer's offer window. A project
   without a GitHub repository is not fetched and is declined for lacking the
   code. Where projects are kept on a build computer is its runtime's: the home
-  computer only names the repository (`owner/name`), and instrukt neither
-  chooses nor stores a folder and has no setting for it. A failed fetch or
-  publication waits before retrying so a refused sign-in is not tried every
-  minute, while recovering once the cooldown passes or the runner restarts.
+  computer only names the repository (`owner/name`), the clone address is built
+  from that name alone and carries no credential, and instrukt neither chooses
+  nor stores a folder and has no setting for it. A failed fetch or publication
+  waits before retrying so a refused sign-in is not tried every minute, while
+  recovering once the cooldown passes or the runner restarts.
 - Nothing is run first to find out whether a computer can do a project's work.
   The agent that takes up a todo there repairs what turns out to be missing
   (`sdlc/procedure/lifecycle/overview`).
@@ -136,9 +137,8 @@ continues the conversation that prepared them
   on the home computer.
 - The home computer names the computer each active todo runs on. With
   `instrukt fleet computers` it lists the build computers, naming any project a
-  build computer is fetching or could not fetch, with the cause and without
-  secrets or addresses that hold any. Computers go by the name they have in the
-  runtime.
+  build computer is fetching or could not fetch, with the cause the runtime or
+  Git reports. Computers go by the name they have in the runtime.
 
 - After a finalize-ready handoff the build computer's runner treats the todo's
   checkout there as a submitted worktree
@@ -170,9 +170,9 @@ A person can name the computer a todo runs on: its home computer or a build
 computer. Their choice stands above the active todo limit and the room
 available. It is refused, with the reason, when that computer does not take
 part, is away, or lacks the project's code — naming when the project is being
-fetched or could not be, with the cause and without secrets or addresses that
-hold any. The refused todo stays as it was and waits for no computer. An
-assigned todo follows the same rules once its computer goes away.
+fetched or could not be, with the cause. The refused todo stays as it was and
+waits for no computer. An assigned todo follows the same rules once its
+computer goes away.
 
 ## Use cases
 
