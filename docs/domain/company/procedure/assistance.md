@@ -322,6 +322,8 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
      guide them with what they need or reach the responsible role owner or
      administrator directly by canonical email (Step 4) and tell the requester
      you are on it.
+   When a person asks for a document, or a file has to be stored, shared or made public,
+   `company/policy/file-storage` decides where it goes and who gets which link.
    When a person explicitly asks to connect, inspect, update, or remove one of
    the company's external services:
    - If the platform-framed member envelope carries `admin=true` and
