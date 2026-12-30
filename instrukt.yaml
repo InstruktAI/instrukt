@@ -5,6 +5,11 @@ github:
   repository: InstruktAI/instrukt
 modules:
   todos: true
+events:
+  watch:
+    - remote: origin
+      ref: refs/heads/release/stable
+      purpose: integration
 ci:
   dependency_branch_prefixes: [renovate/, upstream/]
 regenerable:
