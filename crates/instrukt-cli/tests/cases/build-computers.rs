@@ -15,6 +15,8 @@ use instrukt_runner::interfaces::{
     HostReply, HostedTodo, Offer, PeerMessage, Placements as _, ProjectRef,
 };
 use instrukt_runner::runtime::RuntimeRegistry;
+use instrukt_runner::state::RunnerState;
+use instrukt_runner::ticks;
 use instrukt_runner::transport::peers::{PeerError, Peers, Question};
 use instrukt_todos::evidence::Actor;
 use instrukt_todos::work::review;
@@ -229,14 +231,23 @@ fn offer_of(cluster: &NatsServer, id: &str) -> anyhow::Result<Option<Offer>> {
 }
 
 /// `instrukt run` on the computer `id` of `project`, once it answers the
-/// others.
+/// others and has completed its startup wake.
 fn answering(cluster: &NatsServer, project: &Tracked, id: &str) -> anyhow::Result<fleet::Runner> {
+    let home = Home::at_user_home(project.env.home().to_path_buf());
+    let state = RunnerState::new(&home);
+    let prior_sweep = ticks::last_sweep(&state)?;
     let runner = fleet::evaluation_runner(&project.env);
     wait_until(
         "answers to other computers",
         Duration::from_secs(30),
         || offer_of(cluster, id).is_ok_and(|offer| offer.is_some()),
     );
+    wait_until("startup wake settles", Duration::from_secs(30), || {
+        ticks::last_sweep(&state)
+            .ok()
+            .flatten()
+            .is_some_and(|sweep| prior_sweep != Some(sweep))
+    });
     Ok(runner)
 }
 
