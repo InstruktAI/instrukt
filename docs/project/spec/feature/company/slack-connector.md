@@ -28,6 +28,7 @@ declaration and setup (`project/instrukt/spec/feature/configuration/configuratio
 Multiple named Slack apps may be declared in one company home with `kind: slack`
 (omitted when `<name>` is `slack`).
 
+
 | Field | Contract |
 | --- | --- |
 | `connectors.<name>` | Company home only; `<name>` is a slug identifying the connector within the company home. |
@@ -37,6 +38,8 @@ Multiple named Slack apps may be declared in one company home with `kind: slack`
 | `bot_token` | Reference to the Slack app's bot token in the home's secrets file, used to read a conversation and to post. Required. |
 | `context_messages` | Positive whole number capping how many earlier messages accompany an addressed message. |
 | `customer_channels` | Optional list that turns customer channels on and names who is invited (`project/instrukt/spec/feature/company/customer-channels`). |
+| `channel_agents` | Optional list of channel ids that each have one agent for the whole channel (`project/instrukt/spec/feature/company/channel-agent`). |
+
 
 A literal token, a missing token, an unsupported `kind`, an invalid common
 setting and an unknown field are validation findings naming the company and the
@@ -121,9 +124,21 @@ check in the same way while the connector serves: it is checked again when the
 wait ends, and the finding clears once Slack names both scopes for the bot
 token.
 
+
 The Slack app is subscribed to mentions of the agent, direct messages to it,
-and the notice that a person joined the workspace. Slack sends instrukt nothing
-else from the workspace.
+the messages of the channels it is in, and the notice that a person joined the
+workspace. Slack sends instrukt nothing else from the workspace.
+
+The messages of channels serve only the channels that have one agent
+(`project/instrukt/spec/feature/company/channel-agent`): Slack reports a removal,
+and an edit in an old thread, in no other way while it happens. Slack sends them
+for every channel the app is in. instrukt drops those of other channels, and
+those that call nobody start and wake nothing. The subscription uses the scopes
+`channels:history` and `groups:history`, which the manifest already holds. An app
+created before the manifest named it receives them once an administrator adds
+`message.channels` and `message.groups` to its event subscriptions; no reinstall
+and no new token is needed.
+
 
 ### What reaches the agent
 
@@ -132,8 +147,12 @@ else from the workspace.
 | A channel | it tags the agent | the thread the tag is in; a tag outside a thread starts the thread under itself |
 | A direct message to the agent | always | that direct-message channel |
 
-A message that does not tag the agent in a channel never reaches instrukt,
-whether or not the agent already takes part in that thread.
+
+A message that does not tag the agent in a channel is not addressed, whether or
+not the agent already takes part in that thread. In a channel with one agent it
+is among what that agent is given when it is next called
+(`project/instrukt/spec/feature/company/channel-agent`).
+
 
 Live intake, reconnect scans and earlier-message records use the same test
 for a newly addressed message. A person writes a new message with no subtype
@@ -147,10 +166,12 @@ time Slack gives for it, and handled as an edited message
 (`project/instrukt/spec/feature/company/conversations`). It does not count as
 newly addressed among earlier messages, where it can still contribute its text.
 
+
 | Where | The connector receives | It does not receive |
 | --- | --- | --- |
-| A channel | an edited message that tags the agent, as another mention event with the message's own time and the time of the edit | an edit without a tag, one that removes the tag included |
+| A channel | an edited message that tags the agent, as another mention event with the message's own time and the time of the edit | as an edit that concerns the agent: an edit without a tag, one that removes the tag included. In a channel with one agent it is a change that agent is given (`project/instrukt/spec/feature/company/channel-agent`) |
 | A direct message | every edit, as a `message_changed` record; one that names no edit, such as an added link preview, is ignored | |
+
 
 The event does not say whether the tag is new. The recorded turns decide that.
 
@@ -302,6 +323,18 @@ know.
 If a required Slack read fails, the question stays saved under the conversation
 delivery rules. Provider errors stay out of Slack.
 
+
+In a channel with one agent the connector instead supplies the channel as a
+whole, and the core decides what of it the agent is given
+(`project/instrukt/spec/feature/company/channel-agent`): the top level with
+`conversations.history`, back to the time the core names, and a thread from its
+root to its end with `conversations.replies`. Both use pages of 200 and
+`include_all_metadata`. A thread reply also sent to the channel belongs to its
+thread. Of a removed message that had replies Slack keeps a placeholder
+(`tombstone`), which the connector reports as removed. A listing that cannot be
+read to its end fails the read.
+
+
 ### Posting
 
 An answer is posted with the bot token into the conversation it answers: in
@@ -415,6 +448,15 @@ while it was not connected:
   `conversations.replies` pages for threads with `latest_reply >= from`. Zero
   idle calls occur while Socket Mode stays connected; every call passes through
   the outside gate and is counted under the connector's outside-call meter.
+
+
+In a channel with one agent the scan also reads to its end every thread whose
+latest reply is of the last thirty days, because an edited or removed reply shows
+in no other listing. The core compares it with what the agent was given
+(`project/instrukt/spec/feature/company/channel-agent`). That adds, for each
+reconnect and each such channel, one `conversations.replies` call per thread and
+200 messages in it.
+
 
 ### Direct messages from instrukt
 
@@ -779,20 +821,33 @@ fallback label. Missing optional scope permits normal delivery.
 - Slack documents neither that editing a tag into a message sends another
   mention event nor that this event carries the time of the edit. The connector
   relies on both. If Slack sends no event, the edit goes unnoticed.
-- An edit that removes the tag, or that never had one, does not reach instrukt
-  from a channel.
+
+- An edit that removes the tag, or that never had one, gets no reply in a
+  channel. In a channel with one agent, that agent is given it when it is next
+  called.
+
+
+
 - An edit made while the connection is down is found by the reconnect scan on
   the top-level and direct messages it reads, however old they are, and on
   thread replies written since the start of its window. An edit of an older
-  thread reply goes unnoticed.
+  thread reply goes unnoticed, except in a channel with
+  one agent (`project/instrukt/spec/feature/company/channel-agent`).
+
+
 - Replies in a thread under a direct message do not count when the connector
   looks for later messages in that direct-message channel.
 
 - A message written while the connection is down is read back after it returns,
   as far as Slack still serves it; one older than the answering bound is named to the operator,
   not answered.
+
+
 - The agent reads no more of a conversation than what accompanies an addressed
-  message.
+  message, except in a channel with one agent
+  (`project/instrukt/spec/feature/company/channel-agent`).
+
+
 - Reactions people place do not reach the agent. A message's audio files are transcribed and its
   other files reach the agent readable
   (`project/instrukt/spec/feature/company/message-attachments`).

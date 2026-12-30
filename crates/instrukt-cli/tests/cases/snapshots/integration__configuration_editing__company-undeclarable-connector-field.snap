@@ -2,4 +2,4 @@
 source: crates/instrukt-cli/tests/cases/configuration-editing.rs
 expression: env.normalized_stderr(&refused)
 ---
-instrukt: refused; nothing was written: [TMP]/home/.instrukt/companies/acme/company.yaml: connectors.slack.signing_secret: unknown field; slack takes app_token, bot_token, context_messages and customer_channels, handle, purpose, kind, role, admit and session_scope
+instrukt: refused; nothing was written: [TMP]/home/.instrukt/companies/acme/company.yaml: connectors.slack.signing_secret: unknown field; slack takes app_token, bot_token, context_messages, customer_channels and channel_agents, handle, purpose, kind, role, admit and session_scope

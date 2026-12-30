@@ -166,6 +166,9 @@ pub enum IdentifierFormat {
     /// An invited colleague: `members` for every full member, or one email
     /// address.
     Invitee,
+    /// A provider's own code: one of the capital letters `first`, then capital
+    /// letters and digits, for example Slack's channel id `C0123ABCD`.
+    Code { first: &'static str },
 }
 
 impl IdentifierFormat {
@@ -193,6 +196,12 @@ impl IdentifierFormat {
             }
             Self::MajorMinorVersion => is_major_minor_version(value),
             Self::Invitee => value == ALL_MEMBERS || is_email_address(value),
+            Self::Code { first } => {
+                let mut letters = value.chars();
+                letters.next().is_some_and(|letter| first.contains(letter))
+                    && value.len() > 1
+                    && letters.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            }
         }
     }
 
@@ -222,6 +231,7 @@ impl IdentifierFormat {
             Self::AsciiDigits { min, max } => Cow::Owned(format!("^[0-9]{{{min},{max}}}$")),
             Self::MajorMinorVersion => Cow::Borrowed("^v[0-9]{1,3}\\.[0-9]{1,3}$"),
             Self::Invitee => Cow::Borrowed("^(members|[^\\s@]+@[^\\s@]+)$"),
+            Self::Code { first } => Cow::Owned(format!("^[{first}][A-Z0-9]+$")),
         }
     }
 
@@ -247,6 +257,14 @@ impl IdentifierFormat {
                 Cow::Borrowed("a `v<major>.<minor>` API version segment (for example `v22.0`)")
             }
             Self::Invitee => Cow::Borrowed("`members` or an email address"),
+            Self::Code { first } => Cow::Owned(format!(
+                "an id of capital letters and digits starting with {}",
+                first
+                    .chars()
+                    .map(|letter| format!("`{letter}`"))
+                    .collect::<Vec<_>>()
+                    .join(" or ")
+            )),
         }
     }
 }

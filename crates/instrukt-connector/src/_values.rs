@@ -7,6 +7,8 @@ use instrukt_outside::Wait;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::_channel_history::ThreadListing;
+
 /// Whether a connector is opened for long-lived runner serving or a one-shot
 /// CLI/notification command, controlling whether `instrukt-outside::Gate`
 /// cooldown checks and waits apply.
@@ -337,6 +339,11 @@ pub enum IngressVerifyError {
     Unavailable(#[from] ConnectorError),
 }
 
+/// How many earlier messages of one conversation accompany an addressed message
+/// when the company's `context_messages` names no other number (`conversations`
+/// spec).
+pub const DEFAULT_CONTEXT_MESSAGES: u64 = 10;
+
 /// Maximum serialized byte size for a persisted credential-free reply reference.
 pub const MAX_REPLY_REFERENCE_BYTES: usize = 4096;
 
@@ -469,6 +476,10 @@ pub struct Incoming {
     /// push connectors; absent and omitted for connection kinds such as Slack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_reference: Option<String>,
+    /// The provider's id of the channel the conversation is a thread of; absent
+    /// for a direct message and where a connector serves no channel as a whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     /// The edit this delivery reports; absent for a message as first written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<Edit>,
@@ -496,6 +507,8 @@ pub struct Edit {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ReadBackPage {
     pub items: Vec<(Incoming, String)>,
+    /// The recent threads of the channels with one agent, each read to its end.
+    pub threads: Vec<ThreadListing>,
     pub next: Option<String>,
 }
 

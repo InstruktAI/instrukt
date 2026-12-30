@@ -278,6 +278,7 @@ pub fn base_descriptor(path: &[&str]) -> Option<CommandDescriptor> {
         ["company", "react"] => D::write(A::CompanyReply, G::CompanyReact).opening(Quiet),
         ["company", "members"] => D::write(A::CompanyReply, G::CompanyMembers).opening(Quiet),
         ["company", "channels"] => D::write(A::CompanyReply, G::CompanyChannels).opening(Quiet),
+        ["company", "read"] => D::write(A::CompanyReply, G::CompanyRead).opening(Quiet),
         ["company", "customer-channel", "show"] => {
             D::write(A::CompanyReply, G::CompanyCustomerChannelShow).opening(Quiet)
         }
@@ -505,7 +506,13 @@ pub fn check_with_caller(
         (["bugs", "report"], _) => TargetAddress::Report(leaf.get_one("project")),
         (["mcp", ..], _) if leaf.get_flag("operator") => TargetAddress::EnvironmentMcp,
         (["mcp", ..], _) => TargetAddress::Mcp(raw("company")),
-        (["company", "members" | "channels" | "message" | "react"], _)
+        (
+            [
+                "company",
+                "members" | "channels" | "read" | "message" | "react",
+            ],
+            _,
+        )
         | (["company", "scheduled", "list" | "cancel"], _)
         | (["company", "customer-channel", ..], _) => {
             TargetAddress::CompanyOutreach(leaf.get_one("company"))

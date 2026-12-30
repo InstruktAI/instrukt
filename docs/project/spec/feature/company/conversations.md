@@ -156,6 +156,14 @@ receives and what it can establish.
   on a connector that already has live bindings, previously bound conversations
   stay exclusively with their existing bindings and new conversations bind under
   the newly declared scope, with no overlap or double delivery.
+
+
+- **A channel with one agent**
+  (`project/instrukt/spec/feature/company/channel-agent`): one session serves
+  every thread of such a channel. Whether a channel has one follows the current
+  declaration for each message, also for threads that have a binding of their
+  own. Neither the fixed scope nor the disjoint ownership above applies to it.
+
 - Under the default `company-agent` procedure
   (`company/procedure/assistance`), the conversation's agent works
   through the company's declared MCP servers
@@ -188,6 +196,7 @@ receives and what it can establish.
   grants that role's class, capabilities, and model selection from `agents.yaml`
   (`project/instrukt/spec/feature/configuration/agent-selection`,
   `project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+
 - Inbound delivery runs through the runner's keyed-concurrency NATS JetStream
   consumer (`project/instrukt/spec/feature/runner/event-consumers`), delivering
   distinct conversation bindings concurrently while serializing active turns
@@ -204,9 +213,18 @@ receives and what it can establish.
   holds no feature-local inbound message queue, retry schedule, cross-message
   supersession ledger, durable send-reconciliation queue, refusal/outage-notice
   ledger, or per-message context-read receipt store
-  (`project/instrukt/spec/feature/work/state-database`).
+  (`project/instrukt/spec/feature/work/state-database`). The one exception is
+  what a channel with one agent keeps to give each change once
+  (`project/instrukt/spec/feature/company/channel-agent`).
+
 
 ### One addressed message, one turn
+
+
+What accompanies a message in a channel with one agent is defined in
+`project/instrukt/spec/feature/company/channel-agent`. The selection in this
+section is for every other conversation.
+
 
 For each fresh delivery, the conversation core considers only messages written
 before the addressed message. Within that conversation it starts strictly
@@ -235,6 +253,11 @@ The core keeps the most recent eligible messages up to the connector's limit,
 presents them oldest first and reports an omission only if another eligible
 message was trimmed. A boundary, an excluded message or an exact fit alone
 causes no omission note.
+
+
+The limit is ten messages of one conversation on every connector, unless the
+company sets another (`context_messages`).
+
 
 The core accepts a finite range of observations as well as paged history.
 An empty available range is valid. A failed required read or inability to

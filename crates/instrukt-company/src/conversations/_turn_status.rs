@@ -4,7 +4,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use instrukt_core::config::SessionScope;
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
 use instrukt_core::ids::SessionRef;
@@ -14,6 +13,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::_scope::BindingScope;
 use super::_speaker::{
     conversation_binding, resolve_active_turn_within, validate_target_conversation,
 };
@@ -159,7 +159,14 @@ pub fn set_turn_status(
             current_reg.as_deref(),
         )?;
     }
-    let target = validate_target_conversation(home, &binding, requested_conversation)?;
+    let target =
+        match binding.session_scope {
+            // Checked against the message being answered below.
+            BindingScope::Channel => requested_conversation.map(str::to_owned),
+            BindingScope::Conversation | BindingScope::Company => Some(
+                validate_target_conversation(home, &binding, requested_conversation)?,
+            ),
+        };
     let active = resolve_active_turn_within(home, caller, adapter, STATUS_OBSERVATION_TIMEOUT)
         .map_err(|err| ConversationError::Refused(err.to_string()))?
         .ok_or_else(|| {
@@ -167,7 +174,9 @@ pub fn set_turn_status(
                 "status updates require an active addressed company turn".into(),
             )
         })?;
-    if binding.session_scope == SessionScope::Company && active.conversation != target {
+    if let Some(target) = target
+        && active.conversation != target
+    {
         return Err(ConversationError::Refused(format!(
             "conversation `{target}` does not match the active addressed turn's conversation `{}`",
             active.conversation

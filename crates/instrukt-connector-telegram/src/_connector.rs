@@ -252,6 +252,7 @@ fn translate_private_message(
         registration: None,
         reply_reference: None,
         edit: None,
+        channel: None,
     })
 }
 

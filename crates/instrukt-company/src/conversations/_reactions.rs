@@ -3,11 +3,11 @@
 //! `(company, connector)` or an explicit `--company` and `--connector`
 //! (`project/instrukt/spec/feature/company/conversations`, Reaction on a message).
 use instrukt_connector::{MessageAddress, RequestContext};
-use instrukt_core::config::SessionScope;
 use instrukt_runner::state::StateError;
 use serde::{Deserialize, Serialize};
 
 use super::_outbound::{OutreachContext, known_conversation, open_outreach_connector};
+use super::_scope::BindingScope;
 use super::_speaker::conversation_binding;
 use super::ConversationError;
 
@@ -83,15 +83,15 @@ pub fn place_reaction(
     })
 }
 
-/// The one conversation the calling session is bound to. A session serving a
-/// whole connector, and a caller without a binding, has none to assume.
+/// The one conversation, or channel, the calling session is bound to. A
+/// session serving a whole connector, and a caller without a binding, has none to assume.
 fn bound_conversation(ctx: &OutreachContext<'_>) -> Result<String, ConversationError> {
     let binding = match ctx.caller {
         Some(session) => conversation_binding(ctx.home, session).map_err(StateError::from)?,
         None => None,
     };
     binding
-        .filter(|binding| binding.session_scope == SessionScope::Conversation)
+        .filter(|binding| binding.session_scope != BindingScope::Company)
         .map(|binding| binding.conversation)
         .ok_or_else(|| {
             ConversationError::Refused(

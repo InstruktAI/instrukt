@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use tokio::sync::watch;
 
+use crate::_channel_history::{ChannelHistory, ChannelNote};
 use crate::_channels::ChannelProvisioning;
 use crate::_declaration::{Declaration, Declared};
 use crate::_values::{
@@ -66,6 +67,12 @@ pub trait Inbox: Send + Sync {
     /// connector acknowledges its provider only afterwards. The same member
     /// may be reported again.
     fn member_joined(&self, member: &str) -> Result<(), ConnectorError>;
+    /// Record that something changed in a channel with one agent; returns once
+    /// that is durably recorded, so the connector acknowledges its provider only
+    /// afterwards. The same change may be reported again.
+    fn channel_changed(&self, _note: ChannelNote) -> Result<(), ConnectorError> {
+        Ok(())
+    }
     /// The connection is up; an earlier unretained cause no longer holds.
     fn connected(&self);
     /// A message could not be retained and awaits the provider's retry.
@@ -231,6 +238,10 @@ pub trait Connector: Send + Sync {
     }
     /// Creating, joining and filling channels, where this connector can.
     fn channel_provisioning(&self) -> Option<&dyn ChannelProvisioning> {
+        None
+    }
+    /// Reading a channel as a whole, where this connector can.
+    fn channel_history(&self) -> Option<&dyn ChannelHistory> {
         None
     }
     /// Resolve a target address (`email`, `#channel`, or raw conversation id)

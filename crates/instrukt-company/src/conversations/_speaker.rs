@@ -2,7 +2,6 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use instrukt_core::config::SessionScope;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{InputId, ProjectSlug, RoleName, SessionRef};
 use instrukt_core::state_db::StateRead;
@@ -11,10 +10,12 @@ use instrukt_runner::runtime::{OpeningInput, Presence, RuntimeAdapter, SessionSt
 use instrukt_runner::state::{self, StateError};
 
 use super::_binding::{
-    company_owned_turns_sql, provider_conversation, target_conversation_for_company_binding,
+    company_owned_turns_sql, owned_turns_sql, provider_conversation,
+    target_conversation_for_company_binding,
 };
 use super::_cold_history::packet_for;
 use super::_intake::default_binding_title;
+use super::_scope::BindingScope;
 use super::ConversationError;
 use super::envelopes::{self, Span};
 
@@ -126,7 +127,7 @@ pub struct ConversationBinding {
     pub connector: String,
     pub conversation: String,
     pub role: RoleName,
-    pub session_scope: SessionScope,
+    pub session_scope: BindingScope,
     /// The label that tells the conversation apart within its company's project.
     pub title: String,
 }
@@ -169,7 +170,7 @@ pub fn conversation_binding(
         .map_err(|e| instrukt_core::state_db::StateDbError::invalid(db.path(), e.to_string()))?;
     let role = RoleName::parse(&role)
         .map_err(|e| instrukt_core::state_db::StateDbError::invalid(db.path(), e.to_string()))?;
-    let session_scope = SessionScope::parse(&session_scope).ok_or_else(|| {
+    let session_scope = BindingScope::parse(&session_scope).ok_or_else(|| {
         instrukt_core::state_db::StateDbError::invalid(
             db.path(),
             format!("unknown session_scope `{session_scope}`"),
@@ -193,7 +194,7 @@ pub(super) fn validate_target_conversation(
     requested_conversation: Option<&str>,
 ) -> Result<String, ConversationError> {
     match binding.session_scope {
-        SessionScope::Conversation => {
+        BindingScope::Conversation => {
             if let Some(requested) = requested_conversation {
                 let matches_storage = requested == binding.conversation;
                 let matches_provider = requested == provider_conversation(&binding.conversation);
@@ -206,7 +207,10 @@ pub(super) fn validate_target_conversation(
             }
             Ok(binding.conversation.clone())
         }
-        SessionScope::Company => {
+        BindingScope::Channel => Err(ConversationError::Refused(
+            "a place in a channel is checked through its connector".into(),
+        )),
+        BindingScope::Company => {
             let requested = requested_conversation
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
@@ -352,19 +356,27 @@ pub(super) fn resolve_active_turn_within(
     let Some(input_id) = active_turn.origin() else {
         return Err(SpeakerError::NoActiveTurn);
     };
-    let is_company_scope = session_scope == SessionScope::Company.as_str();
-    let row = if is_company_scope {
-        let owned_sql = company_owned_turns_sql("conversation_turns", "?4");
+    let scope = BindingScope::parse(&session_scope)
+        .ok_or_else(|| SpeakerError::Store(format!("unknown session_scope `{session_scope}`")))?;
+    // One turn this binding's session was given, by what `restriction` tells
+    // of it: the binding is ?3, and what the restriction compares follows.
+    let given_turn = |restriction: &str, evidence: [&str; 2]| {
+        let owned = owned_turns_sql(scope, "conversation_turns", "?3");
         db.conn()
             .query_row(
                 &format!(
                     "SELECT conversation, message, sender, sender_name, sender_email, sender_is_admin, is_direct
                      FROM conversation_turns
-                     WHERE company=?1 AND connector=?2 AND dispatch_command_id=?3
-                       AND {owned_sql}
+                     WHERE company=?1 AND connector=?2 AND {owned} AND {restriction}
                      LIMIT 1"
                 ),
-                params![company, connector, input_id.as_str(), binding_conversation],
+                params![
+                    company,
+                    connector,
+                    binding_conversation,
+                    evidence[0],
+                    evidence[1]
+                ],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -378,30 +390,9 @@ pub(super) fn resolve_active_turn_within(
                 },
             )
             .optional()
-            .map_err(|err| SpeakerError::Store(err.to_string()))?
-    } else {
-        db.conn()
-            .query_row(
-                "SELECT conversation, message, sender, sender_name, sender_email, sender_is_admin, is_direct
-                 FROM conversation_turns
-                 WHERE company=?1 AND connector=?2 AND conversation=?3 AND dispatch_command_id=?4
-                 LIMIT 1",
-                params![company, connector, binding_conversation, input_id.as_str()],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, Option<String>>(2)?,
-                        r.get::<_, Option<String>>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                        r.get::<_, i32>(5)? != 0,
-                        r.get::<_, i32>(6)? != 0,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(|err| SpeakerError::Store(err.to_string()))?
+            .map_err(|err| SpeakerError::Store(err.to_string()))
     };
+    let row = given_turn("dispatch_command_id=?4 AND ?5=''", [input_id.as_str(), ""])?;
     let Some((target_conversation, message, identity, name, email, is_admin, is_direct)) = row
     else {
         // Whoever types into the runtime quotes a member's envelope at most;
@@ -426,62 +417,8 @@ pub(super) fn resolve_active_turn_within(
                 let Some(packet_ref) = packet_for(text, boundary) else {
                     return Err(SpeakerError::MismatchedTurn);
                 };
-                let matched_row = if is_company_scope {
-                    let owned_sql = company_owned_turns_sql("conversation_turns", "?5");
-                    db.conn()
-                        .query_row(
-                            &format!(
-                                "SELECT conversation, message, sender, sender_name, sender_email, sender_is_admin, is_direct
-                                 FROM conversation_turns
-                                 WHERE company=?1 AND connector=?2 AND boundary=?3 AND packet_ref=?4
-                                   AND {owned_sql}
-                                 LIMIT 1"
-                            ),
-                            params![
-                                company,
-                                connector,
-                                boundary,
-                                packet_ref,
-                                binding_conversation
-                            ],
-                            |r| {
-                                Ok((
-                                    r.get::<_, String>(0)?,
-                                    r.get::<_, String>(1)?,
-                                    r.get::<_, Option<String>>(2)?,
-                                    r.get::<_, Option<String>>(3)?,
-                                    r.get::<_, Option<String>>(4)?,
-                                    r.get::<_, i32>(5)? != 0,
-                                    r.get::<_, i32>(6)? != 0,
-                                ))
-                            },
-                        )
-                        .optional()
-                        .map_err(|err| SpeakerError::Store(err.to_string()))?
-                } else {
-                    db.conn()
-                        .query_row(
-                            "SELECT conversation, message, sender, sender_name, sender_email, sender_is_admin, is_direct
-                             FROM conversation_turns
-                             WHERE company=?1 AND connector=?2 AND conversation=?3
-                               AND boundary=?4 AND packet_ref=?5
-                             LIMIT 1",
-                            params![company, connector, binding_conversation, boundary, packet_ref],
-                            |r| {
-                                Ok((
-                                    r.get::<_, String>(0)?,
-                                    r.get::<_, String>(1)?,
-                                    r.get::<_, Option<String>>(2)?,
-                                    r.get::<_, Option<String>>(3)?,
-                                    r.get::<_, Option<String>>(4)?,
-                                    r.get::<_, i32>(5)? != 0,
-                                    r.get::<_, i32>(6)? != 0,
-                                ))
-                            },
-                        )
-                        .optional()
-                        .map_err(|err| SpeakerError::Store(err.to_string()))?
-                };
+                let matched_row =
+                    given_turn("boundary=?4 AND packet_ref=?5", [boundary, &packet_ref])?;
                 let Some((
                     target_conversation,
                     message,

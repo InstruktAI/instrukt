@@ -8,7 +8,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use instrukt_connector::{Admission, ConnectorError, Incoming, RefusalReason, Sender};
+use instrukt_connector::{
+    Admission, CHANNEL_AGENTS, ConnectorError, Incoming, RefusalReason, Sender,
+};
 use instrukt_core::config::{Admitted, ConnectorAdmit, Current, Env, SessionScope};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
@@ -19,13 +21,14 @@ use instrukt_runner::state::RunnerState;
 use jiff::Timestamp;
 use tokio::sync::watch;
 
-use crate::connector_host::Connectors;
+use crate::connector_host::{Connectors, declared_values};
 
 use super::_attachments::{PreparedAttachment, turn_files};
 use super::_binding::{
     ValidatedIncoming, current_push_registration, provider_conversation, storage_conversation,
     validate_incoming_context,
 };
+use super::_channel::{ChannelCall, capture_channel};
 use super::_context::{CaptureScope, Captured, capture as capture_context, effective_attachments};
 use super::_delivery::{
     DeliveryContext, DispatchStep, ReplaySend, diagnostic_for, dispatch_once_blocking,
@@ -36,8 +39,8 @@ use super::_intake::InboundConversationMessage;
 use super::_outbound::{post_direct_pieces, split};
 use super::_store::{
     AttemptStatus, Conversation, TurnKey, TurnRecord, binding_key_for, claim_edit,
-    clear_rejected_dispatch, delete_undispatched_turn, ensure_binding, load_turn, lock, micros,
-    record_waiting_failure, set_binding_failure,
+    clear_rejected_dispatch, delete_undispatched_turn, ensure_binding, ensure_channel_binding, key,
+    load_turn, lock, micros, record_waiting_failure, set_binding_failure,
 };
 use super::_transcribe::Transcriber;
 use super::_turns::{
@@ -158,6 +161,31 @@ impl ConversationHandler {
             .company(company)
             .and_then(|c| c.connectors.iter().find(|entry| entry.key == connector))
             .map(|entry| (entry.role.clone(), entry.admit, entry.session_scope))
+    }
+
+    /// The channel whose one agent `incoming` goes to. A message whose turn was
+    /// dispatched stays with the agent that has it; every other goes where the
+    /// company's settings send it now.
+    fn serving_channel(
+        &self,
+        admitted: &Admitted,
+        company: &ProjectSlug,
+        incoming: &Incoming,
+        turn: Option<&TurnRecord>,
+    ) -> Option<String> {
+        if let Some(turn) = turn.filter(|turn| turn.boundary.is_some()) {
+            return turn.channel.clone();
+        }
+        let channel = incoming.channel.as_ref()?;
+        let declared = admitted
+            .company(company)?
+            .connectors
+            .iter()
+            .find(|entry| entry.key == incoming.connector)?;
+        declared_values(&declared.entry)
+            .set(CHANNEL_AGENTS)?
+            .contains(channel)
+            .then(|| channel.clone())
     }
 
     pub(super) fn validate_incoming(
@@ -331,10 +359,11 @@ impl ConversationHandler {
         admitted_gen: &Arc<Admitted>,
         k: &TurnKey<'_>,
         incoming: &Incoming,
-        receiving_session: Option<&SessionRef>,
+        binding: &Conversation,
         cached: &mut Option<CachedCapture>,
         shutdown: &mut watch::Receiver<bool>,
     ) -> CaptureOutcome {
+        let receiving_session = binding.session.as_ref();
         if let Some(entry) = cached.as_ref()
             && Arc::ptr_eq(&entry.admitted, admitted_gen)
             && entry.receiver.as_ref() == receiving_session
@@ -353,21 +382,37 @@ impl ConversationHandler {
             };
             let result = match self.connectors.open(&current_gen, k.company, k.connector) {
                 Ok(connector) => {
-                    capture_context(
-                        connector.as_ref(),
-                        CaptureScope {
-                            company: k.company,
-                            connector: k.connector,
-                            conversation: k.conversation,
-                            message: k.message,
-                            receiving_session,
-                        },
-                        &incoming.text,
-                        validated
-                            .request_context()
-                            .with_incoming_attachments(&incoming.attachments),
-                    )
-                    .await
+                    let scope = CaptureScope {
+                        company: k.company,
+                        connector: k.connector,
+                        conversation: k.conversation,
+                        message: k.message,
+                        receiving_session,
+                    };
+                    match binding.channel() {
+                        Some(channel) => {
+                            let call = ChannelCall {
+                                channel,
+                                root: incoming.thread.as_deref().unwrap_or(k.message),
+                                written_at: incoming.written_at,
+                                version_at: incoming.occurred_at(),
+                                now: self.now(),
+                            };
+                            capture_channel(connector.as_ref(), &state, scope, call, &incoming.text)
+                                .await
+                        }
+                        None => {
+                            capture_context(
+                                connector.as_ref(),
+                                scope,
+                                &incoming.text,
+                                validated
+                                    .request_context()
+                                    .with_incoming_attachments(&incoming.attachments),
+                            )
+                            .await
+                        }
+                    }
                 }
                 Err(error) => Err(error),
             };
@@ -476,16 +521,8 @@ impl ConversationHandler {
                     continue;
                 }
             };
-            let binding = match ensure_binding(
-                &state,
-                k.company,
-                k.connector,
-                k.conversation,
-                validated.registration.as_deref(),
-                &role,
-                scope,
-            ) {
-                Ok(binding) => binding,
+            let existing = match load_turn(&state, k) {
+                Ok(turn) => turn,
                 Err(error) => {
                     if self
                         .pause_after_outage(&state, k, incoming, &error.to_string(), shutdown)
@@ -496,8 +533,23 @@ impl ConversationHandler {
                     continue;
                 }
             };
-            let existing = match load_turn(&state, k) {
-                Ok(turn) => turn,
+            let bound =
+                match self.serving_channel(&admitted_gen, k.company, incoming, existing.as_ref()) {
+                    Some(channel) => {
+                        ensure_channel_binding(&state, k.company, k.connector, &channel, &role)
+                    }
+                    None => ensure_binding(
+                        &state,
+                        k.company,
+                        k.connector,
+                        k.conversation,
+                        validated.registration.as_deref(),
+                        &role,
+                        scope,
+                    ),
+                };
+            let binding = match bound {
+                Ok(binding) => binding,
                 Err(error) => {
                     if self
                         .pause_after_outage(&state, k, incoming, &error.to_string(), shutdown)
@@ -553,7 +605,7 @@ impl ConversationHandler {
                     &admitted_gen,
                     k,
                     incoming,
-                    binding.session.as_ref(),
+                    &binding,
                     &mut cached_capture,
                     shutdown,
                 )
@@ -645,6 +697,7 @@ impl ConversationHandler {
                 }
                 Ok(DispatchStep::ReceiverChanged) => {
                     wait_tracker.reset();
+                    cached_capture = None;
                     continue;
                 }
                 Ok(DispatchStep::WaitHealthy(detail)) => {
@@ -794,14 +847,7 @@ impl ConversationHandler {
             return ReattachDecision::Attached(binding.clone());
         };
         let captured = match self
-            .capture_cached(
-                admitted_gen,
-                k,
-                incoming,
-                binding.session.as_ref(),
-                cached_capture,
-                shutdown,
-            )
+            .capture_cached(admitted_gen, k, incoming, binding, cached_capture, shutdown)
             .await
         {
             CaptureOutcome::Captured(captured) => captured,
@@ -866,6 +912,8 @@ impl ConversationHandler {
             }
             Ok(Ok(SendEvidence::IdleWithoutInput)) => {
                 let files = turn_files(&attachments);
+                let (conversation, message) = (k.conversation.to_owned(), k.message.to_owned());
+                let gives = framed.channel.map(|context| context.given);
                 let (home, adapter_replay, binding_clone, session_replay, cmd_replay, now) = (
                     self.home.clone(),
                     Arc::clone(adapter),
@@ -882,6 +930,13 @@ impl ConversationHandler {
                         binding: &binding_clone,
                         session: &session_replay,
                         command_id: &cmd_replay,
+                        message: TurnKey {
+                            company: &binding_clone.company,
+                            connector: &binding_clone.connector,
+                            conversation: &conversation,
+                            message: &message,
+                        },
+                        gives: gives.as_deref(),
                         content: &content,
                         turn_files: &files,
                         now,
@@ -954,8 +1009,24 @@ impl KeyedHandler for ConversationHandler {
             ));
         }
         let scope = policy.map_or(SessionScope::Conversation, |(_, _, scope)| scope);
+        let state = RunnerState::new(&self.home);
+        let turn = load_turn(
+            &state,
+            &TurnKey {
+                company: &company,
+                connector: &wire.incoming.connector,
+                conversation: &storage_conv,
+                message: &wire.incoming.message,
+            },
+        )
+        .map_err(|err| err.to_string())?;
+        if let Some(channel) =
+            self.serving_channel(&admitted, &company, &wire.incoming, turn.as_ref())
+        {
+            return Ok(key(&company, &wire.incoming.connector, &channel));
+        }
         binding_key_for(
-            &RunnerState::new(&self.home),
+            &state,
             &company,
             &wire.incoming.connector,
             &storage_conv,

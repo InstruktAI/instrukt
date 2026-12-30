@@ -1039,6 +1039,9 @@ mod tests {
         let db = rusqlite::Connection::open(home.state_db_file()).unwrap();
         db.execute_batch(
             "DROP TABLE customer_channels;
+             DROP TABLE channel_agents;
+             DROP TABLE channel_thread_notes;
+             ALTER TABLE conversation_turns DROP COLUMN channel;
              DROP TABLE todo_list_keepers;
              DROP INDEX todo_remote_commands_name;
              DROP TABLE hosted_todos;

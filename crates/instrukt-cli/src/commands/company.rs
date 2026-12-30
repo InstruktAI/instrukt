@@ -1,7 +1,7 @@
-//! `instrukt company list|reply|status|members|channels|message|react|customer-channel|scheduled`:
+//! `instrukt company list|reply|status|members|channels|read|message|react|customer-channel|scheduled`:
 //! local company listing for the platform operator, and direct explicit
 //! replies, active-turn progress updates, workspace member and reachable
-//! channel discovery, direct outreach, requested reactions, customer channels
+//! channel discovery, reading a channel, direct outreach, requested reactions, customer channels
 //! (`company_customer_channel`), and native
 //! scheduled chat messages for company conversation sessions.
 use std::io::Read as _;
@@ -10,10 +10,11 @@ use std::process::ExitCode;
 use super::company_customer_channel::{self, CustomerChannelCommand};
 use crate::{context::Ctx, wiring};
 use instrukt_company::conversations::{
-    CancelScheduledRequest, ExplicitReply, OutreachContext, OutreachRequest, OutreachTarget,
-    ReactionRequest, ScheduleOutreachRequest, cancel_scheduled_message, hand_to_administration,
-    list_channels, list_members, list_scheduled_messages, place_reaction, schedule_outreach,
-    send_explicit_reply, send_outreach, set_turn_status,
+    CancelScheduledRequest, ChannelPage, ExplicitReply, OutreachContext, OutreachRequest,
+    OutreachTarget, ReactionRequest, ReadChannelRequest, ScheduleOutreachRequest,
+    cancel_scheduled_message, hand_to_administration, list_channels, list_members,
+    list_scheduled_messages, place_reaction, read_channel, schedule_outreach, send_explicit_reply,
+    send_outreach, set_turn_status,
 };
 use instrukt_core::config::{Admitted, Configuration, Env, RuntimeDeclaration, list_companies};
 use instrukt_core::ids::{ProjectSlug, SessionRef};
@@ -45,7 +46,10 @@ enum Command {
     Reply {
         /// Provider conversation ID to reply to. Optional when the connector
         /// uses `session_scope: conversation` (defaults to the bound
-        /// conversation); required under `session_scope: company`.
+        /// conversation); required under `session_scope: company`. The agent of
+        /// a channel names another thread of its channel with it; without it
+        /// the reply goes under the message that calls the agent, or to the
+        /// channel's top level when none does.
         #[arg(long, value_name = "CONVERSATION")]
         conversation: Option<String>,
         /// Reply body. Pass `-` to read the reply from stdin.
@@ -113,6 +117,35 @@ enum Command {
         #[arg(long, value_name = "CONNECTOR")]
         connector: Option<String>,
         /// Emit the reachable channels as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the present messages of one thread of a channel, or of the channel's
+    /// top level, oldest first: the newest page, or the one before `--before`.
+    ///
+    /// The agent of a channel reads its own channel. Every other caller names
+    /// the channel, and an unbound one also the company and the connector.
+    Read {
+        /// Target company slug (optional when bound; required with `--connector`
+        /// when unbound).
+        #[arg(long, value_name = "COMPANY")]
+        company: Option<ProjectSlug>,
+        /// Target connector key (optional when bound; required with `--company`
+        /// when unbound).
+        #[arg(long, value_name = "CONNECTOR")]
+        connector: Option<String>,
+        /// The channel, as `#name` or by the id `instrukt company channels`
+        /// shows. Defaults to the channel this session is the agent of.
+        #[arg(long, value_name = "CHANNEL")]
+        channel: Option<String>,
+        /// The id of the message the thread started with. Without it the
+        /// channel's top level is shown.
+        #[arg(long, value_name = "ID")]
+        thread: Option<String>,
+        /// Show what was written before the message with this id.
+        #[arg(long, value_name = "ID")]
+        before: Option<String>,
+        /// Emit the page as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -300,6 +333,45 @@ fn active_session(
     Ok((env, runtime, session))
 }
 
+/// One page of a channel for a reader: each message under a line that says
+/// whose it is, and last how to see what came before.
+fn show_page(ctx: &mut Ctx, page: &ChannelPage) -> anyhow::Result<()> {
+    if page.messages.is_empty() {
+        ctx.out.line("(none)")?;
+    }
+    for message in &page.messages {
+        let mut about = vec![match &message.email {
+            Some(email) => format!("{} <{email}>", message.speaker),
+            None => message.speaker.clone(),
+        }];
+        about.push(format!("message={}", message.id));
+        about.push(message.at.strftime("%Y-%m-%d %H:%M UTC").to_string());
+        about.extend(message.agent.then(|| "agent post".to_owned()));
+        about.extend(
+            message
+                .edited_at
+                .map(|at| at.strftime("edited %Y-%m-%d %H:%M UTC").to_string()),
+        );
+        about.extend(message.removed.then(|| "removed".to_owned()));
+        if !message.files.is_empty() {
+            about.push(format!("files={}", message.files.join(", ")));
+        }
+        if page.thread.is_none() && message.replies > 0 {
+            about.push(format!("replies={}", message.replies));
+        }
+        ctx.out.line(&format!("--- {}", about.join(" · ")))?;
+        if !message.removed {
+            ctx.out.line(&message.text)?;
+        }
+    }
+    if let Some(earlier) = &page.earlier {
+        ctx.out.line(&format!(
+            "There are earlier messages; the same command with `--before {earlier}` shows them."
+        ))?;
+    }
+    Ok(())
+}
+
 pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     match args.command {
         Command::List { json } => {
@@ -438,6 +510,31 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                     ctx.out
                         .line(&format!("{} ({visibility}, {})", ch.address, ch.id))?;
                 }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Read {
+            company,
+            connector,
+            channel,
+            thread,
+            before,
+            json,
+        } => {
+            let page = with_outreach(ctx, company.as_ref(), connector.as_deref(), |outreach| {
+                Ok(read_channel(
+                    outreach,
+                    ReadChannelRequest {
+                        channel: channel.as_deref(),
+                        thread: thread.as_deref(),
+                        before: before.as_deref(),
+                    },
+                )?)
+            })?;
+            if json {
+                ctx.out.json(&page)?;
+            } else {
+                show_page(ctx, &page)?;
             }
             Ok(ExitCode::SUCCESS)
         }

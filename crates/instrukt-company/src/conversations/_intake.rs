@@ -1,7 +1,7 @@
 //! Wire payload for inbound company conversation messages, deterministic
 //! JetStream message identity, connector demand discovery, and display titles.
 use instrukt_connector::{Attachment, ConnectorError, ConversationDisplay, Incoming};
-use instrukt_core::config::{Admitted, ConfigError, DeclaredConnector, SessionScope};
+use instrukt_core::config::{Admitted, ConfigError, DeclaredConnector};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_runner::interfaces::ConversationPublisher;
@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::_attachments::is_audio_media_type;
 use super::_envelopes::control_field;
+use super::_scope::BindingScope;
 use super::read_back::blocking;
 use super::{ConversationError, LOG_TARGET};
 
@@ -143,10 +144,12 @@ pub(super) fn conversation_title(
 
 /// The title of a binding that has none recorded: the connector's name for the
 /// session a whole company shares, a neutral label for one conversation.
-pub(super) fn default_binding_title(scope: SessionScope, connector: &str) -> String {
+pub(super) fn default_binding_title(scope: BindingScope, connector: &str) -> String {
     match scope {
-        SessionScope::Company => connector.to_owned(),
-        SessionScope::Conversation => conversation_title(None, None, "", &[]),
+        BindingScope::Company => connector.to_owned(),
+        BindingScope::Conversation | BindingScope::Channel => {
+            conversation_title(None, None, "", &[])
+        }
     }
 }
 

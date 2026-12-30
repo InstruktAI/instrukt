@@ -538,6 +538,7 @@ fn make_incoming(
         registration: Some(reg.to_owned()),
         reply_reference: Some(reply_ref.to_owned()),
         edit: None,
+        channel: None,
     }
 }
 

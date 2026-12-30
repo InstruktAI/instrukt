@@ -12,6 +12,7 @@ connectors.slack (object, optional) — Each company's workspace has its own Sla
     After any scope change (including upgrading an existing app for `channels:read`, `groups:read`, `im:read`, `files:read`, `reactions:write`, `channels:manage`, or `channels:join`), a person who may manage the workspace's Slack apps opens the app on `api.slack.com/apps`, adds the manifest's scopes under OAuth & Permissions and reinstalls the app to the workspace. If Slack then shows another bot token than the stored one, its holder enters it through private entry (`instrukt secrets set <NAME> --company <name>`); it never goes into a message.
     An app without `files:read` or `reactions:write` keeps serving: `instrukt events status` names what is missing and stops naming it once Slack grants it. To verify reactions, have the agent check off a test message and look at that message in Slack.
     Where `customer_channels` is on, the same holds for `channels:manage` and `channels:join`.
+    Where `channel_agents` lists a channel, the app also has to receive the messages of its channels: a person who may manage the app adds `message.channels` and `message.groups` under Event Subscriptions, Subscribe to bot events. No reinstall and no new token is needed. Without them the agent of such a channel learns of an edited or removed reply, and of a new one in a thread older than thirty days, only after the next reconnect. Slack then sends the messages of every channel the app is in; instrukt keeps none of their text and passes over those of other channels.
     The agent hears a channel only once it is in it: a person invites it, or it enters a customer's channel it sets up.
     Manifest:
     display_information:
@@ -46,6 +47,8 @@ connectors.slack (object, optional) — Each company's workspace has its own Sla
       event_subscriptions:
         bot_events:
           - app_mention
+          - message.channels
+          - message.groups
           - message.im
           - team_join
       interactivity:
@@ -56,7 +59,8 @@ connectors.slack (object, optional) — Each company's workspace has its own Sla
 connectors.slack.admit (one of: members | admins_only | public_visitors, optional, default "members") — who is admitted to address this connector
 connectors.slack.app_token (${NAME} secret reference, required) — the app-level token with the scope `connections:write`, generated in the Slack app's settings; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.slack.bot_token (${NAME} secret reference, required) — the bot token Slack issues when the app is installed to the workspace; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
-connectors.slack.context_messages (integer, optional, default 30) — the largest number of earlier messages that accompany an addressed message: a positive whole number; 30 when omitted
+connectors.slack.channel_agents (list of string, optional) — the channels in which one agent serves the whole channel instead of one for each thread, each by the id `instrukt company channels` shows; none when omitted
+connectors.slack.context_messages (integer, optional, default 10) — the largest number of earlier messages that accompany an addressed message: a positive whole number; 10 when omitted
 connectors.slack.customer_channels (list of string, optional) — turns on one public internal channel per customer, set up on request, and names who is invited: `[members]` for every full member, or a list of email addresses; off when omitted. It limits invitations, not visibility: every full member can find and read a public channel
 connectors.slack.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
 connectors.slack.kind (one of: slack, optional, default "slack") — registered connector kind; defaults to the map key when omitted
@@ -163,7 +167,7 @@ connectors.teams.admit (one of: members | admins_only | public_visitors, optiona
 connectors.teams.allowed_site_ids (list of string, optional) — Pinned SharePoint site IDs granted Sites.Selected read access for channel file resolution
 connectors.teams.app_id (string, required) — Single-tenant Entra application (client) and Azure Bot Microsoft App ID (GUID)
 connectors.teams.app_secret (${NAME} secret reference, required) — Entra client secret for the bot application (referenced via ${SECRET_NAME}); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
-connectors.teams.context_messages (integer, optional, default 25) — the largest number of earlier discussion messages that accompany an addressed message: a positive whole number; 25 when omitted
+connectors.teams.context_messages (integer, optional, default 10) — the largest number of earlier discussion messages that accompany an addressed message: a positive whole number; 10 when omitted
 connectors.teams.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
 connectors.teams.kind (one of: teams, optional, default "teams") — registered connector kind; defaults to the map key when omitted
 connectors.teams.procedure (string, optional) — optional jailed procedure snippet id executed for verified visitors (valid only when `admit: public_visitors`)
@@ -231,7 +235,8 @@ connectors.<name> (object, optional) — a further `slack` connector under its o
 connectors.<name>.admit (one of: members | admins_only | public_visitors, optional, default "members") — who is admitted to address this connector
 connectors.<name>.app_token (${NAME} secret reference, required) — the app-level token with the scope `connections:write`, generated in the Slack app's settings; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.<name>.bot_token (${NAME} secret reference, required) — the bot token Slack issues when the app is installed to the workspace; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
-connectors.<name>.context_messages (integer, optional, default 30) — the largest number of earlier messages that accompany an addressed message: a positive whole number; 30 when omitted
+connectors.<name>.channel_agents (list of string, optional) — the channels in which one agent serves the whole channel instead of one for each thread, each by the id `instrukt company channels` shows; none when omitted
+connectors.<name>.context_messages (integer, optional, default 10) — the largest number of earlier messages that accompany an addressed message: a positive whole number; 10 when omitted
 connectors.<name>.customer_channels (list of string, optional) — turns on one public internal channel per customer, set up on request, and names who is invited: `[members]` for every full member, or a list of email addresses; off when omitted. It limits invitations, not visibility: every full member can find and read a public channel
 connectors.<name>.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
 connectors.<name>.kind (one of: slack, required, default "slack") — registered connector kind; defaults to the map key when omitted
@@ -247,7 +252,7 @@ connectors.<name>.admit (one of: members | admins_only | public_visitors, option
 connectors.<name>.allowed_site_ids (list of string, optional) — Pinned SharePoint site IDs granted Sites.Selected read access for channel file resolution
 connectors.<name>.app_id (string, required) — Single-tenant Entra application (client) and Azure Bot Microsoft App ID (GUID)
 connectors.<name>.app_secret (${NAME} secret reference, required) — Entra client secret for the bot application (referenced via ${SECRET_NAME}); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
-connectors.<name>.context_messages (integer, optional, default 25) — the largest number of earlier discussion messages that accompany an addressed message: a positive whole number; 25 when omitted
+connectors.<name>.context_messages (integer, optional, default 10) — the largest number of earlier discussion messages that accompany an addressed message: a positive whole number; 10 when omitted
 connectors.<name>.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
 connectors.<name>.kind (one of: teams, required, default "teams") — registered connector kind; defaults to the map key when omitted
 connectors.<name>.procedure (string, optional) — optional jailed procedure snippet id executed for verified visitors (valid only when `admit: public_visitors`)
