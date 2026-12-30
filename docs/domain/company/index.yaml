@@ -4,5 +4,6 @@ skill: false
 compression: everything
 expanded: []
 listed:
+  - company/policy/file-storage
   - company/procedure/onboarding/service-connection
   - company/procedure/onboarding/services/overview

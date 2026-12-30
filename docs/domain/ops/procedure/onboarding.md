@@ -95,6 +95,7 @@ onboarded company runs step 12, then step 7, then step 11.
    - Where do its people talk to each other: which messaging app, and which
      workspace there?
    - Which services do you use?
+   - Where does the company keep its files, and does it already have a structure there?
    - Is there one channel or group where the day's work is talked about, and is anything
      expected of everyone that a new colleague should hear on their first day?
    - Where is the company's public line — what information can be shared with
@@ -108,8 +109,8 @@ onboarded company runs step 12, then step 7, then step 11.
    digits and dashes that names the company on this computer. Tell the
    operator the key as a statement they can correct. The company's repository
    is named `company-<key>`; the key and the repository's name are not the
-   same. The key and the name lead to step 2, what it does and who leads it to
-   step 3, the messaging to step 5, and the services to step 6.
+   same. The key and the name lead to step 2, what it does, who leads it and
+   where its files live to step 3, the messaging to step 5, and the services to step 6.
 2. **Have the company's home generated.** Run `instrukt init --company <key>
    --name "<name>" --admin <github-username>`, declaring `--human-involved` as
    `general/policy/human-involvement-recording` directs. instrukt creates the
@@ -151,7 +152,11 @@ onboarded company runs step 12, then step 7, then step 11.
    default branch (`general/policy/commits`). Use the ordinary project position,
    index and optional schema under `general/spec/snippet-authoring-schema`.
    Record the company's purpose, work, what it expects of its people, each person's business function and area
-   ownership, documented service routes and access rules there. Identify every
+   ownership, documented service routes and access rules there. This knowledge is the one
+   home of what the company is and how it works: both the company's agent and its people's own
+   AI clients read it, and the services connected in step 6 hold only what someone needs to
+   work in that service. Settle and record the company's file storage as the `company`
+   domain's file-storage policy directs. Identify every
    area owner in company knowledge by canonical email address — recording who
    owns business operations, HR, accounts, and platform administration — so the
    company's agent routes requests and escalations directly to the right person
