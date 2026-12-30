@@ -427,9 +427,14 @@ separate from per-person MCP sign-in and from `email_responders`:
    until every business readiness gate (such as approved prices, opening
    inventory, and verified storage) is authorized. At cutover, enable the
    subscribed `procedures.<key>` entry (with `identity: subject` and
-   `subscriptions: [company.mail.received]`) first, then set
-   `inboxes.<key>.enabled: true`. To pause intake without dropping events,
-   disable the inbox entry rather than the procedure.
+   `subscriptions: [company.mail.received]`) first, then commit
+   `inboxes.<key>.enabled: true`, run `instrukt company mail sync --company
+   <company> <key>`, and confirm `watch_expiration` in `instrukt company mail
+   status --company <company>` so the initial watch is active immediately
+   without waiting for the next runner cycle. To pause intake without dropping
+   events, commit `enabled: false` on the inbox entry rather than the
+   procedure; switching `enabled: true` back on triggers catch-up for mail
+   arrived during the pause automatically.
 6. **Delivery verification and recovery.** Check watch expiry, last push, and
    login standing via `instrukt company mail status --company <company>`. If
    a password change or Google revocation invalidates the inbox token, run

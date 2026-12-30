@@ -628,6 +628,15 @@ fn run(
     let mut service_start = true;
     // Ephemeral rotating cursor for obsolete feedback start retirement across sweeps.
     let mut feedback_retirement_cursor: Option<(String, String)> = None;
+    // Enabled company inboxes observed on the previous admitted generation, so
+    // re-enabling a paused inbox triggers one immediate catch-up delta without
+    // adding any periodic mailbox polling.
+    let mut prev_enabled_inboxes: Option<
+        std::collections::BTreeSet<(
+            instrukt_core::ids::ProjectSlug,
+            instrukt_core::ids::ProjectSlug,
+        )>,
+    > = None;
     loop {
         // The interval on the operator's clock runs from when this wake
         // began, however long its work takes.
@@ -657,7 +666,14 @@ fn run(
                 );
             }
         }
-        let admitted = current.get();
+        let mut admitted = current.get();
+        let current_enabled = enabled_company_inboxes(&admitted);
+        if let Some(ref prev) = prev_enabled_inboxes {
+            let newly_enabled: std::collections::BTreeSet<_> =
+                current_enabled.difference(prev).cloned().collect();
+            owed.put_company_inboxes(newly_enabled);
+        }
+        prev_enabled_inboxes = Some(current_enabled);
         // Evaluate local home backup staleness and nearing outside-service allowances
         // under the runner lock on every wake independently of RuntimeInvocation::acquire.
         crate::backup::check_staleness_on_wake(
@@ -952,6 +968,32 @@ fn run(
                             && let Some(company) = cx.wiring.company.as_deref()
                         {
                             let now = clock();
+                            match reload_admitted_for_noticed_inboxes(
+                                cx.home,
+                                &admitted,
+                                &noticed_inboxes,
+                            ) {
+                                Ok(Some(candidate)) => {
+                                    admission.report(&candidate.findings);
+                                    let _ = current.offer(candidate);
+                                    admitted = current.get();
+                                    let refreshed_enabled = enabled_company_inboxes(&admitted);
+                                    if let Some(ref prev) = prev_enabled_inboxes {
+                                        let newly_enabled: std::collections::BTreeSet<_> =
+                                            refreshed_enabled
+                                                .difference(prev)
+                                                .filter(|pair| !noticed_inboxes.contains(*pair))
+                                                .cloned()
+                                                .collect();
+                                        owed.put_company_inboxes(newly_enabled);
+                                    }
+                                    prev_enabled_inboxes = Some(refreshed_enabled);
+                                }
+                                Ok(None) => {}
+                                Err(deferred) => {
+                                    owed.put_company_inboxes(deferred);
+                                }
+                            }
                             let empty = std::collections::BTreeSet::new();
                             match company.sync_company_inboxes(
                                 crate::interfaces::CompanyInboxSyncRequest {
@@ -1595,6 +1637,59 @@ impl OwedSources {
     }
 }
 
+fn enabled_company_inboxes(
+    admitted: &Admitted,
+) -> std::collections::BTreeSet<(
+    instrukt_core::ids::ProjectSlug,
+    instrukt_core::ids::ProjectSlug,
+)> {
+    admitted
+        .companies()
+        .iter()
+        .flat_map(|c| {
+            c.inboxes
+                .iter()
+                .filter(|i| i.enabled)
+                .map(|i| (c.name.clone(), i.key.clone()))
+        })
+        .collect()
+}
+
+fn reload_admitted_for_noticed_inboxes(
+    home: &Home,
+    admitted: &Admitted,
+    noticed: &std::collections::BTreeSet<(
+        instrukt_core::ids::ProjectSlug,
+        instrukt_core::ids::ProjectSlug,
+    )>,
+) -> Result<
+    Option<instrukt_core::config::Candidate>,
+    std::collections::BTreeSet<(
+        instrukt_core::ids::ProjectSlug,
+        instrukt_core::ids::ProjectSlug,
+    )>,
+> {
+    if noticed.is_empty() {
+        return Ok(None);
+    }
+    let cached_enabled = enabled_company_inboxes(admitted);
+    if noticed.iter().all(|pair| cached_enabled.contains(pair)) {
+        return Ok(None);
+    }
+    match Admitted::load(home) {
+        Ok(candidate) => Ok(Some(candidate)),
+        Err(error) => {
+            tracing::warn!(event = "company_inbox_admitted_reload_failed", %error);
+            let deferred = noticed
+                .iter()
+                .filter(|pair| !cached_enabled.contains(*pair))
+                .cloned()
+                .collect();
+            Err(deferred)
+        }
+    }
+}
+
 /// Invocation-specific flags distinguishing a bounded `tick` from the
 /// long-lived `run` loop's first and subsequent wakes.
 #[derive(Debug, Clone, Copy)]
@@ -1766,10 +1861,21 @@ fn wake(
     let owed_inboxes = owed.take_company_inboxes();
     let completed_inboxes = owed.take_completed_inboxes();
     if let Some(company) = cx.wiring.company.as_deref() {
+        let refreshed_candidate =
+            match reload_admitted_for_noticed_inboxes(cx.home, admitted, &noticed_inboxes) {
+                Ok(candidate) => candidate,
+                Err(deferred) => {
+                    owed.put_company_inboxes(deferred);
+                    None
+                }
+            };
+        let sync_admitted = refreshed_candidate
+            .as_ref()
+            .map_or(admitted, |c| &c.generation);
         match company.sync_company_inboxes(crate::interfaces::CompanyInboxSyncRequest {
             home: cx.home,
             env: cx.env,
-            admitted,
+            admitted: sync_admitted,
             noticed: &noticed_inboxes,
             owed_deltas: &owed_inboxes,
             just_signed_in: &completed_inboxes,

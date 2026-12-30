@@ -46,7 +46,8 @@ Each company home declares shared inboxes under `inboxes.<key>`
 
 - **Zero periodic mailbox scans:** Mailbox deltas are read only when a verified
   push notice arrives on the company's webhook, once on runner service startup
-  for crash-recovery catch-up, automatically after re-sign-in completes for a
+  for crash-recovery catch-up, when a paused inbox transitions back to
+  `enabled: true`, automatically after re-sign-in completes for a
   previously held inbox, on bounded `instrukt-outside::Gate` retries of a
   transiently failed owed delta, when daily watch renewal observes a higher
   provider cursor than stored, or on an explicit operator `sync` command.

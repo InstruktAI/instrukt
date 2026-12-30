@@ -1248,7 +1248,7 @@ fn emit_watch_renewal_alert(
             "Company `{company}` inbox `{inbox}` initial Gmail watch registration failed ({detail}); no watch is active and push delivery has not started. Check topic configuration and permissions while registration retries."
         ),
         Some(exp) if exp > now => format!(
-            "Company `{company}` inbox `{inbox}` Gmail watch renewal failed ({detail}); the current watch remains active until {exp} and delta reads continue while renewal retries."
+            "Company `{company}` inbox `{inbox}` Gmail watch renewal failed ({detail}); the current watch remains active until {exp}; renewal does not block delta reads while it retries."
         ),
         Some(exp) => format!(
             "Company `{company}` inbox `{inbox}` Gmail watch renewal failed ({detail}) and the previous watch expired at {exp}; push delivery is stopped until renewal succeeds (manual `instrukt company mail sync` still reads deltas)."

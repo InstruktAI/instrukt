@@ -2490,6 +2490,195 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
     );
     lock_unpoisoned(&google.state).watch_always_fail = None;
 
+    // 4d. Pause/resume on a running `instrukt run` service with a FRESH watch
+    //     (watch renewal NOT due for 24h):
+    //     (a) While paused (`enabled: false`), mail arrives (`msg-during-pause`)
+    //         and stays unread. Re-enabling (`enabled: true`) triggers automatic
+    //         catch-up on the next runner wake without waiting for another push
+    //         or daily watch renewal.
+    //     (b) Switching `enabled: false -> true` mid-cycle and receiving a push
+    //         immediately (`msg-immediate-resume-push`, before the next minute
+    //         wake) reloads fresh `Admitted` in `WaitEvent::Deliver` so the
+    //         accepted push is never discarded against stale settings.
+    let pause_clock_file = computer.env.path("pause-resume-clock.txt");
+    let pause_t0 = jiff::Timestamp::now();
+    // Establish a fresh watch at `pause_t0` so `watch_renewal_due` is false
+    // throughout (a) and (b).
+    computer
+        .env
+        .instrukt(&computer.env.path(""))
+        .env("INSTRUKT_NOW", pause_t0.to_string())
+        .env(GOOGLE_OAUTH_URL_ENV, &google.base_url)
+        .env(GMAIL_API_URL_ENV, &google.base_url)
+        .args(["company", "mail", "sync", "--company", "acme", "invoices"])
+        .assert()
+        .success();
+
+    let pause_t_start = pause_t0 + jiff::SignedDuration::from_mins(2);
+    std::fs::write(&pause_clock_file, pause_t_start.to_string())?;
+    let pause_clock_env = format!("@{}", pause_clock_file.display());
+    let admission_file = home.runner_admission_file();
+    let wait_for_round_at = |ts: jiff::Timestamp| {
+        let target = ts.to_string();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while std::time::Instant::now() < deadline {
+            if std::fs::read_to_string(&admission_file)
+                .is_ok_and(|content| content.contains(&target))
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!(
+            "timed out waiting for runner round at {target}; admission={:?}; logs={}",
+            std::fs::read_to_string(&admission_file),
+            collect_logs(&computer.env)
+        );
+    };
+
+    // Start `instrukt run` with the inbox paused (`enabled: false`) so its
+    // cached round-start `admitted` snapshot sees `enabled: false`.
+    std::fs::write(
+        &company_yaml_path,
+        with_labels.replace("    enabled: true", "    enabled: false"),
+    )?;
+    computer.env.git(&company_dir, ["add", "company.yaml"]);
+    computer
+        .env
+        .git(&company_dir, ["commit", "--quiet", "-m", "pause inbox"]);
+
+    google.clear_calls();
+    let _pause_runner = ChildGuard(
+        computer
+            .env
+            .instrukt_process(&computer.env.path(""))
+            .env("INSTRUKT_NOW", &pause_clock_env)
+            .env(GOOGLE_OAUTH_URL_ENV, &google.base_url)
+            .env(GMAIL_API_URL_ENV, &google.base_url)
+            .arg("run")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?,
+    );
+    wait_for_round_at(pause_t_start);
+
+    // (a) Mail arrives while paused; switch `enabled: true` and advance one
+    //     minute wake (NO push, NO daily watch renewal) -> must catch up!
+    google.add_message(
+        280,
+        FakeMessage {
+            id: "msg-during-pause".to_owned(),
+            sender: CANARY_SENDER.to_owned(),
+            subject: CANARY_SUBJECT.to_owned(),
+            plain_body: Some("Arrived while inbox was paused".to_owned()),
+            attachments: Vec::new(),
+        },
+        false,
+    );
+    std::fs::write(
+        &company_yaml_path,
+        with_labels.replace("    enabled: false", "    enabled: true"),
+    )?;
+    computer.env.git(&company_dir, ["add", "company.yaml"]);
+    computer.env.git(
+        &company_dir,
+        ["commit", "--quiet", "-m", "resume inbox (a)"],
+    );
+    let pause_t_resume_a = pause_t0 + jiff::SignedDuration::from_mins(4);
+    std::fs::write(&pause_clock_file, pause_t_resume_a.to_string())?;
+    let resume_a_deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut got_paused_mail = false;
+    while std::time::Instant::now() < resume_a_deadline {
+        if read_event_types()?
+            .iter()
+            .any(|(t, env)| t == "company.mail.received" && env.contains("msg-during-pause"))
+        {
+            got_paused_mail = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        got_paused_mail,
+        "mail arriving during pause must be caught up automatically on re-enable without waiting for daily renewal; calls={:?}; logs={}",
+        google.calls(),
+        collect_logs(&computer.env)
+    );
+
+    // (b) Pause again, let one round cache `enabled: false`, then switch back
+    //     to `enabled: true` and IMMEDIATELY send a push WITHOUT advancing the
+    //     clock (simulating a push arriving 1s after re-enable mid-cycle).
+    std::fs::write(
+        &company_yaml_path,
+        with_labels.replace("    enabled: true", "    enabled: false"),
+    )?;
+    computer.env.git(&company_dir, ["add", "company.yaml"]);
+    computer
+        .env
+        .git(&company_dir, ["commit", "--quiet", "-m", "pause inbox (b)"]);
+    let pause_t_pause_b = pause_t0 + jiff::SignedDuration::from_mins(6);
+    std::fs::write(&pause_clock_file, pause_t_pause_b.to_string())?;
+    wait_for_round_at(pause_t_pause_b);
+
+    // Re-enable and IMMEDIATELY push with NO clock advance!
+    std::fs::write(
+        &company_yaml_path,
+        with_labels.replace("    enabled: false", "    enabled: true"),
+    )?;
+    computer.env.git(&company_dir, ["add", "company.yaml"]);
+    computer.env.git(
+        &company_dir,
+        ["commit", "--quiet", "-m", "resume inbox (b)"],
+    );
+    google.add_message(
+        281,
+        FakeMessage {
+            id: "msg-immediate-resume-push".to_owned(),
+            sender: CANARY_SENDER.to_owned(),
+            subject: CANARY_SUBJECT.to_owned(),
+            plain_body: Some("Pushed immediately after re-enable mid-cycle".to_owned()),
+            attachments: Vec::new(),
+        },
+        false,
+    );
+    let push_resume_body = pubsub_push_body(INBOX_ADDR, 281, "pubsub-resume-b-1", Some(1))?;
+    let (rb_status, rb_resp) = receiver.request(
+        "POST",
+        "/hooks/inbound/company/acme/mail",
+        &push_resume_body,
+        &[("Authorization", &format!("Bearer {token}"))],
+    );
+    assert_eq!(
+        rb_status, 202,
+        "push right after re-enable failed: {rb_resp}"
+    );
+    let resume_b_deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut got_immediate_resume = false;
+    while std::time::Instant::now() < resume_b_deadline {
+        if read_event_types()?.iter().any(|(t, env)| {
+            t == "company.mail.received" && env.contains("msg-immediate-resume-push")
+        }) {
+            got_immediate_resume = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        got_immediate_resume,
+        "push accepted immediately after re-enable must not be discarded against stale runner settings; calls={:?}; logs={}",
+        google.calls(),
+        collect_logs(&computer.env)
+    );
+    assert!(
+        !google
+            .calls()
+            .iter()
+            .any(|c| c.method == "POST" && c.url.ends_with("/users/me/watch")),
+        "pause/resume catch-up must not depend on watch renewal: {:?}",
+        google.calls()
+    );
+    drop(_pause_runner);
+
     // 5. `retry` emits a new occurrence on the same subject referencing original event via `causationid`.
     let retry_out = common::lossy_stdout(
         &computer
