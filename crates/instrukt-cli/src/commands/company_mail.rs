@@ -403,14 +403,18 @@ pub fn run(
             if json {
                 ctx.out.json(&summary)?;
             } else {
-                ctx.out.line(&format!(
+                let mut line = format!(
                     "synced {}/{}: watch_renewed={} events_appended={} cursor_recovered={}",
                     summary.company,
                     summary.inbox,
                     summary.watch_renewed,
                     summary.events_appended,
                     summary.cursor_recovered
-                ))?;
+                );
+                if let Some(ref err) = summary.watch_error {
+                    line.push_str(&format!(" watch_error={err}"));
+                }
+                ctx.out.line(&line)?;
             }
             Ok(ExitCode::SUCCESS)
         }

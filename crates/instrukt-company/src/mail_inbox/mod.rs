@@ -185,6 +185,8 @@ pub struct InboxSyncSummary {
     pub watch_renewed: bool,
     pub events_appended: usize,
     pub cursor_recovered: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watch_error: Option<String>,
 }
 
 /// Verifies strictly from `state/instrukt.db` that `event_id` is a recorded
@@ -899,8 +901,12 @@ pub fn sync_company_inboxes(
 
 /// Explicit operator catch-up sync for one enabled company inbox
 /// (`instrukt company mail sync`). Refuses disabled inboxes so onboarding
-/// never activates a watch or emits events before cutover, and returns `Err`
-/// whenever watch renewal or delta catch-up fails.
+/// never activates a watch or emits events before cutover. Returns `Err` when
+/// the inbox is unsigned/revoked, when initial watch registration fails with
+/// no stored cursor, or when delta catch-up fails; when a stored cursor exists
+/// and delta catch-up succeeds despite a failing watch renewal, returns `Ok`
+/// with `watch_renewed: false` and `watch_error: Some(...)` so callers still
+/// observe the renewal failure.
 pub fn sync_one_inbox(
     home: &Home,
     company: &ProjectSlug,
@@ -1233,9 +1239,21 @@ fn emit_watch_renewal_alert(
     computer: &str,
     company: &ProjectSlug,
     inbox: &ProjectSlug,
+    rec: Option<&InboxCursorRecord>,
     detail: &str,
     now: Timestamp,
 ) {
+    let summary = match rec.and_then(|r| r.cursor.as_deref().and(r.watch_expiration)) {
+        None => format!(
+            "Company `{company}` inbox `{inbox}` initial Gmail watch registration failed ({detail}); no watch is active and push delivery has not started. Check topic configuration and permissions while registration retries."
+        ),
+        Some(exp) if exp > now => format!(
+            "Company `{company}` inbox `{inbox}` Gmail watch renewal failed ({detail}); the current watch remains active until {exp} and delta reads continue while renewal retries."
+        ),
+        Some(exp) => format!(
+            "Company `{company}` inbox `{inbox}` Gmail watch renewal failed ({detail}) and the previous watch expired at {exp}; push delivery is stopped until renewal succeeds (manual `instrukt company mail sync` still reads deltas)."
+        ),
+    };
     emit_inbox_alert(
         home,
         computer,
@@ -1247,9 +1265,7 @@ fn emit_watch_renewal_alert(
                 "mail-inbox-watch:{company}:{inbox}:{}",
                 now.as_second() / 3600
             ),
-            summary: format!(
-                "Company `{company}` inbox `{inbox}` Gmail watch renewal failed ({detail}); existing watch and delta reads continue while renewal retries."
-            ),
+            summary,
         },
         now,
     );
@@ -1282,18 +1298,21 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
     let mut watch_renewed = false;
     let mut cursor_recovered = false;
 
-    let idle_outcome =
-        |watch_renewed: bool, delta_still_owed: bool, failure: Option<String>| InboxSyncOutcome {
-            summary: InboxSyncSummary {
-                company: company.to_string(),
-                inbox: inbox.key.to_string(),
-                watch_renewed,
-                events_appended: 0,
-                cursor_recovered: false,
-            },
-            delta_still_owed,
-            failure,
-        };
+    let idle_outcome = |watch_renewed: bool,
+                        delta_still_owed: bool,
+                        watch_error: Option<String>,
+                        failure: Option<String>| InboxSyncOutcome {
+        summary: InboxSyncSummary {
+            company: company.to_string(),
+            inbox: inbox.key.to_string(),
+            watch_renewed,
+            events_appended: 0,
+            cursor_recovered: false,
+            watch_error,
+        },
+        delta_still_owed,
+        failure,
+    };
 
     // 0. `mcp_logins` absence is the single source of truth for auth hold:
     //    unsigned/revoked inboxes make ZERO external Gmail/OAuth calls until
@@ -1307,6 +1326,7 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
         return Ok(idle_outcome(
             false,
             false,
+            None,
             Some(format!(
                 "company `{company}` inbox `{}` OAuth login is missing or revoked; re-authorize with `instrukt company mail sign-in --company {company} {}`",
                 inbox.key, inbox.key
@@ -1330,8 +1350,10 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
     // 2. Daily watch renewal (~2 idle calls/inbox/day including Google's
     //    immediate post-watch notification + delta). Gated through outside_gate.
     //    When a stored cursor already exists, a non-revocation renewal failure
-    //    raises a redacted operator alert and backs off on `watch_key` without
-    //    blocking pushed, owed, or manual `sync` delta reads.
+    //    raises a redacted operator alert and backs off on `watch_key` ONLY
+    //    (`Extent::Key`, even on HTTP 429 / quota 403 since Gmail charges 100
+    //    units for `watch` vs 2 units for `history.list`), never blocking
+    //    pushed, owed, or manual `sync` delta reads.
     let mut watch_failure: Option<String> = None;
     if watch_renewal_due(rec.as_ref(), now) {
         let watch_key = gmail_key.item("watch");
@@ -1340,6 +1362,20 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
                 _gmail::watch(tok, &inbox.topic, &inbox.label_ids, meter)
             }) {
                 Ok(val) => Tried::Done(val),
+                Err(InboxCallError::RateLimited {
+                    retry_after,
+                    detail,
+                }) => Tried::Unavailable(
+                    Unavailable {
+                        reason: Reason::RateLimited,
+                        extent: Extent::Key,
+                        named: retry_after,
+                    },
+                    InboxCallError::RateLimited {
+                        retry_after,
+                        detail,
+                    },
+                ),
                 Err(InboxCallError::NotFound) => Tried::Unavailable(
                     Unavailable {
                         reason: Reason::Unavailable { status: Some(404) },
@@ -1383,6 +1419,7 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
                             computer,
                             company,
                             &inbox.key,
+                            rec.as_ref(),
                             describe_call_error(other),
                             now,
                         );
@@ -1401,7 +1438,7 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
                     .unwrap_or_else(|| format!("outside gate backoff active ({wait})"));
                 let msg = format!("Gmail watch renewal deferred: {reason}");
                 if rec.as_ref().and_then(|r| r.cursor.as_deref()).is_none() {
-                    return Ok(idle_outcome(false, run_delta, Some(msg)));
+                    return Ok(idle_outcome(false, run_delta, Some(msg.clone()), Some(msg)));
                 }
                 watch_failure = Some(msg);
             }
@@ -1410,12 +1447,21 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
                 return Ok(idle_outcome(
                     false,
                     false,
+                    None,
                     Some(format!("Gmail watch renewal revoked: {detail}")),
                 ));
             }
             Attempted::Defect(other) => {
                 let detail = describe_call_error(&other).to_owned();
-                emit_watch_renewal_alert(home, computer, company, &inbox.key, &detail, now);
+                emit_watch_renewal_alert(
+                    home,
+                    computer,
+                    company,
+                    &inbox.key,
+                    rec.as_ref(),
+                    &detail,
+                    now,
+                );
                 tracing::warn!(
                     event = "company_inbox_watch_failed",
                     company = %company,
@@ -1424,7 +1470,7 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
                 );
                 let msg = format!("Gmail watch renewal failed: {detail}");
                 if rec.as_ref().and_then(|r| r.cursor.as_deref()).is_none() {
-                    return Ok(idle_outcome(false, run_delta, Some(msg)));
+                    return Ok(idle_outcome(false, run_delta, Some(msg.clone()), Some(msg)));
                 }
                 watch_failure = Some(msg);
             }
@@ -1435,10 +1481,20 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
     //    sign-in/recovery completed, runner started, or daily watch revealed a
     //    higher historyId (never periodic mailbox scan).
     if !run_delta {
-        return Ok(idle_outcome(watch_renewed, false, watch_failure));
+        return Ok(idle_outcome(
+            watch_renewed,
+            false,
+            watch_failure.clone(),
+            watch_failure,
+        ));
     }
     let Some(stored_cursor) = rec.as_ref().and_then(|r| r.cursor.as_deref()) else {
-        return Ok(idle_outcome(watch_renewed, false, watch_failure));
+        return Ok(idle_outcome(
+            watch_renewed,
+            false,
+            watch_failure.clone(),
+            watch_failure,
+        ));
     };
 
     let delta_key = gmail_key.item("delta");
@@ -1470,6 +1526,7 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
             return Ok(idle_outcome(
                 watch_renewed,
                 true,
+                watch_failure,
                 Some(format!("Gmail history delta deferred: {reason}")),
             ));
         }
@@ -1517,6 +1574,7 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
                     return Ok(idle_outcome(
                         watch_renewed,
                         true,
+                        watch_failure,
                         Some(format!("Gmail expired-cursor recovery deferred: {reason}")),
                     ));
                 }
@@ -1525,6 +1583,7 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
                     return Ok(idle_outcome(
                         watch_renewed,
                         false,
+                        watch_failure,
                         Some(format!("Gmail expired-cursor recovery revoked: {detail}")),
                     ));
                 }
@@ -1535,6 +1594,7 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
                     return Ok(idle_outcome(
                         watch_renewed,
                         false,
+                        watch_failure,
                         Some(format!(
                             "Gmail expired-cursor recovery incomplete: {detail}"
                         )),
@@ -1551,6 +1611,7 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
                     return Ok(idle_outcome(
                         watch_renewed,
                         false,
+                        watch_failure,
                         Some(format!("Gmail expired-cursor recovery failed: {detail}")),
                     ));
                 }
@@ -1561,6 +1622,7 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
             return Ok(idle_outcome(
                 watch_renewed,
                 false,
+                watch_failure,
                 Some(format!("Gmail history delta revoked: {detail}")),
             ));
         }
@@ -1569,6 +1631,7 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
             return Ok(idle_outcome(
                 watch_renewed,
                 false,
+                watch_failure,
                 Some(format!("Gmail history delta incomplete: {detail}")),
             ));
         }
@@ -1583,6 +1646,7 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
             return Ok(idle_outcome(
                 watch_renewed,
                 false,
+                watch_failure,
                 Some(format!("Gmail history delta failed: {detail}")),
             ));
         }
@@ -1621,6 +1685,7 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
             watch_renewed,
             events_appended,
             cursor_recovered,
+            watch_error: watch_failure,
         },
         delta_still_owed: false,
         failure: None,

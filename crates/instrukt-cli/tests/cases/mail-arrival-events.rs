@@ -2369,13 +2369,14 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
         "HTTP 403 rateLimitExceeded must NOT emit a revoked-auth alert"
     );
 
-    // 4c. Persistent watch renewal failure (503/404) when a stored cursor exists:
-    //     raises a redacted `mail-inbox-watch` operator alert before the watch
-    //     expires, NEVER blocks pushed mail in `instrukt run`, and NEVER blocks
-    //     manual `instrukt company mail sync`.
+    // 4c. Persistent watch renewal failure (429 rate-limit, 404) when a stored
+    //     cursor exists: raises a redacted `mail-inbox-watch` operator alert
+    //     truthfully reflecting watch standing, NEVER sets a scope-wide wait
+    //     blocking pushed mail in `instrukt run`, and NEVER blocks manual
+    //     `instrukt company mail sync` (which reports `watch_error`).
     lock_unpoisoned(&google.state).watch_always_fail =
-        Some((503, json!({"error": {"code": 503}}).to_string()));
-    // Advance clock > 25h so watch renewal is due and failing while pushes keep arriving.
+        Some((429, json!({"error": {"code": 429}}).to_string()));
+    // Advance clock > 25h so watch renewal is due and rate-limited while pushes keep arriving.
     let run_t_watch_due = run_t0 + jiff::SignedDuration::from_hours(26);
     std::fs::write(&clock_file, run_t_watch_due.to_string())?;
     google.add_message(
@@ -2384,7 +2385,7 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
             id: "msg-watch-fail-push".to_owned(),
             sender: CANARY_SENDER.to_owned(),
             subject: CANARY_SUBJECT.to_owned(),
-            plain_body: Some("Arrived while watch renewal fails".to_owned()),
+            plain_body: Some("Arrived while watch renewal is rate-limited".to_owned()),
             attachments: Vec::new(),
         },
         false,
@@ -2414,7 +2415,7 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
     }
     assert!(
         got_wf_push,
-        "failing watch renewal must NOT block pushed delta reads; calls={:?}; logs={}",
+        "rate-limited watch renewal (429) must NOT block pushed delta reads; calls={:?}; logs={}",
         google.calls(),
         collect_logs(&computer.env)
     );
@@ -2426,16 +2427,15 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
     );
     drop(_runner);
 
-    // Manual `sync` must also read history while watch renewal fails (e.g., 404).
-    lock_unpoisoned(&google.state).watch_always_fail =
-        Some((404, json!({"error": {"code": 404}}).to_string()));
+    // Manual `sync` must also read history while watch renewal is rate-limited (429)
+    // AND surface `watch_error` in its summary.
     google.add_message(
         271,
         FakeMessage {
             id: "msg-watch-fail-sync".to_owned(),
             sender: CANARY_SENDER.to_owned(),
             subject: CANARY_SUBJECT.to_owned(),
-            plain_body: Some("Synced while watch renewal returns 404".to_owned()),
+            plain_body: Some("Synced while watch renewal returns 429".to_owned()),
             attachments: Vec::new(),
         },
         false,
@@ -2463,10 +2463,30 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
     assert_eq!(sync_wf_json["watch_renewed"], false);
     assert_eq!(sync_wf_json["events_appended"], 1);
     assert!(
+        sync_wf_json["watch_error"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "sync summary must surface watch_error when renewal failed: {sync_wf_json}"
+    );
+    assert!(
         read_event_types()?
             .iter()
             .any(|(t, env)| t == "company.mail.received" && env.contains("msg-watch-fail-sync")),
-        "manual sync must still commit delta when watch renewal fails"
+        "manual sync must still commit delta when watch renewal returns 429"
+    );
+    // Past the 7-day watch expiration, a failing renewal alert must report the
+    // expired watch truthfully (NOT claim the existing watch remains active).
+    lock_unpoisoned(&google.state).watch_always_fail =
+        Some((404, json!({"error": {"code": 404}}).to_string()));
+    let run_t_watch_expired = run_t0 + jiff::SignedDuration::from_hours(24 * 10);
+    tick_at(run_t_watch_expired);
+    assert!(
+        read_event_types()?.iter().any(|(t, env)| {
+            t == "instrukt.operator.attention_requested"
+                && env.contains("mail-inbox-watch")
+                && env.contains("expired")
+        }),
+        "expired watch renewal failure alert must report watch expiry truthfully"
     );
     lock_unpoisoned(&google.state).watch_always_fail = None;
 
