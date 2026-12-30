@@ -86,13 +86,38 @@ pub fn unauthorized(scope: &str) -> Value {
 }
 
 pub fn stream(dir: &Path, socket: &mut tungstenite::WebSocket<TcpStream>, request: &Value) {
-    let chunk = json!({
-        "_tag": "Chunk",
-        "requestId": request["id"],
-        "values": [snapshots(dir)]
-    });
-    let _ = socket.send(tungstenite::Message::Text(chunk.to_string().into()));
-    while socket.read().is_ok() {}
+    let _ = socket
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_millis(25)));
+    let mut last: Option<Vec<u8>> = None;
+    loop {
+        let raw = std::fs::read(dir.join("clones.json")).unwrap_or_default();
+        if last.as_ref() != Some(&raw) {
+            let list: Vec<Value> = serde_json::from_slice(&raw).unwrap_or_default();
+            let chunk = json!({
+                "_tag": "Chunk",
+                "requestId": request["id"],
+                "values": [list]
+            });
+            if socket
+                .send(tungstenite::Message::Text(chunk.to_string().into()))
+                .is_err()
+            {
+                return;
+            }
+            last = Some(raw);
+        }
+        match socket.read() {
+            Ok(tungstenite::Message::Close(_)) => return,
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(error))
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => return,
+        }
+    }
 }
 
 pub fn start(dir: &Path, payload: &Value) -> Value {

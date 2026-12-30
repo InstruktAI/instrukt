@@ -452,9 +452,9 @@ impl RuntimeAdapter for T3 {
         &self,
         home: &Home,
         repository: &str,
-        now: jiff::Timestamp,
-    ) -> Result<instrukt_runtime::ProjectFetch, RuntimeError> {
-        crate::_t3_clone::ensure(self, self.access(home, None), repository, now)
+        keep_going: &dyn Fn() -> bool,
+    ) -> Result<Option<instrukt_runtime::ProjectClone>, RuntimeError> {
+        crate::_t3_clone::ensure(self, self.access(home, None), repository, keep_going)
     }
 
     fn reach(&self, home: &Home, place: &SessionPlace) -> Result<String, RuntimeError> {

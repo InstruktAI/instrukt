@@ -45,9 +45,9 @@ wherever it runs.
   without a GitHub repository is not fetched and is declined for lacking the
   code. Where projects are kept on a build computer is its runtime's: the home
   computer only names the repository (`owner/name`), and instrukt neither
-  chooses nor stores a folder and has no setting for it. A failed fetch waits
-  before retrying so a refused sign-in is not tried every minute, while
-  recovering once the cooldown passes or the runtime restarts.
+  chooses nor stores a folder and has no setting for it. A failed fetch or
+  publication waits before retrying so a refused sign-in is not tried every
+  minute, while recovering once the cooldown passes or the runner restarts.
 - Nothing is run first to find out whether a computer can do a project's work.
   The agent that takes up a todo there repairs what turns out to be missing
   (`sdlc/procedure/lifecycle/overview`).

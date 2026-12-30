@@ -1140,18 +1140,11 @@ fn a_build_computer_takes_a_project_it_has_the_code_of_without_a_check() -> anyh
         "
     );
 
-    // Once the clone finishes in T3, the build computer publishes it through
-    // the existing publication path into T3's own projects folder.
+    // Once the clone finishes in T3, the build computer's worker observes it
+    // and publishes it on its own into T3's own projects folder without any
+    // second offer in between.
     _clone::release(&laptop.env);
-    let readiness_dir = laptop.env.path("t3-readiness");
-    wait_until("clone finishes in T3", Duration::from_secs(30), || {
-        _clone::snapshots(&readiness_dir)
-            .iter()
-            .any(|clone| clone["phase"] == "done")
-    });
     let demo = ProjectSlug::parse("demo")?;
-    // Trigger the offer check that observes the finished clone and publishes it.
-    let _ = assign(&home, "chosen", "test computer");
     wait_until(
         "build computer publishes fetched project",
         Duration::from_secs(30),
@@ -1173,6 +1166,7 @@ fn a_build_computer_takes_a_project_it_has_the_code_of_without_a_check() -> anyh
         record.checkout.display(),
         t3_projects.display()
     );
+    insta::assert_snapshot!(computers(&home, ["computers"])?.trim_end(), @"Test computer · build computer");
     home.todo(["freeze", "chosen"]);
 
     // Now the later todo starts on the build computer without any check first.
@@ -1181,7 +1175,6 @@ fn a_build_computer_takes_a_project_it_has_the_code_of_without_a_check() -> anyh
     assert_eq!(running(), (1, 1), "{:?}", laptop.rt.calls());
     laptop.tick();
     assert_eq!(laptop.rt.fake().threads().len(), 1, "only the todo's own");
-    insta::assert_snapshot!(computers(&home, ["computers"])?.trim_end(), @"Test computer · build computer");
     Ok(())
 }
 
@@ -1216,6 +1209,18 @@ fn a_failed_project_fetch_is_reported_and_waits_before_retrying() -> anyhow::Res
     std::fs::remove_dir_all(laptop_home.publication_state_dir())?;
     t3_readiness::withdraw_project(laptop.env.home(), laptop.repo.path());
 
+    // Omit `github.repository` on the home checkout so the offer must derive
+    // `acme/demo` from the tracked remote instead of an explicit setting.
+    let config_path = home.repo.path().join("instrukt.yaml");
+    let without_repo: String = std::fs::read_to_string(&config_path)?
+        .lines()
+        .filter(|line| !line.starts_with("github:"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&config_path, without_repo)?;
+    home.repo
+        .git(["remote", "set-url", "origin", "git@127.0.0.1:acme/demo.git"]);
+
     let _runner = answering(&cluster, &laptop, LAPTOP)?;
     let write_tokens = || {
         laptop
@@ -1236,27 +1241,25 @@ fn a_failed_project_fetch_is_reported_and_waits_before_retrying() -> anyhow::Res
     );
     assert_eq!(write_tokens(), 0);
 
-    // With a repository that cannot be cloned, the failure cause is shown and
-    // not retried every round within the cooldown.
+    // With a repository derived from the tracked remote that cannot be cloned,
+    // the worker records the failure on its own and waits before retrying.
     change(&home, "first");
     home.tick();
-    let readiness_dir = laptop.env.path("t3-readiness");
-    wait_until("clone fails in T3", Duration::from_secs(30), || {
-        _clone::snapshots(&readiness_dir)
-            .iter()
-            .any(|clone| clone["phase"] == "failed")
-    });
+    let mut listed = String::new();
+    wait_until(
+        "failed fetch shown by fleet computers",
+        Duration::from_secs(30),
+        || {
+            listed = computers(&home, ["computers"]).unwrap_or_default();
+            listed.contains("demo · could not fetch: ")
+        },
+    );
 
     change(&home, "chosen");
     let denied = refusal(assign(&home, "chosen", "test computer"))?;
     assert!(
         denied.contains("it could not fetch `demo`: "),
         "unexpected refusal: {denied}"
-    );
-    let listed = computers(&home, ["computers"])?;
-    assert!(
-        listed.contains("demo · could not fetch: "),
-        "unexpected fleet computers output: {listed}"
     );
 
     // A later round within the cooldown must not start or retry the clone again.
@@ -1267,6 +1270,85 @@ fn a_failed_project_fetch_is_reported_and_waits_before_retrying() -> anyhow::Res
         write_tokens(),
         1,
         "a failed clone must not be retried every round"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_failed_project_publication_stays_visible_and_waits_before_retrying() -> anyhow::Result<()> {
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    _links::link(&home.env, &laptop.env);
+    _room::load(&laptop.env, 32, 0.0);
+
+    // Serve a valid repository whose `instrukt.yaml` names a different project
+    // slug so T3 finishes cloning and `publication::sync` rejects it.
+    let wrong = laptop.env.git_repo("wrong-project");
+    wrong.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: other\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    wrong.commit("init: wrong project slug");
+    let remotes = laptop.env.path("remotes");
+    std::fs::create_dir_all(remotes.join("acme"))?;
+    let bare = remotes.join("acme/demo.git");
+    wrong.git([
+        "clone",
+        "-q",
+        "--bare",
+        ".",
+        bare.to_str().context("utf-8")?,
+    ]);
+    redirect_github(&laptop.env, &remotes)?;
+
+    let laptop_home = Home::at_user_home(laptop.env.home().to_path_buf());
+    std::fs::remove_dir_all(laptop_home.publication_state_dir())?;
+    t3_readiness::withdraw_project(laptop.env.home(), laptop.repo.path());
+
+    let _runner = answering(&cluster, &laptop, LAPTOP)?;
+    change(&home, "first");
+    home.tick();
+    let expected = "the cloned repository is project `other`, not `demo`";
+    let mut listed = String::new();
+    wait_until("failed publication shown", Duration::from_secs(30), || {
+        listed = computers(&home, ["computers"]).unwrap_or_default();
+        listed.contains(&format!("demo · could not fetch: {expected}"))
+    });
+
+    let clone_calls = || {
+        laptop
+            .rt
+            .calls()
+            .iter()
+            .filter(|call| call.contains("instrukt-project-clone"))
+            .count()
+    };
+    let calls_before = clone_calls();
+
+    // Subsequent offers and assignments keep reporting the publication failure
+    // instead of flipping back to `fetching` or re-running the worker.
+    change(&home, "chosen");
+    insta::assert_snapshot!(
+        refusal(assign(&home, "chosen", "test computer"))?,
+        @"instrukt: `test computer` cannot take the todo: it could not fetch `demo`: the cloned repository is project `other`, not `demo`"
+    );
+    insta::assert_snapshot!(
+        computers(&home, ["computers"])?.trim_end(),
+        @r"
+        Test computer · build computer
+          demo · could not fetch: the cloned repository is project `other`, not `demo`
+        "
+    );
+    change(&home, "second");
+    home.tick();
+    assert_eq!(
+        clone_calls(),
+        calls_before,
+        "a failed publication must not retry on every offer within cooldown"
     );
     Ok(())
 }

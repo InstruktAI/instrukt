@@ -7,7 +7,7 @@ pub use instrukt_runtime::{
     DeliveryRealization, DispatchError, ExecutionRootCause, ExecutionRootMode, ExecutionRootStatus,
     HostRoom, InputObservation, InputState, LaunchInteractionMode, LaunchRuntimeMode,
     NativeActivity, NativeCause, NativeDiagnostic, NativeLaunch, ObservedSnapshot, ObservedTurn,
-    OpeningInput, OpeningText, Presence, ProjectFetch, ProviderFacts, ProviderSnapshot,
+    OpeningInput, OpeningText, Presence, ProjectClone, ProviderFacts, ProviderSnapshot,
     RUNTIME_COMMAND_TIMEOUT, Readiness, ReportedModel, ResolvedLaunchModes, RuntimeAdapter,
     RuntimeError, RuntimeFactory, RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence,
     SessionPlace, SessionPlaces, SessionState, Thread, ThreadLifecycle, TurnFile, TurnState,

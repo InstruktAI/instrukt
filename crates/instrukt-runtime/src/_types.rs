@@ -426,16 +426,11 @@ pub struct ExecutionRootStatus {
     pub created: bool,
 }
 
-/// What the runtime reports when making sure a repository is a project in its
-/// own projects folder.
+/// A repository cloned and registered in the runtime's own projects folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProjectFetch {
-    /// The repository is cloned and registered as a project in the runtime.
-    Ready { project_id: String, root: PathBuf },
-    /// The runtime is cloning the repository now.
-    Fetching { project_id: String },
-    /// The last attempt to clone the repository failed or was cancelled.
-    Failed { reason: String },
+pub struct ProjectClone {
+    pub project_id: String,
+    pub root: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

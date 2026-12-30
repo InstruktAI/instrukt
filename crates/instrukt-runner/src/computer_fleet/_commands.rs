@@ -71,8 +71,9 @@ impl CommandHost {
         let started = machine::machine_id(home)
             .map_err(|error| error.to_string())
             .and_then(|computer| {
-                let hosting = Hosting::new(home, env, current, wiring);
-                Worker::start(fleet, computer, Arc::clone(commands), hosting)
+                let stop = Arc::new(AtomicBool::new(false));
+                let hosting = Hosting::new(home, env, current, wiring, Arc::clone(&stop));
+                Worker::start(fleet, computer, Arc::clone(commands), hosting, stop)
                     .map_err(|error| error.to_string())
             });
         match started {
@@ -96,8 +97,8 @@ impl Worker {
         computer: MachineId,
         commands: Arc<dyn PeerCommands>,
         hosting: Hosting,
+        stop: Arc<AtomicBool>,
     ) -> std::io::Result<Self> {
-        let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
         let handle = std::thread::Builder::new()
             .name(WORKER.into())

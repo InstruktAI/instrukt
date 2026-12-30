@@ -18,7 +18,7 @@ pub use _types::{
     ActiveTurn, Capability, CapacityOutcome, CapacityResult, DeliveryRealization,
     ExecutionRootMode, ExecutionRootStatus, HostRoom, HostStrain, InputObservation, InputState,
     LaunchInteractionMode, LaunchRuntimeMode, NativeActivity, NativeLaunch, ObservedSnapshot,
-    ObservedTurn, OpeningInput, OpeningText, Presence, ProjectFetch, ProviderFacts,
+    ObservedTurn, OpeningInput, OpeningText, Presence, ProjectClone, ProviderFacts,
     ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, ReportedModel, ResolvedLaunchModes,
     RuntimeEnvironment, RuntimeStart, SelectionOperation, SendEvidence, SessionPlace, SessionState,
     Thread, TurnFile, TurnState, TypedInput, UsageWindow, WorktreeActivity, WorktreeRequest,

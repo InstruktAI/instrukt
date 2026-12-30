@@ -16,7 +16,7 @@ use instrukt_core::{
 use instrukt_runner::process;
 use instrukt_runtime::{
     Capability, CapacityReport, DispatchError, ExecutionRootMode, InputState, NativeLaunch,
-    ProjectFetch, RuntimeAdapter, RuntimeError, RuntimeStart, SessionState, TurnFile,
+    ProjectClone, RuntimeAdapter, RuntimeError, RuntimeStart, SessionState, TurnFile,
     WorktreeActivity, cold_text::Role,
 };
 use instrukt_runtime_t3::T3;
@@ -2773,31 +2773,12 @@ pub fn project_clone_contract(adapter: &T3, root: &Path, project: &Path) -> Resu
         project,
         ["clone", "--quiet", "--bare", ".", source.to_str().unwrap()],
     )?;
-    let now = jiff::Timestamp::now();
-    let started = adapter.ensure_project(&home, "contract/clone-source", now)?;
-    let started_id = match started {
-        ProjectFetch::Fetching { project_id } => project_id,
-        other => bail!("expected Fetching when starting clone, got {other:?}"),
-    };
-    let mut ready_pair = None;
-    common::wait_until("project clone completes", BOUND, || {
-        match adapter.ensure_project(&home, "contract/clone-source", jiff::Timestamp::now()) {
-            Ok(ProjectFetch::Ready { project_id, root }) => {
-                ready_pair = Some((project_id, root));
-                true
-            }
-            Ok(ProjectFetch::Fetching { .. }) => false,
-            other => panic!("unexpected clone poll result: {other:?}"),
-        }
-    });
-    let (ready_id, cloned_root) = ready_pair.context("completed clone")?;
-    let repeated =
-        adapter.ensure_project(&home, "contract/clone-source", jiff::Timestamp::now())?;
-    let repeated_same = matches!(
-        repeated,
-        ProjectFetch::Ready { ref project_id, ref root }
-            if project_id == &ready_id && root == &cloned_root
-    );
+    let cloned = adapter
+        .ensure_project(&home, "contract/clone-source", &|| true)?
+        .context("completed clone")?;
+    let repeated = adapter
+        .ensure_project(&home, "contract/clone-source", &|| true)?
+        .context("repeated clone")?;
 
     // Pre-existing empty project at the destination: T3 reuses its projectId.
     let reused_source = remotes.join("contract/clone-reused.git");
@@ -2817,70 +2798,40 @@ pub fn project_clone_contract(adapter: &T3, root: &Path, project: &Path) -> Resu
         .execution_root(&reused_dest, ExecutionRootMode::Ensure)?
         .project_id
         .context("pre-registered empty project id")?;
-    let reused_started = adapter.ensure_project(&home, "contract/clone-reused", now)?;
-    let reused_id_matches = matches!(
-        reused_started,
-        ProjectFetch::Fetching { ref project_id } if project_id == &existing_id
-    );
-    let mut reused_ready_id = None;
-    common::wait_until("reused project clone completes", BOUND, || {
-        match adapter.ensure_project(&home, "contract/clone-reused", jiff::Timestamp::now()) {
-            Ok(ProjectFetch::Ready { project_id, .. }) => {
-                reused_ready_id = Some(project_id);
-                true
-            }
-            Ok(ProjectFetch::Fetching { .. }) => false,
-            other => panic!("unexpected reused clone poll result: {other:?}"),
-        }
-    });
+    let reused = adapter
+        .ensure_project(&home, "contract/clone-reused", &|| true)?
+        .context("reused project clone")?;
 
-    // Failing clone: stays Failed within cooldown, retries after cooldown.
-    let bad_started = adapter.ensure_project(&home, "contract/missing", now)?;
-    ensure!(
-        matches!(bad_started, ProjectFetch::Fetching { .. }),
-        "expected Fetching for missing source, got {bad_started:?}"
-    );
-    let mut has_reason = false;
-    common::wait_until("missing clone fails", BOUND, || {
-        match adapter.ensure_project(&home, "contract/missing", jiff::Timestamp::now()) {
-            Ok(ProjectFetch::Failed { reason }) => {
-                has_reason = !reason.trim().is_empty();
-                true
-            }
-            Ok(ProjectFetch::Fetching { .. }) => false,
-            other => panic!("unexpected failing clone poll result: {other:?}"),
-        }
-    });
-    let ended = jiff::Timestamp::now();
-    let within_cooldown = adapter.ensure_project(
-        &home,
-        "contract/missing",
-        ended + jiff::SignedDuration::from_mins(5),
+    // Failing clone reports its cause; a later call retries and recovers once
+    // the repository becomes reachable.
+    let failed_has_reason = match adapter.ensure_project(&home, "contract/missing", &|| true) {
+        Err(error) => !error.to_string().trim().is_empty(),
+        other => bail!("expected failure for missing source, got {other:?}"),
+    };
+    let recovered_source = remotes.join("contract/missing.git");
+    instrukt_core::git::run(
+        project,
+        [
+            "clone",
+            "--quiet",
+            "--bare",
+            ".",
+            recovered_source.to_str().unwrap(),
+        ],
     )?;
-    let stayed_failed = matches!(within_cooldown, ProjectFetch::Failed { .. });
-    let after_cooldown = adapter.ensure_project(
-        &home,
-        "contract/missing",
-        ended + jiff::SignedDuration::from_mins(20),
-    )?;
-    let retried_after_cooldown = matches!(after_cooldown, ProjectFetch::Fetching { .. });
-    // Wait for the retried failure to settle before teardown.
-    common::wait_until("retried missing clone settles", BOUND, || {
-        matches!(
-            adapter.ensure_project(&home, "contract/missing", jiff::Timestamp::now()),
-            Ok(ProjectFetch::Failed { .. })
-        )
-    });
+    let recovered = adapter
+        .ensure_project(&home, "contract/missing", &|| true)?
+        .context("retried clone recovery")?;
+    let ProjectClone { project_id, root } = cloned;
 
     Ok(json!({
         "supports": true,
-        "id_matches_start": ready_id == started_id,
-        "under_new_projects_root": cloned_root.starts_with(&t3_projects),
-        "repeated_same": repeated_same,
-        "reused_existing_project_id": reused_id_matches && reused_ready_id.as_deref() == Some(existing_id.as_str()),
-        "failed_has_reason": has_reason,
-        "stayed_failed_within_cooldown": stayed_failed,
-        "retried_after_cooldown": retried_after_cooldown,
+        "has_project_id": !project_id.is_empty(),
+        "under_new_projects_root": root.starts_with(&t3_projects),
+        "repeated_same": repeated.project_id == project_id && repeated.root == root,
+        "reused_existing_project_id": reused.project_id == existing_id,
+        "failed_has_reason": failed_has_reason,
+        "retried_after_failure": recovered.root.starts_with(&t3_projects),
     }))
 }
 

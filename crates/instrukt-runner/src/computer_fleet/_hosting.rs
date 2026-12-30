@@ -4,7 +4,7 @@
 //! on. The home computer starts the session itself, through the runtime.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use instrukt_core::config::{Configuration, Current, Env};
@@ -13,7 +13,7 @@ use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName};
 use instrukt_core::machine::{self, MachineId};
 use instrukt_core::publication::{self, PublishedRecord, SyncOutcome, SyncRequest};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::active_todos;
 use crate::build_computers::proof;
@@ -22,13 +22,15 @@ use crate::interfaces::{
     HostReply, HostedTodo, Introduction, ListPresence, ListStanding, Offer, OpenOffer,
     ProjectFetchState, ProjectFetchStatus, ProjectRef, RunnerWiring,
 };
-use crate::runtime::{ExecutionRootMode, HostRoom, ProjectFetch, SessionPlace};
+use crate::runtime::{ExecutionRootMode, HostRoom, SessionPlace};
 use crate::sessions::Sessions;
 use crate::state::RunnerState;
 
-struct Pending {
-    state: ProjectFetchState,
-    publishing: bool,
+const RETRY_AFTER: SignedDuration = SignedDuration::from_mins(15);
+
+enum FetchRecord {
+    Fetching,
+    Failed { reason: String, at: Timestamp },
 }
 
 /// What this computer needs to answer for itself.
@@ -37,7 +39,8 @@ pub(super) struct Hosting {
     env: Env,
     current: Current,
     wiring: RunnerWiring,
-    fetches: Arc<Mutex<BTreeMap<ProjectSlug, Pending>>>,
+    stop: Arc<AtomicBool>,
+    fetches: Arc<Mutex<BTreeMap<ProjectSlug, FetchRecord>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -65,12 +68,19 @@ impl<E: std::fmt::Display> From<E> for Declined {
 }
 
 impl Hosting {
-    pub(super) fn new(home: &Home, env: &Env, current: &Current, wiring: &RunnerWiring) -> Self {
+    pub(super) fn new(
+        home: &Home,
+        env: &Env,
+        current: &Current,
+        wiring: &RunnerWiring,
+        stop: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             home: home.clone(),
             env: env.clone(),
             current: current.clone(),
             wiring: wiring.clone(),
+            stop,
             fetches: Arc::default(),
         }
     }
@@ -131,9 +141,14 @@ impl Hosting {
                     .is_none()
             });
             map.iter()
-                .map(|(project, pending)| ProjectFetchStatus {
+                .map(|(project, record)| ProjectFetchStatus {
                     project: project.clone(),
-                    state: pending.state.clone(),
+                    state: match record {
+                        FetchRecord::Fetching => ProjectFetchState::Fetching,
+                        FetchRecord::Failed { reason, .. } => ProjectFetchState::Failed {
+                            reason: reason.clone(),
+                        },
+                    },
                 })
                 .collect()
         } else {
@@ -234,74 +249,69 @@ impl Hosting {
     }
 
     fn ensure_fetched(&self, project: &ProjectSlug, repository: &str) -> String {
-        if lock(&self.fetches)
-            .get(project)
-            .is_some_and(|pending| pending.publishing)
-        {
-            return format!("it is fetching `{project}`");
+        let now = Timestamp::now();
+        let mut fetches = lock(&self.fetches);
+        match fetches.get(project) {
+            Some(FetchRecord::Fetching) => return format!("it is fetching `{project}`"),
+            Some(FetchRecord::Failed { reason, at }) if now.duration_since(*at) < RETRY_AFTER => {
+                return format!("it could not fetch `{project}`: {reason}");
+            }
+            _ => {}
         }
-        let admitted = self.current.get();
-        let sessions = Sessions::new(
-            &self.home,
-            admitted.global(),
-            &self.env,
-            &self.wiring.runtimes,
-        );
-        let checked = sessions
-            .adapter()
-            .map_err(|e| e.to_string())
-            .and_then(|adapter| {
-                adapter
-                    .ensure_project(&self.home, repository, Timestamp::now())
-                    .map_err(|e| e.to_string())
-            });
-        let record = |state, publishing| {
-            lock(&self.fetches).insert(project.clone(), Pending { state, publishing });
-        };
-        match checked {
-            Ok(ProjectFetch::Fetching { .. }) => {
-                record(ProjectFetchState::Fetching, false);
-                format!("it is fetching `{project}`")
-            }
-            Ok(ProjectFetch::Ready { root, .. }) => {
-                record(ProjectFetchState::Fetching, true);
-                self.spawn_publish(project.clone(), root);
-                format!("it is fetching `{project}`")
-            }
-            Ok(ProjectFetch::Failed { reason }) => {
-                record(
-                    ProjectFetchState::Failed {
-                        reason: reason.clone(),
-                    },
-                    false,
-                );
-                format!("it could not fetch `{project}`: {reason}")
-            }
-            Err(error) => {
-                tracing::warn!(event = "build_project_fetch_failed", %project, %error);
-                record(
-                    ProjectFetchState::Failed {
-                        reason: error.clone(),
-                    },
-                    false,
-                );
-                format!("it could not fetch `{project}`: {error}")
-            }
-        }
+        fetches.insert(project.clone(), FetchRecord::Fetching);
+        drop(fetches);
+        self.spawn_fetch(project.clone(), repository.to_owned());
+        format!("it is fetching `{project}`")
     }
 
-    fn spawn_publish(&self, project: ProjectSlug, root: PathBuf) {
+    fn spawn_fetch(&self, project: ProjectSlug, repository: String) {
         let home = self.home.clone();
-        let wiring = self.wiring.publication.clone();
+        let env = self.env.clone();
+        let current = self.current.clone();
+        let wiring = self.wiring.clone();
+        let stop = Arc::clone(&self.stop);
         let fetches = Arc::clone(&self.fetches);
         let target = project.clone();
-        if let Err(error) = std::thread::Builder::new()
-            .name(format!("project-publish-{project}"))
+        let spawn = std::thread::Builder::new()
+            .name(format!("project-fetch-{project}"))
             .spawn(move || {
+                let keep_going = || !stop.load(Ordering::Relaxed);
+                let admitted = current.get();
+                let sessions = Sessions::new(&home, admitted.global(), &env, &wiring.runtimes);
+                let cloned =
+                    match sessions
+                        .adapter()
+                        .map_err(|e| e.to_string())
+                        .and_then(|adapter| {
+                            adapter
+                                .ensure_project(&home, &repository, &keep_going)
+                                .map_err(|e| e.to_string())
+                        }) {
+                        Ok(Some(cloned)) => cloned,
+                        Ok(None) => {
+                            lock(&fetches).remove(&target);
+                            return;
+                        }
+                        Err(reason) => {
+                            tracing::warn!(
+                                event = "build_project_fetch_failed",
+                                project = %target,
+                                %reason
+                            );
+                            lock(&fetches).insert(
+                                target,
+                                FetchRecord::Failed {
+                                    reason,
+                                    at: Timestamp::now(),
+                                },
+                            );
+                            return;
+                        }
+                    };
                 let failed = match publication::sync(&SyncRequest {
                     home: &home,
-                    cwd: &root,
-                    wiring: &wiring,
+                    cwd: &cloned.root,
+                    wiring: &wiring.publication,
                     now: Timestamp::now(),
                 }) {
                     Ok(report) => match report.outcome {
@@ -321,17 +331,28 @@ impl Hosting {
                     },
                     Err(error) => error.error.to_string(),
                 };
-                tracing::warn!(event = "build_project_publish_failed", project = %target, reason = %failed);
-                if let Some(pending) = lock(&fetches).get_mut(&target) {
-                    pending.state = ProjectFetchState::Failed { reason: failed };
-                    pending.publishing = false;
-                }
-            })
-        {
-            tracing::warn!(event = "project_publish_spawn_failed", %project, %error);
-            if let Some(pending) = lock(&self.fetches).get_mut(&project) {
-                pending.publishing = false;
-            }
+                tracing::warn!(
+                    event = "build_project_publish_failed",
+                    project = %target,
+                    reason = %failed
+                );
+                lock(&fetches).insert(
+                    target,
+                    FetchRecord::Failed {
+                        reason: failed,
+                        at: Timestamp::now(),
+                    },
+                );
+            });
+        if let Err(error) = spawn {
+            tracing::warn!(event = "project_fetch_spawn_failed", %project, %error);
+            lock(&self.fetches).insert(
+                project,
+                FetchRecord::Failed {
+                    reason: error.to_string(),
+                    at: Timestamp::now(),
+                },
+            );
         }
     }
 

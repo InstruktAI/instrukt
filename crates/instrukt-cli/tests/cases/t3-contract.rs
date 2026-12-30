@@ -438,24 +438,24 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         manifest["fake_operations"]["worktree_activity"] = json!(
             "compared unregistered checkout Idle, idle/other/missing-hint/deleted Idle, and active deferred-start Active (with and without hint) on both boundaries; provider-dependent shell signals (pendingRuntimeRequest, pendingBackgroundTasks, blockedOnThreadWait, activityRunStatus, delegated subagents) and fault injection are exercised as fake controls"
         );
-        manifest["operation"] = json!("project clone start, tracking, reuse, and retry cooldown");
+        manifest["operation"] =
+            json!("project clone start, follow, reuse, and retry after failure");
         assert_eq!(
             real["project_clone"],
             json!({
                 "supports": true,
-                "id_matches_start": true,
+                "has_project_id": true,
                 "under_new_projects_root": true,
                 "repeated_same": true,
                 "reused_existing_project_id": true,
                 "failed_has_reason": true,
-                "stayed_failed_within_cooldown": true,
-                "retried_after_cooldown": true,
+                "retried_after_failure": true,
             })
         );
         assert_eq!(real["project_clone"], emulated["project_clone"]);
         manifest["project_clone"] = real["project_clone"].clone();
         manifest["fake_operations"]["project_clone"] = json!(
-            "compared projectClone.start, subscribeProjectClones, newProjectsRoot folder placement, existing empty-folder projectId reuse, failure reason, cooldown deferral, and projectClone.retry after cooldown on both boundaries"
+            "compared projectClone.start, subscribeProjectClones streaming to completion, newProjectsRoot folder placement, existing empty-folder projectId reuse, failure reason, and projectClone.retry recovery on both boundaries"
         );
         manifest["operation"] = json!("WebSocket queued dispatch, replay, and required fields");
         assert_eq!(real["native_launch"], emulated["native_launch"]);
