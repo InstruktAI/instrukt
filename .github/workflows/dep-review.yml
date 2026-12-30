@@ -1,0 +1,28 @@
+name: Dependency PR review
+
+# Composes InstruktAI/workflows dep-pr-review.yml at released @v1
+# (project/instrukt/policy/shared-workflows, sdlc/policy/ci-pipeline-conventions).
+# Runs on pull requests opened by renovate[bot] targeting main (and skips all
+# jobs on every other pull request): deterministic provenance check against
+# upstream releases plus isolated AI sanity review against release notes.
+# Renovate's shared preset waits for every check run on the PR head before
+# auto-merging, so an update merges automatically only after this check passes.
+on:
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dep-review-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dep-review:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: InstruktAI/workflows/.github/workflows/dep-pr-review.yml@v1
+    secrets:
+      claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
