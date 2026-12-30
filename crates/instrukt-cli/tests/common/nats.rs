@@ -637,10 +637,14 @@ impl LoopbackProxy {
         key: rustls::pki_types::PrivateKeyDer<'static>,
     ) -> Self {
         instrukt_outside::http::ensure_crypto_provider();
-        let config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(cert_chain, key)
-            .unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(cert_chain, key)
+        .unwrap();
         let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
         Self::start(backend_port, ForwardMode::Tls(acceptor))
     }

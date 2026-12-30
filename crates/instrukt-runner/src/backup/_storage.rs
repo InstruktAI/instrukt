@@ -183,7 +183,7 @@ impl S3Storage {
     ) -> Self {
         let http_client = HttpClientBuilder::new()
             .tls_provider(tls::Provider::Rustls(
-                tls::rustls_provider::CryptoMode::Ring,
+                tls::rustls_provider::CryptoMode::AwsLc,
             ))
             .build_https();
         let credentials = Credentials::new(

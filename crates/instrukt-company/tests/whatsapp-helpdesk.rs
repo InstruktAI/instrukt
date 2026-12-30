@@ -139,15 +139,18 @@ impl LoopbackSmtp {
         let leaf_params = CertificateParams::new(vec!["localhost".to_owned()])?;
         let leaf_key = KeyPair::generate()?;
         let leaf_cert = leaf_params.signed_by(&leaf_key, &ca)?;
-        let tls_cfg = ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![
-                    CertificateDer::from(leaf_cert.der().to_vec()),
-                    CertificateDer::from(ca_der.clone()),
-                ],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
-            )?;
+        let tls_cfg = ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![
+                CertificateDer::from(leaf_cert.der().to_vec()),
+                CertificateDer::from(ca_der.clone()),
+            ],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
+        )?;
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();

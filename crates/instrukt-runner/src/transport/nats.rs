@@ -234,8 +234,8 @@ impl NatsClient {
         let options = match transport {
             NatsTransport::Plain => options,
             NatsTransport::TlsFirst => {
-                // Ensure the ring CryptoProvider is installed before rustls builds a
-                // ClientConfig when multiple crypto backends exist in Cargo.lock.
+                // Ensure the aws_lc_rs CryptoProvider is installed before rustls builds a
+                // ClientConfig so TLS connections use the workspace's chosen provider.
                 instrukt_outside::http::ensure_crypto_provider();
                 // Negotiate TLS before reading NATS INFO and ignore backend
                 // connect_urls behind a TLS-terminating TCP edge.
