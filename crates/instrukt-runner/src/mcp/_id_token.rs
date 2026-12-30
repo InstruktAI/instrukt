@@ -1154,8 +1154,9 @@ g4JoLMbCV58vgEuvphdo2Y6tZA==
         let now = jiff::Timestamp::now().as_second();
         let (rsa_enc, jwks, hdr) = single_rsa_fixture();
         let algs = vec!["RS256".into()];
-        let expect = signed_return_expect(&algs, "nonce-time", "code-time", now);
-        let mut claims = signed_return_claims(Algorithm::RS256, now, "code-time", "nonce-time");
+        let nonce = now.to_string();
+        let expect = signed_return_expect(&algs, &nonce, "code-time", now);
+        let mut claims = signed_return_claims(Algorithm::RS256, now, "code-time", &nonce);
         claims["nbf"] = json!("9999999999");
         let tok = encode(&hdr, &claims, &rsa_enc).unwrap();
         assert_eq!(
