@@ -32,7 +32,7 @@ use teams_protocol::{BOT_CONNECTOR_ISSUER, MSTEAMS_ENDORSEMENT};
 use tiny_http::{Header as HttpHeader, Method, Request, Response, Server};
 
 use crate::common::{self, TestEnv};
-use crate::fixtures::conversing::{Running, wait_for_binding};
+use crate::fixtures::conversing::{Running, patch_global, wait_for_binding};
 use crate::fixtures::documented;
 use crate::fixtures::history::T3Store;
 use crate::fixtures::t3::FakeT3;
@@ -1292,7 +1292,7 @@ impl TeamsCompany {
         })?;
 
         // Start real `instrukt webhooks serve` and verify this child's own bind completion.
-        let receiver = spawn_teams_receiver(&env, &home, Some(initial_listener))?;
+        let receiver = spawn_teams_receiver(&env, Some(initial_listener))?;
         let webhook_port = receiver.port();
 
         let http = reqwest::Client::builder()
@@ -1337,7 +1337,7 @@ impl TeamsCompany {
             },
         )?;
 
-        let receiver = spawn_teams_receiver(&self.env, &home, None)?;
+        let receiver = spawn_teams_receiver(&self.env, None)?;
         self.webhook_port = receiver.port();
         self.receiver = Some(receiver);
         Ok(())
@@ -1524,7 +1524,6 @@ impl Drop for TeamsCompany {
 
 fn spawn_teams_receiver(
     env: &TestEnv,
-    home: &Home,
     mut initial_listener: Option<TcpListener>,
 ) -> anyhow::Result<Receiver> {
     for _ in 0..10 {
@@ -1540,7 +1539,7 @@ fn spawn_teams_receiver(
             }
         };
         if needs_rewrite {
-            rewrite_ingress_port(&home.global_config(), port)?;
+            patch_global(env, &format!("ingress: {{port: {port}}}\n"));
         }
         drop(listener);
         match Receiver::spawn_for_env(env, port) {
@@ -1556,36 +1555,6 @@ fn spawn_teams_receiver(
     Err(anyhow!(
         "could not reserve a loopback port for Teams webhooks serve after ten bind collisions"
     ))
-}
-
-fn rewrite_ingress_port(global_config: &std::path::Path, port: u16) -> anyhow::Result<()> {
-    let content = std::fs::read_to_string(global_config)?;
-    let mut in_ingress = false;
-    let mut replaced = false;
-    let mut out = String::with_capacity(content.len() + 8);
-    for line in content.split_inclusive('\n') {
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed == "ingress:" {
-            in_ingress = true;
-        } else if !trimmed.is_empty() && !trimmed.starts_with([' ', '\t']) {
-            in_ingress = false;
-        }
-        if in_ingress && !replaced && trimmed.starts_with("  port: ") {
-            let ending = &line[trimmed.len()..];
-            out.push_str(&format!("  port: {port}{ending}"));
-            replaced = true;
-        } else {
-            out.push_str(line);
-        }
-    }
-    if !replaced {
-        return Err(anyhow!(
-            "ingress.port line not found in {}",
-            global_config.display()
-        ));
-    }
-    std::fs::write(global_config, out)?;
-    Ok(())
 }
 
 pub fn wait_condition(
