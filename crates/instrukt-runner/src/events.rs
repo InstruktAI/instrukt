@@ -90,8 +90,8 @@ acquisition_events! {
     CiCompleted, "runner.ci_completed", "The integrate candidate CI completed, including a no-CI observation.", State, Commit {
         project: ProjectSlug, candidate: CommitSha, result: CiResult
     };
-    DependencyFailing, "runner.dependency_failing", "A check run on a current dependency-update head failed.", Occurrence, Commit {
-        project: ProjectSlug, branch: String, head: CommitSha, check_run_id: u64, check_name: String, conclusion: Option<String>
+    DependencyUpdateWaiting, "runner.dependency_update_waiting", "A configured dependency-update branch head needs an agent to settle it: checks failed, the pull request is held for an agent, or it stalled.", State, RepositoryRef {
+        project: ProjectSlug, branch: String, head: CommitSha, pull_request: Option<u64>, reason: DependencyUpdateReason, failed: Vec<DependencyFailure>
     };
     MainFailing, "runner.main_failing", "Remote canonical main head completed CI red.", State, RepositoryRef {
         project: ProjectSlug, head: CommitSha
@@ -159,7 +159,7 @@ impl Event {
             Self::UpstreamChanged { project, .. }
             | Self::CiCompleted { project, .. }
             | Self::MainFailing { project, .. }
-            | Self::DependencyFailing { project, .. }
+            | Self::DependencyUpdateWaiting { project, .. }
             | Self::WorkflowFinalized { project, .. }
             | Self::ReviewNeeded { project, .. }
             | Self::ReviewDecisionNeeded { project, .. }
@@ -223,22 +223,59 @@ impl Event {
                     return occurrence_id(&key);
                 }
             }
-            Self::DependencyFailing {
+            Self::DependencyUpdateWaiting {
                 branch,
                 head,
-                check_run_id,
-                conclusion,
+                pull_request,
+                reason,
+                failed,
                 ..
-            } => {
-                return occurrence_id(&[
-                    self.name(),
-                    self.project().as_str(),
-                    branch,
-                    head.as_str(),
-                    &check_run_id.to_string(),
-                    conclusion.as_deref().unwrap_or(""),
-                ]);
-            }
+            } => match reason {
+                DependencyUpdateReason::Stalled => {
+                    let pr = pull_request.map(|n| n.to_string()).unwrap_or_default();
+                    return occurrence_id(&[
+                        self.name(),
+                        self.project().as_str(),
+                        branch,
+                        &pr,
+                        reason.as_str(),
+                    ]);
+                }
+                DependencyUpdateReason::Held => {
+                    return occurrence_id(&[
+                        self.name(),
+                        self.project().as_str(),
+                        branch,
+                        head.as_str(),
+                        reason.as_str(),
+                    ]);
+                }
+                DependencyUpdateReason::Failing => {
+                    let mut parts: Vec<String> = failed
+                        .iter()
+                        .map(|f| {
+                            format!(
+                                "{}:{}:{}:{}",
+                                f.kind.as_str(),
+                                f.id.map(|id| id.to_string()).unwrap_or_default(),
+                                f.name,
+                                f.conclusion.as_deref().unwrap_or("")
+                            )
+                        })
+                        .collect();
+                    parts.sort();
+                    parts.dedup();
+                    let mut full: Vec<&str> = vec![
+                        self.name(),
+                        self.project().as_str(),
+                        branch,
+                        head.as_str(),
+                        reason.as_str(),
+                    ];
+                    full.extend(parts.iter().map(String::as_str));
+                    return occurrence_id(&full);
+                }
+            },
             Self::WorkflowFinalized { todo, revision, .. } => {
                 key.extend([todo.as_str(), revision.as_str()])
             }
@@ -426,6 +463,57 @@ pub enum HeldDecision {
     Asked,
     /// No author of ours can decide through it.
     NotHeld,
+}
+
+/// Why an open dependency update needs an agent to settle it
+/// (`event-activation`, Dependency-update observation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyUpdateReason {
+    /// Commit CI is red (failed check run or commit status) with no running check runs.
+    Failing,
+    /// Matching open non-draft PR carries the `needs-agent` hold label with green CI (or no CI at sweep).
+    Held,
+    /// Matching open non-draft PR neither failing nor held has been open at least 7 days at sweep.
+    Stalled,
+}
+
+impl DependencyUpdateReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Failing => "failing",
+            Self::Held => "held",
+            Self::Stalled => "stalled",
+        }
+    }
+}
+
+/// Whether a failed CI entry on a dependency head came from a GitHub check run or commit status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyCheckKind {
+    CheckRun,
+    Status,
+}
+
+impl DependencyCheckKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CheckRun => "check_run",
+            Self::Status => "status",
+        }
+    }
+}
+
+/// One failed check run or commit status reported on a failing dependency head.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DependencyFailure {
+    pub kind: DependencyCheckKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conclusion: Option<String>,
 }
 
 /// A completed CI result for one candidate commit. How GitHub's combined

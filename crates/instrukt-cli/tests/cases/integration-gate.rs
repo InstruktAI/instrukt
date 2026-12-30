@@ -620,16 +620,57 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
         assert_eq!(project.rt.started_count(), 0);
     }
 
-    // The required failure is on the second page of the selected head's checks.
-    let mut report_failure = |project: &mut Tracked, id| {
-        let successful: Vec<_> = (1..=30).map(|id| serde_json::json!({"id": id, "name": format!("successful-{id}"), "status": "completed", "conclusion": "success"})).collect();
+    // While one check failed and another check run is still in progress, wait
+    // until running checks complete before waking the integrator.
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &head,
+            "required test",
+            CheckRun::Completed(Conclusion::Failure),
+        )
+        .unwrap();
+    project
+        .github
+        .set_check_run(REPOSITORY, &head, "slow shard", CheckRun::InProgress)
+        .unwrap();
+    sweep_clock += jiff::SignedDuration::from_mins(31);
+    project.tick_at(&sweep_clock.to_string()).success();
+    assert_eq!(project.rt.started_count(), 0);
+
+    // Once all check runs finish (with a failure on page 2) AND a commit status
+    // fails, emit one state event for the branch combining both failures.
+    project
+        .github
+        .set_status(
+            REPOSITORY,
+            &head,
+            "renovate/artifacts",
+            common::github::StatusState::Failure,
+        )
+        .unwrap();
+    let mut report_failure = |project: &mut Tracked, target_head: &str, id: u64| {
+        let successful: Vec<_> = (1..=30)
+            .map(|id| {
+                serde_json::json!({
+                    "id": id,
+                    "name": format!("successful-{id}"),
+                    "status": "completed",
+                    "conclusion": "success"
+                })
+            })
+            .collect();
         for (suffix, checks) in [
-            (format!("/commits/{head}/check-runs"), successful),
+            (format!("/commits/{target_head}/check-runs"), successful),
             (
-                format!("/commits/{head}/check-runs?page=2"),
-                vec![
-                    serde_json::json!({"id": id, "name": "required test", "status": "completed", "conclusion": "failure"}),
-                ],
+                format!("/commits/{target_head}/check-runs?page=2"),
+                vec![serde_json::json!({
+                    "id": id,
+                    "name": "required test",
+                    "status": "completed",
+                    "conclusion": "failure"
+                })],
             ),
         ] {
             project
@@ -648,23 +689,40 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
         sweep_clock += jiff::SignedDuration::from_mins(31);
         project.tick_at(&sweep_clock.to_string()).success();
     };
-    let assert_evidence = |message: &str, id| {
+    let assert_evidence = |message: &str, target_head: &str, run_id: u64| {
         let events: Vec<serde_json::Value> = message
             .lines()
             .filter(|line| line.starts_with('{'))
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0]["type"], "runner.dependency_failing");
+        assert_eq!(events[0]["type"], "runner.dependency_update_waiting");
         assert_eq!(
-            events[0]["data"],
+            events[0]["subject"],
+            format!("repository_ref:demo/refs/heads/{branch}")
+        );
+        assert_eq!(events[0]["data"]["project"], "demo");
+        assert_eq!(events[0]["data"]["branch"], branch);
+        assert_eq!(events[0]["data"]["head"], target_head);
+        assert_eq!(events[0]["data"]["pull_request"], serde_json::Value::Null);
+        assert_eq!(events[0]["data"]["reason"], "failing");
+        let failed = events[0]["data"]["failed"].as_array().unwrap();
+        assert_eq!(failed.len(), 2);
+        assert_eq!(
+            failed[0],
             serde_json::json!({
-                "project": "demo", "branch": branch, "head": head,
-                "check_run_id": id, "check_name": "required test", "conclusion": "failure",
+                "kind": "check_run",
+                "id": run_id,
+                "name": "required test",
+                "conclusion": "failure",
             })
         );
+        assert_eq!(failed[1]["kind"], "status");
+        assert!(failed[1]["id"].as_u64().is_some());
+        assert_eq!(failed[1]["name"], "renovate/artifacts");
+        assert_eq!(failed[1]["conclusion"], "failure");
     };
-    report_failure(&mut project, 901);
+    report_failure(&mut project, &head, 901);
     assert_eq!(project.rt.started_count(), 1);
     let opening = project.rt.opening("s1");
     let destination: Vec<_> = opening
@@ -678,17 +736,393 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
     Role: integrator
     Home: project:demo
     ");
-    assert_evidence(&opening, 901);
+    assert_evidence(&opening, &head, 901);
+
+    // Repeating the same failed run on the same head produces no duplicate delivery.
     project.rt.set_status("s1", "ended ok");
-    report_failure(&mut project, 901);
+    report_failure(&mut project, &head, 901);
     assert_eq!(project.rt.started_count(), 1);
     assert_eq!(project.rt.sent_count("s1"), 0);
 
-    // A failed rerun is fresh evidence, not another delivery of the same run.
-    report_failure(&mut project, 902);
+    // A failed rerun on the unchanged head (new run id) is fresh evidence.
+    report_failure(&mut project, &head, 902);
     assert_eq!(project.rt.started_count(), 1);
     assert_eq!(project.rt.sent_count("s1"), 1);
-    assert_evidence(&project.rt.sent("s1", 1), 902);
+    assert_evidence(&project.rt.sent("s1", 1), &head, 902);
+
+    // While the integrator is busy (only-at-entry), two successive failing heads
+    // on the same branch coalesce via State supersession so only the newest
+    // head is delivered once the integrator becomes idle.
+    project.rt.set_status("s1", "running");
+    updater.write("dependency.txt", "rebased dependency update 1\n");
+    let head2 = updater.commit("build: rebase pinned dependency 1");
+    updater.git([
+        "push",
+        "--quiet",
+        "--force",
+        "origin",
+        &format!("HEAD:refs/heads/{branch}"),
+    ]);
+    project
+        .github
+        .set_status(
+            REPOSITORY,
+            &head2,
+            "renovate/artifacts",
+            common::github::StatusState::Failure,
+        )
+        .unwrap();
+    report_failure(&mut project, &head2, 903);
+    assert_eq!(project.rt.sent_count("s1"), 1);
+
+    updater.write("dependency.txt", "rebased dependency update 2\n");
+    let head3 = updater.commit("build: rebase pinned dependency 2");
+    updater.git([
+        "push",
+        "--quiet",
+        "--force",
+        "origin",
+        &format!("HEAD:refs/heads/{branch}"),
+    ]);
+    project
+        .github
+        .set_status(
+            REPOSITORY,
+            &head3,
+            "renovate/artifacts",
+            common::github::StatusState::Failure,
+        )
+        .unwrap();
+    report_failure(&mut project, &head3, 904);
+    assert_eq!(project.rt.sent_count("s1"), 1);
+
+    project.rt.set_status("s1", "ended ok");
+    sweep_clock += jiff::SignedDuration::from_mins(1);
+    project.tick_at(&sweep_clock.to_string()).success();
+    assert_eq!(project.rt.sent_count("s1"), 2);
+    assert_evidence(&project.rt.sent("s1", 2), &head3, 904);
+}
+
+// spec: project/instrukt/spec/feature/runner/event-activation UC-EA8
+#[test]
+fn held_and_stalled_dependency_pull_requests_wake_integrator_without_disturbing_automerge() {
+    let mut project = Tracked::integrating();
+    project
+        .github
+        .serve_branches_from(REPOSITORY, &project.env.path("demo-origin.git"))
+        .unwrap();
+    let updater = project
+        .env
+        .clone_repo(&project.env.path("demo-origin.git"), "updater");
+
+    // 1. Label arrives BEFORE CI turns green (`renovate/alpha-2.x`).
+    updater.write("alpha.txt", "v2\n");
+    let alpha_head = updater.commit("build(deps): update alpha to v2");
+    updater.git([
+        "push",
+        "--quiet",
+        "origin",
+        "HEAD:refs/heads/renovate/alpha-2.x",
+    ]);
+    let pr_alpha = project
+        .github
+        .seed_pull(
+            REPOSITORY,
+            common::github::PullSeed {
+                title: "chore(deps): update alpha to v2".into(),
+                head: "renovate/alpha-2.x".into(),
+                base: "main".into(),
+                draft: false,
+                login: Some("renovate[bot]".into()),
+                association: Some("NONE".into()),
+                fork: None,
+            },
+        )
+        .unwrap();
+    project
+        .github
+        .edit_issue(REPOSITORY, pr_alpha, |view| {
+            view.labels.push("needs-agent".into());
+        })
+        .unwrap();
+    project
+        .github
+        .set_check_run(REPOSITORY, &alpha_head, "ci", CheckRun::InProgress)
+        .unwrap();
+
+    // 2. Unlabelled green PR (`renovate/beta-1.x`): stays untouched while young,
+    //    then gets `needs-agent` label AFTER CI is already green.
+    updater.git(["checkout", "--quiet", "main"]);
+    updater.write("beta.txt", "v1.2\n");
+    let beta_head = updater.commit("build(deps): update beta to v1.2");
+    updater.git([
+        "push",
+        "--quiet",
+        "origin",
+        "HEAD:refs/heads/renovate/beta-1.x",
+    ]);
+    let pr_beta = project
+        .github
+        .seed_pull(
+            REPOSITORY,
+            common::github::PullSeed {
+                title: "chore(deps): update beta to v1.2".into(),
+                head: "renovate/beta-1.x".into(),
+                base: "main".into(),
+                draft: false,
+                login: Some("renovate[bot]".into()),
+                association: Some("NONE".into()),
+                fork: None,
+            },
+        )
+        .unwrap();
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &beta_head,
+            "ci",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
+
+    // 3. Draft PR with `needs-agent` and green CI: ignored.
+    updater.git(["checkout", "--quiet", "main"]);
+    updater.write("draft.txt", "v3\n");
+    let draft_head = updater.commit("build(deps): draft update");
+    updater.git([
+        "push",
+        "--quiet",
+        "origin",
+        "HEAD:refs/heads/renovate/draft-3.x",
+    ]);
+    let pr_draft = project
+        .github
+        .seed_pull(
+            REPOSITORY,
+            common::github::PullSeed {
+                title: "chore(deps): draft update".into(),
+                head: "renovate/draft-3.x".into(),
+                base: "main".into(),
+                draft: true,
+                login: Some("renovate[bot]".into()),
+                association: Some("NONE".into()),
+                fork: None,
+            },
+        )
+        .unwrap();
+    project
+        .github
+        .edit_issue(REPOSITORY, pr_draft, |view| {
+            view.labels.push("needs-agent".into());
+        })
+        .unwrap();
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &draft_head,
+            "ci",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
+
+    // 4. Unlabelled PR (`renovate/gamma-1.x`): green and young -> no event;
+    //    at 7+ days sweep -> emits `stalled` once even after rebase.
+    updater.git(["checkout", "--quiet", "main"]);
+    updater.write("gamma.txt", "v1.1\n");
+    let gamma_head = updater.commit("build(deps): update gamma");
+    updater.git([
+        "push",
+        "--quiet",
+        "origin",
+        "HEAD:refs/heads/renovate/gamma-1.x",
+    ]);
+    let pr_gamma = project
+        .github
+        .seed_pull(
+            REPOSITORY,
+            common::github::PullSeed {
+                title: "chore(deps): update gamma".into(),
+                head: "renovate/gamma-1.x".into(),
+                base: "main".into(),
+                draft: false,
+                login: Some("renovate[bot]".into()),
+                association: Some("NONE".into()),
+                fork: None,
+            },
+        )
+        .unwrap();
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &gamma_head,
+            "ci",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
+
+    // 12 hours after creation: alpha is pending, beta/gamma are unlabelled
+    // green, draft is draft -> zero wakes.
+    project.tick_at("2026-01-01T12:00:00Z").success();
+    assert_eq!(project.rt.started_count(), 0);
+
+    // Idle tick 1 minute later (no sweep, no notices, unchanged heads) makes
+    // zero GitHub calls.
+    let before_idle = project.github.requests().unwrap().len();
+    project.tick_at("2026-01-01T12:01:00Z").success();
+    assert_eq!(project.github.requests().unwrap().len(), before_idle);
+    assert_eq!(project.rt.started_count(), 0);
+
+    // Alpha CI turns green -> emits `held` (label-before-CI order).
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &alpha_head,
+            "ci",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
+    project.tick_at("2026-01-01T12:35:00Z").success();
+    assert_eq!(project.rt.started_count(), 1);
+    let parse_events = |msg: &str| -> Vec<serde_json::Value> {
+        msg.lines()
+            .filter(|line| line.starts_with('{'))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    let alpha_events = parse_events(&project.rt.opening("s1"));
+    assert_eq!(alpha_events.len(), 1);
+    assert_eq!(alpha_events[0]["type"], "runner.dependency_update_waiting");
+    assert_eq!(
+        alpha_events[0]["data"],
+        serde_json::json!({
+            "project": "demo",
+            "branch": "renovate/alpha-2.x",
+            "head": alpha_head,
+            "pull_request": pr_alpha,
+            "reason": "held",
+            "failed": [],
+        })
+    );
+    project.rt.set_status("s1", "ended ok");
+
+    // Beta receives `needs-agent` label AFTER CI already turned green -> emits `held`.
+    project
+        .github
+        .edit_issue(REPOSITORY, pr_beta, |view| {
+            view.labels.push("needs-agent".into());
+        })
+        .unwrap();
+    project.tick_at("2026-01-01T13:10:00Z").success();
+    assert_eq!(project.rt.sent_count("s1"), 1);
+    let beta_events = parse_events(&project.rt.sent("s1", 1));
+    assert_eq!(beta_events.len(), 1);
+    assert_eq!(
+        beta_events[0]["data"],
+        serde_json::json!({
+            "project": "demo",
+            "branch": "renovate/beta-1.x",
+            "head": beta_head,
+            "pull_request": pr_beta,
+            "reason": "held",
+            "failed": [],
+        })
+    );
+    project.rt.set_status("s1", "ended ok");
+
+    // After 7 days at sweep, unlabelled gamma emits `stalled` once.
+    project.tick_at("2026-01-08T01:00:00Z").success();
+    assert_eq!(project.rt.sent_count("s1"), 2);
+    let gamma_events = parse_events(&project.rt.sent("s1", 2));
+    assert_eq!(gamma_events.len(), 1);
+    assert_eq!(
+        gamma_events[0]["data"],
+        serde_json::json!({
+            "project": "demo",
+            "branch": "renovate/gamma-1.x",
+            "head": gamma_head,
+            "pull_request": pr_gamma,
+            "reason": "stalled",
+            "failed": [],
+        })
+    );
+    project.rt.set_status("s1", "ended ok");
+
+    // Rebasing gamma to a new head does not re-emit `stalled` for the same PR.
+    updater.git(["checkout", "--quiet", "renovate/gamma-1.x"]);
+    updater.write("gamma.txt", "v1.1 rebased\n");
+    let gamma_rebased = updater.commit("build(deps): rebase gamma");
+    updater.git([
+        "push",
+        "--quiet",
+        "--force",
+        "origin",
+        "HEAD:refs/heads/renovate/gamma-1.x",
+    ]);
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &gamma_rebased,
+            "ci",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
+    project.tick_at("2026-01-08T02:00:00Z").success();
+    assert_eq!(project.rt.sent_count("s1"), 2);
+
+    // An unauthorized 403 on `/pulls` does not block `failing` CI detection.
+    updater.git(["checkout", "--quiet", "main"]);
+    updater.write("delta.txt", "v4\n");
+    let delta_head = updater.commit("build(deps): update delta");
+    updater.git([
+        "push",
+        "--quiet",
+        "origin",
+        "HEAD:refs/heads/renovate/delta-4.x",
+    ]);
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &delta_head,
+            "ci",
+            CheckRun::Completed(Conclusion::Failure),
+        )
+        .unwrap();
+    project
+        .github
+        .respond_once(
+            "GET",
+            "/pulls",
+            common::github::CannedResponse {
+                status: 403,
+                body: serde_json::json!({"message": "Resource not accessible by integration"}),
+                headers: Vec::new(),
+            },
+        )
+        .unwrap();
+    project.tick_at("2026-01-08T03:00:00Z").success();
+    assert_eq!(project.rt.sent_count("s1"), 3);
+    let delta_events = parse_events(&project.rt.sent("s1", 3));
+    assert_eq!(delta_events.len(), 1);
+    assert_eq!(delta_events[0]["data"]["project"], "demo");
+    assert_eq!(delta_events[0]["data"]["branch"], "renovate/delta-4.x");
+    assert_eq!(delta_events[0]["data"]["head"], delta_head);
+    assert_eq!(
+        delta_events[0]["data"]["pull_request"],
+        serde_json::Value::Null
+    );
+    assert_eq!(delta_events[0]["data"]["reason"], "failing");
+    let delta_failed = delta_events[0]["data"]["failed"].as_array().unwrap();
+    assert_eq!(delta_failed.len(), 1);
+    assert_eq!(delta_failed[0]["kind"], "check_run");
+    assert!(delta_failed[0]["id"].as_u64().is_some());
+    assert_eq!(delta_failed[0]["name"], "ci");
+    assert_eq!(delta_failed[0]["conclusion"], "failure");
 }
 
 /// How many `name` events the log holds whose envelope names `commit`.

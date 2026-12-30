@@ -323,15 +323,22 @@ that can require notification. Ordinary approval and new-intent requests
 remain in the responsible agent's thread. The runner owns whether and how an
 anomaly is notified; the integration gate reports the unresolved failure.
 
-### Failed dependency updates
+### Dependency updates
 
-`runner.dependency_failing` reaches the standing integrator through the same
-failed-check delivery path as `runner.main_failing`, with the exact dependency
-branch, head and failed check run. Observation is owned by
+`runner.dependency_update_waiting` (and legacy `runner.dependency_failing`
+during fleet rollout) reaches the standing integrator through the same event
+path as `runner.main_failing`, naming the dependency branch, commit, optional
+pull request, reason (`failing`, `held`, or `stalled`), and any failed check
+runs or commit statuses. Observation is owned by
 `project/instrukt/spec/feature/runner/event-activation`; this context owns the
-response. The integrator reads the check evidence, judges whether it warrants
-a bug, deduplicates against existing work and files it once when warranted.
-Dependency-branch failure does not imply red main or trigger a revert of main.
+settlement. The integrator inspects the open dependency set together, routes
+specialized groups declared in `project/<slug>/spec/dependency-update-focus` to
+their project procedures, clears shared root causes first, evaluates resolved
+dependency diffs beyond passing checks, settles each update (merging with
+independent review, repairing/replacing within bounded scope, filing or reusing
+a todo and closing the pull request, or closing with reason), and leaves
+healthy non-breaking updates for the bot to automerge. Dependency-branch
+failures do not imply red main or trigger a revert of main.
 
 ### Mechanical canonical-checkout synchronization
 
@@ -403,13 +410,12 @@ But a dirty checkout or non-fast-forward history is reported and preserved for r
 
 Repository todos share one `<slug>/work` worktree.
 
-### UC-IG6: A developer gets failed dependency updates assessed without watching every bot PR
+### UC-IG6: A developer gets open dependency updates settled without watching every bot PR
 
 ```gherkin
-Given a developer has dependency-update failure evidence for their integrator to assess
-When their integrator assesses that evidence
-Then it judges whether the failure warrants a bug
-And when warranted it records the bug work once, reusing matching existing work
+Given a developer has open dependency-update waiting evidence (`failing`, `held`, or `stalled`) for their integrator
+When their integrator settles the open dependency updates
+Then it routes focus-declared groups to their project procedure, clears shared causes, merges sound held updates or bounded repairs with independent review, and files or reuses a todo for larger work while leaving healthy non-breaking updates to automerge
 ```
 
 ### UC-IG7: A developer's agent decides whether its commit owes review

@@ -36,6 +36,7 @@ const RUN_LOCK_WAIT: Duration = Duration::from_secs(120);
 
 mod _command;
 pub use _command::{Command, Invocation, LaunchOutcome, Maintenance, WorkerIdentity};
+mod _dependency_updates;
 mod _github_pass;
 pub(crate) use _github_pass::RoundTrigger;
 mod _capacity_watch;
@@ -1322,6 +1323,7 @@ fn event_platform(
 pub(crate) struct ProjectOwedSources {
     pub(crate) ci_commits: std::collections::BTreeSet<instrukt_core::ids::CommitSha>,
     pub(crate) review_listing: bool,
+    pub(crate) dependency_listing: bool,
     pub(crate) coreview_pulls: std::collections::BTreeSet<u64>,
     pub(crate) proposals: bool,
     pub(crate) sweep: bool,
@@ -1332,6 +1334,7 @@ impl ProjectOwedSources {
     fn is_empty(&self) -> bool {
         self.ci_commits.is_empty()
             && !self.review_listing
+            && !self.dependency_listing
             && self.coreview_pulls.is_empty()
             && !self.proposals
             && !self.sweep
@@ -1357,6 +1360,9 @@ impl ProjectOwedSources {
 
     pub(crate) fn retain_notices(&mut self, notices: &consumers::ProjectNotices, sweep: bool) {
         self.ci_commits.extend(notices.commits.iter().cloned());
+        if !notices.pull_requests.is_empty() {
+            self.dependency_listing = true;
+        }
         self.retain_review_notices(notices, sweep);
     }
 }

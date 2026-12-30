@@ -91,7 +91,7 @@ dedicated observation database or lock file exists.
 | Owned by a todo's work lifecycle | None; that lifecycle reviews it. |
 | Head branch in a fork | None. |
 | Author outside the project's trusted authors | None. |
-| Opened by an automated dependency-update bot | None; a failed dependency update is assessed under `project/instrukt/spec/feature/workflow/integration-gate`. |
+| Opened by an automated dependency-update bot | None; open dependency updates that fail, carry the `needs-agent` hold label, or stall are settled by the standing integrator under `project/instrukt/spec/feature/workflow/integration-gate`. |
 | Opened by the reviewer identity's own bot | None; an independent review needs an identity other than the author's (`project/instrukt/spec/feature/work/github-apps`, Role selection). |
 
 A trusted author is the repository's owner, a member of its organization, a

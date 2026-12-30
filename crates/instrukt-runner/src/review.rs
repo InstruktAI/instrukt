@@ -8,7 +8,7 @@ mod _asks;
 mod _eligibility;
 mod _held;
 mod _observation;
-pub(crate) use _observation::load_cached_open_pulls;
+pub(crate) use _observation::{OpenPullsRequest, load_cached_open_pulls, open_pulls};
 mod _prepare;
 mod _presence;
 mod _proposals;
@@ -81,10 +81,19 @@ pub(crate) struct ReviewPass<'a> {
 /// The remote the project's checkout is fetched from.
 const REMOTE: &str = "origin";
 
+/// Outcome of one automatic-review pass, sharing the loaded open pull requests
+/// with dependency-update observation so one round lists GitHub PRs at most once.
+pub(crate) struct PassOutcome {
+    pub(crate) completed: bool,
+    pub(crate) pulls: Option<Vec<serde_json::Value>>,
+    pub(crate) pulls_refreshed: bool,
+}
+
 /// Automatic review's part of the GitHub pass, on a project this pass
 /// admitted: consumes [`PreparedReview`] without repeating Git fetches or
-/// local reads. Returns `true` when the pass completed without a transient
-/// failure that leaves sweep/notice reads unfinished.
+/// local reads. When `force_listing` is true (e.g. a newly discovered
+/// dependency branch needs PR metadata), the conditional open-PR listing runs
+/// once and its result is returned for reuse.
 #[allow(
     clippy::too_many_arguments,
     reason = "one pass over the project's resolved GitHub source"
@@ -99,16 +108,21 @@ pub(crate) fn pass(
     api_url: &str,
     repository: &str,
     prepared: PreparedReview,
+    force_listing: bool,
     trigger: &mut crate::runner::RoundTrigger<'_>,
     gate: &instrukt_outside::Gate,
     clock: &dyn Fn() -> Timestamp,
-) -> bool {
+) -> PassOutcome {
     let project = &considered.project;
     let Some(port) = &cx.wiring.review else {
         trigger
             .owed
             .retain_review_notices(trigger.notices, trigger.sweep);
-        return false;
+        return PassOutcome {
+            completed: false,
+            pulls: None,
+            pulls_refreshed: false,
+        };
     };
     let pass = ReviewPass {
         home: cx.home,
@@ -133,14 +147,18 @@ pub(crate) fn pass(
         credentials: cx.wiring.github_credentials.as_deref(),
         contributor_intake: considered.contributor_intake,
     };
-    match observe(&pass, prepared, trigger) {
-        Ok(completed) => completed,
+    match observe(&pass, prepared, force_listing, trigger) {
+        Ok(outcome) => outcome,
         Err(error) => {
             trigger
                 .owed
                 .retain_review_notices(trigger.notices, trigger.sweep);
             tracing::warn!(event = "review_observation_failed", project = %project.slug, error = %error);
-            false
+            PassOutcome {
+                completed: false,
+                pulls: None,
+                pulls_refreshed: false,
+            }
         }
     }
 }
@@ -151,8 +169,9 @@ pub(crate) fn pass(
 pub(crate) fn observe(
     pass: &ReviewPass<'_>,
     prepared: PreparedReview,
+    force_listing: bool,
     trigger: &mut crate::runner::RoundTrigger<'_>,
-) -> Result<bool, String> {
+) -> Result<PassOutcome, String> {
     let project = &pass.project.slug;
     let proposals = pass.company.filter(|_| prepared.is_company_repo);
     let mut fetched = false;
@@ -170,7 +189,9 @@ pub(crate) fn observe(
     let need_listing = trigger.sweep
         || !trigger.notices.pull_requests.is_empty()
         || pulls_changed
-        || trigger.owed.review_listing;
+        || trigger.owed.review_listing
+        || force_listing;
+    let pulls_refreshed = need_listing;
     let pulls = if need_listing {
         let mut interval = None;
         let listed = _observation::open_pulls(
@@ -182,6 +203,7 @@ pub(crate) fn observe(
                 token: pass.token,
                 gate: pass.gate,
                 meter: pass.meter,
+                caller: "runner.review.observe",
             },
             &mut interval,
         );
@@ -408,7 +430,11 @@ pub(crate) fn observe(
     let completed = !trigger.owed.review_listing
         && trigger.owed.coreview_pulls.is_empty()
         && !trigger.owed.proposals;
-    Ok(completed)
+    Ok(PassOutcome {
+        completed,
+        pulls: Some(pulls),
+        pulls_refreshed,
+    })
 }
 
 /// Observes pull-request co-review input on open eligible pull requests and

@@ -253,13 +253,13 @@ credentials, and integrator participant.
 
 `project/instrukt/spec/feature/runner/event-activation` owns observation of the
 current selected branch heads. Each new nightly pin produces a new commit, so
-its failed contract check enters the existing `runner.dependency_failing`
-route with that branch, head, check-run identity, and conclusion. Existing
-occurrence deduplication remains unchanged. The branch's pin and retained
-contract result identify the upstream release for the integrator's assessment
-and warranted, deduplicated bug filing under
-`project/instrukt/spec/feature/workflow/integration-gate`. A nightly failure
-belongs to the dependency branch and does not report a broken canonical
+its failed contract check enters the existing `runner.dependency_update_waiting`
+route (`reason: failing`) with that branch, head, and failed check name and
+conclusion. State supersession per branch coalesces superseded heads before
+delivery. The branch's pin and retained contract result identify the upstream
+release for the integrator's settlement and warranted, deduplicated bug filing
+under `project/instrukt/spec/feature/workflow/integration-gate`. A nightly
+failure belongs to the dependency branch and does not report a broken canonical
 delivery. Successful checks wake no T3 watcher.
 
 ## Use cases

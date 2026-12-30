@@ -7,6 +7,7 @@ use instrukt_core::github;
 use instrukt_core::ids::CommitSha;
 use jiff::Timestamp;
 
+use super::_dependency_updates;
 use super::{Considered, ProjectOwedSources, RunnerContext};
 use crate::ci::{self, CiClient, CiRead};
 use crate::consumers::ProjectNotices;
@@ -42,6 +43,7 @@ pub(crate) struct RoundTrigger<'a> {
 struct CiPlan {
     read_heads: BTreeMap<(ReadSubjectKind, String), CommitSha>,
     dependencies: Option<Vec<(String, CommitSha)>>,
+    git_found_new_deps: Vec<(String, CommitSha)>,
     active_commits: BTreeSet<CommitSha>,
     wanted: BTreeSet<CommitSha>,
 }
@@ -64,6 +66,7 @@ fn plan_ci_reads(
     let head = observed.remote_main.as_ref();
     let mut active_commits = BTreeSet::new();
     let mut git_found_new = BTreeSet::new();
+    let mut git_found_new_deps = Vec::new();
     if let Some(sha) = candidate {
         active_commits.insert(sha.clone());
         if read_heads.get(&(ReadSubjectKind::Candidate, CANDIDATE_SUBJECT_KEY.to_owned()))
@@ -85,6 +88,7 @@ fn plan_ci_reads(
             active_commits.insert(sha.clone());
             if read_heads.get(&(ReadSubjectKind::Dependency, branch.clone())) != Some(sha) {
                 git_found_new.insert(sha.clone());
+                git_found_new_deps.push((branch.clone(), sha.clone()));
             }
         }
         // Only drop stale owed commits when dependency discovery succeeded; a
@@ -111,6 +115,7 @@ fn plan_ci_reads(
     CiPlan {
         read_heads,
         dependencies,
+        git_found_new_deps,
         active_commits,
         wanted,
     }
@@ -198,13 +203,41 @@ pub(super) fn github_pass(
     } else {
         None
     };
+    let has_dependencies = ci_plan
+        .dependencies
+        .as_ref()
+        .is_some_and(|deps| !deps.is_empty());
+    if !has_dependencies {
+        trigger.owed.dependency_listing = false;
+    }
+    let dep_listing_owed = if !has_dependencies {
+        false
+    } else if trigger.sweep
+        || !trigger.notices.pull_requests.is_empty()
+        || trigger.owed.dependency_listing
+    {
+        true
+    } else if !ci_plan.git_found_new_deps.is_empty() {
+        match crate::review::load_cached_open_pulls(state, &project.slug) {
+            Ok(cached) => {
+                let matched = _dependency_updates::match_dependency_pulls(&cached, &repository);
+                ci_plan
+                    .git_found_new_deps
+                    .iter()
+                    .any(|pair| !matched.contains_key(pair))
+            }
+            Err(_) => true,
+        }
+    } else {
+        false
+    };
     let ci_owed = !ci_plan.wanted.is_empty();
     let review_owed = prepared_review
         .as_ref()
         .is_some_and(|prepared| prepared.github_owed);
-    if !ci_owed && !review_owed {
+    if !ci_owed && !review_owed && !dep_listing_owed {
         let unmet = considered.review && trigger.owed.review_readiness_unmet;
-        let ci_ok = ci_read(
+        let ci_outcome = ci_read(
             cx,
             state,
             log,
@@ -233,14 +266,16 @@ pub(super) fn github_pass(
                 &api_url,
                 &repository,
                 prepared,
+                false,
                 trigger,
                 gate,
                 clock,
             )
+            .completed
         } else {
             true
         };
-        return ci_ok && review_ok;
+        return ci_outcome.completed && review_ok;
     }
     if let Some(wait) = gate.waiting(&ci::source_gate_key(&project.slug)) {
         trigger.owed.retain_notices(trigger.notices, trigger.sweep);
@@ -248,6 +283,9 @@ pub(super) fn github_pass(
             .owed
             .ci_commits
             .extend(ci_plan.wanted.iter().cloned());
+        if dep_listing_owed {
+            trigger.owed.dependency_listing = true;
+        }
         // Still allow purely local candidate reassessment against cached state
         // without issuing any GitHub credentials or requests.
         let local_plan = CiPlan {
@@ -288,7 +326,7 @@ pub(super) fn github_pass(
         }
         (false, _) => None,
     };
-    let ci_ok = ci_read(
+    let ci_outcome = ci_read(
         cx,
         state,
         log,
@@ -316,52 +354,126 @@ pub(super) fn github_pass(
         &project.slug,
         readiness.as_ref(),
     );
-    let review_ok = match readiness {
-        Some(instrukt_core::interfaces::ReviewReadiness::Met { observation }) => {
-            trigger.owed.review_readiness_unmet = false;
-            if let Some(prepared) = prepared_review {
-                crate::review::pass(
-                    cx,
-                    state,
-                    log,
-                    considered,
-                    observed.candidate.as_ref(),
-                    observation.token(),
-                    &api_url,
-                    &repository,
-                    prepared,
-                    trigger,
-                    gate,
-                    clock,
-                )
-            } else {
-                true
+    let (review_ok, mut dep_pulls, mut pulls_refreshed, allow_standalone_dep_pulls) =
+        match readiness {
+            Some(instrukt_core::interfaces::ReviewReadiness::Met { observation }) => {
+                trigger.owed.review_readiness_unmet = false;
+                if let Some(prepared) = prepared_review {
+                    let outcome = crate::review::pass(
+                        cx,
+                        state,
+                        log,
+                        considered,
+                        observed.candidate.as_ref(),
+                        observation.token(),
+                        &api_url,
+                        &repository,
+                        prepared,
+                        dep_listing_owed,
+                        trigger,
+                        gate,
+                        clock,
+                    );
+                    if outcome.pulls.is_some() {
+                        trigger.owed.dependency_listing = false;
+                    } else if dep_listing_owed {
+                        trigger.owed.dependency_listing = true;
+                    }
+                    (
+                        outcome.completed,
+                        outcome.pulls,
+                        outcome.pulls_refreshed,
+                        false,
+                    )
+                } else {
+                    (true, None, false, true)
+                }
             }
-        }
-        Some(instrukt_core::interfaces::ReviewReadiness::Unmet(finding)) => {
-            trigger.owed.review_readiness_unmet = true;
-            tracing::warn!(event = "review_readiness_unmet", project = %project.slug, finding = %finding);
-            true
-        }
-        Some(instrukt_core::interfaces::ReviewReadiness::CannotAsk(cause)) => {
-            trigger
-                .owed
-                .retain_review_notices(trigger.notices, trigger.sweep);
-            tracing::warn!(event = "review_readiness_unavailable", project = %project.slug, cause = %cause);
-            false
-        }
-        None => {
-            if considered.review {
+            Some(instrukt_core::interfaces::ReviewReadiness::Unmet(finding)) => {
+                trigger.owed.review_readiness_unmet = true;
+                tracing::warn!(event = "review_readiness_unmet", project = %project.slug, finding = %finding);
+                (true, None, false, true)
+            }
+            Some(instrukt_core::interfaces::ReviewReadiness::CannotAsk(cause)) => {
                 trigger
                     .owed
                     .retain_review_notices(trigger.notices, trigger.sweep);
-                false
-            } else {
-                true
+                if dep_listing_owed {
+                    trigger.owed.dependency_listing = true;
+                }
+                tracing::warn!(event = "review_readiness_unavailable", project = %project.slug, cause = %cause);
+                (false, None, false, false)
             }
-        }
+            None => {
+                if considered.review {
+                    trigger
+                        .owed
+                        .retain_review_notices(trigger.notices, trigger.sweep);
+                    if dep_listing_owed {
+                        trigger.owed.dependency_listing = true;
+                    }
+                    (false, None, false, false)
+                } else {
+                    (true, None, false, true)
+                }
+            }
+        };
+
+    let dep_target = _dependency_updates::DependencyPullsTarget {
+        project: &project.slug,
+        api_url: &api_url,
+        repository: &repository,
     };
-    ci_ok && review_ok
+    let mut dep_pulls_ok = true;
+    if has_dependencies && allow_standalone_dep_pulls {
+        if dep_listing_owed {
+            match _dependency_updates::fetch_dependency_pulls(
+                cx,
+                state,
+                &dep_target,
+                gate,
+                clock,
+                now,
+            ) {
+                _dependency_updates::DependencyPullsFetch::Fetched(pulls) => {
+                    trigger.owed.dependency_listing = false;
+                    dep_pulls = Some(pulls);
+                    pulls_refreshed = true;
+                }
+                _dependency_updates::DependencyPullsFetch::Unauthorized => {
+                    trigger.owed.dependency_listing = false;
+                }
+                _dependency_updates::DependencyPullsFetch::Transient => {
+                    trigger.owed.dependency_listing = true;
+                    dep_pulls_ok = false;
+                }
+            }
+        } else if !ci_outcome.results.is_empty() || trigger.sweep {
+            dep_pulls = crate::review::load_cached_open_pulls(state, &project.slug).ok();
+        }
+    }
+
+    if let Some(deps) = &ci_outcome.dependencies
+        && !deps.is_empty()
+        && (!ci_outcome.results.is_empty() || pulls_refreshed || trigger.sweep)
+    {
+        _dependency_updates::emit_dependency_updates(
+            state,
+            log,
+            &_dependency_updates::DependencyEmitInput {
+                target: dep_target,
+                deps,
+                ci_results: &ci_outcome.results,
+                reviewer_bot: ci_outcome.reviewer_bot.as_ref(),
+                pulls: dep_pulls.as_deref(),
+                pulls_refreshed,
+                sweep: trigger.sweep,
+                now,
+            },
+        );
+    }
+
+    ci_outcome.completed && review_ok && dep_pulls_ok
 }
 
 /// Whether the CI read sets the review status apart and holds the candidate
@@ -446,9 +558,17 @@ fn report_ci_error(
     tracing::warn!(event = "ci_unreadable", project = %project, error = %err);
 }
 
+struct CiReadOutcome {
+    completed: bool,
+    results: BTreeMap<CommitSha, ci::CommitChecks>,
+    reviewer_bot: Option<instrukt_core::github::Bot>,
+    dependencies: Option<Vec<(String, CommitSha)>>,
+}
+
 /// The CI read of the GitHub pass: canonical, candidate and selected
-/// dependency heads, consuming the pre-built [`CiPlan`]. Returns `true` when
-/// all planned reads completed without deferral or error.
+/// dependency heads, consuming the pre-built [`CiPlan`]. Returns whether all
+/// planned reads completed without deferral or error alongside the freshly
+/// observed commit checks for downstream dependency-update evaluation.
 #[allow(
     clippy::too_many_arguments,
     reason = "one pass over the project's resolved GitHub source"
@@ -468,7 +588,7 @@ fn ci_read(
     gate: &instrukt_outside::Gate,
     clock: &dyn Fn() -> Timestamp,
     now: Timestamp,
-) -> bool {
+) -> CiReadOutcome {
     let project = &considered.project;
     let append = |event: &Event| match log.log(event) {
         Ok(_) => true,
@@ -482,6 +602,7 @@ fn ci_read(
     let CiPlan {
         read_heads,
         dependencies,
+        git_found_new_deps: _,
         active_commits,
         mut wanted,
     } = plan;
@@ -539,7 +660,12 @@ fn ci_read(
     }
     if candidate.is_none() && head.is_none() && dependencies.as_ref().is_some_and(Vec::is_empty) {
         trigger.owed.ci_commits.clear();
-        return true;
+        return CiReadOutcome {
+            completed: true,
+            results: BTreeMap::new(),
+            reviewer_bot: None,
+            dependencies,
+        };
     }
 
     // On a project admitted for automatic review, the reviewer bot's review
@@ -551,7 +677,12 @@ fn ci_read(
         let Some(port) = &cx.wiring.review else {
             trigger.owed.ci_commits.extend(wanted);
             tracing::warn!(event = "review_unavailable", project = %project.slug, cause = "work's automatic review capability unavailable");
-            return false;
+            return CiReadOutcome {
+                completed: false,
+                results: BTreeMap::new(),
+                reviewer_bot: None,
+                dependencies,
+            };
         };
         match port.identities() {
             Ok(identities) => (
@@ -564,7 +695,12 @@ fn ci_read(
             Err(error) => {
                 trigger.owed.ci_commits.extend(wanted);
                 tracing::warn!(event = "review_identities_unreadable", project = %project.slug, error = %error);
-                return false;
+                return CiReadOutcome {
+                    completed: false,
+                    results: BTreeMap::new(),
+                    reviewer_bot: None,
+                    dependencies,
+                };
             }
         }
     } else {
@@ -608,7 +744,12 @@ fn ci_read(
                     }),
                     Err(error) => {
                         tracing::warn!(event = "review_verdict_unreadable", project = %project.slug, error = %error);
-                        return false;
+                        return CiReadOutcome {
+                            completed: false,
+                            results: BTreeMap::new(),
+                            reviewer_bot: reviewer_bot.cloned(),
+                            dependencies,
+                        };
                     }
                 },
                 None => gate_hold.map(|hold| ci::ReviewGate {
@@ -634,7 +775,12 @@ fn ci_read(
                 }
             }
         }
-        return true;
+        return CiReadOutcome {
+            completed: true,
+            results: BTreeMap::new(),
+            reviewer_bot: reviewer_bot.cloned(),
+            dependencies,
+        };
     }
 
     // When the candidate is read between sweeps for `no_ci` classification and
@@ -663,7 +809,12 @@ fn ci_read(
     let Some(credentials) = &cx.wiring.github_credentials else {
         tracing::warn!(event="ci_app_unavailable",project=%project.slug,cause="work credential capability unavailable");
         trigger.owed.ci_commits.extend(wanted);
-        return false;
+        return CiReadOutcome {
+            completed: false,
+            results: BTreeMap::new(),
+            reviewer_bot: reviewer_bot.cloned(),
+            dependencies,
+        };
     };
     // Issuance dates GitHub's answers from the moment it begins, so it reads
     // the clock then, not when this wake began: discovery above may have
@@ -680,7 +831,12 @@ fn ci_read(
             }
             tracing::warn!(event="ci_app_unavailable",project=%project.slug,error=%error);
             trigger.owed.ci_commits.extend(wanted);
-            return false;
+            return CiReadOutcome {
+                completed: false,
+                results: BTreeMap::new(),
+                reviewer_bot: reviewer_bot.cloned(),
+                dependencies,
+            };
         }
     };
     let mut client = CiClient::new(
@@ -795,7 +951,12 @@ fn ci_read(
                         }),
                         Err(error) => {
                             tracing::warn!(event = "review_verdict_unreadable", project = %project.slug, error = %error);
-                            return false;
+                            return CiReadOutcome {
+                                completed: false,
+                                results,
+                                reviewer_bot: reviewer_bot.cloned(),
+                                dependencies,
+                            };
                         }
                     }
                 }
@@ -829,33 +990,32 @@ fn ci_read(
                     append(&event);
                 }
             }
-            if let Some(deps) = &dependencies {
-                for (branch, dep_sha) in deps {
-                    if let Some(observed) = results.get(dep_sha) {
-                        for check in &observed.failed_checks {
-                            append(&Event::DependencyFailing {
-                                project: project.slug.clone(),
-                                branch: branch.clone(),
-                                head: dep_sha.clone(),
-                                check_run_id: check.id,
-                                check_name: check.name.clone(),
-                                conclusion: check.conclusion.clone(),
-                            });
-                        }
-                    }
-                }
+            CiReadOutcome {
+                completed: !policy_failed,
+                results,
+                reviewer_bot: reviewer_bot.cloned(),
+                dependencies,
             }
-            !policy_failed
         }
         Ok(CiRead::Deferred(until)) => {
             trigger.owed.ci_commits.extend(wanted);
             tracing::debug!(event = "ci_poll_deferred", project = %project.slug, until = %until);
-            false
+            CiReadOutcome {
+                completed: false,
+                results: BTreeMap::new(),
+                reviewer_bot: reviewer_bot.cloned(),
+                dependencies,
+            }
         }
         Err(err) => {
             report_ci_error(credentials.as_ref(), repository, &project.slug, &err);
             trigger.owed.ci_commits.extend(wanted);
-            false
+            CiReadOutcome {
+                completed: false,
+                results: BTreeMap::new(),
+                reviewer_bot: reviewer_bot.cloned(),
+                dependencies,
+            }
         }
     }
 }

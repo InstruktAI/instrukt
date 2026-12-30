@@ -183,6 +183,8 @@ pub struct CombinedStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct StatusEntry {
+    #[serde(default)]
+    pub id: Option<u64>,
     pub state: String,
     #[serde(default)]
     pub context: Option<String>,
@@ -325,11 +327,16 @@ pub enum CiRead {
     },
 }
 
-/// One observed commit with the original failed check identities for delivery.
+/// One observed commit with the original failed check and status identities for delivery.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitChecks {
     pub state: CiState,
     pub failed_checks: Vec<CheckRun>,
+    /// Failed or errored commit statuses (excluding the reviewer bot's review
+    /// status when automatic review is active).
+    pub failed_statuses: Vec<StatusEntry>,
+    /// True when at least one GitHub check run has not yet completed.
+    pub has_running_checks: bool,
     /// On a project that opted in, the state of the reviewer bot's review
     /// status the commit carries.
     pub review_status: Option<String>,
@@ -469,11 +476,23 @@ pub(crate) fn walk_commit_checks(
         .filter(|run| run.failed())
         .cloned()
         .collect();
+    let failed_statuses = status
+        .statuses
+        .iter()
+        .filter(|entry| matches!(entry.state.as_str(), "failure" | "error"))
+        .cloned()
+        .collect();
+    let has_running_checks = checks
+        .check_runs
+        .iter()
+        .any(|run| run.status != "completed");
     let state = classify(&status, &checks);
     Ok(Some(CommitEvidence {
         checks: CommitChecks {
             state,
             failed_checks,
+            failed_statuses,
+            has_running_checks,
             review_status,
         },
         status,
@@ -1023,6 +1042,7 @@ mod tests {
             statuses: entries
                 .iter()
                 .map(|s| StatusEntry {
+                    id: None,
                     state: (*s).into(),
                     context: None,
                     creator: None,
@@ -1241,6 +1261,7 @@ mod tests {
 
     fn listed(context: &str, state: &str, creator: (u64, &str)) -> StatusEntry {
         StatusEntry {
+            id: None,
             state: state.into(),
             context: Some(context.into()),
             creator: Some(serde_json::json!({"id": creator.0, "node_id": creator.1})),

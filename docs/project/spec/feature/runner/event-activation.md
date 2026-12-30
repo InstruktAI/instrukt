@@ -57,7 +57,7 @@ origin and typed subject; external source payloads remain open domain facts.
 | Workflow | `workflow.finalized` | Finalize-ready work wakes the subscribed standing integrator. |
 | Repositories | `git ls-remote` for configured watched upstream refs on each tick | A changed upstream produces `runner.upstream_changed`. |
 | Candidate CI | Conditional reads of the active candidate's statuses, check runs and the canonical branch's required checks when Git finds a new candidate, a GitHub change names its commit or a sweep runs | The runner wakes the integrator with `runner.ci_completed` for a completed result under `project/instrukt/spec/feature/workflow/integration-gate` (Candidate and verification). |
-| Dependency-update CI | Remote branch heads whose names start with a configured project dependency-update prefix, using the same conditional CI requests at the same moments | Each failed check run produces `runner.dependency_failing` with its exact branch, head, run identity, name and conclusion. It reaches the subscribed integrator through the same event log, transport and activation path as red-main checks. |
+| Dependency-update observation | Remote branch heads whose names start with a configured project dependency-update prefix (`ci.dependency_branch_prefixes`), combining conditional CI status/check-run reads with the shared conditional open pull-request listing | Produces state event `runner.dependency_update_waiting` (subject `repository_ref:<project>/refs/heads/<branch>`) when a selected dependency head is `failing` (red with no running check runs, including failed commit statuses as well as check runs), `held` (open non-draft repository PR carries the `needs-agent` label with green CI, or nothing reported at sweep), or `stalled` (at sweep only, open non-draft repository PR neither failing nor held open at least 7 days). Reaches the subscribed integrator through the same event log, transport and activation path as red-main checks. |
 | Canonical CI | Conditional requests for the CI status of remote canonical main's head commit, at the same moments | When that commit's CI completes red, produce `runner.main_failing` once for that commit and wake the integrator. |
 
 The active candidate SHA is the fetched `origin/integrate` head not yet
@@ -71,14 +71,43 @@ procedure subscribed to them through the same event log, transport and
 activation path.
 
 The project layer selects watched refs with `events.watch: [{remote, ref}]`.
-`ci.dependency_branch_prefixes` selects dependency-update branches. Only their
-current remote heads are observed; an empty list disables this source. The
-runner reports failed runs, including required runs, without deciding whether
-their evidence warrants a bug. Integration owns that judgment under
-`project/instrukt/spec/feature/workflow/integration-gate`. Repeated observation
-of the same branch/head/run/conclusion is idempotent; a new head or failed rerun
-is fresh evidence. The source needs the existing Git remote and GitHub observation
-credentials, not a webhook or separate failure delivery service.
+`ci.dependency_branch_prefixes` selects dependency-update branches (defaulting
+to `["renovate/"]`). Only their current remote heads are observed; an empty
+list disables this source. The runner emits `runner.dependency_update_waiting`
+as a state event per branch (`repository_ref:<project>/refs/heads/<branch>`) so
+a newer head after a rebase supersedes older undelivered activations for the
+same branch:
+
+- **`failing`:** the commit's CI is red (any failed check run or failed commit
+  status) and no check run is still running, skipping commits whose matching
+  open repository pull request is a draft. Works both with and without an open
+  pull request (including PR-less `upstream/` branches). Includes the sorted
+  list of failed check runs and commit statuses (`kind`, `id`, `name`,
+  `conclusion`) and the matching pull request number when present. Repeated
+  observation of the same head and failed run/status set is idempotent; a new
+  head or a failed rerun on the unchanged head is fresh evidence.
+- **`held`:** an open, non-draft pull request in the project's repository
+  matching `(branch, head)` carries the `needs-agent` label (case-insensitive)
+  and its commit CI is green (including release-age statuses such as
+  `renovate/stability-days` having succeeded), or reports nothing at the sweep
+  on repositories without CI. Evaluated on both CI-then-label and
+  label-then-CI orders against cached state without extra GitHub requests.
+- **`stalled`:** evaluated at the sweep only, for an open, non-draft pull
+  request in the project's repository matching `(branch, head)` that is neither
+  `failing` nor `held` and whose `created_at` is at least 7 days before the
+  sweep. Its occurrence identity keys on `(project, branch, pull_request,
+  "stalled")` so rebases do not repeat the stall wake.
+
+Integration owns how waiting updates are settled under
+`project/instrukt/spec/feature/workflow/integration-gate`. Open pull requests
+for dependency-update observation share the conditional `review:pulls:page:*`
+listing cache with automatic review (`project/instrukt/spec/feature/runner/pull-request-review`),
+read at most once per round. When automatic review is disabled or unmet and
+selected dependency branches exist, the listing uses read-only
+`Operation::ReviewRead` (`pull_requests: read`, `issues: read`, and
+`contents: read`, keeping `Operation::Observe` unchanged); if that read is
+unauthorized or fails, dependency-branch CI failure detection still proceeds. The source needs no webhook or separate
+failure delivery service.
 
 On a project that opted in to automatic review, the same conditional reads
 cover the repository's open pull requests, every page, with a credential
@@ -112,7 +141,7 @@ home missing there is a visible failure.
 | GitHub event | Subject it names | Sources that read it |
 | --- | --- | --- |
 | `check_run`, `check_suite`, `status` | The commit | Candidate, canonical and dependency-update CI, where the commit is an active subject; verdict recognition and publication, where it heads an eligible pull request or is the candidate |
-| `pull_request` | The pull request | Automatic review's open pull-request observation and a company home's proposal pass; todo reflection, where the pull request is a todo's |
+| `pull_request` | The pull request | Automatic review's open pull-request observation, dependency-update observation (when selected dependency branches exist), and a company home's proposal pass; todo reflection, where the pull request is a todo's |
 | `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread` | The pull request | Co-review observation and verdict publication for it; todo reflection, where it is a todo's |
 | `issues`, `issue_comment` | The issue, or the pull request the comment is on | Todo reflection, where the issue or pull request is a todo's; co-review observation, where it is an eligible pull request |
 
@@ -173,7 +202,7 @@ other than `304 Not Modified`:
 | --- | --- | --- | --- |
 | Candidate CI | no call | the candidate's status and check-run pages, one canonical branch read, every page of active rules for that branch and one lookup per distinct App needed to verify a required status's source | the same reads for the one active candidate, with branch requirements and each needed App read once per round |
 | Canonical CI | no call | status pages and *p* check-run pages for the canonical head | the same reads for that one commit |
-| Dependency-update CI | no call | status pages and *p* check-run pages for the named dependency-update head | the same reads for each selected dependency-update head; linear in their number |
+| Dependency-update observation | no call | status pages and *p* check-run pages for the named dependency-update head, plus the shared conditional open pull-request listing (1 request per 100 open PRs, shared with automatic review when enabled and skipped when no selected dependency branch exists) | the same reads for each selected dependency-update head (linear in their number) plus one shared conditional open pull-request listing (ceil(open PRs / 100)) |
 | Automatic review's open pull requests | no call | as `project/instrukt/spec/feature/runner/pull-request-review` (Observation) states | as there |
 | Todo reflection | no call | as `project/instrukt/spec/feature/work/github-record` (Reading GitHub) states | as there |
 
@@ -248,15 +277,17 @@ Procedure-event-delivery owns selection, combining and untrusted data framing.
 
 ### UC-EA1
 
-### UC-EA2: A developer's integrator learns of failed dependency checks
+### UC-EA2: A developer's integrator learns of failing dependency updates
 
 ```gherkin
-Given a developer has selected dependency-update branches for CI observation
-And their integrator subscribes to dependency-check failure evidence
-When a required check fails on a current selected branch head
-Then their integrator receives that exact branch, commit and failed check result
-And repeated observation of that same failure creates no duplicate delivery
-But unrelated branches and successful or unfinished checks do not produce this failure delivery
+Given a developer has selected dependency-update branches for observation
+And their integrator subscribes to waiting dependency updates
+When a check run or commit status fails on a current selected branch head and no check runs are still running
+Then their integrator receives one state event for that branch naming the commit, optional pull request, reason `failing`, and every failed check run or status with its run identity
+And repeated observation of that same failed run set creates no duplicate delivery
+And a failed rerun on the unchanged head reaches the integrator as fresh evidence
+And a newer failing head on the same branch supersedes an undelivered older activation
+But unrelated branches, draft pull requests, and heads with checks still running do not produce a `failing` delivery
 ```
 
 ### UC-EA3: Activate standing procedures automatically on a docs-only repository on a runner-enabled host
@@ -302,6 +333,19 @@ Given an operator's installation has no ingress and declares a faster sweep
 When a candidate's CI completes on GitHub
 Then their integrator receives the completed result within that declared sweep's interval
 But an installation that declares no faster sweep keeps the slow safety sweep
+```
+
+### UC-EA8: A developer's integrator learns of held and stalled dependency pull requests without disturbing automerging updates
+
+```gherkin
+Given a developer has selected dependency-update branches for observation
+And their integrator subscribes to waiting dependency updates
+When an open non-draft dependency pull request carries the `needs-agent` label and its checks pass
+Then their integrator receives one state event for that branch naming the pull request, commit and reason `held`, whether the label or the passing checks arrived first
+When an open non-draft dependency pull request without that label stays open for at least seven days without failing
+Then at the sweep their integrator receives one state event for that branch naming the pull request and reason `stalled` once across rebases
+But a green unlabelled dependency pull request younger than seven days produces no event so the bot can automerge it
+And an unauthorized pull-request listing read does not block dependency-branch failure detection
 ```
 
 ## Known caveats

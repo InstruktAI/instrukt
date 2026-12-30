@@ -302,7 +302,7 @@ authorization and derived workflow state.
   use one `<slug>/work` worktree and branch, with one workspace role admitted at a time
   and atomic completion/release through the work and workflow contracts. Events include
   `runner.upstream_changed`,
-  `runner.ci_completed`, `runner.dependency_failing`, `runner.main_failing` and
+  `runner.ci_completed`, `runner.dependency_update_waiting`, `runner.main_failing` and
   `workflow.finalized`.
 - **Allowed dependencies:** runtime supplies the vendor-neutral
   `RuntimeAdapter` universal live spine, structured active/recent turn
@@ -2271,7 +2271,9 @@ requests sent on failed attempts (`sdlc/policy/outside-call-cost`).
 Existing vocabulary is retained explicitly: `runner.upstream_changed` →
 `runner.upstream_changed`,
 `runner.ci_completed` → `runner.ci_completed`, `runner.main_failing` →
-`runner.main_failing`, `runner.dependency_failing` → `runner.dependency_failing`,
+`runner.main_failing`, `runner.dependency_update_waiting` (replacing legacy
+`runner.dependency_failing`; `sdlc/procedure/lifecycle/integrate` retains both
+subscriptions during rollout),
 and `workflow.finalized` → `workflow.finalized`.
 The producing contexts remain owners of these facts; subscriptions keep
 these names. Event-platform types use `instrukt.*`.
@@ -2303,7 +2305,7 @@ own authoritative state.
 | --- | --- | --- | --- | --- |
 | `runner.upstream_changed` | A watched upstream ref changes | Project, remote, ref, observed revision | Project, remote, ref, revision | `sdlc/procedure/upstream-watch` |
 | `runner.ci_completed` | The integrate candidate's CI result completes, or the project has no CI | Project, candidate SHA, CI result (`success`, `failure` or `no_ci`) | Project, candidate SHA, CI result, scoped by the latest `runner.candidate_held` occurrence ID for `(project, candidate)` when one exists (emitting once per hold release while suppressing repeat ticks) | Workflow's subscribed integrator |
-| `runner.dependency_failing` | A check run on a current configured dependency-update head fails | Project, branch, head SHA, check run ID/name/conclusion | Project, branch, head, run ID and conclusion | Workflow's subscribed integrator, assessing and deduplicating bug work under its procedure |
+| `runner.dependency_update_waiting` | A configured dependency-update branch head is `failing` (red CI with no running check runs, including failed commit statuses), `held` (open non-draft PR carries `needs-agent` with green CI, or nothing reported at sweep), or `stalled` (at sweep only, open non-draft PR neither failing nor held for at least 7 days) | Project, branch, head SHA, optional pull request number, reason (`failing`, `held`, or `stalled`), and sorted failed check runs/statuses (`kind`, `id`, `name`, `conclusion`) | `failing`: project, branch, head, reason and sorted failures including run/status IDs; `held`: project, branch, head and reason; `stalled`: project, branch, pull request number and reason | Workflow's subscribed integrator, settling open dependency updates under its procedure |
 | `runner.main_failing` | The CI of remote canonical main's head commit completes red; a red result on a commit that is no longer the head is not observed, as the head's own CI covers the combined state | Project, failing head commit | Project, head commit: a commit's red result is reported once, and a new head is observed afresh | Workflow's subscribed integrator, woken to restore the canonical branch (revert first, repair as separate work); the event authorizes nothing by itself |
 
 `runner.review_needed` is a state: a newer request for the same subject takes
@@ -2657,7 +2659,7 @@ concern this computer's installation, `install:<computer>/instrukt`, with
 | work → runner | Customer / Supplier | The state database's file, writer lock and migrations, holding the runner's tables |
 | company → runner | Customer / Supplier | Thin connector hosting, keyed conversation message handler for runner's shared consumer runtime in `instrukt run`, upgrade-boundary watermark seeding, and the conversation assignment lookup, declared by runner and implemented by company (`project/instrukt/spec/domain/company`); a connector's direct message to one person, which MCP sign-in sends its links through |
 | runner → company | Customer / Supplier | Local NATS JetStream conversation publication handle (`INSTRUKT_CONVERSATIONS`), shared keyed-concurrency consumer runtime (`company-conversations`), keyed start (which hands an opening turn's in-memory files to the runtime start on its first try and its replay, never persisting them) and present-idle rollover orchestration, identity envelopes and the state database handle |
-| runner → workflow | Published language | `runner.ci_completed` wakes the integrator to assess candidates; `runner.main_failing` wakes it to restore a failing canonical branch; `runner.dependency_failing` wakes it to assess failed dependency updates |
+| runner → workflow | Published language | `runner.ci_completed` wakes the integrator to assess candidates; `runner.main_failing` wakes it to restore a failing canonical branch; `runner.dependency_update_waiting` wakes it to settle open dependency updates |
 
 Learning GitHub's changes as events and counting outside calls add these
 crossings:

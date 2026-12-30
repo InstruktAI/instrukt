@@ -2,6 +2,29 @@
 
 ## 0.1.0
 
+### Dependency updates settle through `runner.dependency_update_waiting`
+
+The runner now emits state event `runner.dependency_update_waiting` (reasons
+`failing`, `held`, and `stalled`) per dependency branch in place of
+`runner.dependency_failing`. `sdlc/procedure/lifecycle/integrate` subscribes to
+both event names during rollout so mixed-version computers continue waking the
+integrator without interruption.
+
+1. **Label held updates with `needs-agent` in bot configuration** (such as the
+   shared Renovate preset in `InstruktAI/workflows`) when breaking or held
+   dependency pull requests should wake the integrator immediately on green
+   checks instead of waiting for the 7-day stall safety net.
+2. **Grant `pull_requests: read`, `issues: read`, and `contents: read` to the
+   project GitHub App** (the `Operation::ReviewRead` permission set) on
+   repositories without `review.automatic` enabled if you want `held` and
+   `stalled` PR detection; CI-only installations satisfying `Operation::Observe`
+   already have `contents: read` and need `pull_requests: read` and
+   `issues: read` added. Without them, dependency-branch CI failure detection
+   continues unchanged.
+3. **Declare `project/<slug>/spec/dependency-update-focus`** in any repository
+   where specific dependency-update branches or groups belong to a dedicated
+   project procedure (such as a custom image upgrade procedure).
+
 ### A build computer uses the home computer's todo list
 
 A computer with `runner.build_computer: true` now works with the todo list of

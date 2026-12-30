@@ -101,9 +101,12 @@ impl Event {
             Self::CiCompleted {
                 project, candidate, ..
             } => EventRef::new(ReferenceKind::Commit, &format!("{project}/{candidate}"))?,
-            Self::DependencyFailing { project, head, .. } => {
-                EventRef::new(ReferenceKind::Commit, &format!("{project}/{head}"))?
-            }
+            Self::DependencyUpdateWaiting {
+                project, branch, ..
+            } => EventRef::new(
+                ReferenceKind::RepositoryRef,
+                &format!("{project}/refs/heads/{branch}"),
+            )?,
             Self::MainFailing { project, .. } | Self::AttentionMainAdvanced { project, .. } => {
                 EventRef::new(ReferenceKind::RepositoryRef, &format!("{project}/main"))?
             }
