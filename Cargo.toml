@@ -55,7 +55,7 @@ instrukt-ai-logging = "=0.10.3"
 
 anyhow = "=1.0.105"
 async-nats = { version = "=0.53.0", default-features = false, features = ["jetstream", "kv", "nkeys", "nuid", "ring", "server_2_10"] }
-async-trait = "=0.1.92"
+async-trait = "=0.1.95"
 backon = { version = "=1.6.0", default-features = false, features = ["std", "std-blocking-sleep", "tokio-sleep"] }
 base64 = "=0.23.1"
 bytes = "=1.12.1"
