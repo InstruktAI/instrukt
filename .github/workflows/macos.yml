@@ -48,7 +48,7 @@ jobs:
     name: ${{ inputs.edge_verified_sha != '' && format('clippy, test, doctests (macos-latest) [{0}]', inputs.edge_verified_sha) || 'clippy, test, doctests (macos-latest)' }}
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.ref || github.sha }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
