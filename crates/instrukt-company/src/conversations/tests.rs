@@ -1703,3 +1703,76 @@ fn a_channels_changes_count_as_given_once_their_message_is_answered_and_not_when
     // A session that takes its place was never called there.
     assert_eq!(held(&"t3:thread-2".parse().unwrap()), None);
 }
+
+#[test]
+fn a_channel_taken_back_keeps_what_was_given_until_its_last_message_has_settled() {
+    use super::_channel_store::{given_in_channel, note_channel_change, notes, prune_channels};
+    use super::_store::{ensure_channel_binding, mark_replied, mark_retry_pending, mark_settled};
+    use instrukt_connector::ChannelNote;
+
+    let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+    let home = Home::at_user_home(root.path().to_path_buf());
+    let state = RunnerState::new(&home);
+    let acme = ProjectSlug::parse("acme").unwrap();
+    let role = RoleName::parse(COMPANY_AGENT_ROLE).unwrap();
+    let binding = ensure_channel_binding(&state, &acme, "slack", "C1", &role).unwrap();
+    set_binding_session(&state, &binding, &"t3:thread-1".parse().unwrap()).unwrap();
+    let now: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
+    let read_us = now.as_microsecond();
+    let gives = format!(
+        r#"{{"read_us":{read_us},"called_us":1,"top":{{"through_us":1,"replies":0,"posts":{{}}}},"threads":{{}}}}"#
+    );
+    let dispatched = |message: &'static str, conversation: &'static str| {
+        let key = TurnKey {
+            company: &acme,
+            connector: "slack",
+            conversation,
+            message,
+        };
+        record_dispatched(
+            &state,
+            &DispatchedTurn {
+                key: key.clone(),
+                sender: "U1",
+                sender_name: "Anna",
+                sender_email: None,
+                sender_is_admin: false,
+                is_direct: false,
+                dispatch_command_id: Some(message),
+                boundary: "0123456789abcdef",
+                packet_ref: None,
+                reply_reference: None,
+                channel: Some("C1"),
+                gives: Some(&gives),
+                now,
+            },
+        )
+        .unwrap();
+        key
+    };
+    let kept = || {
+        let given = given_in_channel(&state, &acme, "slack", "C1").unwrap();
+        let noted = notes(&state, &acme, "slack", "C1").unwrap();
+        (given.is_some(), noted.len())
+    };
+    // One message failed and waits for its next attempt; a later one was
+    // answered.
+    let failed = dispatched("1.0", "C1/1.0");
+    mark_retry_pending(&state, &failed, "the turn failed", now).unwrap();
+    let answered = dispatched("2.0", "C1/2.0");
+    mark_replied(&state, &answered, None, now, now).unwrap();
+    mark_settled(&state, &answered, None, now).unwrap();
+    let note = ChannelNote {
+        channel: "C1".into(),
+        thread: "3.0".into(),
+        removed: None,
+    };
+    note_channel_change(&state, &acme, "slack", &note, now).unwrap();
+
+    prune_channels(&state, "[]").unwrap();
+    assert_eq!(kept(), (true, 1));
+
+    mark_settled(&state, &failed, None, now).unwrap();
+    prune_channels(&state, "[]").unwrap();
+    assert_eq!(kept(), (false, 0));
+}

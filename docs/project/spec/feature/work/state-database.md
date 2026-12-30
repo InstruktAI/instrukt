@@ -1287,7 +1287,7 @@ message id and time of last edit, without any text (added by schema migration
 was never called there; scope: per-home, one row per channel that has one agent;
 bound: single messages of the last thirty days and the thousand threads given
 most recently; removed once the channel is no longer listed or its connector or
-company is removed). Key: `(company, connector, channel)`. Its contract is
+company is removed, and no turn of it is unsettled). Key: `(company, connector, channel)`. Its contract is
 `project/instrukt/spec/feature/company/channel-agent`.
 
 | Column | Meaning |

@@ -129,7 +129,8 @@ What the agent may tell the others in a channel is direction in its procedure
 instrukt keeps which messages the agent was given, by id and time of last edit,
 with who wrote each, for messages of the last thirty days, and which changes it
 has not been given yet, until it has. It keeps no message text. All of it ends
-when the channel is no longer listed or its connector is removed
+when the channel is no longer listed or its connector is removed, once no call
+its agent was given is still to be tried again
 (`project/instrukt/spec/feature/work/state-database`).
 
 ## Use cases

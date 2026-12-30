@@ -210,17 +210,24 @@ pub(super) fn settle_within(tx: &Transaction<'_>, k: &TurnKey<'_>) -> Result<(),
 
 /// Drop what is kept of every channel that is not among `served`, a JSON list
 /// of company, connector and channel; one without a connector names a company
-/// whose settings could not be read.
+/// whose settings could not be read. While a message its agent was given is
+/// unsettled a channel keeps it, since that message can be tried again.
 pub(super) fn prune_channels(state: &RunnerState, served: &str) -> Result<(), StateError> {
-    const DROPPED: &str = "NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE value->>0=company
-        AND (value->>1 IS NULL OR (value->>1=connector AND value->>2=channel)))";
+    const TABLES: [&str; 2] = ["channel_agents", "channel_thread_notes"];
+    let dropped = |table: &str| {
+        format!(
+            "FROM {table} AS kept
+             WHERE NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE value->>0=kept.company
+                 AND (value->>1 IS NULL OR (value->>1=kept.connector AND value->>2=kept.channel)))
+               AND NOT EXISTS(SELECT 1 FROM conversation_turns t WHERE t.company=kept.company
+                 AND t.connector=kept.connector AND t.channel=kept.channel AND t.settled_at IS NULL)"
+        )
+    };
+    let [agents, notes] = TABLES.map(dropped);
     let needs_work = state
         .read(|conn, path| {
             conn.query_row(
-                &format!(
-                    "SELECT EXISTS(SELECT 1 FROM channel_agents WHERE {DROPPED})
-                         OR EXISTS(SELECT 1 FROM channel_thread_notes WHERE {DROPPED})"
-                ),
+                &format!("SELECT EXISTS(SELECT 1 {agents}) OR EXISTS(SELECT 1 {notes})"),
                 [served],
                 |row| row.get::<_, bool>(0),
             )
@@ -231,8 +238,8 @@ pub(super) fn prune_channels(state: &RunnerState, served: &str) -> Result<(), St
         return Ok(());
     }
     state.write(|tx| {
-        for table in ["channel_agents", "channel_thread_notes"] {
-            tx.execute(&format!("DELETE FROM {table} WHERE {DROPPED}"), [served])
+        for rows in [&agents, &notes] {
+            tx.execute(&format!("DELETE {rows}"), [served])
                 .map_err(state::sql(&state::db_path(tx)))?;
         }
         Ok(())
