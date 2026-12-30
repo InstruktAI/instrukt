@@ -446,8 +446,6 @@ impl Work {
 pub struct ChosenPlace {
     /// The other computer's name; `None` for the one that records the todo.
     pub computer: Option<String>,
-    /// What speaks against it.
-    pub caution: Option<String>,
 }
 
 impl Work {
@@ -505,17 +503,13 @@ impl Work {
             assigning
                 .here()
                 .map_err(|error| refused(error.to_string()))?;
-            return Ok(ChosenPlace {
-                computer: None,
-                caution: None,
-            });
+            return Ok(ChosenPlace { computer: None });
         }
-        let (computer, caution) = assigning
+        let computer = assigning
             .on(named)
             .map_err(|error| refused(error.to_string()))?;
         Ok(ChosenPlace {
             computer: Some(computer),
-            caution,
         })
     }
 }

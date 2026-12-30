@@ -381,6 +381,7 @@ pub enum Capability {
     ContinueRun,
     LinkedComputers,
     HostRoom,
+    ProjectClone,
 }
 
 impl fmt::Display for Capability {
@@ -399,6 +400,7 @@ impl fmt::Display for Capability {
             Self::ContinueRun => "continuation of a run that ended on its quota",
             Self::LinkedComputers => "sessions on linked computers",
             Self::HostRoom => "reading of the computer's room",
+            Self::ProjectClone => "cloning a repository as a project",
         })
     }
 }
@@ -422,6 +424,13 @@ pub enum ExecutionRootMode {
 pub struct ExecutionRootStatus {
     pub project_id: Option<String>,
     pub created: bool,
+}
+
+/// A repository cloned and registered in the runtime's own projects folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectClone {
+    pub project_id: String,
+    pub root: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

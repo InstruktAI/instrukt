@@ -1042,7 +1042,6 @@ mod tests {
              DROP TABLE channel_agents;
              DROP TABLE channel_thread_notes;
              ALTER TABLE conversation_turns DROP COLUMN channel;
-             DROP TABLE build_readiness;
              DROP TABLE todo_list_keepers;
              DROP INDEX todo_remote_commands_name;
              DROP TABLE hosted_todos;

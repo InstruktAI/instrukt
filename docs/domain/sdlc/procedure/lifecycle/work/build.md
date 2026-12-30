@@ -199,8 +199,9 @@ rejection pass.)
   gap explicitly rather than guessing.
 
 
+
 - When the work fails because of the computer it runs on, such as a missing or
-  wrong tool, and not because of the change, run `instrukt fleet check` there
-  with the reason. An agent then finds out again what that computer can do
-  (`sdlc/procedure/build-readiness`).
+  wrong tool, and not because of the change, repair that and go on, as the
+  first step of `sdlc/procedure/lifecycle/overview` says.
+
 

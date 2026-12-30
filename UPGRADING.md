@@ -38,6 +38,18 @@ They stay in its record.
 2. **Run `instrukt install --check` on each build computer.** It names open
    todos that are only there. Create anew on the list what is still wanted.
 
+### A build computer takes a todo without a check first
+
+A computer with `runner.build_computer: true` now takes todos of every project
+whose code it has, and fetches a missing project through its runtime and
+publishes it automatically before taking todos for it. Nothing finds out first
+whether it can do the work. A result of not ready no longer keeps todos away
+from it. `instrukt fleet readiness`, `check`, `ready` and `not-ready` are gone.
+
+1. **Remove an override of `roles.build-preparer`** from `agents.yaml` if you
+   have one. It stays valid, but the role is no longer shipped and no procedure
+   uses it. The thread of that agent can be archived.
+
 ### The runner service on a Mac runs without launchd's throttle
 
 The runner's launchd definition now names a process type, so macOS no longer

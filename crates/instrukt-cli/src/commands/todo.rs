@@ -920,9 +920,6 @@ impl Session<'_> {
             None => "this computer",
         };
         ctx.out.line(&format!("{todo} starts on {place} next"))?;
-        if let Some(caution) = chosen.caution {
-            ctx.out.line(&format!("warning: {caution}"))?;
-        }
         Ok(ExitCode::SUCCESS)
     }
 

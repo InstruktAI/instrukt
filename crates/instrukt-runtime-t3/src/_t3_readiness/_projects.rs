@@ -56,9 +56,20 @@ fn root_unavailable(checkout: &Path, cause: ExecutionRootCause) -> RuntimeError 
     }
 }
 
-fn canonical_root(path: &Path) -> Option<PathBuf> {
-    let absolute = std::path::absolute(path).ok()?;
-    Some(absolute.canonicalize().unwrap_or(absolute))
+pub(crate) fn canonical_root(path: &Path) -> Option<PathBuf> {
+    let mut cur = std::path::absolute(path).ok()?;
+    let mut tail = Vec::new();
+    while !cur.exists() {
+        tail.push(cur.file_name()?.to_os_string());
+        if !cur.pop() {
+            break;
+        }
+    }
+    let mut base = cur.canonicalize().unwrap_or(cur);
+    for part in tail.into_iter().rev() {
+        base.push(part);
+    }
+    Some(base)
 }
 
 fn fetch_live_projects(
@@ -134,7 +145,7 @@ fn live_projects(text: &str) -> Result<Vec<LiveProject>, ExecutionRootCause> {
     Ok(live)
 }
 
-pub(crate) fn exact_project_id_in(
+fn exact_project_id_in(
     projects: &[LiveProject],
     checkout: &Path,
 ) -> Result<Option<String>, RuntimeError> {

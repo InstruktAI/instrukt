@@ -314,6 +314,9 @@ pub(super) const SCHEMA: Schema = Schema {
                  PRIMARY KEY (company, connector, channel, thread, message)
              );",
         ),
+        // Version 80: a build computer takes a todo without finding out
+        // first whether it can do the project's work.
+        Migration::Sql("DROP TABLE build_readiness;"),
     ],
 };
 

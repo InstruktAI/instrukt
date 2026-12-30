@@ -74,6 +74,8 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                 let admission_refusals = release::admission_refusals(root)?;
                 let retention = release::retention(&root.join("project"))?;
                 let projects = release::project_boundary(&adapter, root, &root.join("project"))?;
+                let project_clone =
+                    release::project_clone_contract(&adapter, root, &root.join("project"))?;
                 let selection_change = release::selection_change_contract(&adapter)?;
                 let exhausted_run = release::exhausted_run_contract(&adapter)?;
                 let worktree_activity =
@@ -93,7 +95,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                 adapter.shutdown();
                 fs::write(
                     root.join("fake.json"),
-                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":steering,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"selection_change":selection_change,"exhausted_run":exhausted_run,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls,"behavioral_activity":behavioral_activity}).to_string(),
+                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":steering,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"project_clone":project_clone,"selection_change":selection_change,"exhausted_run":exhausted_run,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls,"behavioral_activity":behavioral_activity}).to_string(),
                 )?;
                 Ok(())
             })(),
@@ -435,6 +437,25 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         manifest["worktree_activity_controls"] = emulated["worktree_activity_controls"].clone();
         manifest["fake_operations"]["worktree_activity"] = json!(
             "compared unregistered checkout Idle, idle/other/missing-hint/deleted Idle, and active deferred-start Active (with and without hint) on both boundaries; provider-dependent shell signals (pendingRuntimeRequest, pendingBackgroundTasks, blockedOnThreadWait, activityRunStatus, delegated subagents) and fault injection are exercised as fake controls"
+        );
+        manifest["operation"] =
+            json!("project clone start, follow, reuse, and retry after failure");
+        assert_eq!(
+            real["project_clone"],
+            json!({
+                "supports": true,
+                "has_project_id": true,
+                "under_new_projects_root": true,
+                "repeated_same": true,
+                "reused_existing_project_id": true,
+                "failed_has_reason": true,
+                "retried_after_failure": true,
+            })
+        );
+        assert_eq!(real["project_clone"], emulated["project_clone"]);
+        manifest["project_clone"] = real["project_clone"].clone();
+        manifest["fake_operations"]["project_clone"] = json!(
+            "compared projectClone.start, subscribeProjectClones streaming to completion, newProjectsRoot folder placement, existing empty-folder projectId reuse, failure reason, and projectClone.retry recovery on both boundaries"
         );
         manifest["operation"] = json!("WebSocket queued dispatch, replay, and required fields");
         assert_eq!(real["native_launch"], emulated["native_launch"]);

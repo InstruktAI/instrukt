@@ -377,11 +377,7 @@ pub fn base_descriptor(path: &[&str]) -> Option<CommandDescriptor> {
         ["backup", "run"] => D::write(A::InstallationWrite, G::BackupRun).opening(Quiet),
         ["backup", "restore"] => D::write(A::InstallationWrite, G::BackupRestore).opening(Boundary),
         ["fleet", "members"] => D::excluded(A::InstallationRead, Read, true).strict_inspection(),
-        ["fleet", "readiness" | "computers"] => {
-            D::excluded(A::InstallationRead, Read, true).strict_inspection()
-        }
-        ["fleet", "check"] => D::excluded(A::CodeCheck, Write, false),
-        ["fleet", "ready" | "not-ready"] => D::excluded(A::InstallationWrite, Write, false),
+        ["fleet", "computers"] => D::excluded(A::InstallationRead, Read, true).strict_inspection(),
         ["fleet", "check-removal"] => {
             D::excluded(A::InstallationRead, Read, true).strict_inspection()
         }

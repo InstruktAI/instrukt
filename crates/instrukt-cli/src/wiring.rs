@@ -200,6 +200,7 @@ pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
         evaluation: Some(_work::evaluation(ctx)?),
         peer_commands: Some(_work::peer_commands(ctx)?),
         screening: Some(_runner::text_screening()),
+        publication: publication_wiring(ctx)?,
     })
 }
 
