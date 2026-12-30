@@ -62,6 +62,7 @@ pub(crate) struct OpenPullsRequest<'a> {
     pub(crate) token: &'a str,
     pub(crate) gate: &'a instrukt_outside::Gate,
     pub(crate) meter: &'a instrukt_outside::CallMeter,
+    pub(crate) caller: &'a str,
 }
 
 /// Every open pull request of `repository`, oldest first, read page by
@@ -83,6 +84,7 @@ pub(crate) fn open_pulls(
         token,
         gate,
         meter,
+        caller,
     } = *req;
     let validators = RequestValidators::new(state.clone());
     let cached_pages = validators
@@ -104,15 +106,8 @@ pub(crate) fn open_pulls(
             api_url.trim_end_matches('/')
         );
         let cached = cached_pages.get(&key);
-        let body = match conditional_get(
-            &url,
-            token,
-            cached,
-            gate,
-            interval,
-            Some(meter),
-            "runner.review.observe",
-        )? {
+        let body = match conditional_get(&url, token, cached, gate, interval, Some(meter), caller)?
+        {
             Fetched::Unchanged { body } => body,
             Fetched::Fresh { etag, body } => {
                 updates.insert(

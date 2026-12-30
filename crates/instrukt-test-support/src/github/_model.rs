@@ -622,6 +622,7 @@ impl Repo {
             "title": issue.title,
             "body": issue.body,
             "state": issue.state,
+            "labels": issue.labels.iter().map(|l| self.label_json(l)).collect::<Vec<_>>(),
             "user": actor(&issue.login),
             "author_association": pull.association,
             "draft": pull.draft,
