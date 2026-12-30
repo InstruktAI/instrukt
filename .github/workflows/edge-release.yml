@@ -1,10 +1,9 @@
 # A declared local variant of InstruktAI/workflows
 # (project/instrukt/policy/shared-workflows, sdlc/policy/ci-pipeline-conventions).
-# InstruktAI/workflows v1.3.1 has no multi-target Rust binary release builder
-# and no intelligence-operated-release. The way back: release-through-shared-
-# workflow (#268) adopts intelligence-operated-release for stable, and the
-# multi-target Rust build (build-release.yml) moves into InstruktAI/workflows
-# when a second Rust binary repository needs it.
+# InstruktAI/workflows has no rolling edge refresh or multi-target Rust binary
+# release builder. The way back: move the multi-target Rust build
+# (build-release.yml) into InstruktAI/workflows when a second Rust binary
+# repository needs it.
 #
 # Refreshes the rolling edge release, on an off-hour UTC nightly schedule or
 # when an operator dispatches it by hand on main, from the newest green
@@ -80,7 +79,6 @@ jobs:
     if: ${{ needs.prepare.outputs.linux == 'true' }}
     uses: ./.github/workflows/build-release.yml
     with:
-      ref: ${{ needs.prepare.outputs.head_sha }}
       targets: linux
       release_label: ${{ needs.prepare.outputs.release_label }}
       edge_sha: ${{ needs.prepare.outputs.head_sha }}
@@ -156,7 +154,6 @@ jobs:
     if: ${{ !cancelled() && needs.confirm.result == 'success' && needs.confirm.outputs.macos == 'true' }}
     uses: ./.github/workflows/build-release.yml
     with:
-      ref: ${{ needs.confirm.outputs.head_sha }}
       targets: macos
       release_label: ${{ needs.confirm.outputs.release_label }}
       edge_sha: ${{ needs.confirm.outputs.head_sha }}

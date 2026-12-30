@@ -27,12 +27,18 @@ In ordinary project repositories (never in a company home, where only an
 admitted proposal handed off via `runner.proposal_approved` enters automated
 review and integration under `project/instrukt/spec/domain/company`),
 submitted ad-hoc worktree heads (`runner.worktree_submitted`,
-`project/instrukt/spec/feature/runner/worktree-submission`) also enter the
+`project/instrukt/spec/feature/runner/worktree-submission`) and watched remote
+integration branches (`runner.branch_submitted`,
+`project/instrukt/spec/feature/runner/event-activation`) also enter the
 standing integrator's candidate composition alongside finalized todo commits,
-naming the exact submitted commit and branch. They remain subject to the same
+naming the exact submitted commit and ref. They remain subject to the same
 review-coverage, CI, and canonical-branch admission rules below: submitting a
-worktree wakes the integrator and grants no bypass of independent review
-coverage, required checks, or company-home proposal admission.
+worktree or pushing a watched integration branch wakes the integrator and
+grants no bypass of independent review coverage, required checks, or
+company-home proposal admission. An automated branch commit carries no
+authoring session, so it owes independent review without exemption and is
+composed alone as a direct child of canonical main (never rebased or merged
+onto later commits).
 
 The active candidate is the fetched `origin/integrate` head while it is not
 already contained in remote canonical main. An absent integrate ref or a head

@@ -103,7 +103,7 @@ pub use _disk_headroom::{
     DiskHeadroomRefusal, DiskHeadroomThresholds, MAX_DISK_HEADROOM_FLOOR_GIB,
     MIN_DISK_HEADROOM_FLOOR_GIB, RUNNER_DISK_HEADROOM_FLOOR_KEY,
 };
-pub use _effective::{BoardRef, Configuration, OfflineDefaults, WatchedRef};
+pub use _effective::{BoardRef, Configuration, OfflineDefaults, WatchPurpose, WatchedRef};
 pub use _email::{
     DEFAULT_EMAIL_TLS, EMAIL_KEY, EmailAdmission, EmailConfig, EmailTlsMode, has_control_chars,
     parse_mailbox, withholds_email,

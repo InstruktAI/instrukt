@@ -1264,9 +1264,8 @@ type check are the framework's own hooks for ruff and mypy at pinned commits.
 access. A commit made before that, or after a pinned tool changes, installs
 what it needs itself. A newly installed tool's first run is slower too, once
 per installation and not once per checkout, so a commit takes longer that one
-time. A clone that enabled the hook before this change needs nothing done. A
-`v*` tag builds and publishes release binaries only after the checks `main`
-requires pass on the tagged revision.
+time. A clone that enabled the hook before this change needs nothing done. A live stable release run on `main` builds and publishes release binaries only
+after the checks `main` requires pass on the judged revision.
 
 The hook directory also holds instrukt's own sections
 (`project/instrukt/spec/feature/repository/hook-sections`): in `pre-commit`

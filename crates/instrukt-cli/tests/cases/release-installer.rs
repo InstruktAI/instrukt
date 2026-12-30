@@ -4,6 +4,9 @@ use common::TestEnv;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+#[path = "release-installer/judged-release.rs"]
+mod judged_release;
+
 fn script(file: &Path, text: &str) {
     std::fs::write(file, text).unwrap();
     std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -303,70 +306,116 @@ fn standalone_publication_checks_the_tagged_asset_set_before_gh_and_publishes_a_
     let release = Release::new();
     let version = env!("CARGO_PKG_VERSION");
     let tag = format!("v{version}");
+    let remote = release.env.bare_remote("origin");
+    let repo = release.env.clone_repo(&remote, "checkout");
+    repo.write(
+        "Cargo.toml",
+        &format!("[workspace.package]\nversion = \"{version}\"\n"),
+    );
+    repo.write(
+        "skills/instrukt/SKILL.md",
+        &format!("---\nmetadata:\n  version: \"{version}\"\n---\n"),
+    );
+    let head = repo.commit("seed release checkout");
+    repo.git(["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+
+    let handoff = release.env.path("handoff");
+    std::fs::create_dir_all(&handoff).unwrap();
     std::fs::write(
-        release.env.home().join("Cargo.toml"),
-        format!("[workspace.package]\nversion = \"{version}\"\n"),
+        handoff.join("github-release-body.md"),
+        format!("# Release {tag}\n"),
     )
     .unwrap();
-    std::fs::create_dir_all(release.env.home().join("skills/instrukt")).unwrap();
     std::fs::write(
-        release.env.home().join("skills/instrukt/SKILL.md"),
-        format!("metadata:\n  version: {version}\n"),
+        handoff.join("release-notes.md"),
+        format!("# Release {tag}\n"),
     )
     .unwrap();
+    let write_handoff_json = |h_tag: &str, h_commit: &str, dry_run: bool| {
+        std::fs::write(
+            handoff.join("release-handoff.json"),
+            serde_json::json!({
+                "version": h_tag.strip_prefix('v').unwrap_or(h_tag),
+                "tag": h_tag,
+                "commit": h_commit,
+                "dry_run": dry_run,
+                "notes_truncated_for_github_release": false,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write_handoff_json(&tag, &head, false);
+
     let calls = release.env.path("gh-calls");
     script(
         &release.bin.join("gh"),
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$GH_CALLS\"\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$GH_CALLS\"\nif [ \"${1:-}\" = api ]; then printf '[]\\n'; fi\n",
     );
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/publish-release.sh");
-    let publish = |tag: &str| {
+    let script_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/publish-release.sh");
+    let publish = |p_tag: &str, p_commit: &str| {
         release
             .env
-            .command(Path::new("/bin/sh"), release.env.home())
-            .arg(&script)
-            .env("GITHUB_REF_NAME", tag)
+            .command(Path::new("/bin/sh"), repo.path())
+            .arg(&script_path)
+            .env("RELEASE_TAG", p_tag)
+            .env("RELEASE_COMMIT", p_commit)
+            .env("RELEASE_HANDOFF_DIR", &handoff)
             .env("GITHUB_REPOSITORY", "fixture/project")
             .env("GH_CALLS", &calls)
             .output()
             .unwrap()
     };
-    assert!(!publish(&tag).status.success());
+    // Missing archives fail before touching gh.
+    assert!(!publish(&tag, &head).status.success());
     assert!(!calls.exists());
-    for target in [
-        "aarch64-apple-darwin",
-        "x86_64-unknown-linux-gnu",
-        "aarch64-unknown-linux-gnu",
-    ] {
+
+    for target in TARGETS {
         std::fs::write(
-            release
-                .env
-                .home()
-                .join(format!("instrukt-{tag}-{target}.tar.gz")),
+            repo.path().join(format!("instrukt-{tag}-{target}.tar.gz")),
             target,
         )
         .unwrap();
     }
-    assert!(!publish("v99.0.0").status.success());
+    // Dry-run handoff and mismatched commit both fail before touching gh.
+    write_handoff_json(&tag, &head, true);
+    assert!(!publish(&tag, &head).status.success());
     assert!(!calls.exists());
-    let output = publish(&tag);
+
+    write_handoff_json(&tag, &"0".repeat(40), false);
+    assert!(!publish(&tag, &"0".repeat(40)).status.success());
+    assert!(!calls.exists());
+
+    write_handoff_json(&tag, &head, false);
+    let output = publish(&tag, &head);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(release.env.home().join("SHA256SUMS").is_file());
-    let calls = std::fs::read_to_string(calls).unwrap().replace(
-        script
-            .parent()
-            .unwrap()
-            .canonicalize()
-            .unwrap()
-            .to_str()
-            .unwrap(),
-        "[SCRIPTS]",
+    assert!(repo.path().join("SHA256SUMS").is_file());
+    assert_eq!(
+        release
+            .env
+            .git(&remote, ["rev-parse", &format!("refs/tags/{tag}")]),
+        head
     );
-    insta::assert_snapshot!(calls);
+    let rendered = std::fs::read_to_string(calls)
+        .unwrap()
+        .replace(
+            script_path
+                .parent()
+                .unwrap()
+                .canonicalize()
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "[SCRIPTS]",
+        )
+        .replace(handoff.to_str().unwrap(), "[HANDOFF]")
+        .replace(version, "[VERSION]");
+    insta::assert_snapshot!(rendered);
 }
 
 fn repo_script(name: &str) -> PathBuf {

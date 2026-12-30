@@ -575,6 +575,16 @@ fn status_reports_local_self_update_standing_without_network_or_mutation() {
         ReleaseChannel::Stable.as_str(),
         fake.url()
     );
+    let mut pkg_parts = env!("CARGO_PKG_VERSION")
+        .split('.')
+        .map(|s| s.parse::<u64>().unwrap());
+    let (pkg_major, pkg_minor) = (pkg_parts.next().unwrap(), pkg_parts.next().unwrap());
+    let held_version = if pkg_major == 0 {
+        format!("0.{}.0", pkg_minor + 1)
+    } else {
+        format!("{}.0.0", pkg_major + 1)
+    };
+    let held_tag = format!("v{held_version}");
     std::fs::write(home.join("instrukt.yaml"), stable_yaml).unwrap();
     std::fs::write(
         &state_file,
@@ -582,9 +592,9 @@ fn status_reports_local_self_update_standing_without_network_or_mutation() {
             "schema_version": 1,
             "last_checked_at": "2030-01-06T04:00:00Z",
             "held_release": {
-                "version": "0.2.0",
-                "tag": "v0.2.0",
-                "release_url": "https://github.com/InstruktAI/instrukt/releases/tag/v0.2.0",
+                "version": held_version,
+                "tag": held_tag,
+                "release_url": format!("https://github.com/InstruktAI/instrukt/releases/tag/{held_tag}"),
                 "detected_at": "2030-01-06T04:00:00Z"
             }
         })
@@ -596,8 +606,8 @@ fn status_reports_local_self_update_standing_without_network_or_mutation() {
         held["self_update"]["standing"],
         UpdateStandingStatus::Held.as_str()
     );
-    assert_eq!(held["self_update"]["held_release"]["version"], "0.2.0");
-    assert_eq!(held["self_update"]["held_release"]["tag"], "v0.2.0");
+    assert_eq!(held["self_update"]["held_release"]["version"], held_version);
+    assert_eq!(held["self_update"]["held_release"]["tag"], held_tag);
     assert!(fake.requests().unwrap().is_empty());
 
     // Malformed bookkeeping fails status with structured error while sibling sections stay intact.

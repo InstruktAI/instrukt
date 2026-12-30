@@ -193,6 +193,37 @@ fn run_version(binary: &Path) -> Result<String> {
     Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
 
+fn parse_pkg_semver() -> Result<(u64, u64, u64)> {
+    let mut parts = env!("CARGO_PKG_VERSION").split('.');
+    let major = parts
+        .next()
+        .context("missing major version")?
+        .parse::<u64>()?;
+    let minor = parts
+        .next()
+        .context("missing minor version")?
+        .parse::<u64>()?;
+    let patch = parts
+        .next()
+        .context("missing patch version")?
+        .parse::<u64>()?;
+    Ok((major, minor, patch))
+}
+
+fn next_patch_version() -> Result<String> {
+    let (maj, min, pat) = parse_pkg_semver()?;
+    Ok(format!("{maj}.{min}.{}", pat + 1))
+}
+
+fn next_breaking_version() -> Result<String> {
+    let (maj, min, _) = parse_pkg_semver()?;
+    if maj == 0 {
+        Ok(format!("0.{}.0", min + 1))
+    } else {
+        Ok(format!("{}.0.0", maj + 1))
+    }
+}
+
 // spec: project/instrukt/spec/feature/runner/self-update UC-SU1
 #[test]
 fn compatible_update_applies_converges_and_assesses_automatically() -> Result<()> {
@@ -201,12 +232,13 @@ fn compatible_update_applies_converges_and_assesses_automatically() -> Result<()
     let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
     let call_log = env.path("install-calls.log");
 
-    let candidate = "0.1.1";
+    let candidate = next_patch_version()?;
+    let tag = format!("v{candidate}");
     let (archive_name, archive_bytes, sha256) =
-        build_release_archive(candidate, &stub_binary(candidate, &call_log))?;
+        build_release_archive(&candidate, &stub_binary(&candidate, &call_log))?;
     publish_release(
         &fake,
-        "v0.1.1",
+        &tag,
         archive_name.clone(),
         archive_bytes,
         format!("{sha256}  {archive_name}\n"),
@@ -216,7 +248,7 @@ fn compatible_update_applies_converges_and_assesses_automatically() -> Result<()
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();
 
-    insta::assert_snapshot!(run_version(&target_bin)?, @"instrukt 0.1.1");
+    assert_eq!(run_version(&target_bin)?, format!("instrukt {candidate}"));
     insta::assert_snapshot!(
         std::fs::read_to_string(&call_log)?.trim(),
         @"
@@ -252,11 +284,12 @@ fn duplicate_older_and_not_modified_signals_absorb_idempotently() -> Result<()> 
     std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
 
     let dummy_log = env.path("unused.log");
+    let current = instrukt_core::BUILD_VERSION;
     let (name_same, bytes_same, sha_same) =
-        build_release_archive("0.1.0", &stub_binary("0.1.0", &dummy_log))?;
+        build_release_archive(current, &stub_binary(current, &dummy_log))?;
     publish_release(
         &fake,
-        "v0.1.0",
+        &format!("v{current}"),
         name_same.clone(),
         bytes_same,
         format!("{sha_same}  {name_same}\n"),
@@ -313,12 +346,14 @@ fn verification_failure_preserves_active_binary_and_surfaces_standing() -> Resul
     std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
 
     let call_log = env.path("calls.log");
+    let candidate = next_patch_version()?;
+    let tag = format!("v{candidate}");
     let (archive_name, archive_bytes, _sha256) =
-        build_release_archive("0.1.1", &stub_binary("0.1.1", &call_log))?;
+        build_release_archive(&candidate, &stub_binary(&candidate, &call_log))?;
     let wrong_sha = "0".repeat(64);
     publish_release(
         &fake,
-        "v0.1.1",
+        &tag,
         archive_name.clone(),
         archive_bytes,
         format!("{wrong_sha}  {archive_name}\n"),
@@ -358,9 +393,9 @@ fn verification_failure_preserves_active_binary_and_surfaces_standing() -> Resul
             .as_str()
             .is_some_and(|s| !s.is_empty())
     );
-    insta::assert_snapshot!(
+    assert_eq!(
         std::fs::read_to_string(&notify_log)?.trim(),
-        @"self-update:failed:install:0.1.1"
+        format!("self-update:failed:install:{candidate}")
     );
     Ok(())
 }
@@ -384,11 +419,13 @@ fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_un
     std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
 
     let unused_log = env.path("unused-breaking.log");
+    let breaking = next_breaking_version()?;
+    let breaking_tag = format!("v{breaking}");
     let (name_b, bytes_b, sha_b) =
-        build_release_archive("0.2.0", &stub_binary("0.2.0", &unused_log))?;
+        build_release_archive(&breaking, &stub_binary(&breaking, &unused_log))?;
     publish_release(
         &fake,
-        "v0.2.0",
+        &breaking_tag,
         name_b.clone(),
         bytes_b,
         format!("{sha_b}  {name_b}\n"),
@@ -398,7 +435,7 @@ fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_un
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();
 
-    // Active binary is untouched and 0.2.0 is recorded as held.
+    // Active binary is untouched and the breaking version is recorded as held.
     assert_eq!(std::fs::read(&target_bin)?, original);
     assert!(!unused_log.exists());
     let st = status_json(&env)?;
@@ -406,8 +443,8 @@ fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_un
         st["self_update"]["standing"],
         UpdateStandingStatus::Held.as_str()
     );
-    assert_eq!(st["self_update"]["held_release"]["version"], "0.2.0");
-    assert_eq!(st["self_update"]["held_release"]["tag"], "v0.2.0");
+    assert_eq!(st["self_update"]["held_release"]["version"], breaking);
+    assert_eq!(st["self_update"]["held_release"]["tag"], breaking_tag);
 
     // Local platform event was persisted in state/instrukt.db.
     let conn = instrukt_core::state_db::rusqlite::Connection::open(
@@ -427,15 +464,17 @@ fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_un
         |row| row.get(0),
     )?;
     let payload_json: serde_json::Value = serde_json::from_str(&payload)?;
-    assert_eq!(payload_json["held_release"], "0.2.0");
-    assert_eq!(payload_json["held_tag"], "v0.2.0");
+    assert_eq!(payload_json["held_release"], breaking);
+    assert_eq!(payload_json["held_tag"], breaking_tag);
     assert_eq!(payload_json["active_release"], instrukt_core::BUILD_VERSION);
 
     // Unattended anomaly notification fires once when no platform subscriber is active.
     let first_notify = std::fs::read_to_string(&notify_log)?.trim().to_owned();
-    insta::assert_snapshot!(
+    assert_eq!(
         first_notify,
-        @"self-update:held:v0.2.0:inspect-with-instrukt-status-and-upgrade-manually"
+        format!(
+            "self-update:held:{breaking_tag}:inspect-with-instrukt-status-and-upgrade-manually"
+        )
     );
 
     // Subsequent poll deduplicates both the platform event and the notification.
@@ -475,8 +514,9 @@ fn publish_real_install_candidate(
     fake: &FakeGitHub,
     log_path: Option<&Path>,
     fail_check: bool,
-) -> Result<&'static str> {
-    let candidate = "0.1.1";
+) -> Result<String> {
+    let candidate = next_patch_version()?;
+    let tag = format!("v{candidate}");
     let real_bin = env!("CARGO_BIN_EXE_instrukt");
     let marker = env.path("real-install.seeded");
     let log_line = log_path
@@ -507,10 +547,10 @@ fn publish_real_install_candidate(
          exec \"{real_bin}\" \"$@\"\n",
         marker = marker.display(),
     );
-    let (name, bytes, sha) = build_release_archive(candidate, &wrapper)?;
+    let (name, bytes, sha) = build_release_archive(&candidate, &wrapper)?;
     publish_release(
         fake,
-        "v0.1.1",
+        &tag,
         name.clone(),
         bytes,
         format!("{sha}  {name}\n"),
@@ -572,7 +612,7 @@ fn service_runner_update_handoff_wiring_replaces_converges_and_exits_cleanly() -
     );
     drop(guard);
 
-    insta::assert_snapshot!(run_version(&target_bin)?, @"instrukt 0.1.1");
+    assert_eq!(run_version(&target_bin)?, format!("instrukt {candidate}"));
     insta::assert_snapshot!(
         std::fs::read_to_string(&call_log)?.trim(),
         @"install-from-service"

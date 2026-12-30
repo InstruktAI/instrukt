@@ -13,6 +13,7 @@ subscriptions:
   - runner.dependency_failing
   - runner.proposal_approved
   - runner.worktree_submitted
+  - runner.branch_submitted
   - instrukt.upkeep.checkout.*
   - instrukt.upkeep.publication.*
   - instrukt.upkeep.graph_handoff.*
@@ -61,6 +62,9 @@ project upkeep response.
   its branch and the exact head commit whose approving verdict was admitted,
   or `runner.worktree_submitted` identifies an ordinary project's submitted
   ad-hoc worktree branch and exact head commit,
+  or `runner.branch_submitted` identifies an ordinary project's watched remote
+  integration branch (such as `origin/release/stable`) carrying a head commit
+  not yet contained in remote canonical main,
   or `instrukt.upkeep.<area>.stalled` / `instrukt.upkeep.<area>.recovered`
   (`checkout`, `publication`, `graph_handoff`, `reclamation`, `proposals`,
   `review_readiness`) identifies a stuck or resolved mechanical upkeep
@@ -149,6 +153,31 @@ Apply these configured action values to the identified assignment and session.
   replay of the same project, branch, and head is the same logical handoff. The
   event authorizes nothing by itself: independent review coverage or exemptions
   and green CI do.
+- **`runner.branch_submitted`:** an ordinary project's watched remote
+  integration branch (`events.watch` with `purpose: integration`) carries a
+  head not yet contained in remote canonical main (never in a company home,
+  where only `runner.proposal_approved` admits proposals). Fetch remote main
+  and the submitted ref and confirm that the ref still points to `revision`
+  and is not already contained in remote main. Compose `revision` **alone**
+  under Step 2 (no batching with unrelated deliveries, no rebase, and no extra
+  merge commit):
+  - Confirm `revision` is a direct single-parent child of current remote main
+    (`revision^ == origin/<main>`). If remote main has advanced past
+    `revision^`, do not rebase or merge `revision` onto newer commits — leave
+    main and the branch untouched so the producing workflow refreshes the
+    candidate against current main.
+  - Push that exact `revision` to `origin/integrate` and open or reuse the
+    integration verification pull request under the integrator's own identity
+    so required CI and automatic independent review run on that exact commit.
+    Never record `instrukt review exempt` for an automated branch commit (bot
+    commits name no authoring session, so independent exact-SHA review is
+    required before promotion).
+  - Once required CI and independent exact-SHA review approve, fast-forward
+    remote main to exact `revision` with no extra merge commit and delete the
+    remote submitted branch (`git push origin --force-with-lease=<ref>:<revision> :<ref>`)
+    only if it still points to that promoted commit. A replay of the same
+    project, remote, ref, and revision is the same logical handoff. The event
+    authorizes nothing by itself: independent review approval and green CI do.
 - **`instrukt.upkeep.<area>.stalled` and `instrukt.upkeep.<area>.recovered`:**
   handle project mechanical upkeep obstructions under
   *Resolve or surface project upkeep obstructions* below. The event names
@@ -503,15 +532,20 @@ its exact head; the runner mechanically removes the submitted ad-hoc worktree
 and deletes its local and `origin` branches once merged
 (`general/policy/shared-machine-resources`).
 
+A watched remote integration branch (`runner.branch_submitted`) likewise has no
+todo and no delivery record. After fast-forwarding remote main to its exact
+head, delete the remote submitted branch with `--force-with-lease` against the
+promoted SHA so a concurrently refreshed candidate is preserved.
+
 When all current work is settled — no open candidate in verification, no
 pending delivery or conflict, and no open human question — park as the standing
 integrator and finish this thread under `general/procedure/event-handling/overview`.
 The next `workflow.finalized`, `runner.ci_completed`, `runner.candidate_held`,
 `runner.main_failing`, `runner.dependency_update_waiting`,
 `runner.dependency_failing`, `runner.proposal_approved`,
-`runner.worktree_submitted` or project `instrukt.upkeep.*` event resumes this
-session in place; its mandate continues across idle turns under the recorded
-standing-session binding.
+`runner.worktree_submitted`, `runner.branch_submitted` or project
+`instrukt.upkeep.*` event resumes this session in place; its mandate continues
+across idle turns under the recorded standing-session binding.
 
 ## Outputs
 

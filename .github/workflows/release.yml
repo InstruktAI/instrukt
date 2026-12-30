@@ -1,65 +1,249 @@
-# A declared local variant of InstruktAI/workflows
-# (project/instrukt/policy/shared-workflows, sdlc/policy/ci-pipeline-conventions).
-# InstruktAI/workflows v1.3.1 has no multi-target Rust binary release builder
-# and no intelligence-operated-release. The way back: release-through-shared-
-# workflow (#268) adopts intelligence-operated-release for stable, and the
-# multi-target Rust build (build-release.yml) moves into InstruktAI/workflows
-# when a second Rust binary repository needs it.
+# Composes InstruktAI/workflows judged-release.yml at released @v1 for stable
+# release decisioning and calls the local multi-target Rust builder
+# (build-release.yml, a declared local variant until a second Rust binary
+# repository needs it; project/instrukt/policy/shared-workflows,
+# sdlc/policy/ci-pipeline-conventions).
 #
-# Publishes the stable release of a pushed v<version> tag once its version
-# check, ci and macos pass on the tagged revision.
+# Release sequence (no protected-main bypass, no detached release tag):
+# 1. Decide on main via a single judged-release.yml@v1 invocation.
+# 2. Route via scripts/route-release.sh using SemVer comparison against main's
+#    workspace version:
+#    - equal: run full Linux and macOS checks on that exact main commit, build
+#      all three targets, tag that main commit, and publish as latest.
+#    - greater: commit the three version files (Cargo.toml, Cargo.lock,
+#      skills/instrukt/SKILL.md) with structured release metadata onto
+#      origin/release/stable for standing integrator review and promotion to
+#      main; the resulting push to main continues in stated mode.
+#    - lower in judged mode (unpublished higher version already on main after
+#      an earlier judged step): keep main's version as a monotonic floor and
+#      publish HEAD at main's version with the fresh judged notes (explicit
+#      stated downgrades are refused).
 name: release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - skills/instrukt/SKILL.md
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Release operation (release or dry-run)
+        type: choice
+        options: [release, dry-run]
+        default: release
+      version:
+        description: Optional explicit stable SemVer (requires summary)
+        type: string
+        default: ''
+      summary:
+        description: User-facing release summary (requires version)
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
-jobs:
-  validate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: verify release versions
-        run: scripts/check-release-version.sh "$GITHUB_REF_NAME"
+concurrency:
+  group: ${{ inputs.operation == 'dry-run' && format('release-dry-run-{0}', github.run_id) || 'release' }}
+  cancel-in-progress: false
 
-  # The checks main requires, on the tagged revision: a release is built only
-  # from a revision that passed them, wherever the tag was pushed. Grant
-  # actions: read alongside contents: read so ci.yml's changes job does not
-  # fail reusable-workflow permission elevation; other ci.yml jobs stay at
-  # contents: read.
-  checks:
+jobs:
+  plan:
+    if: ${{ github.event_name == 'schedule' || github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: read
-    uses: ./.github/workflows/ci.yml
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      operation: ${{ steps.plan.outputs.operation }}
+      version: ${{ steps.plan.outputs.version }}
+      summary: ${{ steps.plan.outputs.summary }}
+      workspace_version: ${{ steps.plan.outputs.workspace_version }}
+      target_commit: ${{ steps.plan.outputs.target_commit }}
+      tag: ${{ steps.plan.outputs.tag }}
+      pending_branch_sha: ${{ steps.plan.outputs.pending_branch_sha }}
+      stale_candidate: ${{ steps.plan.outputs.stale_candidate }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: plan release action
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_OPERATION: ${{ inputs.operation || 'release' }}
+          INPUT_VERSION: ${{ inputs.version || '' }}
+          INPUT_SUMMARY: ${{ inputs.summary || '' }}
+        run: scripts/plan-release.sh
 
-  # The full macOS suite, which no pull request runs, on the tagged revision:
-  # a red run blocks this release (project/instrukt/policy/testing).
-  macos:
-    uses: ./.github/workflows/macos.yml
-
-  build:
-    needs: [validate, checks, macos]
-    uses: ./.github/workflows/build-release.yml
+  judge:
+    needs: [plan]
+    if: ${{ needs.plan.outputs.action == 'judge' || needs.plan.outputs.action == 'promote' }}
+    permissions:
+      contents: read
+    uses: InstruktAI/workflows/.github/workflows/judged-release.yml@v1
     with:
-      ref: ${{ github.ref }}
-      targets: all
-      release_label: ${{ github.ref_name }}
+      operation: ${{ needs.plan.outputs.operation }}
+      version: ${{ needs.plan.outputs.version }}
+      summary: ${{ needs.plan.outputs.summary }}
+      initial-version: ${{ needs.plan.outputs.workspace_version }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 
-  publish:
-    needs: [validate, build]
+  route:
+    needs: [plan, judge]
+    if: ${{ needs.plan.outputs.action == 'judge' || needs.plan.outputs.action == 'promote' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      next_action: ${{ steps.route.outputs.next_action }}
+      release_tag: ${{ steps.route.outputs.release_tag }}
+      floor_applied: ${{ steps.route.outputs.floor_applied }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: route post-judge release action
+        id: route
+        env:
+          JUDGE_RELEASED: ${{ needs.judge.outputs.released }}
+          JUDGE_DRY_RUN: ${{ needs.judge.outputs.dry-run }}
+          JUDGE_DECISION_MODE: ${{ needs.judge.outputs.decision-mode }}
+          JUDGE_VERSION: ${{ needs.judge.outputs.version }}
+          JUDGE_COMMIT: ${{ needs.judge.outputs.commit }}
+          EXPECTED_COMMIT: ${{ github.sha }}
+          WORKSPACE_VERSION: ${{ needs.plan.outputs.workspace_version }}
+          PLAN_STALE_CANDIDATE: ${{ needs.plan.outputs.stale_candidate }}
+          PLAN_PENDING_BRANCH_SHA: ${{ needs.plan.outputs.pending_branch_sha }}
+        run: scripts/route-release.sh
+
+  prepare-candidate:
+    needs: [plan, judge, route]
+    if: ${{ needs.route.outputs.next_action == 'prepare-candidate' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0.4.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0.3.0
+        with:
+          name: ${{ needs.judge.outputs.notes-artifact }}
+          path: ${{ runner.temp }}/release-handoff
+      - if: ${{ needs.judge.outputs.decision-mode == 'judged' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: judged-release-attempt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-attempt
+      - name: prepare release candidate branch
+        env:
+          RELEASE_VERSION: ${{ needs.judge.outputs.version }}
+          RELEASE_TAG: ${{ needs.judge.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.judge.outputs.commit }}
+          RELEASE_DECISION_MODE: ${{ needs.judge.outputs.decision-mode }}
+          RELEASE_CLASSIFICATION: ${{ needs.judge.outputs.classification }}
+          RELEASE_BASELINE_VERSION: ${{ needs.judge.outputs.baseline-version }}
+          RELEASE_BASELINE_COMMIT: ${{ needs.judge.outputs.baseline-commit }}
+          RELEASE_HANDOFF_DIR: ${{ runner.temp }}/release-handoff
+          RELEASE_ATTEMPT_DIR: ${{ runner.temp }}/release-attempt
+          RELEASE_SUMMARY: ${{ needs.plan.outputs.summary }}
+          PENDING_BRANCH_SHA: ${{ needs.plan.outputs.pending_branch_sha }}
+        run: scripts/prepare-release-candidate.sh
+
+  retire-candidate:
+    needs: [plan, route]
+    if: ${{ needs.route.outputs.next_action == 'retire-candidate' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 1
+      - name: retire stale release candidate branch
+        env:
+          PENDING_BRANCH_SHA: ${{ needs.plan.outputs.pending_branch_sha }}
+        run: scripts/prepare-release-candidate.sh --retire
+
+  # Full Linux checks on the exact main commit being released, with pull-request
+  # proof reuse disabled so every release runs the complete Linux suite.
+  checks:
+    needs: [route, judge]
+    if: ${{ !cancelled() && needs.route.outputs.next_action == 'publish' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      force_full: true
+
+  # The full macOS suite, which no pull request runs, on the exact release
+  # commit: a red run blocks this release (project/instrukt/policy/testing).
+  macos:
+    needs: [route, judge]
+    if: ${{ !cancelled() && needs.route.outputs.next_action == 'publish' }}
+    uses: ./.github/workflows/macos.yml
+
+  build:
+    needs: [route, judge, checks, macos]
+    if: ${{ !cancelled() && needs.route.outputs.next_action == 'publish' && needs.checks.result == 'success' && needs.macos.result == 'success' }}
+    uses: ./.github/workflows/build-release.yml
+    with:
+      targets: all
+      release_label: ${{ needs.route.outputs.release_tag }}
+
+  publish:
+    needs: [route, judge, checks, macos, build]
+    if: ${{ !cancelled() && needs.route.outputs.next_action == 'publish' && needs.checks.result == 'success' && needs.macos.result == 'success' && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
+          pattern: instrukt-*
           merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.judge.outputs.notes-artifact }}
+          path: ${{ runner.temp }}/release-handoff
       - name: release
         env:
+          RELEASE_TAG: ${{ needs.route.outputs.release_tag }}
+          RELEASE_COMMIT: ${{ needs.judge.outputs.commit }}
+          RELEASE_HANDOFF_DIR: ${{ runner.temp }}/release-handoff
+          RELEASE_FLOOR_APPLIED: ${{ needs.route.outputs.floor_applied }}
           GH_TOKEN: ${{ github.token }}
         run: scripts/publish-release.sh
+
+  finish-draft:
+    needs: [plan]
+    if: ${{ needs.plan.outputs.action == 'finish-draft' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.plan.outputs.target_commit }}
+          fetch-depth: 0
+      - name: publish complete draft release
+        env:
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.plan.outputs.target_commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/publish-release.sh --finish-draft

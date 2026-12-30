@@ -118,6 +118,11 @@ CI_OUTSIDE_INPUTS: dict[PurePath, tuple[str, ...]] = {
     # crates/instrukt-cli/tests/cases/release-installer.rs and transitively sourced helpers
     PurePath("scripts/install.sh"): ("instrukt-cli",),
     PurePath("scripts/publish-release.sh"): ("instrukt-cli",),
+    PurePath("scripts/release-commit.sh"): ("instrukt-cli",),
+    PurePath("scripts/plan-release.sh"): ("instrukt-cli",),
+    PurePath("scripts/route-release.sh"): ("instrukt-cli",),
+    PurePath("scripts/prepare-release-candidate.sh"): ("instrukt-cli",),
+    PurePath("scripts/release-handoff.py"): ("instrukt-cli",),
     PurePath("scripts/package-release.sh"): ("instrukt-cli",),
     PurePath("scripts/verify-linux-arm64-gnu-archive.sh"): ("instrukt-cli",),
     PurePath("scripts/prepare-edge-release.sh"): ("instrukt-cli",),
@@ -127,6 +132,7 @@ CI_OUTSIDE_INPUTS: dict[PurePath, tuple[str, ...]] = {
     PurePath("scripts/release-targets.sh"): ("instrukt-cli",),
     PurePath("scripts/publish-edge-release.sh"): ("instrukt-cli",),
     PurePath("scripts/edge-release-state.sh"): ("instrukt-cli",),
+    PurePath("scripts/checkout-edge-commit.sh"): ("instrukt-cli",),
 }
 
 # Verified #[cfg(test)] modules and test-only files inside crate directories.

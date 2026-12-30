@@ -39,13 +39,41 @@ all three supported targets (`aarch64-apple-darwin`,
 | `SHA256SUMS` | one line per supported target, for the archive of its current build, `<sha256 hex>  <archive name>`, in the format `sha256sum -c` reads |
 | `install.sh` | the POSIX release installer from the published commit; on `edge`, from the newest one |
 
-- **`stable` channel (default):** a push of a tag `v<version>` builds and
-  publishes the GitHub release of that tag. Publication is refused, and nothing
-  is published, unless `<version>` equals the workspace version and the
-  `metadata.version` of the instrukt skill (`skills/instrukt/SKILL.md`) at the
-  tagged commit. A published `stable` release is never changed; a fix is a new
-  version, and the latest `stable` release is always the repository's default
-  (`latest`) release.
+- **`stable` channel (default):** the release workflow on `main` composes
+  `InstruktAI/workflows`'s `judged-release` workflow to decide whether changes
+  since the last completed stable release warrant a release and at which SemVer
+  version (starting from the declared workspace version on the first release,
+  or accepting an explicit paired version and summary, or running as a dry run
+  without publishing). Agreement between the workspace version in `Cargo.toml`
+  and `metadata.version` in `skills/instrukt/SKILL.md` is a release
+  precondition. When a live release is due and `main` already carries the
+  decided version (first release or a promoted version-preparation commit),
+  full Linux (without pull-request proof reuse) and macOS checks run on that
+  exact `main` commit, all three targets build directly from it, its tag is
+  pushed on that exact `main` commit, and the GitHub release is published with
+  the judged release notes (attaching `release-notes.md` when the full commit
+  list exceeds GitHub's release body limit) as the repository's default
+  (`latest`) release. When a live release steps the version past `main`, the
+  workflow commits only `Cargo.toml`, `Cargo.lock`, and
+  `skills/instrukt/SKILL.md` with structured release metadata onto
+  `origin/release/stable` for the standing integrator to review and fast-forward
+  onto `main`, and the resulting `push` to `main` continues in `stated` mode to
+  verify, build, tag, and publish that exact `main` commit (no detached release
+  tag and no `main` ruleset bypass). If a promoted version on `main` remains
+  unpublished when later commits land: a remote tag for that version pointing to
+  an ancestor of `HEAD` with a complete draft release finishes publication at
+  that tagged commit without moving the tag; an overtaken explicit (`stated`)
+  request is preserved and promoted at `HEAD`, while an explicit request below
+  `main`'s unpublished version is refused; and an overtaken automatic (`judged`)
+  version is re-judged fresh across `baseline..HEAD` so later changes never ship
+  under an older decision or summary — releasing nothing on `none`, stepping
+  forward again when the fresh judgment exceeds `main`'s version, or using
+  `main`'s unpublished version as a monotonic floor with the fresh judged notes
+  when the fresh judgment is equal or lower. Publication is refused, and nothing
+  is published, unless the target commit is an ancestor of `origin/main` and
+  `<version>` equals the workspace version and the `metadata.version` of
+  `skills/instrukt/SKILL.md` at that commit. A published `stable` release is
+  never changed; a fix is a new version.
 - **Rolling `edge` channel.** The installer offers the last verified build of
   the computer's target from the nightly refresh
   (`project/instrukt/spec/domain/distribution`).

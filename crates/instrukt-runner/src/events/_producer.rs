@@ -93,6 +93,12 @@ impl Event {
                 remote,
                 r#ref,
                 ..
+            }
+            | Self::BranchSubmitted {
+                project,
+                remote,
+                r#ref,
+                ..
             } => EventRef::new(
                 ReferenceKind::RepositoryRef,
                 &format!("{project}/{remote}/{ref}"),

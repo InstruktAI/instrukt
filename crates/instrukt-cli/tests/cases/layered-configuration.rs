@@ -952,7 +952,10 @@ fn todos_require_valid_global_llm_screening() {
     let todo_err =
         env.normalized_stderr(&env.run(repo_with_cfg.path(), ["todo", "list"]).failure());
     let install_check = env.run(env.home(), ["install", "--check"]).failure();
-    let install_out = env.normalized_stdout(&install_check);
+    let install_out = env.normalized_stdout(&install_check).replace(
+        &format!("instrukt {}", env!("CARGO_PKG_VERSION")),
+        "instrukt [VERSION]",
+    );
     insta::assert_snapshot!(
         "todos-require-screening-refusals",
         format!(

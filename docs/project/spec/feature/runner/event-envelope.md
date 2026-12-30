@@ -117,8 +117,12 @@ deduplication remains independent. Polling producers emit only when the observed
 state changes. Upstream and canonical-main state subjects name their stable ref;
 revision evidence remains in data. Candidate CI state names the candidate commit.
 
-The shipped `runner.upstream_changed`, `runner.ci_completed`,
-`runner.main_failing`, and `runner.dependency_update_waiting` are state.
+The shipped `runner.upstream_changed`, `runner.branch_submitted`,
+`runner.ci_completed`, `runner.main_failing`, and
+`runner.dependency_update_waiting` are state. `runner.branch_submitted` uses
+subject `repository_ref:<project>/<remote>/<ref>` with `project`, `remote`,
+`ref`, and `revision` in data, so a newer unmerged revision on the watched
+integration branch supersedes an undelivered older activation.
 `workflow.finalized` and `instrukt.system.event.dead_lettered` are occurrence.
 `runner.dependency_update_waiting` names the dependency branch as its subject
 (`repository_ref:<project>/refs/heads/<branch>`), so a newer head after a rebase

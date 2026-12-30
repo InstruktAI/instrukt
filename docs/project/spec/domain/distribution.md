@@ -120,10 +120,14 @@ the `skills` command installs.
   `scripts/release-linux-arm64-baseline.env`,
   `scripts/build-linux-arm64-gnu.sh`,
   `scripts/verify-linux-arm64-gnu-archive.sh`,
-  `scripts/check-release-version.sh`, `scripts/package-release.sh`,
+  `scripts/check-release-version.sh`, `scripts/plan-release.sh`,
+  `scripts/route-release.sh`, `scripts/prepare-release-candidate.sh`,
+  `scripts/release-commit.sh`, `scripts/release-handoff.py`,
+  `scripts/package-release.sh`,
   `scripts/publish-release.sh`, `scripts/prepare-edge-release.sh`,
   `scripts/publish-edge-release.sh`, `scripts/edge-release-state.sh`,
-  `scripts/release-targets.sh`, `scripts/workspace-version.sh`,
+  `scripts/checkout-edge-commit.sh`, `scripts/release-targets.sh`,
+  `scripts/workspace-version.sh`,
   `scripts/install.sh`, `skills/instrukt/`, `hosting/`.
 
 ## Canonical fields
@@ -139,10 +143,15 @@ the `skills` command installs.
 - **Invariants:**
   - Every build comes from a revision on which every check
     `project/instrukt/policy/testing` runs for its target passed, through the
-    shared build workflow. For a `stable` release those are the checks run on a
-    tagged revision. For `edge` a Linux target needs a green `main` commit, and
-    the macOS target needs the full hosted macOS suite on that commit as well.
-    Only the publication step after a build writes to the repository.
+    shared build workflow. For a `stable` release those are the full Linux
+    (without pull-request proof reuse) and macOS checks run on the exact `main`
+    commit being released, whose `Cargo.toml`, `Cargo.lock`, and
+    `skills/instrukt/SKILL.md` already carry that version (version steps reach
+    `main` through the standing integrator before publication, with no detached
+    release tag and no `main` ruleset bypass). For `edge` a Linux target needs
+    a green `main` commit, and the macOS target needs the full hosted macOS
+    suite on that commit as well. Only the publication step after a build
+    writes the release tag and GitHub release.
   - A `stable` release is all or nothing: while a check of any supported target
     has not passed or its archive is missing, nothing is published.
   - An `edge` target moves on its own evidence. While its checks or build have
@@ -151,10 +160,21 @@ the `skills` command installs.
   - `SHA256SUMS` has exactly one line for each supported target, naming the
     archive of its current build. Until every supported target has a verified
     build, no `edge` release is published.
-  - A `stable` release's `<version>` equals the workspace version and the
-    cockpit skill's `metadata.version` at the tagged commit. It becomes visible,
-    and GitHub's latest release, only with all its assets, and is never changed
-    once published.
+  - A `stable` release is decided on `main` through `InstruktAI/workflows`'s
+    `judged-release` workflow (automatically or via an explicit paired version
+    and summary; dry runs publish nothing). Workspace and cockpit skill
+    versions must agree on the judged commit, and `<version>` equals the
+    workspace version and the cockpit skill's `metadata.version` at the tagged
+    release commit. Workspace versions on `main` never move backwards: when an
+    unpublished automatic (`judged`) version on `main` is overtaken by later
+    commits before publication, the workflow re-judges `baseline..HEAD` fresh
+    and uses `main`'s unpublished version as a monotonic floor if the fresh
+    judgment is lower, whereas an overtaken explicit (`stated`) request is
+    preserved and promoted on `HEAD` and an explicit request below `main`'s
+    unpublished version is refused. It becomes visible with its judged release
+    notes (attaching `release-notes.md` when truncated for GitHub's release
+    body limit), and becomes GitHub's latest release, only with all its assets,
+    and is never changed once published.
   - The `edge` prerelease never becomes GitHub's latest release. A refresh,
     nightly or dispatched on `main`, selects at most one candidate; a
     dispatch from any other ref starts no refresh. Starting at the observed
@@ -219,9 +239,19 @@ the `skills` command installs.
     that finds every target it may move already at its build changes nothing,
     so a rebuilt archive never replaces a published one.
 - **Identifier:** the release tag.
-- **Lifecycle:** a version tag publishes one `stable` release. The first
-  complete `edge` build, nightly or dispatched, creates `edge` and subsequent
-  eligible builds refresh it in place.
+- **Lifecycle:** a scheduled or dispatched `stable` release run on `main`
+  decides whether a release is warranted; when `main` already carries the
+  decided version (first release, promoted version commit, or a lower
+  re-judgment floored at `main`'s unpublished version) it verifies, builds,
+  tags that `main` commit, and publishes one immutable `stable` release; when
+  the version steps forward it prepares a single version-only commit on
+  `origin/release/stable` for standing integrator promotion to `main` so the
+  resulting `main` push completes verification and publication on that exact
+  `main` commit; and if publication was interrupted after pushing the tag with
+  a complete draft release on an ancestor of `HEAD`, a subsequent run completes
+  that draft at the tagged commit without moving the tag. The first complete
+  `edge` build, nightly or dispatched, creates `edge` and subsequent eligible
+  builds refresh it in place.
 
 The release binary carries publication's company-base source and
 release-carried platform documentation (`docs/system/`, every ordinary
@@ -300,9 +330,10 @@ This context emits no events.
 - **GitHub Releases → distribution — Conformist:** both channels' releases and
   the installer use GitHub's release asset URLs, prerelease status and latest
   release as they are.
-- **GitHub Actions → distribution — Conformist:** the nightly schedule, or an
-  operator's manual dispatch on `main`, starts the refresh. Actions supplies
-  the `ci` push results and the result of the refresh's call to `macos`.
+- **GitHub Actions → distribution — Conformist:** schedules and manual
+  dispatches on `main` start both the `stable` release workflow (composing
+  `InstruktAI/workflows`'s `judged-release` workflow) and the `edge` refresh.
+  Actions supplies the `ci` and `macos` workflow results and artifact handoff.
 
 ## Known caveats
 

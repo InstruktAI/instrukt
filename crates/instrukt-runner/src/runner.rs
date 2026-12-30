@@ -1960,7 +1960,11 @@ impl EventWake<'_, '_> {
 
     /// Reads one project's event sources and appends what they found.
     fn read_sources(&self, log: &DbEventLog, considered: &Considered) {
-        read_upstream(self.state, log, considered, self.now);
+        let remote_main = self
+            .mains
+            .get(&considered.project.slug)
+            .and_then(|observed| observed.remote_main.as_ref());
+        read_upstream(self.state, log, considered, remote_main, self.now);
         let empty_notices = consumers::ProjectNotices::default();
         let notices = self
             .notices
@@ -2113,14 +2117,26 @@ fn check_local_candidate_gate_holds(
     Some(cause)
 }
 
-/// Reads the project's watched upstream repositories.
-fn read_upstream(state: &RunnerState, log: &DbEventLog, considered: &Considered, now: Timestamp) {
+/// Reads the project's watched upstream and integration refs.
+fn read_upstream(
+    state: &RunnerState,
+    log: &DbEventLog,
+    considered: &Considered,
+    remote_main: Option<&instrukt_core::ids::CommitSha>,
+    now: Timestamp,
+) {
     let project = &considered.project;
     match considered.config.events_watch() {
         Ok(watched) if !watched.is_empty() => {
-            if let Err(err) =
-                sources::upstream_changes(state, log, &project.slug, &project.root, &watched, now)
-            {
+            if let Err(err) = sources::upstream_changes(
+                state,
+                log,
+                &project.slug,
+                &project.root,
+                &watched,
+                remote_main,
+                now,
+            ) {
                 tracing::warn!(event = "upstream_watch_failed", project = %project.slug, error = %err);
             }
         }

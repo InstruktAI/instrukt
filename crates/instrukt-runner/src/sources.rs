@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use instrukt_core::config::WatchedRef;
+use instrukt_core::config::{WatchPurpose, WatchedRef};
 use instrukt_core::git::{self, GitError};
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 
@@ -124,16 +124,41 @@ pub fn ls_remote(
         .and_then(|(sha, _)| CommitSha::parse(sha).ok()))
 }
 
-/// The upstream changes of `project`'s watched refs since the last tick.
-/// Each changed ref yields its event; the events and the observations
-/// commit together in one transaction, so a failure re-reads the change
-/// next tick.
+fn is_contained_in_main(
+    root: &Path,
+    revision: &CommitSha,
+    remote_main: &CommitSha,
+) -> Result<bool, GitError> {
+    if revision == remote_main {
+        return Ok(true);
+    }
+    if !git::answers(root, ["cat-file", "-e", revision.as_str()])? {
+        return Ok(false);
+    }
+    git::answers(
+        root,
+        [
+            "merge-base",
+            "--is-ancestor",
+            revision.as_str(),
+            remote_main.as_str(),
+        ],
+    )
+}
+
+/// The changes of `project`'s watched refs since the last tick.
+/// Upstream watches emit `runner.upstream_changed` on revisions after the
+/// first observation; integration watches emit `runner.branch_submitted` on
+/// first observation and subsequent revisions not yet contained in remote
+/// canonical main, clearing their stored observation when the remote branch
+/// disappears. Events and observations commit together in one transaction.
 pub fn upstream_changes(
     state: &RunnerState,
     log: &DbEventLog,
     project: &ProjectSlug,
     root: &Path,
     watched: &[WatchedRef],
+    remote_main: Option<&CommitSha>,
     now: Timestamp,
 ) -> Result<(), SourceError> {
     let known = state
@@ -162,41 +187,94 @@ pub fn upstream_changes(
         })?
         .unwrap_or_default();
     let mut observations: Vec<(&WatchedRef, CommitSha, Option<Event>)> = Vec::new();
+    let mut cleared: Vec<&WatchedRef> = Vec::new();
     for watch in watched {
         let key = format!("{} {}", watch.remote, watch.git_ref);
-        let observed = match ls_remote(root, &watch.remote, &watch.git_ref) {
-            Ok(Some(sha)) => sha,
-            Ok(None) => {
-                tracing::warn!(event = "upstream_ref_absent", project = %project, remote = %watch.remote, git_ref = %watch.git_ref);
-                continue;
-            }
-            Err(err) => {
-                tracing::warn!(event = "upstream_unreadable", project = %project, remote = %watch.remote, git_ref = %watch.git_ref, error = %err);
-                continue;
-            }
-        };
-        match known.get(&key) {
-            Some(previous) if previous == &observed => continue,
-            Some(_) => {
-                let event = Event::UpstreamChanged {
-                    project: project.clone(),
-                    remote: watch.remote.clone(),
-                    r#ref: watch.git_ref.clone(),
-                    revision: observed.clone(),
+        match watch.purpose {
+            WatchPurpose::Upstream => {
+                let observed = match ls_remote(root, &watch.remote, &watch.git_ref) {
+                    Ok(Some(sha)) => sha,
+                    Ok(None) => {
+                        tracing::warn!(event = "upstream_ref_absent", project = %project, remote = %watch.remote, git_ref = %watch.git_ref);
+                        continue;
+                    }
+                    Err(err) => {
+                        tracing::warn!(event = "upstream_unreadable", project = %project, remote = %watch.remote, git_ref = %watch.git_ref, error = %err);
+                        continue;
+                    }
                 };
-                observations.push((watch, observed, Some(event)));
+                match known.get(&key) {
+                    Some(previous) if previous == &observed => continue,
+                    Some(_) => {
+                        let event = Event::UpstreamChanged {
+                            project: project.clone(),
+                            remote: watch.remote.clone(),
+                            r#ref: watch.git_ref.clone(),
+                            revision: observed.clone(),
+                        };
+                        observations.push((watch, observed, Some(event)));
+                    }
+                    None => {
+                        tracing::info!(event = "upstream_ref_first_observed", project = %project, remote = %watch.remote, git_ref = %watch.git_ref, revision = %observed);
+                        observations.push((watch, observed, None));
+                    }
+                }
             }
-            None => {
-                tracing::info!(event = "upstream_ref_first_observed", project = %project, remote = %watch.remote, git_ref = %watch.git_ref, revision = %observed);
-                observations.push((watch, observed, None));
+            WatchPurpose::Integration => {
+                let Some(main_sha) = remote_main else {
+                    continue;
+                };
+                let observed = match ls_remote(root, &watch.remote, &watch.git_ref) {
+                    Ok(Some(sha)) => sha,
+                    Ok(None) => {
+                        if known.contains_key(&key) {
+                            tracing::debug!(event = "integration_branch_absent", project = %project, remote = %watch.remote, git_ref = %watch.git_ref);
+                            cleared.push(watch);
+                        }
+                        continue;
+                    }
+                    Err(err) => {
+                        tracing::warn!(event = "integration_branch_unreadable", project = %project, remote = %watch.remote, git_ref = %watch.git_ref, error = %err);
+                        continue;
+                    }
+                };
+                if known.get(&key) == Some(&observed) {
+                    continue;
+                }
+                match is_contained_in_main(root, &observed, main_sha) {
+                    Ok(true) => {
+                        tracing::debug!(event = "integration_branch_already_in_main", project = %project, remote = %watch.remote, git_ref = %watch.git_ref, revision = %observed);
+                        observations.push((watch, observed, None));
+                    }
+                    Ok(false) => {
+                        let event = Event::BranchSubmitted {
+                            project: project.clone(),
+                            remote: watch.remote.clone(),
+                            r#ref: watch.git_ref.clone(),
+                            revision: observed.clone(),
+                        };
+                        observations.push((watch, observed, Some(event)));
+                    }
+                    Err(err) => {
+                        tracing::warn!(event = "integration_branch_ancestry_unreadable", project = %project, remote = %watch.remote, git_ref = %watch.git_ref, revision = %observed, error = %err);
+                        continue;
+                    }
+                }
             }
         }
     }
-    if observations.is_empty() {
+    if observations.is_empty() && cleared.is_empty() {
         return Ok(());
     }
     state.write(|tx| {
         let path = state::db_path(tx);
+        for watch in &cleared {
+            tx.execute(
+                "DELETE FROM watched_refs WHERE project = ?1 AND remote = ?2 AND ref = ?3",
+                params![project.as_str(), watch.remote, watch.git_ref],
+            )
+            .map_err(state::sql(&path))?;
+        }
         for (watch, observed, event) in &observations {
             if let Some(event) = event {
                 log.append(tx, event)?;
