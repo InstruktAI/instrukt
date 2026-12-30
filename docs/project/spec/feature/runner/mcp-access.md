@@ -232,6 +232,15 @@ or by where the message came from: what the person may do is decided by the
 server's own permissions for the login they signed in with. The server's
 answer, a refusal included, reaches the caller as it does for any call.
 
+<!-- planned:company-mail-arrival-events -->
+`instrukt mcp call` accepts repeatable `--file-base64 <field>=<path>` options to
+read a bounded regular local file (up to 25 MiB, refusing symlinks and
+overwriting existing JSON fields), base64-encode its exact bytes in-process, and
+insert them at the dotted JSON field path of the outbound tool arguments without
+placing binary payloads into command arguments, transcripts, or logs
+(`project/instrukt/spec/feature/company/mail-arrival-events`).
+<!-- /planned:company-mail-arrival-events -->
+
 ### Sign-in
 
 A sign-in follows the MCP authorization specification: the authorization code

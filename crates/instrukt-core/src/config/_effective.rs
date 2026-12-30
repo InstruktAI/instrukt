@@ -78,6 +78,7 @@ fn lookup(value: &Value, path: Option<&str>, env: &Env) -> Result<Value, ConfigE
     super::_feedback::redact(&mut value);
     super::_email::redact(&mut value);
     super::_jailed::redact(&mut value);
+    super::_inboxes::redact(&mut value);
     if let Some(apps) = value
         .get_mut("github")
         .and_then(|g| g.get_mut("apps"))
@@ -477,6 +478,12 @@ impl Configuration {
             self.value.get(super::EMAIL_RESPONDERS_KEY),
             company.as_ref(),
         )
+    }
+
+    /// Push-triggered shared company inboxes declared in `company.yaml`,
+    /// sorted by inbox key.
+    pub fn inboxes(&self) -> Result<Vec<super::CompanyInboxConfig>, ConfigError> {
+        super::_inboxes::parse_inboxes(self.value.get(super::INBOXES_KEY))
     }
 
     pub fn webhooks(&self) -> Result<super::WebhookSources, ConfigError> {

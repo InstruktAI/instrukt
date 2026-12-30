@@ -603,6 +603,7 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
         Shape::Procedures => super::super::_company::procedures_schema(),
         Shape::Email => super::super::_email::editor_schema(),
         Shape::EmailResponders => super::super::_email_responder::email_responders_schema(),
+        Shape::Inboxes => super::super::_inboxes::inboxes_schema(),
         Shape::Helpdesk => super::super::_helpdesk::helpdesk_schema(),
         Shape::JailedRuntime => super::super::_jailed::jailed_runtime_schema(),
         Shape::Mcp => super::super::_mcp::mcp_json_schema(layer),

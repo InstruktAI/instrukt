@@ -1364,6 +1364,16 @@ existing `INSTRUKT_STATE_KEY` without replacing it whenever any `enc:v1:`
 envelope is already present, or provisioning `INSTRUKT_STATE_KEY` when only
 plaintext exists).
 
+<!-- planned:company-mail-arrival-events -->
+**`company_inbox_cursors`** (migration v81) — incremental mailbox sync state
+per declared company shared inbox (`project/instrukt/spec/feature/company/mail-arrival-events`).
+Key: `(company, inbox)`. Columns: `cursor` (provider history cursor, advanced
+atomically in the same transaction as appending `company.mail.received` rows to
+`events`), `cursor_at`, `watch_expiration`, `watch_renewed_at`, `last_push_at`,
+`delivery_alerted`, `auth_alerted`. Holds no mail text, sender, subject,
+filename, or credentials.
+<!-- /planned:company-mail-arrival-events -->
+
 ### Retention
 
 A removed todo's rows are purged with it when its recovery window expires.

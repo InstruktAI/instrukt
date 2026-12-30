@@ -933,18 +933,50 @@ fn run(
                 // waits for its minute.
                 // A held dispatch lock leaves it to the round: the loop never
                 // waits on it here.
-                WaitEvent::Deliver => match crate::keyed::RuntimeInvocation::try_acquire(cx.home)
-                    .map(|opt| {
-                        opt.map(|inv| inv.with_attribution(cx.wiring.session_attribution.clone()))
-                    }) {
-                    Ok(Some(invocation)) => {
-                        if let Err(error) = deliver(cx, &state, clock(), &invocation) {
-                            tracing::error!(event = "runner_delivery_failed", %error);
+                WaitEvent::Deliver => {
+                    if let Some(platform) = platform.as_ref() {
+                        let noticed_inboxes = platform.notices.take_company_inboxes();
+                        if !noticed_inboxes.is_empty()
+                            && let Some(company) = cx.wiring.company.as_deref()
+                        {
+                            let now = clock();
+                            if let Err(error) = company.sync_company_inboxes(
+                                crate::interfaces::CompanyInboxSyncRequest {
+                                    home: cx.home,
+                                    env: cx.env,
+                                    admitted: &admitted,
+                                    noticed: &noticed_inboxes,
+                                    service_start: false,
+                                    meter: cx.meter,
+                                    now,
+                                },
+                            ) {
+                                tracing::warn!(event = "company_inbox_sync_failed", %error);
+                            }
+                            let log = DbEventLog::new(state.clone(), now);
+                            if log
+                                .unconfirmed()
+                                .map(|pending| !pending.is_empty())
+                                .unwrap_or(false)
+                                && platform.runtime.prepare_scope(EventScope::Local)
+                                && let Err(error) = platform.transport.publish_pending(&log)
+                            {
+                                tracing::warn!(event = "company_inbox_publish_failed", %error);
+                            }
                         }
                     }
-                    Ok(None) => tracing::debug!(event = "runner_delivery_deferred"),
-                    Err(error) => tracing::warn!(event = "runner_delivery_skipped", %error),
-                },
+                    match crate::keyed::RuntimeInvocation::try_acquire(cx.home).map(|opt| {
+                        opt.map(|inv| inv.with_attribution(cx.wiring.session_attribution.clone()))
+                    }) {
+                        Ok(Some(invocation)) => {
+                            if let Err(error) = deliver(cx, &state, clock(), &invocation) {
+                                tracing::error!(event = "runner_delivery_failed", %error);
+                            }
+                        }
+                        Ok(None) => tracing::debug!(event = "runner_delivery_deferred"),
+                        Err(error) => tracing::warn!(event = "runner_delivery_skipped", %error),
+                    }
+                }
                 WaitEvent::Supervise => {
                     conv_consumer.check_connectors(&current.get(), connections.as_mut());
                 }
@@ -1637,6 +1669,23 @@ fn wake(
     let round_notices = platform
         .map(|platform| platform.notices.take_all())
         .unwrap_or_default();
+    let noticed_inboxes = platform
+        .map(|platform| platform.notices.take_company_inboxes())
+        .unwrap_or_default();
+    if let Some(company) = cx.wiring.company.as_deref()
+        && let Err(error) =
+            company.sync_company_inboxes(crate::interfaces::CompanyInboxSyncRequest {
+                home: cx.home,
+                env: cx.env,
+                admitted,
+                noticed: &noticed_inboxes,
+                service_start: mode.service_start,
+                meter: cx.meter,
+                now,
+            })
+    {
+        tracing::warn!(event = "company_inbox_sync_failed", %error);
+    }
     if !round_notices.is_empty() {
         tracing::debug!(
             event = "change_notices_taken",

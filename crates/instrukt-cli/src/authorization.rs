@@ -291,6 +291,14 @@ pub fn base_descriptor(path: &[&str]) -> Option<CommandDescriptor> {
         ["company", "customer-channel", "forget"] => {
             D::write(A::CompanyReply, G::CompanyCustomerChannelForget).opening(Quiet)
         }
+        ["company", "mail", "show" | "fetch" | "evidence" | "status"] => {
+            D::excluded(A::CompanyReply, Quiet, true)
+        }
+        [
+            "company",
+            "mail",
+            "retry" | "clients" | "sign-in" | "sign-out" | "sync",
+        ] => D::excluded(A::CompanyReply, Quiet, false),
         ["sessions", "list"] => D::read(A::SessionObserve, G::SessionsList),
         ["history", "search"] => D::excluded(A::HistoryRead, Quiet, true),
         ["history", "show"] => D::excluded(A::HistoryRead, Quiet, true),
@@ -514,9 +522,8 @@ pub fn check_with_caller(
             _,
         )
         | (["company", "scheduled", "list" | "cancel"], _)
-        | (["company", "customer-channel", ..], _) => {
-            TargetAddress::CompanyOutreach(leaf.get_one("company"))
-        }
+        | (["company", "customer-channel", ..], _)
+        | (["company", "mail", ..], _) => TargetAddress::CompanyOutreach(leaf.get_one("company")),
         (["events", "bind"], _) => TargetAddress::Bind(BindingRequest {
             procedure: leaf
                 .get_one("procedure")

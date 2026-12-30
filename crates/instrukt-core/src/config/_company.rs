@@ -894,6 +894,7 @@ pub struct DeclaredCompanyProcedure {
     pub schedule: Option<String>,
     pub catch_up: Option<CatchUp>,
     pub subscriptions: Vec<String>,
+    pub identity: crate::subscription::SubscriptionIdentity,
     pub enabled: bool,
     pub role: Option<RoleName>,
 }
@@ -985,6 +986,15 @@ pub(super) fn procedures_schema() -> serde_json::Value {
                     "default": "event-handler",
                     "description": "Optional role overriding the standing default (`event-handler`, \
                         or the referenced procedure's own declared role when present).",
+                },
+                "identity": {
+                    "type": "string",
+                    "enum": ["home", "subject"],
+                    "default": "home",
+                    "description": "Optional subscription session identity for `subscriptions` \
+                        entries: `home` (one standing session per company home, default) or \
+                        `subject` (one isolated session per event subject). Refused on \
+                        schedule-only entries.",
                 },
             },
         },
@@ -1166,10 +1176,28 @@ pub(super) fn check_procedures(value: &Value, path: &str, out: &mut Vec<KeyFindi
                         ));
                     }
                 }
+                "identity" => {
+                    if !has_subscriptions {
+                        out.push(finding(
+                            &field_at,
+                            FindingKind::InvalidValue,
+                            "`identity` is permitted only when `subscriptions` is declared on the same entry",
+                        ));
+                    } else if !value
+                        .as_str()
+                        .is_some_and(|raw| matches!(raw, "home" | "subject"))
+                    {
+                        out.push(finding(
+                            &field_at,
+                            FindingKind::InvalidValue,
+                            "expected `home` or `subject`",
+                        ));
+                    }
+                }
                 _ => out.push(finding(
                     &field_at,
                     FindingKind::UnknownKey,
-                    "unknown company procedure field; expected procedure, schedule, subscriptions, catch_up, enabled or role",
+                    "unknown company procedure field; expected procedure, schedule, subscriptions, catch_up, enabled, role or identity",
                 )),
             }
         }
@@ -1301,12 +1329,23 @@ pub(super) fn procedures(
             })?),
             None => None,
         };
+        let identity = match entry.get("identity").and_then(Value::as_str) {
+            Some("subject") => crate::subscription::SubscriptionIdentity::Subject,
+            Some("home") | None => crate::subscription::SubscriptionIdentity::Home,
+            Some(_) => {
+                return Err(invalid(
+                    &join("procedures", &join(&key_str, "identity")),
+                    "expected `home` or `subject`",
+                ));
+            }
+        };
         entries.push(DeclaredCompanyProcedure {
             key: slug,
             procedure,
             schedule,
             catch_up,
             subscriptions,
+            identity,
             enabled,
             role,
         });

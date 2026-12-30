@@ -383,6 +383,60 @@ The MCP setup below applies only to agreed agent access.
   Google enforces per-account sharing permissions; route the adjustment to the
   area owner recorded in company knowledge.
 
+<!-- planned:company-mail-arrival-events -->
+### Shared-mailbox arrival events and safe PDF access
+
+For push-triggered company procedures that react to incoming shared-mailbox
+messages with PDF attachments
+(`project/instrukt/spec/feature/company/mail-arrival-events`), keep this setup
+separate from per-person MCP sign-in and from `email_responders`:
+
+1. **Dedicated licensed mailbox.** Provision a dedicated licensed Google
+   Workspace mailbox (for example `invoices@company.example`) — never a Google
+   Group (no Gmail mailbox) and never a personal alias (exposes the person's
+   whole mailbox).
+2. **Pub/Sub topic and push subscription.** In the company's Google Cloud
+   project, create a Pub/Sub topic and grant `roles/pubsub.publisher` to
+   `gmail-api-push@system.gserviceaccount.com` (for organizations created after
+   3 May 2024, add the domain-restricted sharing org-policy exception for
+   `gmail-api-push@system.gserviceaccount.com` first). Create a dedicated push
+   service account and an authenticated Push Subscription targeting
+   `${ingress.url}/hooks/inbound/company/<company>/<domain>` with OIDC
+   authentication enabled, exact endpoint URL as audience, 60-second ack
+   deadline, and expiration `never`.
+3. **Read-only inbox OAuth grant.** Create or configure a company OAuth client
+   requesting only `https://www.googleapis.com/auth/gmail.readonly`, `openid`,
+   and `email` with offline access (never send or modify scopes). Store its ID
+   and secret in the company's `secrets.env`, declare `webhooks.<domain>`
+   (`verify: google-pubsub`, `service_account`) and `inboxes.<key>`
+   (`enabled: false`), run `instrukt company mail clients --company <company>`
+   to register the redirect URI, and complete `instrukt company mail sign-in
+   --company <company> <key>` as the dedicated mailbox account (no personal
+   sign-in).
+4. **Independent restricted document storage.** Provision the company's
+   restricted document storage (for example Google Drive `Management` folder
+   under `company/policy/file-storage`) under a **separate** Workspace account
+   from the inbox mailbox account so revoking the inbox grant never revokes
+   storage access. Verify independently before cutover: (a) an authorized
+   person opens the restricted folder with their own login, (b) an unauthorized
+   person is refused, and (c) both still hold while the inbox grant is revoked.
+5. **Go-live order and readiness gate.** Keep `inboxes.<key>.enabled: false`
+   until every business readiness gate (such as approved prices, opening
+   inventory, and verified storage) is authorized. At cutover, enable the
+   subscribed `procedures.<key>` entry (with `identity: subject` and
+   `subscriptions: [company.mail.received]`) first, then set
+   `inboxes.<key>.enabled: true`. To pause intake without dropping events,
+   disable the inbox entry rather than the procedure.
+6. **Delivery verification and recovery.** Check watch expiry, last push, and
+   login standing via `instrukt company mail status --company <company>`. If
+   a password change or Google revocation invalidates the inbox token, run
+   `instrukt company mail sign-in --company <company> <key>` — the held cursor
+   catches up missed mail automatically on the next push or explicit
+   `instrukt company mail sync --company <company> <key>`. For a failed or
+   transiently blocked message, re-trigger its procedure with
+   `instrukt company mail retry <event-id> --company <company>`.
+<!-- /planned:company-mail-arrival-events -->
+
 ## See Also
 
 - [company/procedure/onboarding/service-connection](../service-connection.md)

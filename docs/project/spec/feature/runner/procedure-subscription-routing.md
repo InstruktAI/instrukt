@@ -97,8 +97,14 @@ pattern is `*`. Each matching entry resolves its referenced delivered published
 procedure within company reach (any published domain excluding `system`, or
 `project/company-<name>/procedure/...`) and records one durable activation
 keyed by `(event ID, canonical procedure ID, company:<name>)` with
+<!-- planned-change:company-mail-arrival-events -->
 `subscription_home: company`, `subscription_identity: home`,
 `subscription_attendance: unattended`, `interruptible: false`, effective role
+<!-- change:company-mail-arrival-events -->
+`subscription_home: company`, `subscription_identity` from `entry.identity`
+(defaulting to `home`, or `subject` when declared),
+`subscription_attendance: unattended`, `interruptible: false`, effective role
+<!-- /planned-change:company-mail-arrival-events -->
 (`entry.role`, else the procedure's declared `role`, else `event-handler`), and
 the event's delivery kind (`occurrence` or `state`, applying existing state
 supersession for `state` events). If the referenced procedure is absent from

@@ -456,6 +456,7 @@ fn companies(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::R
                     server.speaker_login == instrukt_core::config::SpeakerLogin::SignIn
                         || server.company_account().is_some()
                 })
+                || !config.inboxes()?.is_empty()
             {
                 demand.sign_in.push(label.clone());
             }
@@ -474,9 +475,11 @@ fn companies(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::R
                 .email_responders()?
                 .iter()
                 .any(|responder| responder.enabled)
+                || config.inboxes()?.iter().any(|inbox| inbox.enabled)
             {
-                // Enabled inbound email responders demand the owned runner
-                // service even on SMTP-only companies with no chat connectors.
+                // Enabled inbound email responders and push-triggered company
+                // inboxes demand the owned runner service even on companies
+                // with no chat connectors.
                 demand.conversations.push(label.clone());
             }
             if !events {

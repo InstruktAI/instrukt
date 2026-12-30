@@ -339,7 +339,18 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 80);
+    assert_eq!(current, 81);
+    let inbox_cursors_present: u32 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'company_inbox_cursors'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        inbox_cursors_present, 1,
+        "v81 migration must create company_inbox_cursors inside state/instrukt.db"
+    );
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))

@@ -114,6 +114,8 @@ mod layered_configuration;
 mod living_workspaces;
 #[path = "cases/logging.rs"]
 mod logging;
+#[path = "cases/mail-arrival-events.rs"]
+mod mail_arrival_events;
 #[path = "cases/maintenance-attention.rs"]
 mod maintenance_attention;
 #[path = "cases/mcp-access.rs"]

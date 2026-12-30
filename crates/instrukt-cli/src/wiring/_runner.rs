@@ -26,7 +26,7 @@ pub(super) fn event_log(ctx: &Ctx) -> Arc<dyn EventLog> {
 
 /// Stateless untrusted-text screening adapter backed by `instrukt_screening`
 /// and the machine's current global screening admission.
-pub(super) fn text_screening() -> Arc<dyn TextScreening> {
+pub(crate) fn text_screening() -> Arc<dyn TextScreening> {
     Arc::new(GlobalTextScreening)
 }
 

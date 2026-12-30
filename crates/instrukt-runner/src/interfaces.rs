@@ -1694,6 +1694,20 @@ pub enum HostedHistoryTarget {
     Unavailable(String),
 }
 
+/// Inputs for one push-triggered or watch-renewal company inbox sync pass.
+pub struct CompanyInboxSyncRequest<'a> {
+    pub home: &'a instrukt_core::home::Home,
+    pub env: &'a instrukt_core::config::Env,
+    pub admitted: &'a instrukt_core::config::Admitted,
+    pub noticed: &'a std::collections::BTreeSet<(
+        instrukt_core::ids::ProjectSlug,
+        instrukt_core::ids::ProjectSlug,
+    )>,
+    pub service_start: bool,
+    pub meter: &'a instrukt_outside::CallMeter,
+    pub now: jiff::Timestamp,
+}
+
 /// Company-owned observations and work, composed by the CLI.
 pub trait CompanyPorts: Send + Sync {
     fn history_scope(
@@ -1757,6 +1771,14 @@ pub trait CompanyPorts: Send + Sync {
         _screening: Option<&Arc<dyn TextScreening>>,
         _meter: &instrukt_outside::CallMeter,
         _now: jiff::Timestamp,
+    ) -> Result<(), CompanyError> {
+        Ok(())
+    }
+    /// Handles push-triggered company shared-mailbox arrival notices, startup
+    /// catch-up, and ~daily watch renewal (zero periodic mailbox scans).
+    fn sync_company_inboxes(
+        &self,
+        _request: CompanyInboxSyncRequest<'_>,
     ) -> Result<(), CompanyError> {
         Ok(())
     }

@@ -17,6 +17,7 @@ mod _runner;
 mod _work;
 mod _workflow;
 
+pub(crate) use _runner::text_screening;
 pub(crate) use _work::work;
 
 use anyhow::Context as _;

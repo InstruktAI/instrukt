@@ -45,6 +45,12 @@ enum Command {
         tool: String,
         #[arg(long = "json", value_name = "ARGUMENTS", allow_hyphen_values = true)]
         arguments: String,
+        /// Inject a local regular file's bytes base64-encoded into a JSON field
+        /// (`<field>=<path>`, dotted paths supported; max 25 MiB; refuses
+        /// symlinks and overwriting existing fields) without placing bytes in
+        /// CLI arguments or transcripts.
+        #[arg(long = "file-base64", value_name = "FIELD=PATH")]
+        file_base64: Vec<String>,
     },
     /// List global reusable host-level OAuth clients (`mcp_clients.<name>`) with
     /// their non-secret client IDs and stable shared return addresses.
@@ -351,13 +357,17 @@ pub fn run(args: McpArgs, ctx: &mut Ctx, caller: Caller) -> anyhow::Result<ExitC
             name,
             tool,
             arguments,
+            file_base64,
         } => {
-            let arguments: serde_json::Value = serde_json::from_str(&arguments)
+            let mut arguments: serde_json::Value = serde_json::from_str(&arguments)
                 .ok()
                 .filter(serde_json::Value::is_object)
                 .ok_or_else(|| {
                     anyhow::anyhow!("--json takes the tool's arguments as one JSON object")
                 })?;
+            for spec in &file_base64 {
+                inject_file_base64(&mut arguments, spec)?;
+            }
             let result = match access.call(&name, &tool, arguments)? {
                 mcp::Operation::Done(value) => value,
                 mcp::Operation::Consent(consent) => return prompt(ctx, consent, true),
@@ -516,4 +526,67 @@ fn company_login_line(login: &mcp::CompanyLoginStatus) -> String {
         }
         None => state,
     }
+}
+
+/// Reads a bounded regular local file (max 25 MiB, refusing symlinks) and
+/// injects its base64-encoded bytes into `arguments` at the dotted field path
+/// named before `=` in `spec` (`<field>=<path>`), refusing to overwrite an
+/// already-present field.
+fn inject_file_base64(arguments: &mut serde_json::Value, spec: &str) -> anyhow::Result<()> {
+    use base64::Engine as _;
+    use std::io::Read as _;
+
+    const MAX_MCP_FILE_BYTES: u64 = 25 * 1024 * 1024;
+
+    let Some((field_path, file_path_str)) = spec.split_once('=') else {
+        anyhow::bail!("--file-base64 expects `<field>=<path>`");
+    };
+    let segments: Vec<&str> = field_path.split('.').collect();
+    if segments.is_empty() || segments.iter().any(|s| s.trim().is_empty()) {
+        anyhow::bail!("--file-base64 field path must be non-empty dotted segments");
+    }
+    if file_path_str.trim().is_empty() {
+        anyhow::bail!("--file-base64 file path must be non-empty");
+    }
+    let path = std::path::Path::new(file_path_str);
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| anyhow::anyhow!("cannot inspect `--file-base64` file: {e}"))?;
+    if meta.file_type().is_symlink() {
+        anyhow::bail!("--file-base64 refuses symbolic links");
+    }
+    if !meta.file_type().is_file() {
+        anyhow::bail!("--file-base64 requires a regular file");
+    }
+    if meta.len() > MAX_MCP_FILE_BYTES {
+        anyhow::bail!("--file-base64 file exceeds maximum 25 MiB size limit");
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|e| anyhow::anyhow!("cannot open `--file-base64` file: {e}"))?;
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file.take(MAX_MCP_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| anyhow::anyhow!("cannot read `--file-base64` file: {e}"))?;
+    if bytes.len() as u64 > MAX_MCP_FILE_BYTES {
+        anyhow::bail!("--file-base64 file exceeds maximum 25 MiB size limit");
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+
+    let mut current = arguments;
+    for segment in &segments[..segments.len() - 1] {
+        let obj = current.as_object_mut().ok_or_else(|| {
+            anyhow::anyhow!("--file-base64 intermediate segment `{segment}` is not a JSON object")
+        })?;
+        current = obj
+            .entry((*segment).to_owned())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    }
+    let leaf = segments[segments.len() - 1];
+    let obj = current
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("--file-base64 parent of `{leaf}` is not a JSON object"))?;
+    if obj.contains_key(leaf) {
+        anyhow::bail!("--file-base64 refuses to overwrite existing JSON field `{field_path}`");
+    }
+    obj.insert(leaf.to_owned(), serde_json::Value::String(encoded));
+    Ok(())
 }

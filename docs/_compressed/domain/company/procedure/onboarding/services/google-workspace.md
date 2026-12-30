@@ -1,6 +1,6 @@
 ---
-source_sha256: 256293bf4473b003378b83a9f898d78be7568aae054db153bf7bafc0647e799c
-model: gpt-6.3-astra
+source_sha256: 7f30cd19f8da75415d22ed426a0789b3c0451dabe15766395bdc7ca4ecc07b03
+model: gemini-4-neon
 ---
 - Required reads = [company/procedure/onboarding/services/overview](overview.md).
 - goal = Google Workspace services the platform operator and company owner agreed, over Google's hosted MCP servers via `company/procedure/onboarding/service-connection`, each person own Google Workspace account matching canonical messaging email, `speaker_login: sign-in`.
@@ -76,3 +76,11 @@ gcloud model-armor floorsettings update \
 - wrong Google account -> end sign-in per service-connection (`instrukt mcp sign-out`), sign in again with account matching canonical messaging email.
 - company's own login ended at Google -> Google can end every sign-in an account gave company's Cloud project at once (e.g. holder removes app from account): request company's link again for each server `instrukt mcp list` for that company shows as needing one.
 - signed in but cannot view or change file, event or space -> Google enforces per-account sharing; route adjustment to area owner in company knowledge.
+## Shared-mailbox arrival events and safe PDF access
+- MUST keep shared-mailbox arrival events (`project/instrukt/spec/feature/company/mail-arrival-events`) separate from per-person MCP sign-in and `email_responders`.
+1. MUST provision dedicated licensed Google Workspace mailbox (e.g. `invoices@company.example`); NEVER Google Group (no Gmail mailbox) or personal alias (exposes owner's whole mailbox).
+2. MUST in company Cloud project create Pub/Sub topic and grant `roles/pubsub.publisher` to `gmail-api-push@system.gserviceaccount.com` (organizations created after 3 May 2024: add domain-restricted sharing org-policy exception for `gmail-api-push@system.gserviceaccount.com` first); create dedicated push service account and authenticated Push Subscription targeting `${ingress.url}/hooks/inbound/company/<company>/<domain>` with OIDC auth enabled, exact endpoint URL as audience, 60-second ack deadline, expiration `never`.
+3. MUST configure company OAuth client requesting only `https://www.googleapis.com/auth/gmail.readonly`, `openid`, `email` with offline access (NEVER send or modify scopes); store ID and secret in company `secrets.env`, declare `webhooks.<domain>` (`verify: google-pubsub`, `service_account`) and `inboxes.<key>` (`enabled: false`), run `instrukt company mail clients --company <company>` to register redirect URI, complete `instrukt company mail sign-in --company <company> <key>` as dedicated mailbox account (no personal sign-in).
+4. MUST provision restricted document storage (e.g. Google Drive `Management` folder under `company/policy/file-storage`) under separate Workspace account from inbox mailbox account -- revoking inbox grant never revokes storage access; MUST verify independently before cutover: authorized person opens restricted folder with own login, unauthorized person refused, both hold while inbox grant revoked.
+5. MUST keep `inboxes.<key>.enabled: false` until every business readiness gate (approved prices, opening inventory, verified storage) is authorized; at cutover enable subscribed `procedures.<key>` (`identity: subject`, `subscriptions: [company.mail.received]`) first, then `inboxes.<key>.enabled: true`; to pause intake without dropping events disable inbox entry rather than procedure.
+6. Check watch expiry, last push and login standing via `instrukt company mail status --company <company>`; password change | Google revocation invalidates inbox token -> run `instrukt company mail sign-in --company <company> <key>` (held cursor catches up on next push or `instrukt company mail sync --company <company> <key>`); failed | transiently blocked message -> re-trigger procedure via `instrukt company mail retry <event-id> --company <company>`.

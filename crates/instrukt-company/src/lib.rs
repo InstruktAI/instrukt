@@ -7,6 +7,7 @@ pub mod connector_host;
 pub mod conversations;
 pub mod email_responder;
 pub mod mail;
+pub mod mail_inbox;
 pub mod proposals;
 pub mod website_chat;
 

@@ -354,8 +354,8 @@ pub fn sign_out(
                 None => {
                     let mut set = std::collections::BTreeSet::new();
                     for sql in [
-                        "SELECT server FROM mcp_logins WHERE company = ?1 AND person = ?2",
-                        "SELECT server FROM mcp_sign_ins WHERE company = ?1 AND person = ?2 AND state IN ('open', 'exchanging')",
+                        "SELECT server FROM mcp_logins WHERE company = ?1 AND person = ?2 AND server NOT LIKE 'inbox:%'",
+                        "SELECT server FROM mcp_sign_ins WHERE company = ?1 AND person = ?2 AND state IN ('open', 'exchanging') AND server NOT LIKE 'inbox:%'",
                     ] {
                         let mut stmt = tx.prepare(sql).map_err(StateDbError::sqlite(&path))?;
                         let rows = stmt
@@ -1896,6 +1896,7 @@ pub fn complete_pending_company_sign_ins(
             "SELECT state_digest, company, person, server
              FROM mcp_sign_ins s
              WHERE s.company != ''
+               AND s.server NOT LIKE 'inbox:%'
                AND s.state = 'open'
                AND s.expires_at > ?1
                AND NOT EXISTS (

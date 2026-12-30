@@ -39,6 +39,7 @@ instrukt-todos.workspace = true
 instrukt-ai-logging.workspace = true
 jiff.workspace = true
 anyhow.workspace = true
+base64.workspace = true
 reqwest.workspace = true
 signal-hook.workspace = true
 tempfile.workspace = true

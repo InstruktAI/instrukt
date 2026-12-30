@@ -85,6 +85,7 @@ pub(super) fn decode(
             }
             Ok((format!("{domain}.{}", native.name), native.payload))
         }
+        WebhookProtocol::GooglePubsub => Err(()),
         WebhookProtocol::Github => {
             let media = content_type
                 .unwrap_or("application/json")

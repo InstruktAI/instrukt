@@ -8,6 +8,7 @@ use std::io::Read as _;
 use std::process::ExitCode;
 
 use super::company_customer_channel::{self, CustomerChannelCommand};
+use super::company_mail::{self, CompanyMailCommand};
 use crate::{context::Ctx, wiring};
 use instrukt_company::conversations::{
     CancelScheduledRequest, ChannelPage, ExplicitReply, OutreachContext, OutreachRequest,
@@ -234,6 +235,12 @@ enum Command {
         #[command(subcommand)]
         command: ScheduledCommand,
     },
+    /// Event-confined shared-mailbox inspection, original PDF retrieval,
+    /// screened evidence, and company inbox OAuth/watch management.
+    Mail {
+        #[command(subcommand)]
+        command: CompanyMailCommand,
+    },
 }
 
 #[derive(Debug, clap::Subcommand)]
@@ -372,7 +379,11 @@ fn show_page(ctx: &mut Ctx, page: &ChannelPage) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+pub fn run(
+    args: CompanyArgs,
+    ctx: &mut Ctx,
+    bound_company: Option<&ProjectSlug>,
+) -> anyhow::Result<ExitCode> {
     match args.command {
         Command::List { json } => {
             let companies = list_companies(&ctx.home)?;
@@ -705,5 +716,6 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 Ok(ExitCode::SUCCESS)
             }
         },
+        Command::Mail { command } => company_mail::run(command, ctx, bound_company),
     }
 }

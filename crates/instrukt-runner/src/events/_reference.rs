@@ -38,6 +38,7 @@ pub enum ReferenceKind {
     Project,
     Conversation,
     Member,
+    MailMessage,
 }
 
 impl ReferenceKind {
@@ -70,6 +71,7 @@ impl ReferenceKind {
             Self::Project => "project",
             Self::Conversation => "conversation",
             Self::Member => "member",
+            Self::MailMessage => "mail_message",
         }
     }
 }

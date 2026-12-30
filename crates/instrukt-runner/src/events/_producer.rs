@@ -782,6 +782,82 @@ impl CompanyProcedureDue {
     }
 }
 
+/// Canonical provider-neutral company event emitted when a new message arrives
+/// in a designated shared company inbox (`company-mail-arrival-events`).
+/// Carries only authenticated inbox and message identifiers — never raw mail,
+/// sender/subject/filename metadata, attachments, or credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompanyMailReceived {
+    pub company: ProjectSlug,
+    pub inbox: ProjectSlug,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub causation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_nonce: Option<String>,
+}
+
+impl CompanyMailReceived {
+    pub const EVENT_TYPE: &'static str = "company.mail.received";
+
+    pub fn declaration() -> EventDeclaration {
+        EventDeclaration {
+            name: Self::EVENT_TYPE.into(),
+            delivery_kind: instrukt_core::event_type::DeliveryKind::Occurrence,
+            version: 1,
+            description: "A new message arrived in a designated shared company inbox; carries authenticated inbox and message references only.".into(),
+            subject_kind: Some(ReferenceKind::MailMessage),
+            home_kinds: vec![super::HomeKind::Company],
+            data_fields: vec![
+                DataField::of::<ProjectSlug>("inbox"),
+                DataField::of::<String>("message"),
+            ],
+            related_kinds: Vec::new(),
+            state: None,
+        }
+    }
+
+    pub fn subject_identity(company: &ProjectSlug, inbox: &ProjectSlug, message: &str) -> String {
+        format!(
+            "{}/{}/{}",
+            company.as_str(),
+            inbox.as_str(),
+            crate::keyed::encode(message)
+        )
+    }
+
+    pub fn deterministic_id(company: &ProjectSlug, inbox: &ProjectSlug, message: &str) -> String {
+        occurrence_id(&["company-mail", company.as_str(), inbox.as_str(), message])
+    }
+
+    pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
+        let mut data = serde_json::Map::new();
+        data.insert(
+            "inbox".into(),
+            Value::String(self.inbox.as_str().to_owned()),
+        );
+        data.insert("message".into(), Value::String(self.message.clone()));
+        let subject = EventRef::new(
+            ReferenceKind::MailMessage,
+            &Self::subject_identity(&self.company, &self.inbox, &self.message),
+        )?;
+        let home = EventHome::Company(self.company.clone());
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, home, data);
+        producer.id = Some(match self.retry_nonce.as_deref() {
+            Some(nonce) => occurrence_id(&[
+                "company-mail-retry",
+                self.company.as_str(),
+                self.inbox.as_str(),
+                &self.message,
+                nonce,
+            ]),
+            None => Self::deterministic_id(&self.company, &self.inbox, &self.message),
+        });
+        producer.causationid = self.causation_id.clone();
+        producer.emit(context, String::new)
+    }
+}
+
 /// Local company event recorded in the same SQLite transaction as a persisted
 /// `website_chat_messages` reply row so `instrukt run` pushes the frame over
 /// any live SSE stream or falls back to late-reply transactional email. Carries

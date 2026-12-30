@@ -102,6 +102,32 @@ impl DbEventLog {
     }
 }
 
+/// Loads one recorded event envelope from `state/instrukt.db` by its exact
+/// occurrence `id` (read-only, takes no writer lock).
+pub fn load_event_by_id(
+    home: &instrukt_core::home::Home,
+    event_id: &str,
+) -> Result<Option<EventEnvelope>, StateError> {
+    let state = RunnerState::new(home);
+    let found = state.read(|conn, path| {
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT envelope FROM events WHERE id = ?1",
+                params![event_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(state::sql(path))?;
+        match raw {
+            Some(text) => EventEnvelope::decode(&text)
+                .map(Some)
+                .map_err(|error| state::invalid(path, error)),
+            None => Ok(None),
+        }
+    })?;
+    Ok(found.flatten())
+}
+
 /// Keeps a received `event` and its `coordinate` in the log, once: an event
 /// already logged keeps its row and gains the coordinate. Returns its `seq`.
 pub(crate) fn materialize(
@@ -123,7 +149,7 @@ pub(crate) fn materialize(
 
 /// Records `event`, emitted on this computer, as a fact pending publication
 /// to `scope`, once by its occurrence ID inside an existing write transaction.
-pub(crate) fn record_on(
+pub fn record_on(
     tx: &Transaction<'_>,
     event: &EventEnvelope,
     scope: EventScope,

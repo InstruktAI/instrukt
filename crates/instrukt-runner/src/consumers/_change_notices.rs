@@ -57,11 +57,12 @@ impl ProjectNotices {
 }
 
 /// Thread-safe in-memory mailbox of coalesced GitHub change notices keyed per
-/// project, shared between the `change-notices` consumer and the runner's wake
-/// rounds.
+/// project plus push-notified company mail inboxes `(company, inbox)`, shared
+/// between the `change-notices` consumer and the runner's wake rounds.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ChangeNoticeBox {
     inner: Arc<Mutex<BTreeMap<ProjectSlug, ProjectNotices>>>,
+    company_inboxes: Arc<Mutex<BTreeSet<(ProjectSlug, ProjectSlug)>>>,
 }
 
 impl ChangeNoticeBox {
@@ -75,6 +76,16 @@ impl ChangeNoticeBox {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.entry(project).or_default().merge(notices);
+    }
+
+    /// Record one push-notified company inbox `(company, inbox)` for immediate
+    /// incremental delta sync on the reacting computer.
+    pub(crate) fn record_company_inbox(&self, company: ProjectSlug, inbox: ProjectSlug) {
+        let mut guard = self
+            .company_inboxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.insert((company, inbox));
     }
 
     /// Take and clear all coalesced notices for `project`.
@@ -91,6 +102,15 @@ impl ChangeNoticeBox {
     pub(crate) fn take_all(&self) -> BTreeMap<ProjectSlug, ProjectNotices> {
         let mut guard = self
             .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *guard)
+    }
+
+    /// Take and clear all push-notified company inboxes `(company, inbox)`.
+    pub(crate) fn take_company_inboxes(&self) -> BTreeSet<(ProjectSlug, ProjectSlug)> {
+        let mut guard = self
+            .company_inboxes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         std::mem::take(&mut *guard)
@@ -113,6 +133,7 @@ fn failure(error: &dyn std::fmt::Display) -> ReactionError {
 pub(crate) fn consumer(
     home: &Home,
     notices: ChangeNoticeBox,
+    wakeup: tokio::sync::mpsc::Sender<()>,
 ) -> Result<Consumer, crate::events::TypePatternError> {
     let home = home.clone();
     Ok(Consumer {
@@ -122,29 +143,53 @@ pub(crate) fn consumer(
             own_computer_only: false,
             external_on_reacting: false,
             subject_kinds: vec![ReferenceKind::InboundSource],
-            home_kinds: vec![HomeKind::Project],
+            home_kinds: vec![HomeKind::Project, HomeKind::Company],
         },
         scopes: vec![EventScope::Cluster],
-        reaction: Arc::new(move |event, _now| react(&home, &notices, event)),
+        reaction: Arc::new(move |event, _now| react(&home, &notices, &wakeup, event)),
     })
 }
 
 fn react(
     home: &Home,
     notices: &ChangeNoticeBox,
+    wakeup: &tokio::sync::mpsc::Sender<()>,
     event: &EventEnvelope,
 ) -> Result<Value, ReactionError> {
-    let EventHome::Project(project) = &event.home else {
-        return Ok(json!({"noted": 0}));
-    };
-    let Some(view) = github_view(event) else {
-        return Ok(json!({"noted": 0}));
-    };
-    let Some(expected_repo) = resolve_project_repo(home, project)? else {
-        return Ok(json!({"noted": 0}));
-    };
-    let noted = note_for_repo(notices, project, &expected_repo, &view);
-    Ok(json!({"noted": usize::from(noted)}))
+    match &event.home {
+        EventHome::Project(project) => {
+            let Some(view) = github_view(event) else {
+                return Ok(json!({"noted": 0}));
+            };
+            let Some(expected_repo) = resolve_project_repo(home, project)? else {
+                return Ok(json!({"noted": 0}));
+            };
+            let noted = note_for_repo(notices, project, &expected_repo, &view);
+            Ok(json!({"noted": usize::from(noted)}))
+        }
+        EventHome::Company(company) => {
+            if event
+                .extensions
+                .get("inbound_verify")
+                .and_then(Value::as_str)
+                != Some(instrukt_core::config::WebhookProtocol::GooglePubsub.as_str())
+            {
+                return Ok(json!({"noted": 0}));
+            }
+            let Some(inbox_key) = event
+                .data
+                .get("inbox")
+                .and_then(Value::as_str)
+                .and_then(|s| ProjectSlug::parse(s).ok())
+            else {
+                return Ok(json!({"noted": 0}));
+            };
+            notices.record_company_inbox(company.clone(), inbox_key);
+            super::signal_wakeup(wakeup, CHANGE_NOTICES_CONSUMER);
+            Ok(json!({"noted": 1}))
+        }
+        _ => Ok(json!({"noted": 0})),
+    }
 }
 
 fn resolve_project_repo(

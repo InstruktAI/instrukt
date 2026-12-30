@@ -175,6 +175,7 @@ enum Shape {
     Procedures,
     Email,
     EmailResponders,
+    Inboxes,
     Helpdesk,
     JailedRuntime,
     Mcp,
@@ -268,6 +269,10 @@ fn schema() -> Node {
         (
             super::_email_responder::EMAIL_RESPONDERS_KEY,
             Leaf(Rule::CompanyOnly, Shape::EmailResponders),
+        ),
+        (
+            super::_inboxes::INBOXES_KEY,
+            Leaf(Rule::CompanyOnly, Shape::Inboxes),
         ),
         (
             super::_jailed::JAILED_RUNTIME_KEY,
@@ -595,6 +600,7 @@ fn check_shape(
         Shape::Procedures => super::_company::check_procedures(value, path, out),
         Shape::Email => super::_email::check(value, path, out),
         Shape::EmailResponders => super::_email_responder::check_email_responders(value, path, out),
+        Shape::Inboxes => super::_inboxes::check_inboxes(value, path, out),
         Shape::Helpdesk => super::_helpdesk::check_helpdesk(value, path, out),
         Shape::JailedRuntime => super::_jailed::check_jailed_runtime(value, path, out),
         Shape::Mcp => super::_mcp::check(value, path, layer, out),

@@ -354,6 +354,9 @@ event-subscribed procedures that run for this company home independently of
 | `catch_up` | Optional missed-run policy: `once` (default when omitted on a scheduled entry) or `skip`. Permitted only when `schedule` is present. |
 | `enabled` | Optional boolean, default `true`. `false` pauses both schedule evaluation and company-scoped event subscription matching while preserving the entry's `procedure`, `schedule`, `subscriptions`, `catch_up`, and `role`. |
 | `role` | Optional non-blank role name overriding the referenced procedure's declared role (if any) and the standing default `event-handler` (`project/instrukt/spec/feature/configuration/roles-and-capabilities`). |
+<!-- planned:company-mail-arrival-events -->
+| `identity` | Optional subscription identity for `subscriptions` entries: `home` (default) or `subject` (one isolated session per event subject). Refused on schedule-only entries. |
+<!-- /planned:company-mail-arrival-events -->
 
 Unknown entry keys, malformed slugs or snippet IDs, out-of-reach procedure IDs
 (`system/...` or another project/company), entries declaring neither `schedule`
@@ -443,6 +446,23 @@ inbound email responders decoupled through declared company MCP servers
 - `email_responders` is permitted only in `company.yaml`. Validation findings
   withhold only `email_responders` admission without affecting unrelated
   connectors, MCP servers, or company procedures.
+
+<!-- planned:company-mail-arrival-events -->
+### Shared mail arrival inboxes
+
+`inboxes` is an optional map in `company.yaml` declaring push-triggered shared
+company inboxes (`project/instrukt/spec/feature/company/mail-arrival-events`):
+
+- Each entry is keyed by a project-slug key and declares `provider`
+  (`google_workspace`), a dedicated shared `address` (unique across `inboxes`,
+  refusing any `members.<key>.email`), `enabled` (default `false`; enabling an
+  inbox requires at least one enabled `procedures.<key>` entry matching
+  `company.mail.received`), `webhook` naming a `verify: google-pubsub` entry
+  under `webhooks`, `topic`, `client.id`/`client.secret` `${NAME}` secret
+  references, and optional `label_ids` (default `["INBOX"]`).
+- `inboxes` is permitted only in `company.yaml`. Validation findings withhold
+  only `inboxes` admission without affecting unrelated company settings.
+<!-- /planned:company-mail-arrival-events -->
 
 ## Use cases
 

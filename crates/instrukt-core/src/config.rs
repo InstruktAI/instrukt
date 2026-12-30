@@ -34,6 +34,7 @@ mod _github_org;
 mod _helpdesk;
 mod _home_owner;
 mod _identity;
+mod _inboxes;
 mod _interpolate;
 mod _jailed;
 mod _layer;
@@ -140,6 +141,10 @@ pub use _identity::{
     COMPANY_NAME_KEY, CatalogOwner, CatalogOwnerFinding, CompanyIdentity, CompanyName,
     CompanyNameError, IdentityFinding, catalog_owner, company_identity,
     company_key_from_repository,
+};
+pub use _inboxes::{
+    COMPANY_MAIL_RECEIVED_EVENT, CompanyInboxConfig, DEFAULT_INBOX_LABEL_IDS, INBOXES_KEY,
+    InboxClientRef, InboxProvider, withholds_inboxes,
 };
 pub use _jailed::{
     DEFAULT_JAILED_IMAGE, DEFAULT_REJECTED_CUSTOMER_FLAGS, JAILED_RUNTIME_KEY, JailedCliTool,

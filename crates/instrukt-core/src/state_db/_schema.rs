@@ -317,6 +317,22 @@ pub(super) const SCHEMA: Schema = Schema {
         // Version 80: a build computer takes a todo without finding out
         // first whether it can do the project's work.
         Migration::Sql("DROP TABLE build_readiness;"),
+        // Version 81: atomic per-inbox cursor, watch expiry, and alert state
+        // for push-triggered company shared-mailbox intake (`company-mail-arrival-events`).
+        Migration::Sql(
+            "CREATE TABLE IF NOT EXISTS company_inbox_cursors (
+                 company          TEXT NOT NULL,
+                 inbox            TEXT NOT NULL,
+                 cursor           TEXT,
+                 cursor_at        TEXT,
+                 watch_expiration TEXT,
+                 watch_renewed_at TEXT,
+                 last_push_at     TEXT,
+                 delivery_alerted INTEGER NOT NULL DEFAULT 0,
+                 auth_alerted     INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (company, inbox)
+             );",
+        ),
     ],
 };
 

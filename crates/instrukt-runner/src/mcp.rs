@@ -9,7 +9,7 @@
 mod _client;
 mod _discover;
 mod _http;
-mod _id_token;
+pub(crate) mod _id_token;
 mod _issuer_proof;
 mod _logins;
 mod _oauth;

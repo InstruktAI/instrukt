@@ -117,7 +117,7 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
         "properties": {
           "secret": {
             "type": "string",
-            "description": "The signing secret every delivery is verified against; an exact ${NAME} reference into the machine's secrets file `~/.instrukt/secrets.env`, its value written with `instrukt secrets set <NAME>`",
+            "description": "The signing secret every delivery is verified against (required for HMAC schemes, refused for `google-pubsub`); an exact ${NAME} reference into the machine's secrets file `~/.instrukt/secrets.env`, its value written with `instrukt secrets set <NAME>`",
             "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$"
           },
           "state": {
@@ -138,9 +138,10 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
             "enum": [
               "native",
               "github",
-              "hmac-sha256"
+              "hmac-sha256",
+              "google-pubsub"
             ],
-            "description": "The verification scheme: `native` (`X-Hook-Signature`), `github` (`X-Hub-Signature-256` and GitHub's normalizer) or `hmac-sha256` (the declared `header`); never an unsigned fallback.",
+            "description": "The verification scheme: `native` (`X-Hook-Signature`), `github` (`X-Hub-Signature-256` and GitHub's normalizer), `hmac-sha256` (the declared `header`), or `google-pubsub` (OIDC JWT signed by Google for a pinned `service_account`); never an unsigned fallback.",
             "default": "native"
           },
           "header": {
@@ -150,23 +151,30 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
           },
           "name_from": {
             "type": "string",
-            "description": "The top-level JSON field whose string value names each delivery's event, normalized to the event-name grammar; exclusive with `name` and with `verify: github`.",
+            "description": "The top-level JSON field whose string value names each delivery's event, normalized to the event-name grammar; exclusive with `name` and with `verify: github` / `google-pubsub`.",
             "minLength": 1
           },
           "name": {
             "type": "string",
-            "description": "A fixed event name for every delivery; exclusive with `name_from` and with `verify: github`.",
+            "description": "A fixed event name for every delivery; exclusive with `name_from` and with `verify: github` / `google-pubsub`.",
             "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
           },
           "previous_secret": {
             "type": "string",
             "description": "The signing secret being rotated out, which verifies too until it is removed; an exact ${NAME} reference into the machine's secrets file `~/.instrukt/secrets.env`, its value written with `instrukt secrets set <NAME>`",
             "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$"
+          },
+          "service_account": {
+            "type": "string",
+            "description": "Exact Google Cloud Pub/Sub push service-account email verified in OIDC JWT `email` claim; required with `verify: google-pubsub` and refused with other schemes.",
+            "minLength": 3
+          },
+          "audience": {
+            "type": "string",
+            "description": "Optional explicit expected OIDC JWT `aud` URL for `verify: google-pubsub`; defaults to `${ingress.url}/hooks/inbound/<kind>/<slug>/<domain>` when omitted.",
+            "minLength": 1
           }
         },
-        "required": [
-          "secret"
-        ],
         "description": "One event source, under its event domain: how its deliveries are verified and where each one's event name comes from.",
         "allOf": [
           {
@@ -242,6 +250,81 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
               "not": {
                 "required": [
                   "header"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "verify"
+              ],
+              "properties": {
+                "verify": {
+                  "const": "google-pubsub"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "service_account"
+              ],
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "secret"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "previous_secret"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "header"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "name"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "name_from"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "state"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "subject_from"
+                    ]
+                  }
+                ]
+              }
+            },
+            "else": {
+              "required": [
+                "secret"
+              ],
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "service_account"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "audience"
+                    ]
+                  }
                 ]
               }
             }

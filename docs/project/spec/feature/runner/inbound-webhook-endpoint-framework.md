@@ -67,6 +67,7 @@ on plain non-runner CLI machines without `runner.runtime` or ingress placement,
 source declarations validate as static configuration and create no NATS or
 receiver demand.
 
+<!-- planned-change:company-mail-arrival-events -->
 `verify` defaults to `native`; supported values are `native`, `github` and
 `hmac-sha256`. An unknown scheme such as `stripe` is a validation finding naming
 the scheme, never an unsigned fallback. Generic HMAC requires a declared valid
@@ -74,6 +75,26 @@ HTTP `header` name; native and GitHub use their built-in headers and reject a
 header override. Missing secrets, invalid domains, unknown source fields,
 conflicting name sources, invalid fixed names and empty `name_from` fields are
 validation findings. Optional fields cannot be null.
+<!-- change:company-mail-arrival-events -->
+`verify` defaults to `native`; supported values are `native`, `github`,
+`hmac-sha256` and `google-pubsub`. An unknown scheme such as `stripe` is a
+validation finding naming the scheme, never an unsigned fallback. Generic HMAC
+requires a declared valid HTTP `header` name; native and GitHub use their
+built-in headers and reject a header override. `google-pubsub` verifies a
+Google Cloud Pub/Sub OIDC bearer JWT off the serial HTTP accept loop against
+Google's asymmetric JWKS (pinning `iss`, exact `aud` defaulting to
+`${ingress.url}/hooks/inbound/<kind>/<slug>/<domain>`, `exp`/`nbf`,
+`email_verified: true`, and exact declared `service_account` email), rejects
+`secret`/`previous_secret`/`header`/`name`/`name_from`, keys delivery claims on
+`message.messageId`, maps company inbox addresses to configured `inboxes.<key>`
+without relaying raw email addresses or pushed `historyId` values, and returns
+HTTP `202` with a redacted warning for unknown or disabled addresses
+(`project/instrukt/spec/feature/company/mail-arrival-events`). Missing secrets
+for HMAC schemes, missing `service_account` for `google-pubsub`, invalid
+domains, unknown source fields, conflicting name sources, invalid fixed names
+and empty `name_from` fields are validation findings. Optional fields cannot be
+null.
+<!-- /planned-change:company-mail-arrival-events -->
 
 ### Secrets and per-request resolution
 

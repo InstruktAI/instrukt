@@ -6,6 +6,7 @@ mod _feedback;
 mod _github;
 mod _helpdesk;
 mod _protocol;
+mod _pubsub;
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
@@ -182,20 +183,32 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
         computer.as_str().to_owned(),
         Arc::clone(&clock),
         conversation_intake,
-        meter,
+        meter.clone(),
     );
     let feedback_supervisor = _feedback::FeedbackIngressSupervisor::new(home.clone());
+    let pubsub_supervisor = _pubsub::PubsubIngressSupervisor::new(
+        home.clone(),
+        computer.as_str().to_owned(),
+        Arc::clone(&clock),
+        meter,
+    );
     struct DrainGuard<'a>(
         &'a _conversations::ConversationIngressSupervisor,
         &'a _feedback::FeedbackIngressSupervisor,
+        &'a _pubsub::PubsubIngressSupervisor,
     );
     impl Drop for DrainGuard<'_> {
         fn drop(&mut self) {
             self.0.shutdown_and_drain();
             self.1.shutdown_and_drain();
+            self.2.shutdown_and_drain();
         }
     }
-    let _drain_guard = DrainGuard(&conversation_supervisor, &feedback_supervisor);
+    let _drain_guard = DrainGuard(
+        &conversation_supervisor,
+        &feedback_supervisor,
+        &pubsub_supervisor,
+    );
 
     tracing::info!(
         event = "webhooks_listening",
@@ -227,6 +240,10 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
         }
         if _feedback::FeedbackIngressSupervisor::matches_path(request.url()) {
             feedback_supervisor.dispatch(request);
+            continue;
+        }
+        if pubsub_supervisor.matches_route(request.url()) {
+            pubsub_supervisor.dispatch(request);
             continue;
         }
         let reply = if request.method() == &Method::Get
@@ -901,7 +918,8 @@ fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -
         return (405, "POST required; no handshake\n".into());
     }
     let secrets = match source.resolve(home, &declaring.secrets) {
-        Ok(secrets) => secrets,
+        Ok(Some(secrets)) => secrets,
+        Ok(None) => return fail_config(),
         Err(error) => return (500, format!("{label}: {error}\n")),
     };
     let Ok(protocol) = source.protocol() else {

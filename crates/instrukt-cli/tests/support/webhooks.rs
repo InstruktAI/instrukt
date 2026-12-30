@@ -55,13 +55,30 @@ impl Receiver {
     }
 
     pub fn start_with_url(computer: &Computer, cluster: &NatsServer) -> Self {
+        Self::start_with_url_and_env(computer, cluster, &[])
+    }
+
+    pub fn start_with_url_and_env(
+        computer: &Computer,
+        cluster: &NatsServer,
+        extra_env: &[(&str, &str)],
+    ) -> Self {
         computer.config(cluster, None);
         computer.tick();
         let machine = computer.computer();
-        Self::start_for_env(&computer.env, &machine, true)
+        Self::start_for_env_with(&computer.env, &machine, true, extra_env)
     }
 
     pub fn start_for_env(env: &crate::common::TestEnv, machine: &str, set_url: bool) -> Self {
+        Self::start_for_env_with(env, machine, set_url, &[])
+    }
+
+    pub fn start_for_env_with(
+        env: &crate::common::TestEnv,
+        machine: &str,
+        set_url: bool,
+        extra_env: &[(&str, &str)],
+    ) -> Self {
         let global = env.instrukt_home().join("instrukt.yaml");
         let base = std::fs::read_to_string(&global).unwrap();
         for _ in 0..10 {
@@ -76,7 +93,7 @@ impl Receiver {
             };
             std::fs::write(&global, format!("{base}{ingress_line}")).unwrap();
             drop(listener);
-            match Self::spawn_env(env, port) {
+            match Self::spawn_env_with(env, port, extra_env) {
                 Ok(receiver) => return receiver,
                 Err(detail) if detail.contains("Address already in use") => continue,
                 Err(detail) => panic!("receiver did not start: {detail}"),
@@ -130,19 +147,28 @@ impl Receiver {
     }
 
     fn spawn_env(env: &crate::common::TestEnv, port: u16) -> Result<Self, String> {
+        Self::spawn_env_with(env, port, &[])
+    }
+
+    fn spawn_env_with(
+        env: &crate::common::TestEnv,
+        port: u16,
+        extra_env: &[(&str, &str)],
+    ) -> Result<Self, String> {
         let log = env.log_dir().join("webhooks.log");
         let offset = match std::fs::metadata(&log) {
             Ok(metadata) => metadata.len(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
             Err(error) => return Err(error.to_string()),
         };
-        let child = env
-            .instrukt_process(&env.path(""))
-            .args(["webhooks", "serve"])
+        let mut cmd = env.instrukt_process(&env.path(""));
+        cmd.args(["webhooks", "serve"])
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::piped());
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        let child = cmd.spawn().unwrap();
         let mut receiver = Self { child, port };
         let mut outcome = None;
         crate::common::wait_until(

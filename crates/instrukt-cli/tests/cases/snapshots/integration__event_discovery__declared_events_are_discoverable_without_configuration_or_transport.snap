@@ -1,8 +1,9 @@
 ---
 source: crates/instrukt-cli/tests/cases/event-discovery.rs
-assertion_line: 11
 expression: "String::from_utf8_lossy(&run.get_output().stdout)"
 ---
+company.mail.received v1 — A new message arrived in a designated shared company inbox; carries authenticated inbox and message references only. (subject: mail_message, delivery: occurrence)
+  instrukt events schema company.mail.received
 company.member_joined v1 — A person joined a company's messaging workspace as one of its own; `member` is their id in `instrukt company members --json`. (subject: member, delivery: occurrence)
   instrukt events schema company.member_joined
 company.website_chat.reply_posted v1 — A website chat reply or notice was persisted and is ready for live SSE push or late-reply email delivery. (subject: conversation, delivery: occurrence)

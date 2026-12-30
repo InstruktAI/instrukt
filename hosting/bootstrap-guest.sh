@@ -50,7 +50,7 @@ vendor() {
 }
 
 install_baseline() {
-    packages age ca-certificates curl git gnupg iputils-ping jq sqlite3 unattended-upgrades
+    packages age ca-certificates curl git gnupg iputils-ping jq poppler-utils sqlite3 unattended-upgrades
     if [[ $(apt-config dump APT::Periodic::Unattended-Upgrade) != *'"1"'* ]]; then
         printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' |
             sudo tee /etc/apt/apt.conf.d/52instrukt-guest >/dev/null

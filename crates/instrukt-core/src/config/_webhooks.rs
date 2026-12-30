@@ -19,6 +19,8 @@ pub enum WebhookProtocol {
     Github,
     #[serde(rename = "hmac-sha256")]
     HmacSha256,
+    #[serde(rename = "google-pubsub")]
+    GooglePubsub,
 }
 
 impl WebhookProtocol {
@@ -27,6 +29,7 @@ impl WebhookProtocol {
             Self::Native => "native",
             Self::Github => "github",
             Self::HmacSha256 => "hmac-sha256",
+            Self::GooglePubsub => "google-pubsub",
         }
     }
 }
@@ -47,11 +50,15 @@ fn event_name_list_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema
     {"if": {"required": ["verify"], "properties": {"verify": {"const": "github"}}},
      "then": {"not": {"anyOf": [{"required": ["name"]}, {"required": ["name_from"]}]}}},
     {"if": {"required": ["verify"], "properties": {"verify": {"const": "hmac-sha256"}}},
-     "then": {"required": ["header"]}, "else": {"not": {"required": ["header"]}}}
+     "then": {"required": ["header"]}, "else": {"not": {"required": ["header"]}}},
+    {"if": {"required": ["verify"], "properties": {"verify": {"const": "google-pubsub"}}},
+     "then": {"required": ["service_account"], "not": {"anyOf": [{"required": ["secret"]}, {"required": ["previous_secret"]}, {"required": ["header"]}, {"required": ["name"]}, {"required": ["name_from"]}, {"required": ["state"]}, {"required": ["subject_from"]}]}},
+     "else": {"required": ["secret"], "not": {"anyOf": [{"required": ["service_account"]}, {"required": ["audience"]}]}}}
 ]))]
 pub struct WebhookSource {
-    /// The signing secret every delivery is verified against
-    secret: String,
+    /// The signing secret every delivery is verified against (required for HMAC schemes, refused for `google-pubsub`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secret: Option<String>,
     /// Event names, without the domain, that are external state rather than occurrences; requires `subject_from`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(schema_with = "event_name_list_schema")]
@@ -60,7 +67,7 @@ pub struct WebhookSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     subject_from: Option<String>,
-    /// The verification scheme: `native` (`X-Hook-Signature`), `github` (`X-Hub-Signature-256` and GitHub's normalizer) or `hmac-sha256` (the declared `header`); never an unsigned fallback.
+    /// The verification scheme: `native` (`X-Hook-Signature`), `github` (`X-Hub-Signature-256` and GitHub's normalizer), `hmac-sha256` (the declared `header`), or `google-pubsub` (OIDC JWT signed by Google for a pinned `service_account`); never an unsigned fallback.
     #[serde(default = "native", skip_serializing_if = "is_native")]
     #[schemars(with = "WebhookProtocol", extend("default" = "native"))]
     verify: String,
@@ -68,17 +75,25 @@ pub struct WebhookSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"))]
     header: Option<String>,
-    /// The top-level JSON field whose string value names each delivery's event, normalized to the event-name grammar; exclusive with `name` and with `verify: github`.
+    /// The top-level JSON field whose string value names each delivery's event, normalized to the event-name grammar; exclusive with `name` and with `verify: github` / `google-pubsub`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     name_from: Option<String>,
-    /// A fixed event name for every delivery; exclusive with `name_from` and with `verify: github`.
+    /// A fixed event name for every delivery; exclusive with `name_from` and with `verify: github` / `google-pubsub`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"))]
     name: Option<String>,
     /// The signing secret being rotated out, which verifies too until it is removed
     #[serde(default, skip_serializing_if = "Option::is_none")]
     previous_secret: Option<String>,
+    /// Exact Google Cloud Pub/Sub push service-account email verified in OIDC JWT `email` claim; required with `verify: google-pubsub` and refused with other schemes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 3))]
+    service_account: Option<String>,
+    /// Optional explicit expected OIDC JWT `aud` URL for `verify: google-pubsub`; defaults to `${ingress.url}/hooks/inbound/<kind>/<slug>/<domain>` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    audience: Option<String>,
 }
 
 pub type WebhookSources = BTreeMap<String, WebhookSource>;
@@ -186,11 +201,14 @@ pub(super) fn parse(raw: Option<&Value>) -> Result<WebhookSources, ConfigError> 
     if raw.as_mapping().is_some_and(|sources| {
         sources.values().any(|source| {
             [
+                "secret",
                 "previous_secret",
                 "header",
                 "name",
                 "name_from",
                 "subject_from",
+                "service_account",
+                "audience",
             ]
             .iter()
             .any(|field| source.get(*field).is_some_and(Value::is_null))
@@ -226,6 +244,57 @@ pub(super) fn parse(raw: Option<&Value>) -> Result<WebhookSources, ConfigError> 
             ));
         }
         let protocol = source.protocol()?;
+        if protocol == WebhookProtocol::GooglePubsub {
+            if source.secret.is_some()
+                || source.previous_secret.is_some()
+                || source.header.is_some()
+                || source.name.is_some()
+                || source.name_from.is_some()
+                || !source.state.is_empty()
+                || source.subject_from.is_some()
+            {
+                return Err(invalid(
+                    &key,
+                    "google-pubsub uses OIDC verification and forbids secret, previous_secret, header, name, name_from, state, and subject_from",
+                ));
+            }
+            let valid_sa = source.service_account.as_deref().is_some_and(|sa| {
+                let t = sa.trim();
+                !t.is_empty()
+                    && !t.chars().any(|c| c.is_whitespace() || c.is_control())
+                    && t.split_once('@')
+                        .is_some_and(|(l, d)| !l.is_empty() && d.contains('.') && !d.contains('@'))
+            });
+            if !valid_sa {
+                return Err(invalid(
+                    &format!("webhooks.{domain}.service_account"),
+                    "google-pubsub requires a valid push service-account email address",
+                ));
+            }
+            if source
+                .audience
+                .as_deref()
+                .is_some_and(|aud| !ingress_url_admitted(aud))
+            {
+                return Err(invalid(
+                    &format!("webhooks.{domain}.audience"),
+                    "audience must be an absolute https URL (or loopback http URL) without credentials, query, or fragment",
+                ));
+            }
+            continue;
+        }
+        if source.service_account.is_some() || source.audience.is_some() {
+            return Err(invalid(
+                &key,
+                "service_account and audience are permitted only with verify: google-pubsub",
+            ));
+        }
+        let Some(ref secret) = source.secret else {
+            return Err(invalid(
+                "webhooks",
+                "expected domain-keyed source maps with required secret and optional previous_secret, verify, header, name_from or name",
+            ));
+        };
         if source.name.is_some() && source.name_from.is_some()
             || protocol == WebhookProtocol::Github
                 && (source.name.is_some() || source.name_from.is_some())
@@ -261,7 +330,7 @@ pub(super) fn parse(raw: Option<&Value>) -> Result<WebhookSources, ConfigError> 
             ));
         }
         for (field, text) in [
-            ("secret", Some(&source.secret)),
+            ("secret", Some(secret)),
             ("previous_secret", source.previous_secret.as_ref()),
         ] {
             if text.is_some_and(|text| reference(text).is_none()) {
@@ -303,6 +372,7 @@ impl WebhookSource {
             "native" => Ok(WebhookProtocol::Native),
             "github" => Ok(WebhookProtocol::Github),
             "hmac-sha256" => Ok(WebhookProtocol::HmacSha256),
+            "google-pubsub" => Ok(WebhookProtocol::GooglePubsub),
             value
                 if !value.is_empty()
                     && value
@@ -316,7 +386,7 @@ impl WebhookSource {
             }
             _ => Err(invalid(
                 "webhooks.verify",
-                "unknown verification scheme (expected native, github or hmac-sha256)",
+                "unknown verification scheme (expected native, github, hmac-sha256 or google-pubsub)",
             )),
         }
     }
@@ -325,8 +395,17 @@ impl WebhookSource {
         match self.verify.as_str() {
             "github" => "X-Hub-Signature-256",
             "hmac-sha256" => self.header.as_deref().unwrap_or_default(),
+            "google-pubsub" => "Authorization",
             _ => "X-Hook-Signature",
         }
+    }
+
+    pub fn service_account(&self) -> Option<&str> {
+        self.service_account.as_deref().map(str::trim)
+    }
+
+    pub fn audience(&self) -> Option<&str> {
+        self.audience.as_deref().map(str::trim)
     }
 
     pub fn name_from(&self) -> Option<&str> {
@@ -339,20 +418,24 @@ impl WebhookSource {
 
     /// The signing values, resolved from the declaring home's protected
     /// file alone: the machine's for a project source, the company home's
-    /// own for a company source.
+    /// own for a company source. Returns `None` for OIDC-verified schemes such
+    /// as `google-pubsub` that carry no HMAC secret.
     pub fn resolve(
         &self,
         home: &Home,
         secrets: &super::SecretSource,
-    ) -> Result<SigningSecrets, ConfigError> {
-        Ok(SigningSecrets {
-            current: super::resolve_secret_from(home, secrets, &self.secret)?,
+    ) -> Result<Option<SigningSecrets>, ConfigError> {
+        let Some(ref secret) = self.secret else {
+            return Ok(None);
+        };
+        Ok(Some(SigningSecrets {
+            current: super::resolve_secret_from(home, secrets, secret)?,
             previous: self
                 .previous_secret
                 .as_deref()
                 .map(|r| super::resolve_secret_from(home, secrets, r))
                 .transpose()?,
-        })
+        }))
     }
 }
 

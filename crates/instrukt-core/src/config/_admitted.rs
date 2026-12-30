@@ -129,6 +129,12 @@ pub struct AdmittedCompany {
     /// Findings withholding `email_responders` entries without breaking
     /// unrelated company capabilities.
     pub email_responder_findings: Vec<Finding>,
+    /// Admitted push-triggered shared company inboxes (`inboxes`, excluding
+    /// any entries withheld by `inbox_findings`).
+    pub inboxes: Vec<super::CompanyInboxConfig>,
+    /// Findings withholding `inboxes` entries without breaking unrelated
+    /// company capabilities.
+    pub inbox_findings: Vec<Finding>,
     /// Per-connector prerequisite findings withholding `public_visitors`
     /// execution on each named public connector (empty when ready).
     pub visitor_findings: BTreeMap<String, Vec<Finding>>,
@@ -793,6 +799,7 @@ fn admit_company(
                 || super::_jailed::withholds_jailed_runtime(f)
                 || super::_helpdesk::withholds_helpdesk(f)
                 || super::_email_responder::withholds_email_responders(f)
+                || super::_inboxes::withholds_inboxes(f)
                 || super::_connectors::withholds_visitor_admission(f)
         });
     if !other_findings.is_empty() {
@@ -818,6 +825,11 @@ fn admit_company(
     let email_responder_findings: Vec<Finding> = withheld_findings
         .iter()
         .filter(|f| super::_email_responder::withholds_email_responders(f))
+        .cloned()
+        .collect();
+    let inbox_findings: Vec<Finding> = withheld_findings
+        .iter()
+        .filter(|f| super::_inboxes::withholds_inboxes(f))
         .cloned()
         .collect();
     let mut visitor_findings: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
@@ -892,6 +904,13 @@ fn admit_company(
     } else {
         Vec::new()
     };
+    let inboxes = if inbox_findings.is_empty() {
+        config
+            .inboxes()
+            .map_err(|error| vec![unreadable(document.clone(), &error)])?
+    } else {
+        Vec::new()
+    };
     let mut resolved = std::collections::BTreeMap::new();
     for declared in &connectors {
         let Some(kind) = super::_connectors::declaration(&declared.kind) else {
@@ -931,6 +950,8 @@ fn admit_company(
             helpdesk_findings,
             email_responders,
             email_responder_findings,
+            inboxes,
+            inbox_findings,
             visitor_findings,
             secrets: AdmittedSecrets(resolved),
         },

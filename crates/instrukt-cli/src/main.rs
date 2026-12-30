@@ -432,7 +432,13 @@ fn run() -> ExitCode {
         Command::Status(args) => commands::status::run(&args, &mut ctx, None),
         Command::DevSeed => seed_development(&mut ctx),
         Command::InstallSelf(_) => unreachable!("install-self returns before context admission"),
-        Command::Company(args) => company::run(args, &mut ctx),
+        Command::Company(args) => company::run(
+            args,
+            &mut ctx,
+            caller_recorded
+                .as_ref()
+                .and_then(|(assignment, _)| assignment.company.as_ref()),
+        ),
         Command::Mcp(args) => mcp::run(
             args,
             &mut ctx,

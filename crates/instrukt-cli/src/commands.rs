@@ -7,6 +7,7 @@ pub mod backup;
 pub mod blueprint;
 pub mod company;
 mod company_customer_channel;
+mod company_mail;
 pub mod config;
 pub mod docs;
 pub mod eval;

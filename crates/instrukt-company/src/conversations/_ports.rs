@@ -683,6 +683,22 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             .map_err(CompanyError)
     }
 
+    fn sync_company_inboxes(
+        &self,
+        request: instrukt_runner::interfaces::CompanyInboxSyncRequest<'_>,
+    ) -> Result<(), CompanyError> {
+        let _ = crate::mail_inbox::sync_company_inboxes(
+            request.home,
+            request.admitted,
+            request.noticed,
+            request.service_start,
+            request.meter,
+            request.now,
+        )
+        .map_err(CompanyError)?;
+        Ok(())
+    }
+
     fn demand(&self, admitted: &Admitted) -> bool {
         !admitted_demand(admitted).is_empty()
     }

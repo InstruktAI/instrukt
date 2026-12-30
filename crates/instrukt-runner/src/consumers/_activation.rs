@@ -184,8 +184,11 @@ pub(crate) fn consumer(
                         "company-subscribed procedure",
                     ) {
                         Ok(published) => {
-                            let declaration =
-                                company_configured_declaration(published, entry.role.as_ref());
+                            let declaration = company_configured_declaration(
+                                published,
+                                entry.role.as_ref(),
+                                entry.identity,
+                            );
                             match accept_activation(
                                 &state,
                                 event,
@@ -448,10 +451,11 @@ fn resolve_company_procedure_entry<'a>(
 fn company_configured_declaration(
     published: &IndexEntry,
     configured_role: Option<&RoleName>,
+    configured_identity: SubscriptionIdentity,
 ) -> IndexEntry {
     let mut declaration = published.clone();
     declaration.subscription_home = Some(SubscriptionHome::Company);
-    declaration.subscription_identity = SubscriptionIdentity::Home;
+    declaration.subscription_identity = configured_identity;
     declaration.subscription_attendance = SubscriptionAttendance::Unattended;
     declaration.interruptible = false;
     declaration.role = Some(
@@ -539,7 +543,8 @@ fn activate_scheduled_company_procedure(
         Err(reason) => return record_failure(reason),
     };
 
-    let declaration = company_configured_declaration(entry, due.role.as_ref());
+    let declaration =
+        company_configured_declaration(entry, due.role.as_ref(), SubscriptionIdentity::Home);
     let created = accept_activation(state, event, &declaration, &exact_home, &envelope, now)
         .map_err(|error| failure(&error))?;
 
