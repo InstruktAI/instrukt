@@ -104,9 +104,9 @@ for dependency-update observation share the conditional `review:pulls:page:*`
 listing cache with automatic review (`project/instrukt/spec/feature/runner/pull-request-review`),
 read at most once per round. When automatic review is disabled or unmet and
 selected dependency branches exist, the listing uses read-only
-`Operation::ReviewRead` (`pull_requests: read`, keeping `Operation::Observe`
-unchanged); if that read is unauthorized or fails, dependency-branch CI
-failure detection still proceeds. The source needs no webhook or separate
+`Operation::ReviewRead` (`pull_requests: read`, `issues: read`, and
+`contents: read`, keeping `Operation::Observe` unchanged); if that read is
+unauthorized or fails, dependency-branch CI failure detection still proceeds. The source needs no webhook or separate
 failure delivery service.
 
 On a project that opted in to automatic review, the same conditional reads
