@@ -119,6 +119,8 @@ CI_OUTSIDE_INPUTS: dict[PurePath, tuple[str, ...]] = {
     PurePath("scripts/install.sh"): ("instrukt-cli",),
     PurePath("scripts/publish-release.sh"): ("instrukt-cli",),
     PurePath("scripts/release-commit.sh"): ("instrukt-cli",),
+    PurePath("scripts/plan-release.sh"): ("instrukt-cli",),
+    PurePath("scripts/prepare-release-candidate.sh"): ("instrukt-cli",),
     PurePath("scripts/release-handoff.py"): ("instrukt-cli",),
     PurePath("scripts/package-release.sh"): ("instrukt-cli",),
     PurePath("scripts/verify-linux-arm64-gnu-archive.sh"): ("instrukt-cli",),

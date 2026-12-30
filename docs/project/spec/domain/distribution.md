@@ -132,7 +132,8 @@ the `skills` command installs.
   `scripts/release-linux-arm64-baseline.env`,
   `scripts/build-linux-arm64-gnu.sh`,
   `scripts/verify-linux-arm64-gnu-archive.sh`,
-  `scripts/check-release-version.sh`, `scripts/release-commit.sh`,
+  `scripts/check-release-version.sh`, `scripts/plan-release.sh`,
+  `scripts/prepare-release-candidate.sh`, `scripts/release-commit.sh`,
   `scripts/release-handoff.py`, `scripts/package-release.sh`,
   `scripts/publish-release.sh`, `scripts/prepare-edge-release.sh`,
   `scripts/publish-edge-release.sh`, `scripts/edge-release-state.sh`,
@@ -161,13 +162,15 @@ the `skills` command installs.
 <!-- change:release-through-shared-workflow -->
   - Every build comes from a revision on which every check
     `project/instrukt/policy/testing` runs for its target passed, through the
-    shared build workflow. For a `stable` release those are the checks run on
-    the judged `main` revision (and the tagged release commit may differ from
-    that judged revision only in the stamped version fields of `Cargo.toml`,
-    `Cargo.lock`, and `skills/instrukt/SKILL.md`). For `edge` a Linux target
-    needs a green `main` commit, and the macOS target needs the full hosted
-    macOS suite on that commit as well. Only the publication step after a build
-    writes to the repository.
+    shared build workflow. For a `stable` release those are the full Linux
+    (without pull-request proof reuse) and macOS checks run on the exact `main`
+    commit being released, whose `Cargo.toml`, `Cargo.lock`, and
+    `skills/instrukt/SKILL.md` already carry that version (version steps reach
+    `main` through the standing integrator before publication, with no detached
+    release tag and no `main` ruleset bypass). For `edge` a Linux target needs
+    a green `main` commit, and the macOS target needs the full hosted macOS
+    suite on that commit as well. Only the publication step after a build
+    writes the release tag and GitHub release.
 <!-- /planned-change:release-through-shared-workflow -->
   - A `stable` release is all or nothing: while a check of any supported target
     has not passed or its archive is missing, nothing is published.
@@ -263,9 +266,14 @@ the `skills` command installs.
   eligible builds refresh it in place.
 <!-- change:release-through-shared-workflow -->
 - **Lifecycle:** a scheduled or dispatched `stable` release run on `main`
-  decides, verifies, builds, tags, and publishes one immutable `stable`
-  release when warranted. The first complete `edge` build, nightly or
-  dispatched, creates `edge` and subsequent eligible builds refresh it in place.
+  decides whether a release is warranted; when `main` already carries the
+  decided version (first release or promoted version commit) it verifies,
+  builds, tags that `main` commit, and publishes one immutable `stable`
+  release, and when the version steps forward it prepares a single version-only
+  commit on `origin/release/stable` for standing integrator promotion to `main`
+  so the resulting `main` push completes verification and publication on that
+  exact `main` commit. The first complete `edge` build, nightly or dispatched,
+  creates `edge` and subsequent eligible builds refresh it in place.
 <!-- /planned-change:release-through-shared-workflow -->
 
 The release binary carries publication's company-base source and

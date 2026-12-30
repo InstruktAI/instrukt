@@ -758,13 +758,40 @@ fn check_shape(
         Shape::WatchList => match value.as_sequence() {
             Some(seq) => {
                 for (i, item) in seq.iter().enumerate() {
+                    let item_path = join(path, &i.to_string());
                     check_record(
                         item,
-                        &join(path, &i.to_string()),
+                        &item_path,
                         &[("remote", Field::Str), ("ref", Field::Str)],
-                        &[],
+                        &[("purpose", Field::Str)],
                         out,
                     );
+                    if let Some(map) = item.as_mapping()
+                        && let Some(Value::String(purpose)) = map.get("purpose")
+                    {
+                        match purpose.as_str() {
+                            "upstream" => {}
+                            "integration" => {
+                                if let Some(Value::String(git_ref)) = map.get("ref") {
+                                    let valid = git_ref
+                                        .strip_prefix("refs/heads/")
+                                        .is_some_and(|branch| !branch.is_empty());
+                                    if !valid {
+                                        out.push(KeyFinding::new(
+                                            &join(&item_path, "ref"),
+                                            FindingKind::InvalidValue,
+                                            "integration watches require a branch ref under refs/heads/",
+                                        ));
+                                    }
+                                }
+                            }
+                            _ => out.push(KeyFinding::new(
+                                &join(&item_path, "purpose"),
+                                FindingKind::InvalidValue,
+                                "expected \"upstream\" or \"integration\"",
+                            )),
+                        }
+                    }
                 }
             }
             None => out.push(invalid("expected a list of `{remote, ref}`")),
@@ -1802,5 +1829,38 @@ llm:
                 [("runner.max_active_todos", FindingKind::InvalidValue)]
             );
         }
+    }
+
+    #[test]
+    fn events_watch_validates_purpose_and_integration_branch_refs() {
+        let valid = yaml(&format!(
+            concat!(
+                "schema_version: {v}\n",
+                "project: demo\n",
+                "events:\n",
+                "  watch:\n",
+                "    - {{remote: upstream, ref: refs/heads/main}}\n",
+                "    - {{remote: upstream, ref: refs/tags/v1, purpose: upstream}}\n",
+                "    - {{remote: origin, ref: refs/heads/release/stable, purpose: integration}}\n",
+            ),
+            v = PROJECT_SCHEMA_VERSION,
+        ));
+        assert!(check(&valid, LayerKind::Project).is_empty());
+
+        let bad_purpose = yaml(&format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nevents:\n  watch:\n    - {{remote: origin, ref: refs/heads/release/stable, purpose: release}}\n"
+        ));
+        assert_eq!(
+            judged(&check(&bad_purpose, LayerKind::Project)),
+            [("events.watch.0.purpose", FindingKind::InvalidValue)]
+        );
+
+        let bad_ref = yaml(&format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nevents:\n  watch:\n    - {{remote: origin, ref: refs/tags/v1.0.0, purpose: integration}}\n"
+        ));
+        assert_eq!(
+            judged(&check(&bad_ref, LayerKind::Project)),
+            [("events.watch.0.ref", FindingKind::InvalidValue)]
+        );
     }
 }

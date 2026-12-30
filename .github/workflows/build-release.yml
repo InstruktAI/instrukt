@@ -62,11 +62,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.ref }}
-      - name: Stamp release version
+      - name: Verify release version
         if: inputs.edge_sha == ''
         env:
           RELEASE_LABEL: ${{ inputs.release_label }}
-        run: scripts/release-commit.sh "$RELEASE_LABEL"
+        run: scripts/check-release-version.sh "$RELEASE_LABEL"
       - name: Resolve checked-out source commit
         id: source
         run: echo "sha=$(git rev-parse --verify 'HEAD^{commit}')" >> "$GITHUB_OUTPUT"

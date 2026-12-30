@@ -295,6 +295,7 @@ authorization and derived workflow state.
   locking; the hosting and the conversation assignment lookup that the company
   context implements and the CLI wires. Every operational sessions command
   accepts `--json`.
+<!-- planned-change:release-through-shared-workflow -->
   Agents use configured native operations in their own conversation and
   record native child attempts through work. The adapter starts only without
   an agent or for an explicit native-capability gap. Native delegation returns
@@ -304,6 +305,17 @@ authorization and derived workflow state.
   `runner.upstream_changed`,
   `runner.ci_completed`, `runner.dependency_update_waiting`, `runner.main_failing` and
   `workflow.finalized`.
+<!-- change:release-through-shared-workflow -->
+  Agents use configured native operations in their own conversation and
+  record native child attempts through work. The adapter starts only without
+  an agent or for an explicit native-capability gap. Native delegation returns
+  shared workspace evidence. The unified `todo-owner` and its native shared children
+  use one `<slug>/work` worktree and branch, with one workspace role admitted at a time
+  and atomic completion/release through the work and workflow contracts. Events include
+  `runner.upstream_changed`, `runner.branch_submitted`,
+  `runner.ci_completed`, `runner.dependency_update_waiting`, `runner.main_failing` and
+  `workflow.finalized`.
+<!-- /planned-change:release-through-shared-workflow -->
 - **Allowed dependencies:** runtime supplies the vendor-neutral
   `RuntimeAdapter` universal live spine, structured active/recent turn
   observations, and declared optional progressive capabilities
@@ -2309,12 +2321,22 @@ caught by the next sweep. Signed native and GitHub requests also enter as
 ordinary cluster events; the sweep remains source reconciliation, with its
 own authoritative state.
 
+<!-- planned-change:release-through-shared-workflow -->
 | Event | Emitted when | Payload | Idempotency key | Consumer |
 | --- | --- | --- | --- | --- |
 | `runner.upstream_changed` | A watched upstream ref changes | Project, remote, ref, observed revision | Project, remote, ref, revision | `sdlc/procedure/upstream-watch` |
 | `runner.ci_completed` | The integrate candidate's CI result completes, or the project has no CI | Project, candidate SHA, CI result (`success`, `failure` or `no_ci`) | Project, candidate SHA, CI result, scoped by the latest `runner.candidate_held` occurrence ID for `(project, candidate)` when one exists (emitting once per hold release while suppressing repeat ticks) | Workflow's subscribed integrator |
 | `runner.dependency_update_waiting` | A configured dependency-update branch head is `failing` (red CI with no running check runs, including failed commit statuses), `held` (open non-draft PR carries `needs-agent` with green CI, or nothing reported at sweep), or `stalled` (at sweep only, open non-draft PR neither failing nor held for at least 7 days) | Project, branch, head SHA, optional pull request number, reason (`failing`, `held`, or `stalled`), and sorted failed check runs/statuses (`kind`, `id`, `name`, `conclusion`) | `failing`: project, branch, head, reason and sorted failures including run/status IDs; `held`: project, branch, head and reason; `stalled`: project, branch, pull request number and reason | Workflow's subscribed integrator, settling open dependency updates under its procedure |
 | `runner.main_failing` | The CI of remote canonical main's head commit completes red; a red result on a commit that is no longer the head is not observed, as the head's own CI covers the combined state | Project, failing head commit | Project, head commit: a commit's red result is reported once, and a new head is observed afresh | Workflow's subscribed integrator, woken to restore the canonical branch (revert first, repair as separate work); the event authorizes nothing by itself |
+<!-- change:release-through-shared-workflow -->
+| Event | Emitted when | Payload | Idempotency key | Consumer |
+| --- | --- | --- | --- | --- |
+| `runner.upstream_changed` | A watched upstream ref changes | Project, remote, ref, observed revision | Project, remote, ref, revision | `sdlc/procedure/upstream-watch` |
+| `runner.branch_submitted` | A watched remote integration branch (`events.watch` with `purpose: integration`) appears or moves to a head not yet contained in remote canonical main | Project, remote, ref, observed revision | Project, remote, ref, revision | Workflow's subscribed integrator, which verifies exact-parent provenance and composes the head alone through the integration gate; the event authorizes nothing by itself |
+| `runner.ci_completed` | The integrate candidate's CI result completes, or the project has no CI | Project, candidate SHA, CI result (`success`, `failure` or `no_ci`) | Project, candidate SHA, CI result, scoped by the latest `runner.candidate_held` occurrence ID for `(project, candidate)` when one exists (emitting once per hold release while suppressing repeat ticks) | Workflow's subscribed integrator |
+| `runner.dependency_update_waiting` | A configured dependency-update branch head is `failing` (red CI with no running check runs, including failed commit statuses), `held` (open non-draft PR carries `needs-agent` with green CI, or nothing reported at sweep), or `stalled` (at sweep only, open non-draft PR neither failing nor held for at least 7 days) | Project, branch, head SHA, optional pull request number, reason (`failing`, `held`, or `stalled`), and sorted failed check runs/statuses (`kind`, `id`, `name`, `conclusion`) | `failing`: project, branch, head, reason and sorted failures including run/status IDs; `held`: project, branch, head and reason; `stalled`: project, branch, pull request number and reason | Workflow's subscribed integrator, settling open dependency updates under its procedure |
+| `runner.main_failing` | The CI of remote canonical main's head commit completes red; a red result on a commit that is no longer the head is not observed, as the head's own CI covers the combined state | Project, failing head commit | Project, head commit: a commit's red result is reported once, and a new head is observed afresh | Workflow's subscribed integrator, woken to restore the canonical branch (revert first, repair as separate work); the event authorizes nothing by itself |
+<!-- /planned-change:release-through-shared-workflow -->
 
 `runner.review_needed` is a state: a newer request for the same subject takes
 the place of an older one that delivery has not selected for handover. Its subject is

@@ -1,14 +1,21 @@
 #!/bin/sh
-# Materialize a deterministic release commit on HEAD when the decided release
-# tag steps past the checked-out workspace version. Leaves HEAD untouched when
-# Cargo.toml and skills/instrukt/SKILL.md already match the tag.
-# Usage: scripts/release-commit.sh vX.Y.Z
+# Create a deterministic version-preparation commit on HEAD stepping Cargo.toml,
+# Cargo.lock, and skills/instrukt/SKILL.md strictly forward to vX.Y.Z.
+# Usage:
+#   scripts/release-commit.sh vX.Y.Z [--message-file <path>]
 set -eu
 
 fail() { printf 'release-commit: %s\n' "$*" >&2; exit 1; }
 
-[ "$#" -eq 1 ] || fail 'usage: scripts/release-commit.sh vX.Y.Z'
+[ "$#" -eq 1 ] || [ "$#" -eq 3 ] || fail 'usage: scripts/release-commit.sh vX.Y.Z [--message-file <path>]'
 tag=$1
+message_file=''
+if [ "$#" -eq 3 ]; then
+    [ "$2" = '--message-file' ] || fail 'usage: scripts/release-commit.sh vX.Y.Z [--message-file <path>]'
+    message_file=$3
+    [ -s "$message_file" ] || fail "missing or empty commit message file: $message_file"
+fi
+
 case "$tag" in
     v*) version=${tag#v} ;;
     *) fail "release tag must start with v: $tag" ;;
@@ -19,12 +26,15 @@ fi
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 
-# Precondition: Cargo.toml and the cockpit skill agree on the judged commit.
+# Precondition: Cargo.toml and the cockpit skill agree on HEAD.
 "$script_dir/check-release-version.sh"
 current=$("$script_dir/workspace-version.sh")
 
 if [ "$current" = "$version" ]; then
-    exit 0
+    fail "workspace version is already $version; no release preparation commit needed"
+fi
+if ! python3 -I "$script_dir/release-handoff.py" --semver-gt "$version" "$current"; then
+    fail "refusing to downgrade workspace version from $current to $version"
 fi
 
 git diff --quiet || fail 'tracked working tree has uncommitted changes'
@@ -177,10 +187,20 @@ expected_staged=$(printf 'Cargo.lock\nCargo.toml\nskills/instrukt/SKILL.md')
 [ "$staged" = "$expected_staged" ] || fail "unexpected staged files for release commit: $staged"
 
 commit_date=$(git show -s --format=%cI HEAD) || fail 'cannot read HEAD committer timestamp'
-GIT_AUTHOR_NAME='github-actions[bot]' \
-GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
-GIT_AUTHOR_DATE="$commit_date" \
-GIT_COMMITTER_NAME='github-actions[bot]' \
-GIT_COMMITTER_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
-GIT_COMMITTER_DATE="$commit_date" \
-git -c commit.gpgsign=false commit --quiet --no-verify -m "release: $tag"
+if [ -n "$message_file" ]; then
+    GIT_AUTHOR_NAME='github-actions[bot]' \
+    GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
+    GIT_AUTHOR_DATE="$commit_date" \
+    GIT_COMMITTER_NAME='github-actions[bot]' \
+    GIT_COMMITTER_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
+    GIT_COMMITTER_DATE="$commit_date" \
+    git -c commit.gpgsign=false commit --quiet --no-verify -F "$message_file"
+else
+    GIT_AUTHOR_NAME='github-actions[bot]' \
+    GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
+    GIT_AUTHOR_DATE="$commit_date" \
+    GIT_COMMITTER_NAME='github-actions[bot]' \
+    GIT_COMMITTER_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
+    GIT_COMMITTER_DATE="$commit_date" \
+    git -c commit.gpgsign=false commit --quiet --no-verify -m "chore(release): prepare $tag"
+fi

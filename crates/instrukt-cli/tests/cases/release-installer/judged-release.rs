@@ -1,5 +1,7 @@
-//! Judged stable release commit stamping and publication boundary checks.
+//! Judged stable release planning, version-candidate preparation, and
+//! canonical-main publication boundary checks.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::{TARGETS, repo_script, script};
@@ -92,32 +94,58 @@ fn seed_workspace_repo(
     (repo, sha)
 }
 
-fn write_handoff(dir: &Path, tag: &str, commit: &str, dry_run: bool, truncated: bool) {
+struct HandoffSpec<'a> {
+    tag: &'a str,
+    commit: &'a str,
+    decision_mode: &'a str,
+    baseline_version: &'a str,
+    baseline_commit: &'a str,
+    truncated: bool,
+}
+
+fn write_handoff(dir: &Path, spec: &HandoffSpec<'_>) {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(
         dir.join("github-release-body.md"),
-        format!("# Release {tag}\n"),
+        format!("# Release {}\n", spec.tag),
     )
     .unwrap();
     std::fs::write(
         dir.join("release-notes.md"),
-        format!("# Release {tag}\n\n- full notes\n"),
+        format!("# Release {}\n\n- full notes\n", spec.tag),
     )
     .unwrap();
     let payload = serde_json::json!({
-        "version": tag.strip_prefix('v').unwrap_or(tag),
-        "tag": tag,
-        "commit": commit,
-        "dry_run": dry_run,
-        "decision_mode": "judged",
-        "classification": "minor",
-        "baseline_version": "0.1.0",
-        "baseline_commit": "1111111111111111111111111111111111111111",
+        "version": spec.tag.strip_prefix('v').unwrap_or(spec.tag),
+        "tag": spec.tag,
+        "commit": spec.commit,
+        "dry_run": false,
+        "decision_mode": spec.decision_mode,
+        "classification": if spec.decision_mode == "judged" { "minor" } else { "" },
+        "baseline_version": spec.baseline_version,
+        "baseline_commit": spec.baseline_commit,
         "commit_count": 1,
-        "notes_truncated_for_github_release": truncated,
+        "notes_truncated_for_github_release": spec.truncated,
         "attempts": [],
     });
     std::fs::write(dir.join("release-handoff.json"), payload.to_string()).unwrap();
+}
+
+fn write_attempt(dir: &Path, summary: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    let payload = serde_json::json!({
+        "valid": true,
+        "category": "ok",
+        "reason": "",
+        "report": {
+            "classification": "minor",
+            "rationale": "Added new capability.",
+            "contract_changes": [],
+            "release_notes": summary,
+            "assessment_complete": true,
+        }
+    });
+    std::fs::write(dir.join("attempt.json"), payload.to_string()).unwrap();
 }
 
 fn write_archives(dir: &Path, tag: &str) {
@@ -151,40 +179,52 @@ fn install_gh_stub(env: &mut TestEnv, calls_file: &Path, releases_json: &str) ->
     releases_file
 }
 
-#[test]
-fn release_commit_leaves_head_unchanged_when_versions_already_match() {
-    let env = TestEnv::new();
-    let remote = env.bare_remote("origin");
-    let (repo, head_before) = seed_workspace_repo(&env, &remote, "checkout", "0.1.0");
-
-    let out = env
-        .command(Path::new("/bin/sh"), repo.path())
-        .arg(repo_script("release-commit.sh"))
-        .arg("v0.1.0")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(repo.git(["rev-parse", "HEAD"]), head_before);
-    assert!(repo.git(["status", "--porcelain"]).is_empty());
+fn parse_github_output(path: &Path) -> BTreeMap<String, String> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut out = BTreeMap::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if let Some((key, delimiter)) = line.split_once("<<") {
+            let mut body = Vec::new();
+            for next_line in lines.by_ref() {
+                if next_line == delimiter {
+                    break;
+                }
+                body.push(next_line);
+            }
+            out.insert(key.to_owned(), body.join("\n"));
+        } else if let Some((key, val)) = line.split_once('=') {
+            out.insert(key.to_owned(), val.to_owned());
+        }
+    }
+    out
 }
 
 #[test]
-fn release_commit_stamps_version_deterministically_and_resolves_locked_metadata() {
+fn release_commit_steps_version_deterministically_and_refuses_noop_or_downgrade() {
     let env = TestEnv::new();
     let remote = env.bare_remote("origin");
-    let (repo_a, base_sha) = seed_workspace_repo(&env, &remote, "clone-a", "0.1.0");
+    let (repo_a, base_sha) = seed_workspace_repo(&env, &remote, "clone-a", "0.2.0");
     let repo_b = env.clone_repo(&remote, "clone-b");
     assert_eq!(repo_b.git(["rev-parse", "HEAD"]), base_sha);
+
+    // Same version and downgrade are refused cleanly.
+    for rejected in ["v0.2.0", "v0.1.9"] {
+        let out = env
+            .command(Path::new("/bin/sh"), repo_a.path())
+            .arg(repo_script("release-commit.sh"))
+            .arg(rejected)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "expected {rejected} to fail");
+        assert_eq!(repo_a.git(["rev-parse", "HEAD"]), base_sha);
+    }
 
     for (repo, tz) in [(&repo_a, "UTC"), (&repo_b, "America/New_York")] {
         let out = env
             .command(Path::new("/bin/sh"), repo.path())
             .arg(repo_script("release-commit.sh"))
-            .arg("v0.2.0")
+            .arg("v0.3.0")
             .env("TZ", tz)
             .output()
             .unwrap();
@@ -209,18 +249,6 @@ fn release_commit_stamps_version_deterministically_and_resolves_locked_metadata(
         vec!["Cargo.lock", "Cargo.toml", "skills/instrukt/SKILL.md"]
     );
 
-    let check = env
-        .command(Path::new("/bin/sh"), repo_a.path())
-        .arg(repo_script("check-release-version.sh"))
-        .arg("v0.2.0")
-        .output()
-        .unwrap();
-    assert!(
-        check.status.success(),
-        "{}",
-        String::from_utf8_lossy(&check.stderr)
-    );
-
     let meta = env
         .command(Path::new(env!("CARGO")), repo_a.path())
         .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
@@ -238,51 +266,11 @@ fn release_commit_stamps_version_deterministically_and_resolves_locked_metadata(
         .iter()
         .map(|p| (p["name"].as_str().unwrap(), p["version"].as_str().unwrap()))
         .collect();
-    assert_eq!(versions, vec![("alpha", "0.2.0"), ("beta", "0.2.0")]);
+    assert_eq!(versions, vec![("alpha", "0.3.0"), ("beta", "0.3.0")]);
 }
 
 #[test]
-fn release_commit_refuses_workspace_and_skill_version_disagreement() {
-    let env = TestEnv::new();
-    let remote = env.bare_remote("origin");
-    let (repo, base_sha) = seed_workspace_repo(&env, &remote, "checkout", "0.1.0");
-    repo.write(
-        "skills/instrukt/SKILL.md",
-        "---\nname: instrukt\nmetadata:\n  version: \"0.1.1\"\n---\n",
-    );
-    let head = repo.commit("drift skill version");
-    assert_ne!(head, base_sha);
-
-    let no_tag_check = env
-        .command(Path::new("/bin/sh"), repo.path())
-        .arg(repo_script("check-release-version.sh"))
-        .output()
-        .unwrap();
-    assert!(!no_tag_check.status.success());
-
-    let github_output = env.path("mismatch-output");
-    let emit_mismatch = env
-        .command(Path::new("/bin/sh"), repo.path())
-        .arg(repo_script("check-release-version.sh"))
-        .arg("--github-output")
-        .env("GITHUB_OUTPUT", &github_output)
-        .output()
-        .unwrap();
-    assert!(!emit_mismatch.status.success());
-    assert!(!github_output.exists());
-
-    let stamp = env
-        .command(Path::new("/bin/sh"), repo.path())
-        .arg(repo_script("release-commit.sh"))
-        .arg("v0.2.0")
-        .output()
-        .unwrap();
-    assert!(!stamp.status.success());
-    assert_eq!(repo.git(["rev-parse", "HEAD"]), head);
-}
-
-#[test]
-fn check_release_version_emits_workspace_version_to_github_output() {
+fn check_release_version_enforces_agreement_and_emits_github_output() {
     let env = TestEnv::new();
     let remote = env.bare_remote("origin");
     let (repo, _) = seed_workspace_repo(&env, &remote, "checkout", "0.1.0");
@@ -304,189 +292,548 @@ fn check_release_version_emits_workspace_version_to_github_output() {
         std::fs::read_to_string(&github_output).unwrap(),
         "version=0.1.0\n"
     );
-}
 
-#[test]
-fn publish_release_stamps_stepped_version_cleans_leftover_draft_and_attaches_truncated_notes() {
-    let mut env = TestEnv::new();
-    let calls = env.path("gh-calls");
-    install_gh_stub(
-        &mut env,
-        &calls,
-        r#"[{"id": 42, "tag_name": "v0.2.0", "draft": true}]"#,
+    repo.write(
+        "skills/instrukt/SKILL.md",
+        "---\nname: instrukt\nmetadata:\n  version: \"0.1.1\"\n---\n",
     );
-    let remote = env.bare_remote("origin");
-    let (repo, judged_sha) = seed_workspace_repo(&env, &remote, "checkout", "0.1.0");
-    let handoff = env.path("handoff");
-    write_handoff(&handoff, "v0.2.0", &judged_sha, false, true);
-    write_archives(repo.path(), "v0.2.0");
-
-    let out = env
+    repo.commit("drift skill version");
+    let mismatch_out = env.path("mismatch-output");
+    let fail = env
         .command(Path::new("/bin/sh"), repo.path())
-        .arg(repo_script("publish-release.sh"))
-        .env("RELEASE_TAG", "v0.2.0")
-        .env("RELEASE_COMMIT", &judged_sha)
-        .env("RELEASE_HANDOFF_DIR", &handoff)
-        .env("GITHUB_REPOSITORY", "fixture/project")
+        .arg(repo_script("check-release-version.sh"))
+        .arg("--github-output")
+        .env("GITHUB_OUTPUT", &mismatch_out)
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    let stamped_sha = repo.git(["rev-parse", "HEAD"]);
-    assert_ne!(stamped_sha, judged_sha);
-    assert_eq!(
-        env.git(&remote, ["rev-parse", "refs/tags/v0.2.0"]),
-        stamped_sha
-    );
-    assert!(repo.path().join("SHA256SUMS").is_file());
-
-    let rendered = std::fs::read_to_string(&calls)
-        .unwrap()
-        .replace(
-            repo_script("publish-release.sh")
-                .parent()
-                .unwrap()
-                .canonicalize()
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            "[SCRIPTS]",
-        )
-        .replace(handoff.to_str().unwrap(), "[HANDOFF]");
-    insta::assert_snapshot!(rendered, @r"
-    api
-    repos/fixture/project/releases?per_page=100&page=1
-    ---
-    api
-    -X
-    DELETE
-    repos/fixture/project/releases/42
-    ---
-    release
-    create
-    v0.2.0
-    instrukt-v0.2.0-aarch64-apple-darwin.tar.gz
-    instrukt-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
-    instrukt-v0.2.0-aarch64-unknown-linux-gnu.tar.gz
-    SHA256SUMS
-    [SCRIPTS]/install.sh
-    [HANDOFF]/release-notes.md
-    --repo
-    fixture/project
-    --title
-    v0.2.0
-    --notes-file
-    [HANDOFF]/github-release-body.md
-    --draft
-    ---
-    release
-    edit
-    v0.2.0
-    --repo
-    fixture/project
-    --draft=false
-    --latest
-    --verify-tag
-    ---
-    ");
+    assert!(!fail.status.success());
+    assert!(!mismatch_out.exists());
 }
 
 #[test]
-fn publish_release_recovers_when_tag_already_points_at_release_commit() {
-    let mut env = TestEnv::new();
-    let calls = env.path("gh-calls");
-    install_gh_stub(&mut env, &calls, "[]");
-    let remote = env.bare_remote("origin");
-    let (repo_first, judged_sha) = seed_workspace_repo(&env, &remote, "first", "0.1.0");
-
-    // Pre-create the exact deterministic release commit and push its tag,
-    // simulating an interrupted run that pushed the tag before publish finished.
-    let pre = env
-        .command(Path::new("/bin/sh"), repo_first.path())
-        .arg(repo_script("release-commit.sh"))
-        .arg("v0.2.0")
-        .output()
-        .unwrap();
-    assert!(pre.status.success());
-    let release_sha = repo_first.git(["rev-parse", "HEAD"]);
-    repo_first.git(["push", "--quiet", "origin", "HEAD:refs/tags/v0.2.0"]);
-
-    let repo_retry = env.clone_repo(&remote, "retry");
-    assert_eq!(repo_retry.git(["rev-parse", "HEAD"]), judged_sha);
-    let handoff = env.path("handoff");
-    write_handoff(&handoff, "v0.2.0", &judged_sha, false, false);
-    write_archives(repo_retry.path(), "v0.2.0");
-
-    let out = env
-        .command(Path::new("/bin/sh"), repo_retry.path())
-        .arg(repo_script("publish-release.sh"))
-        .env("RELEASE_TAG", "v0.2.0")
-        .env("RELEASE_COMMIT", &judged_sha)
-        .env("RELEASE_HANDOFF_DIR", &handoff)
-        .env("GITHUB_REPOSITORY", "fixture/project")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        env.git(&remote, ["rev-parse", "refs/tags/v0.2.0"]),
-        release_sha
-    );
-}
-
-#[test]
-fn publish_release_refuses_mismatched_remote_tag_and_already_published_release() {
+fn integrated_release_lifecycle_prepares_dedups_promotes_and_publishes_on_main() {
     let mut env = TestEnv::new();
     let calls = env.path("gh-calls");
     let releases_file = install_gh_stub(&mut env, &calls, "[]");
     let remote = env.bare_remote("origin");
-    let (repo, judged_sha) = seed_workspace_repo(&env, &remote, "checkout", "0.1.0");
-    let handoff = env.path("handoff");
-    write_handoff(&handoff, "v0.2.0", &judged_sha, false, false);
-    write_archives(repo.path(), "v0.2.0");
+    let (repo, r1_sha) = seed_workspace_repo(&env, &remote, "checkout", "0.1.0");
 
-    // Case 1: remote tag already points to judged_sha instead of stamped R.
-    env.git(&remote, ["update-ref", "refs/tags/v0.2.0", &judged_sha]);
-    let wrong_tag = env
+    // 1. Release 1 (v0.1.0): versions already agree on main; publish tags r1_sha directly.
+    let r1_handoff = env.path("r1-handoff");
+    write_handoff(
+        &r1_handoff,
+        &HandoffSpec {
+            tag: "v0.1.0",
+            commit: &r1_sha,
+            decision_mode: "first-release",
+            baseline_version: "",
+            baseline_commit: "",
+            truncated: false,
+        },
+    );
+    write_archives(repo.path(), "v0.1.0");
+    let r1_pub = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("publish-release.sh"))
+        .env("RELEASE_TAG", "v0.1.0")
+        .env("RELEASE_COMMIT", &r1_sha)
+        .env("RELEASE_HANDOFF_DIR", &r1_handoff)
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .output()
+        .unwrap();
+    assert!(
+        r1_pub.status.success(),
+        "{}",
+        String::from_utf8_lossy(&r1_pub.stderr)
+    );
+    assert_eq!(env.git(&remote, ["rev-parse", "refs/tags/v0.1.0"]), r1_sha);
+
+    // Record v0.1.0 as published on GitHub.
+    let r1_published_json = serde_json::json!([{
+        "id": 10,
+        "tag_name": "v0.1.0",
+        "draft": false,
+        "prerelease": false,
+        "published_at": "2026-12-30T00:00:00Z",
+        "assets": []
+    }])
+    .to_string();
+    std::fs::write(&releases_file, &r1_published_json).unwrap();
+
+    // 2. Feature commit lands on main. Ordinary push returns noop.
+    let repo2 = env.clone_repo(&remote, "work");
+    repo2.write("crates/alpha/src/lib.rs", "pub fn ok() { /* v2 */ }\n");
+    let m2_sha = repo2.commit("feat: second release work");
+    repo2.git(["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+
+    let push_noop_out = env.path("plan-push-noop");
+    let push_noop = env
+        .command(Path::new("/bin/sh"), repo2.path())
+        .arg(repo_script("plan-release.sh"))
+        .env("GITHUB_EVENT_NAME", "push")
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .env("GITHUB_OUTPUT", &push_noop_out)
+        .output()
+        .unwrap();
+    assert!(
+        push_noop.status.success(),
+        "{}",
+        String::from_utf8_lossy(&push_noop.stderr)
+    );
+    assert_eq!(parse_github_output(&push_noop_out)["action"], "noop");
+
+    // 3. Scheduled run plans `judge`, then prepare-candidate pushes B onto origin/release/stable.
+    let sched_plan_out = env.path("plan-sched");
+    let sched_plan = env
+        .command(Path::new("/bin/sh"), repo2.path())
+        .arg(repo_script("plan-release.sh"))
+        .env("GITHUB_EVENT_NAME", "schedule")
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .env("GITHUB_OUTPUT", &sched_plan_out)
+        .output()
+        .unwrap();
+    assert!(
+        sched_plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sched_plan.stderr)
+    );
+    let sched_kv = parse_github_output(&sched_plan_out);
+    assert_eq!(sched_kv["action"], "judge");
+    assert_eq!(sched_kv["workspace_version"], "0.1.0");
+
+    let r2_handoff = env.path("r2-handoff");
+    write_handoff(
+        &r2_handoff,
+        &HandoffSpec {
+            tag: "v0.2.0",
+            commit: &m2_sha,
+            decision_mode: "judged",
+            baseline_version: "0.1.0",
+            baseline_commit: &r1_sha,
+            truncated: false,
+        },
+    );
+    let r2_attempt = env.path("r2-attempt");
+    let summary_text = "Second release highlights.\n\n- Added v2 alpha behavior.";
+    write_attempt(&r2_attempt, summary_text);
+
+    let prep_clone = env.clone_repo(&remote, "prepare");
+    let prep = env
+        .command(Path::new("/bin/sh"), prep_clone.path())
+        .arg(repo_script("prepare-release-candidate.sh"))
+        .env("RELEASE_VERSION", "0.2.0")
+        .env("RELEASE_TAG", "v0.2.0")
+        .env("RELEASE_COMMIT", &m2_sha)
+        .env("RELEASE_DECISION_MODE", "judged")
+        .env("RELEASE_CLASSIFICATION", "minor")
+        .env("RELEASE_BASELINE_VERSION", "0.1.0")
+        .env("RELEASE_BASELINE_COMMIT", &r1_sha)
+        .env("RELEASE_HANDOFF_DIR", &r2_handoff)
+        .env("RELEASE_ATTEMPT_DIR", &r2_attempt)
+        .output()
+        .unwrap();
+    assert!(
+        prep.status.success(),
+        "{}",
+        String::from_utf8_lossy(&prep.stderr)
+    );
+    let b_sha = env.git(&remote, ["rev-parse", "refs/heads/release/stable"]);
+    assert_ne!(b_sha, m2_sha);
+    assert_eq!(env.git(&remote, ["rev-parse", "refs/heads/main"]), m2_sha);
+    assert!(env.git(&remote, ["tag", "--list", "v0.2.0"]).is_empty());
+
+    // 4. Duplicate scheduled run while B waits on release/stable deduplicates to `noop`.
+    let dedup_out = env.path("plan-dedup");
+    let dedup = env
+        .command(Path::new("/bin/sh"), repo2.path())
+        .arg(repo_script("plan-release.sh"))
+        .env("GITHUB_EVENT_NAME", "schedule")
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .env("GITHUB_OUTPUT", &dedup_out)
+        .output()
+        .unwrap();
+    assert!(
+        dedup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dedup.stderr)
+    );
+    assert_eq!(parse_github_output(&dedup_out)["action"], "noop");
+
+    // 5. Standing integrator fast-forwards main to exact B and deletes release/stable.
+    env.git(&remote, ["update-ref", "refs/heads/main", &b_sha]);
+    env.git(&remote, ["update-ref", "-d", "refs/heads/release/stable"]);
+
+    // 6. Push run on B detects promoted commit -> `action=promote` with exact decoded summary.
+    let promoted = env.clone_repo(&remote, "promoted");
+    assert_eq!(promoted.git(["rev-parse", "HEAD"]), b_sha);
+    let promote_out = env.path("plan-promote");
+    let promote = env
+        .command(Path::new("/bin/sh"), promoted.path())
+        .arg(repo_script("plan-release.sh"))
+        .env("GITHUB_EVENT_NAME", "push")
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .env("GITHUB_OUTPUT", &promote_out)
+        .output()
+        .unwrap();
+    assert!(
+        promote.status.success(),
+        "{}",
+        String::from_utf8_lossy(&promote.stderr)
+    );
+    let promote_kv = parse_github_output(&promote_out);
+    assert_eq!(promote_kv["action"], "promote");
+    assert_eq!(promote_kv["version"], "0.2.0");
+    assert_eq!(promote_kv["workspace_version"], "0.2.0");
+    assert_eq!(promote_kv["target_commit"], b_sha);
+    assert_eq!(promote_kv["summary"], summary_text);
+
+    // 7. Another commit C lands on main after promotion; publishing B still succeeds
+    // because B is an ancestor of origin/main!
+    let later = env.clone_repo(&remote, "later");
+    later.write("crates/alpha/src/lib.rs", "pub fn ok() { /* v3 */ }\n");
+    let c_sha = later.commit("feat: next release commit");
+    later.git(["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+    assert_ne!(c_sha, b_sha);
+
+    let r2_pub_handoff = env.path("r2-pub-handoff");
+    write_handoff(
+        &r2_pub_handoff,
+        &HandoffSpec {
+            tag: "v0.2.0",
+            commit: &b_sha,
+            decision_mode: "stated",
+            baseline_version: "0.1.0",
+            baseline_commit: &r1_sha,
+            truncated: true,
+        },
+    );
+    write_archives(promoted.path(), "v0.2.0");
+    let r2_pub = env
+        .command(Path::new("/bin/sh"), promoted.path())
+        .arg(repo_script("publish-release.sh"))
+        .env("RELEASE_TAG", "v0.2.0")
+        .env("RELEASE_COMMIT", &b_sha)
+        .env("RELEASE_HANDOFF_DIR", &r2_pub_handoff)
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .output()
+        .unwrap();
+    assert!(
+        r2_pub.status.success(),
+        "{}",
+        String::from_utf8_lossy(&r2_pub.stderr)
+    );
+    assert_eq!(env.git(&remote, ["rev-parse", "refs/tags/v0.2.0"]), b_sha);
+    assert_eq!(
+        promoted.git(["rev-parse", "HEAD"]),
+        b_sha,
+        "publish must not create a detached commit"
+    );
+}
+
+#[test]
+fn plan_handles_stale_candidate_stated_preservation_retire_and_interrupted_draft_recovery() {
+    let mut env = TestEnv::new();
+    let calls = env.path("gh-calls");
+    let releases_file = install_gh_stub(&mut env, &calls, "[]");
+    let remote = env.bare_remote("origin");
+    let (repo, r1_sha) = seed_workspace_repo(&env, &remote, "checkout", "0.1.0");
+    env.git(&remote, ["update-ref", "refs/tags/v0.1.0", &r1_sha]);
+    std::fs::write(
+        &releases_file,
+        serde_json::json!([{
+            "id": 10,
+            "tag_name": "v0.1.0",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-12-30T00:00:00Z",
+            "assets": []
+        }])
+        .to_string(),
+    )
+    .unwrap();
+
+    // Create an explicit `stated` 1.0.0 candidate on r1_sha.
+    let handoff = env.path("stated-handoff");
+    write_handoff(
+        &handoff,
+        &HandoffSpec {
+            tag: "v1.0.0",
+            commit: &r1_sha,
+            decision_mode: "stated",
+            baseline_version: "0.1.0",
+            baseline_commit: &r1_sha,
+            truncated: false,
+        },
+    );
+    let prep_clone = env.clone_repo(&remote, "prep-stated");
+    let prep = env
+        .command(Path::new("/bin/sh"), prep_clone.path())
+        .arg(repo_script("prepare-release-candidate.sh"))
+        .env("RELEASE_VERSION", "1.0.0")
+        .env("RELEASE_TAG", "v1.0.0")
+        .env("RELEASE_COMMIT", &r1_sha)
+        .env("RELEASE_DECISION_MODE", "stated")
+        .env("RELEASE_CLASSIFICATION", "")
+        .env("RELEASE_BASELINE_VERSION", "0.1.0")
+        .env("RELEASE_BASELINE_COMMIT", &r1_sha)
+        .env("RELEASE_HANDOFF_DIR", &handoff)
+        .env("RELEASE_SUMMARY", "First major release 1.0.0.")
+        .output()
+        .unwrap();
+    assert!(
+        prep.status.success(),
+        "{}",
+        String::from_utf8_lossy(&prep.stderr)
+    );
+    let stale_sha = env.git(&remote, ["rev-parse", "refs/heads/release/stable"]);
+
+    // Advance main before release/stable merges -> stale explicit request is preserved on schedule.
+    repo.write("crates/alpha/src/lib.rs", "pub fn ok() { /* newer */ }\n");
+    let newer_main = repo.commit("feat: landed before 1.0.0 merged");
+    repo.git(["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+
+    let refresh_out = env.path("plan-refresh");
+    let refresh = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("plan-release.sh"))
+        .env("GITHUB_EVENT_NAME", "schedule")
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .env("GITHUB_OUTPUT", &refresh_out)
+        .output()
+        .unwrap();
+    assert!(
+        refresh.status.success(),
+        "{}",
+        String::from_utf8_lossy(&refresh.stderr)
+    );
+    let refresh_kv = parse_github_output(&refresh_out);
+    assert_eq!(refresh_kv["action"], "judge");
+    assert_eq!(refresh_kv["stale_candidate"], "true");
+    assert_eq!(refresh_kv["pending_branch_sha"], stale_sha);
+    assert_eq!(refresh_kv["version"], "1.0.0");
+    assert_eq!(refresh_kv["summary"], "First major release 1.0.0.");
+
+    // Retiring a stale candidate deletes origin/release/stable via lease.
+    let retire = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("prepare-release-candidate.sh"))
+        .arg("--retire")
+        .env("PENDING_BRANCH_SHA", &stale_sha)
+        .output()
+        .unwrap();
+    assert!(
+        retire.status.success(),
+        "{}",
+        String::from_utf8_lossy(&retire.stderr)
+    );
+    assert!(
+        env.git(&remote, ["branch", "--list", "release/stable"])
+            .is_empty()
+    );
+
+    // Prepare fresh 1.0.0 on newer_main, promote it, then simulate interrupted publish
+    // (tag v1.0.0 already pushed at B + complete draft release exists).
+    let handoff2 = env.path("stated-handoff-2");
+    write_handoff(
+        &handoff2,
+        &HandoffSpec {
+            tag: "v1.0.0",
+            commit: &newer_main,
+            decision_mode: "stated",
+            baseline_version: "0.1.0",
+            baseline_commit: &r1_sha,
+            truncated: false,
+        },
+    );
+    let prep2_clone = env.clone_repo(&remote, "prep-stated-2");
+    let prep2 = env
+        .command(Path::new("/bin/sh"), prep2_clone.path())
+        .arg(repo_script("prepare-release-candidate.sh"))
+        .env("RELEASE_VERSION", "1.0.0")
+        .env("RELEASE_TAG", "v1.0.0")
+        .env("RELEASE_COMMIT", &newer_main)
+        .env("RELEASE_DECISION_MODE", "stated")
+        .env("RELEASE_CLASSIFICATION", "")
+        .env("RELEASE_BASELINE_VERSION", "0.1.0")
+        .env("RELEASE_BASELINE_COMMIT", &r1_sha)
+        .env("RELEASE_HANDOFF_DIR", &handoff2)
+        .env("RELEASE_SUMMARY", "First major release 1.0.0.")
+        .output()
+        .unwrap();
+    assert!(prep2.status.success());
+    let b_sha = env.git(&remote, ["rev-parse", "refs/heads/release/stable"]);
+    env.git(&remote, ["update-ref", "refs/heads/main", &b_sha]);
+    env.git(&remote, ["update-ref", "refs/tags/v1.0.0", &b_sha]);
+
+    let mut assets: Vec<serde_json::Value> = TARGETS
+        .iter()
+        .map(|t| serde_json::json!({"name": format!("instrukt-v1.0.0-{t}.tar.gz")}))
+        .collect();
+    assets.push(serde_json::json!({"name": "SHA256SUMS"}));
+    assets.push(serde_json::json!({"name": "install.sh"}));
+    std::fs::write(
+        &releases_file,
+        serde_json::json!([
+            {
+                "id": 10,
+                "tag_name": "v0.1.0",
+                "draft": false,
+                "prerelease": false,
+                "published_at": "2026-12-30T00:00:00Z",
+                "assets": []
+            },
+            {
+                "id": 99,
+                "tag_name": "v1.0.0",
+                "draft": true,
+                "prerelease": false,
+                "assets": assets
+            }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let promoted = env.clone_repo(&remote, "promoted-100");
+    let recover_out = env.path("plan-recover");
+    let recover = env
+        .command(Path::new("/bin/sh"), promoted.path())
+        .arg(repo_script("plan-release.sh"))
+        .env("GITHUB_EVENT_NAME", "schedule")
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .env("GITHUB_OUTPUT", &recover_out)
+        .output()
+        .unwrap();
+    assert!(
+        recover.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recover.stderr)
+    );
+    let recover_kv = parse_github_output(&recover_out);
+    assert_eq!(recover_kv["action"], "finish-draft");
+    assert_eq!(recover_kv["tag"], "v1.0.0");
+    assert_eq!(recover_kv["draft_id"], "99");
+
+    std::fs::remove_file(&calls).ok();
+    let finish = env
+        .command(Path::new("/bin/sh"), promoted.path())
+        .arg(repo_script("publish-release.sh"))
+        .arg("--finish-draft")
+        .env("RELEASE_TAG", "v1.0.0")
+        .env("RELEASE_COMMIT", &b_sha)
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .output()
+        .unwrap();
+    assert!(
+        finish.status.success(),
+        "{}",
+        String::from_utf8_lossy(&finish.stderr)
+    );
+    let finish_calls = std::fs::read_to_string(&calls).unwrap();
+    assert!(
+        finish_calls.contains("--draft=false\n--latest\n--verify-tag\n"),
+        "unexpected finish-draft gh calls:\n{finish_calls}"
+    );
+    assert_eq!(env.git(&remote, ["rev-parse", "refs/tags/v1.0.0"]), b_sha);
+}
+
+#[test]
+fn publish_release_refuses_detached_commit_version_mismatch_and_already_published() {
+    let mut env = TestEnv::new();
+    let calls = env.path("gh-calls");
+    let releases_file = install_gh_stub(&mut env, &calls, "[]");
+    let remote = env.bare_remote("origin");
+    let (repo, main_sha) = seed_workspace_repo(&env, &remote, "checkout", "0.1.0");
+
+    // Case 1: commit not on origin/main (detached release commit) is refused before any gh call.
+    let stamp = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("release-commit.sh"))
+        .arg("v0.2.0")
+        .output()
+        .unwrap();
+    assert!(stamp.status.success());
+    let detached_sha = repo.git(["rev-parse", "HEAD"]);
+    let handoff = env.path("detached-handoff");
+    write_handoff(
+        &handoff,
+        &HandoffSpec {
+            tag: "v0.2.0",
+            commit: &detached_sha,
+            decision_mode: "stated",
+            baseline_version: "0.1.0",
+            baseline_commit: &main_sha,
+            truncated: false,
+        },
+    );
+    write_archives(repo.path(), "v0.2.0");
+    let detached = env
         .command(Path::new("/bin/sh"), repo.path())
         .arg(repo_script("publish-release.sh"))
         .env("RELEASE_TAG", "v0.2.0")
-        .env("RELEASE_COMMIT", &judged_sha)
+        .env("RELEASE_COMMIT", &detached_sha)
         .env("RELEASE_HANDOFF_DIR", &handoff)
         .env("GITHUB_REPOSITORY", "fixture/project")
         .output()
         .unwrap();
-    assert!(!wrong_tag.status.success());
+    assert!(!detached.status.success());
     assert!(!calls.exists());
 
-    // Case 2: no remote tag, but release is already published (non-draft).
-    let repo2 = env.clone_repo(&remote, "checkout-2");
-    env.git(&remote, ["update-ref", "-d", "refs/tags/v0.2.0"]);
-    std::fs::write(
-        &releases_file,
-        r#"[{"id": 9, "tag_name": "v0.2.0", "draft": false}]"#,
-    )
-    .unwrap();
+    // Case 2: commit on main whose workspace version (0.1.0) disagrees with tag (v0.2.0) is refused.
+    let repo2 = env.clone_repo(&remote, "mismatch");
+    let handoff2 = env.path("mismatch-handoff");
+    write_handoff(
+        &handoff2,
+        &HandoffSpec {
+            tag: "v0.2.0",
+            commit: &main_sha,
+            decision_mode: "stated",
+            baseline_version: "0.1.0",
+            baseline_commit: &main_sha,
+            truncated: false,
+        },
+    );
     write_archives(repo2.path(), "v0.2.0");
-    let published = env
+    let mismatch = env
         .command(Path::new("/bin/sh"), repo2.path())
         .arg(repo_script("publish-release.sh"))
         .env("RELEASE_TAG", "v0.2.0")
-        .env("RELEASE_COMMIT", &judged_sha)
-        .env("RELEASE_HANDOFF_DIR", &handoff)
+        .env("RELEASE_COMMIT", &main_sha)
+        .env("RELEASE_HANDOFF_DIR", &handoff2)
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .output()
+        .unwrap();
+    assert!(!mismatch.status.success());
+    assert!(!calls.exists());
+
+    // Case 3: already published release is refused and pushes no tag.
+    std::fs::write(
+        &releases_file,
+        r#"[{"id": 9, "tag_name": "v0.1.0", "draft": false}]"#,
+    )
+    .unwrap();
+    let handoff3 = env.path("published-handoff");
+    write_handoff(
+        &handoff3,
+        &HandoffSpec {
+            tag: "v0.1.0",
+            commit: &main_sha,
+            decision_mode: "first-release",
+            baseline_version: "",
+            baseline_commit: "",
+            truncated: false,
+        },
+    );
+    write_archives(repo2.path(), "v0.1.0");
+    let published = env
+        .command(Path::new("/bin/sh"), repo2.path())
+        .arg(repo_script("publish-release.sh"))
+        .env("RELEASE_TAG", "v0.1.0")
+        .env("RELEASE_COMMIT", &main_sha)
+        .env("RELEASE_HANDOFF_DIR", &handoff3)
         .env("GITHUB_REPOSITORY", "fixture/project")
         .output()
         .unwrap();
     assert!(!published.status.success());
-    assert!(
-        env.git(&remote, ["tag", "--list", "v0.2.0"]).is_empty(),
-        "must not push tag when release is already published"
-    );
+    assert!(env.git(&remote, ["tag", "--list", "v0.1.0"]).is_empty());
 }

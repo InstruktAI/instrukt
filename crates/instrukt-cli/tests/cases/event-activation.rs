@@ -735,3 +735,166 @@ fn defect_project_does_not_force_healthy_project_to_sweep_between_cadences() {
         "healthy project must make 0 GitHub requests on idle wake despite a sibling defect project: {idle_reqs:?}"
     );
 }
+
+// spec: project/instrukt/spec/feature/runner/event-activation UC-EA9
+#[test]
+fn watched_integration_branch_wakes_integrator_on_first_appearance_refresh_and_recreation() {
+    let env = TestEnv::new();
+    let rt = FakeRuntime::new(&env, "rt", false);
+    global_layer(&env, "", &[&rt]);
+
+    let origin = env.bare_remote("origin");
+    let demo = project(
+        &env,
+        "demo",
+        &[
+            (
+                "instrukt.yaml",
+                format!(
+                    concat!(
+                        "schema_version: {}\n",
+                        "project: demo\n",
+                        "events:\n",
+                        "  watch:\n",
+                        "    - remote: origin\n",
+                        "      ref: refs/heads/release/stable\n",
+                        "      purpose: integration\n",
+                    ),
+                    instrukt_core::config::PROJECT_SCHEMA_VERSION
+                ),
+            ),
+            (
+                "docs/domain/demo/procedure/integrate.md",
+                snippet(
+                    "procedure",
+                    "Integrate",
+                    "Integrate watched remote branches.",
+                    "role: integrator\nsubscription_home: project\nsubscriptions:\n  - runner.branch_submitted\n",
+                    &[],
+                    "Integrate the submitted branch.\n",
+                ),
+            ),
+        ],
+    );
+    demo.git(["remote", "add", "origin", origin.to_str().unwrap()]);
+    demo.git(["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+    sync(&env, &demo);
+    let cwd = env.path("");
+
+    // Absent branch produces no event and starts no standing agent.
+    tick(&env, &cwd);
+    assert!(rt.thread_calls().is_empty(), "{:?}", rt.calls());
+
+    // Push first unmerged head onto refs/heads/release/stable from a sibling clone.
+    let producer = env.clone_repo(&origin, "producer");
+    producer.git(["checkout", "-q", "-b", "release/stable"]);
+    producer.write("Cargo.toml", "version = \"0.2.0\"\n");
+    let first = producer.commit("chore(release): prepare v0.2.0");
+    producer.git([
+        "push",
+        "--quiet",
+        "origin",
+        "HEAD:refs/heads/release/stable",
+    ]);
+
+    // First observation emits runner.branch_submitted immediately.
+    tick(&env, &cwd);
+    assert_eq!(
+        rt.started_count() + rt.sent_count("s1"),
+        1,
+        "{:?}",
+        rt.calls()
+    );
+    let opening = rt.opening("s1");
+    assert!(
+        opening.contains("runner.branch_submitted")
+            && opening.contains("refs/heads/release/stable")
+            && opening.contains(&first),
+        "unexpected opening delivery:\n{opening}"
+    );
+
+    // Repeat ticks with unchanged head produce no duplicate delivery.
+    tick(&env, &cwd);
+    assert_eq!(
+        rt.started_count() + rt.sent_count("s1"),
+        1,
+        "{:?}",
+        rt.calls()
+    );
+
+    // Advancing the branch to a newer unmerged commit wakes the standing session.
+    rt.set_status("s1", "ended ok");
+    producer.write("Cargo.toml", "version = \"0.2.1\"\n");
+    let second = producer.commit("chore(release): prepare v0.2.1");
+    producer.git([
+        "push",
+        "--quiet",
+        "--force",
+        "origin",
+        "HEAD:refs/heads/release/stable",
+    ]);
+    tick(&env, &cwd);
+    assert_eq!(
+        rt.started_count() + rt.sent_count("s1"),
+        2,
+        "{:?}",
+        rt.calls()
+    );
+    let refresh = rt.sent("s1", 1);
+    assert!(
+        refresh.contains("runner.branch_submitted") && refresh.contains(&second),
+        "unexpected refresh delivery:\n{refresh}"
+    );
+
+    // Promoting the branch head to canonical main (with a third commit already on main)
+    // means a watched branch pointing at a commit contained in main emits nothing.
+    producer.git(["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+    producer.git(["push", "--quiet", "origin", ":refs/heads/release/stable"]);
+    tick(&env, &cwd);
+    assert_eq!(
+        rt.started_count() + rt.sent_count("s1"),
+        2,
+        "{:?}",
+        rt.calls()
+    );
+
+    // Pointing the branch at a commit already contained in main stays silent.
+    producer.git([
+        "push",
+        "--quiet",
+        "origin",
+        &format!("{second}:refs/heads/release/stable"),
+    ]);
+    tick(&env, &cwd);
+    assert_eq!(
+        rt.started_count() + rt.sent_count("s1"),
+        2,
+        "{:?}",
+        rt.calls()
+    );
+
+    // Deleting and recreating the branch with a new unmerged commit wakes the integrator again.
+    producer.git(["push", "--quiet", "origin", ":refs/heads/release/stable"]);
+    tick(&env, &cwd);
+    rt.set_status("s1", "ended ok");
+    producer.write("Cargo.toml", "version = \"0.3.0\"\n");
+    let third = producer.commit("chore(release): prepare v0.3.0");
+    producer.git([
+        "push",
+        "--quiet",
+        "origin",
+        "HEAD:refs/heads/release/stable",
+    ]);
+    tick(&env, &cwd);
+    assert_eq!(
+        rt.started_count() + rt.sent_count("s1"),
+        3,
+        "{:?}",
+        rt.calls()
+    );
+    let recreated = rt.sent("s1", 2);
+    assert!(
+        recreated.contains("runner.branch_submitted") && recreated.contains(&third),
+        "unexpected recreated delivery:\n{recreated}"
+    );
+}

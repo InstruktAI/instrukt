@@ -51,6 +51,7 @@ The source names and canonical envelopes follow the runner domain's explicit nam
 map. Their canonical envelopes carry a stable occurrence ID, project
 origin and typed subject; external source payloads remain open domain facts.
 
+<!-- planned-change:release-through-shared-workflow -->
 | Origin | Source | Runner-facing meaning |
 | --- | --- | --- |
 | Repository maintenance | Observe remote main with Git on each tick, fetch and fast-forward a clean canonical checkout | Post-merge publishes docs and hands the revision to blueprint; dirty/diverged checkouts are reported and preserved, with no main-ahead event. |
@@ -59,6 +60,16 @@ origin and typed subject; external source payloads remain open domain facts.
 | Candidate CI | Conditional reads of the active candidate's statuses, check runs and the canonical branch's required checks when Git finds a new candidate, a GitHub change names its commit or a sweep runs | The runner wakes the integrator with `runner.ci_completed` for a completed result under `project/instrukt/spec/feature/workflow/integration-gate` (Candidate and verification). |
 | Dependency-update observation | Remote branch heads whose names start with a configured project dependency-update prefix (`ci.dependency_branch_prefixes`), combining conditional CI status/check-run reads with the shared conditional open pull-request listing | Produces state event `runner.dependency_update_waiting` (subject `repository_ref:<project>/refs/heads/<branch>`) when a selected dependency head is `failing` (red with no running check runs, including failed commit statuses as well as check runs), `held` (open non-draft repository PR carries the `needs-agent` label with green CI, or nothing reported at sweep), or `stalled` (at sweep only, open non-draft repository PR neither failing nor held open at least 7 days). Reaches the subscribed integrator through the same event log, transport and activation path as red-main checks. |
 | Canonical CI | Conditional requests for the CI status of remote canonical main's head commit, at the same moments | When that commit's CI completes red, produce `runner.main_failing` once for that commit and wake the integrator. |
+<!-- change:release-through-shared-workflow -->
+| Origin | Source | Runner-facing meaning |
+| --- | --- | --- |
+| Repository maintenance | Observe remote main with Git on each tick, fetch and fast-forward a clean canonical checkout | Post-merge publishes docs and hands the revision to blueprint; dirty/diverged checkouts are reported and preserved, with no main-ahead event. |
+| Workflow | `workflow.finalized` | Finalize-ready work wakes the subscribed standing integrator. |
+| Repositories | `git ls-remote` for configured watched refs (`events.watch`) on each tick | A changed `upstream` ref (default `purpose`) produces `runner.upstream_changed` after its first observation; an `integration` branch ref (`purpose: integration`, under `refs/heads/`) produces `runner.branch_submitted` on its first observation and each subsequent head not yet contained in remote canonical main, clearing its stored observation quietly when absent. |
+| Candidate CI | Conditional reads of the active candidate's statuses, check runs and the canonical branch's required checks when Git finds a new candidate, a GitHub change names its commit or a sweep runs | The runner wakes the integrator with `runner.ci_completed` for a completed result under `project/instrukt/spec/feature/workflow/integration-gate` (Candidate and verification). |
+| Dependency-update observation | Remote branch heads whose names start with a configured project dependency-update prefix (`ci.dependency_branch_prefixes`), combining conditional CI status/check-run reads with the shared conditional open pull-request listing | Produces state event `runner.dependency_update_waiting` (subject `repository_ref:<project>/refs/heads/<branch>`) when a selected dependency head is `failing` (red with no running check runs, including failed commit statuses as well as check runs), `held` (open non-draft repository PR carries the `needs-agent` label with green CI, or nothing reported at sweep), or `stalled` (at sweep only, open non-draft repository PR neither failing nor held open at least 7 days). Reaches the subscribed integrator through the same event log, transport and activation path as red-main checks. |
+| Canonical CI | Conditional requests for the CI status of remote canonical main's head commit, at the same moments | When that commit's CI completes red, produce `runner.main_failing` once for that commit and wake the integrator. |
+<!-- /planned-change:release-through-shared-workflow -->
 
 The active candidate SHA is the fetched `origin/integrate` head not yet
 contained in remote canonical main, under the integration-gate contract.
@@ -70,7 +81,11 @@ appended by the record change, observation or raise that establishes them
 procedure subscribed to them through the same event log, transport and
 activation path.
 
+<!-- planned-change:release-through-shared-workflow -->
 The project layer selects watched refs with `events.watch: [{remote, ref}]`.
+<!-- change:release-through-shared-workflow -->
+The project layer selects watched refs with `events.watch: [{remote, ref, purpose}]` (optional `purpose`: `upstream` by default, or `integration` requiring a branch ref under `refs/heads/`).
+<!-- /planned-change:release-through-shared-workflow -->
 `ci.dependency_branch_prefixes` selects dependency-update branches (defaulting
 to `["renovate/"]`). Only their current remote heads are observed; an empty
 list disables this source. The runner emits `runner.dependency_update_waiting`
@@ -347,6 +362,22 @@ Then at the sweep their integrator receives one state event for that branch nami
 But a green unlabelled dependency pull request younger than seven days produces no event so the bot can automerge it
 And an unauthorized pull-request listing read does not block dependency-branch failure detection
 ```
+
+<!-- planned:release-through-shared-workflow -->
+### UC-EA9: A developer's integrator learns of a watched remote integration branch on first appearance and refresh
+
+```gherkin
+Given a developer has configured an integration watch under events.watch for a remote branch under refs/heads/
+And their integrator subscribes to runner.branch_submitted
+When that remote branch appears with a commit not yet contained in remote canonical main
+Then their integrator receives one state event naming the project, remote, ref and revision on first observation
+And repeated ticks observing that same head produce no duplicate delivery
+When the remote branch advances to a newer unmerged commit
+Then their integrator receives the updated state event for that newer revision
+But while the remote branch is absent or points to a commit already contained in remote canonical main, no runner.branch_submitted event is emitted
+And deleting and later recreating the branch with a new unmerged commit wakes the integrator again
+```
+<!-- /planned:release-through-shared-workflow -->
 
 ## Known caveats
 

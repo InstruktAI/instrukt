@@ -48,26 +48,31 @@ all three supported targets (`aarch64-apple-darwin`,
   version, and the latest `stable` release is always the repository's default
   (`latest`) release.
 <!-- change:release-through-shared-workflow -->
-- **`stable` channel (default):** the scheduled or manually dispatched release
-  workflow on `main` composes `InstruktAI/workflows`'s `judged-release`
-  workflow to decide whether changes since the last completed stable release
-  warrant a release and at which SemVer version (starting from the declared
-  workspace version on the first release, or accepting an explicit paired
-  version and summary, or running as a dry run without publishing). Agreement
-  between the workspace version in `Cargo.toml` and `metadata.version` in
-  `skills/instrukt/SKILL.md` is a release precondition on the judged commit.
-  When a live release is due, full Linux and macOS checks run on the judged
-  commit, all three targets build from the release commit (the judged commit
-  itself when its versions already match, or a deterministic release commit
-  updating `Cargo.toml`, `Cargo.lock`, and `skills/instrukt/SKILL.md` so the
-  tagged commit, binary, and skill carry the decided version), and the GitHub
-  release is published with the judged release notes (attaching
-  `release-notes.md` when the full commit list exceeds GitHub's release body
-  limit) as the repository's default (`latest`) release. Publication is
-  refused, and nothing is published, unless `<version>` equals the workspace
-  version and the `metadata.version` of `skills/instrukt/SKILL.md` at the
-  tagged release commit. A published `stable` release is never changed; a fix
-  is a new version.
+- **`stable` channel (default):** the release workflow on `main` composes
+  `InstruktAI/workflows`'s `judged-release` workflow to decide whether changes
+  since the last completed stable release warrant a release and at which SemVer
+  version (starting from the declared workspace version on the first release,
+  or accepting an explicit paired version and summary, or running as a dry run
+  without publishing). Agreement between the workspace version in `Cargo.toml`
+  and `metadata.version` in `skills/instrukt/SKILL.md` is a release
+  precondition. When a live release is due and `main` already carries the
+  decided version (first release or a promoted version-preparation commit),
+  full Linux (without pull-request proof reuse) and macOS checks run on that
+  exact `main` commit, all three targets build directly from it, its tag is
+  pushed on that exact `main` commit, and the GitHub release is published with
+  the judged release notes (attaching `release-notes.md` when the full commit
+  list exceeds GitHub's release body limit) as the repository's default
+  (`latest`) release. When a live release steps the version past `main`, the
+  workflow commits only `Cargo.toml`, `Cargo.lock`, and
+  `skills/instrukt/SKILL.md` with structured release metadata onto
+  `origin/release/stable` for the standing integrator to review and fast-forward
+  onto `main`, and the resulting `push` to `main` continues in `stated` mode to
+  verify, build, tag, and publish that exact `main` commit (no detached release
+  tag and no `main` ruleset bypass). Publication is refused, and nothing is
+  published, unless the target commit is an ancestor of `origin/main` and
+  `<version>` equals the workspace version and the `metadata.version` of
+  `skills/instrukt/SKILL.md` at that commit. A published `stable` release is
+  never changed; a fix is a new version.
 <!-- /planned-change:release-through-shared-workflow -->
 - **Rolling `edge` channel.** The installer offers the last verified build of
   the computer's target from the nightly refresh

@@ -108,8 +108,9 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
 - A push to `main` still produces a `ci` result for that commit. It reuses
   successful pull-request verification only for the same commit, repository,
   integration base and check scope. Without that evidence it runs the checks
-  itself. A live stable release run runs all Linux and macOS checks on the
-  judged `main` revision before building and publishing.
+  itself. A live stable release run disables pull-request proof reuse and runs
+  all Linux and macOS checks on the exact `main` commit being released before
+  building and publishing.
 <!-- /planned-change:release-through-shared-workflow -->
 - `scripts/ci-changes.sh` selects checks from the union of changed inputs,
   counting both paths of a move and the old path of a deletion. A change to

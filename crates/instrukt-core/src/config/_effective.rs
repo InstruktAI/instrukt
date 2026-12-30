@@ -18,6 +18,18 @@ use super::_schema::{self, DEFAULT_GITHUB_API_URL, LayerKind};
 use crate::home::Home;
 use crate::ids::{DomainName, ProjectSlug};
 
+/// Why the runner watches a ref (`events.watch`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchPurpose {
+    /// An upstream repository ref (`runner.upstream_changed` on subsequent revisions).
+    #[default]
+    Upstream,
+    /// A remote integration branch (`runner.branch_submitted` on first observation
+    /// and subsequent revisions not already contained in canonical main).
+    Integration,
+}
+
 /// A ref the runner watches (`events.watch`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +37,8 @@ pub struct WatchedRef {
     pub remote: String,
     #[serde(rename = "ref")]
     pub git_ref: String,
+    #[serde(default)]
+    pub purpose: WatchPurpose,
 }
 
 use super::_notify::{Notify, parse_notify};
@@ -711,7 +725,7 @@ impl Configuration {
             return Err(invalid("events.watch", "is not a list"));
         }
         serde_yaml_ng::from_value(list.clone())
-            .map_err(|_| invalid("events.watch", "holds an entry without `remote` and `ref`"))
+            .map_err(|_| invalid("events.watch", "holds an invalid watched-ref entry"))
     }
 
     /// Whether the project opted in to automatic review (`review.automatic`).

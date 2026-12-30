@@ -1,6 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/editor-schemas.rs
-assertion_line: 176
 expression: "portable(String::from_utf8(bytes).unwrap())"
 ---
 {
@@ -90,6 +89,14 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
               },
               "ref": {
                 "type": "string"
+              },
+              "purpose": {
+                "description": "Why the runner watches a ref (`events.watch`).",
+                "type": "string",
+                "enum": [
+                  "upstream",
+                  "integration"
+                ]
               }
             },
             "additionalProperties": false,
