@@ -57,7 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: ${{ inputs.edge_sha != '' && 0 || 1 }}
+          fetch-depth: 0
       - name: Check out verified edge commit on main
         if: inputs.edge_sha != ''
         env:

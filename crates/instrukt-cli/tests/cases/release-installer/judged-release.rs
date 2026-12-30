@@ -1428,4 +1428,43 @@ fn checkout_edge_commit_requires_origin_main_ancestry_and_hex_sha() {
         String::from_utf8_lossy(&ok.stderr)
     );
     assert_eq!(repo.git(["rev-parse", "HEAD"]), first_sha);
+
+    // 4. Shallow depth-1 checkout handles older, equal, and newer commits on origin/main.
+    let shallow_dir = env.path("edge-shallow");
+    let clone = env
+        .command(Path::new("git"), &env.path(""))
+        .args([
+            "clone",
+            "--quiet",
+            "--depth=1",
+            &format!("file://{}", remote.display()),
+        ])
+        .arg(&shallow_dir)
+        .output()
+        .unwrap();
+    assert!(
+        clone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&clone.stderr)
+    );
+    // Advance origin/main one commit past shallow_dir's initial tip.
+    repo.git(["checkout", "-q", "main"]);
+    repo.write("crates/alpha/src/lib.rs", "pub fn ok() { /* v3 */ }\n");
+    let newer_sha = repo.commit("feat: newer tip after shallow clone");
+    repo.git(["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+
+    for target in [&first_sha, &tip_sha, &newer_sha] {
+        let out = env
+            .command(Path::new("/bin/sh"), &shallow_dir)
+            .arg(repo_script("checkout-edge-commit.sh"))
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "target {target} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(env.git(&shallow_dir, ["rev-parse", "HEAD"]), *target);
+    }
 }
