@@ -7,7 +7,7 @@
       "process": "{home}/.local/bin/instrukt",
       "direction": "outgoing",
       "remote": "any",
-      "notes": "instrukt and what it starts, such as cargo when it builds its own next version."
+      "notes": "instrukt itself. Tools it starts, such as cargo, are judged by themselves."
     }
   ]
 }
