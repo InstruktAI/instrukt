@@ -1,7 +1,6 @@
 //! The cached sign-in token rules every `speaker_login: sign-in` call shares:
 //! when an access token may be sent as it is, and the login a call carries.
 
-use instrukt_core::ids::ProjectSlug;
 use jiff::Timestamp;
 
 use super::Login;
@@ -35,7 +34,7 @@ pub(super) fn cached_login_usable(
         && is_token_fresh(expires_at, now)
 }
 
-pub(super) fn bearer_logins(server: &ProjectSlug, access_token: String) -> (Login, Vec<Login>) {
+pub(super) fn bearer_logins(server: &str, access_token: String) -> (Login, Vec<Login>) {
     let label = format!("<{server} sign-in login>");
     let header = Login {
         value: format!("Bearer {access_token}"),

@@ -6,6 +6,7 @@ description: The company bounded context — a company's people talk to its agen
 
 ## What it is
 
+<!-- planned-change:company-mail-arrival-events -->
 The company context lets a company's people talk to the company's agent where
 they already talk. It owns the
 connectors that carry addressed messages in and explicit replies and direct
@@ -37,6 +38,40 @@ and its settings (configuration), the runtime adapter boundary (runtime), local
 NATS JetStream transport, keyed consumer hosting, keyed start orchestration and
 `instrukt run` process hosting (runner), or the state database's file and
 migrations (work).
+<!-- change:company-mail-arrival-events -->
+The company context lets a company's people talk to the company's agent where
+they already talk. It owns the
+connectors that carry addressed messages in and explicit replies and direct
+outreach out, canonical speaker email framing in conversation envelopes,
+workspace member and reachable channel discovery (`instrukt company members`,
+`instrukt company channels`), direct outreach and native scheduled chat
+messages (`instrukt company message [--at]`,
+`instrukt company scheduled list|cancel`),
+curated working status (`instrukt company status`),
+push-driven company shared-mailbox intake (`instrukt company mail`),
+the conversations those messages belong to (each bound to one agent session in
+the company's home), the decision of who is answered, and fail-closed active-turn
+speaker resolution and live turn reconciliation over the runtime adapter's
+`read_state`. Per-company OS and filesystem isolation is provided at the host-box
+virtualization layer by running one isolated Linux guest per company
+(`project/instrukt/design/architecture/company-hosting`), each running an ordinary
+single-company `instrukt` installation. Its connectors act as thin protocol
+adapters translating addressed provider messages onto the local NATS JetStream
+conversation stream (`INSTRUKT_CONVERSATIONS`) for delivery through the
+runner's shared keyed-concurrency consumer (`company-conversations`), while
+executing outbound replies and direct outreach directly through the connector
+without a pre-effect local outbox (`sdlc/policy/state-storage`). It keeps only
+minimal restart-surviving state in `state/instrukt.db`
+(`connected_conversations`, `conversation_turns`, `connector_watermarks`, and
+`company_inbox_cursors`), its live connector diagnostics in
+`state/runner-hosts.json`, its curated active-turn status under
+`state/company-turn-status/`, and ephemeral in-memory refusal dedupe and
+outage-notice tracking in the runner process. It does not own the company home
+and its settings (configuration), the runtime adapter boundary (runtime), local
+NATS JetStream transport, keyed consumer hosting, keyed start orchestration and
+`instrukt run` process hosting (runner), or the state database's file and
+migrations (work).
+<!-- /planned-change:company-mail-arrival-events -->
 
 It also records each knowledge proposal: a commit a conversation session
 makes in its company's repository, in a turn whose speaker the connector
@@ -777,17 +812,39 @@ Knowledge proposals extend this boundary:
   transactions outside provider calls and covered by home backup
   (`project/instrukt/spec/feature/work/state-database`).
 
+<!-- planned:company-mail-arrival-events -->
+- **Shared company inboxes:** the per-inbox history cursor, watch renewal and
+  expiration timestamps, last verified push timestamp, and alert-episode flags
+  (`delivery_alerted`, `auth_alerted`) for declared `inboxes.<key>` are
+  authoritative state of this context in the `company_inbox_cursors` table of
+  `state/instrukt.db` (strictly one row per declared `(company, inbox)`, storing
+  zero raw mail text, sender/subject/filename metadata, or credentials), written
+  outside Gmail API I/O in the same SQLite transaction as `events` when
+  recording `company.mail.received` and covered by home backup
+  (`project/instrukt/spec/feature/company/mail-arrival-events`,
+  `project/instrukt/spec/feature/work/state-database`).
+<!-- /planned:company-mail-arrival-events -->
+
 - **Allowed dependencies:** runtime supplies live `read_state` with structured
   active/recent turn correlation and neutral closed opening-input data for
   speaker lookup; the repository's own git answers refs and containment.
 
 ## Event subjects and origins
 
+<!-- planned-change:company-mail-arrival-events -->
 | Event | Subject | Origin | States |
 | --- | --- | --- | --- |
 | `company.member_joined` | `member:<company>/<connector>/<provider id>` | `company:<name>` | A person became one of the company's own on that connector. |
 | `company.website_chat.reply_posted` | `conversation:<company>/<connector>/<conversation>` | `company:<name>` | A website chat reply or notice was stored. |
 | `company.website_chat.visitor_verified` | `conversation:<company>/<connector>/<conversation>` | `company:<name>` | A website chat visitor verified their address. |
+<!-- change:company-mail-arrival-events -->
+| Event | Subject | Origin | States |
+| --- | --- | --- | --- |
+| `company.member_joined` | `member:<company>/<connector>/<provider id>` | `company:<name>` | A person became one of the company's own on that connector. |
+| `company.website_chat.reply_posted` | `conversation:<company>/<connector>/<conversation>` | `company:<name>` | A website chat reply or notice was stored. |
+| `company.website_chat.visitor_verified` | `conversation:<company>/<connector>/<conversation>` | `company:<name>` | A website chat visitor verified their address. |
+| `company.mail.received` | `mail_message:<company>/<inbox>/<message_id>` | `company:<name>` | A message arrived in a declared shared company inbox (`{"inbox", "message"}` only). |
+<!-- /planned-change:company-mail-arrival-events -->
 
 ## Use cases
 

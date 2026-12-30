@@ -2,14 +2,16 @@
 //! contract for declared company mail inboxes (`inboxes.<key>` in `company.yaml`,
 //! `project/instrukt/spec/feature/company/mail-arrival-events`).
 //!
-//! Owns every read and write to `mcp_registrations`, `mcp_logins`,
-//! `mcp_sign_ins`, and `mcp_generations` for the reserved internal namespace
-//! `inbox:<key>` (never exposed by `instrukt mcp list|list-tools|call`),
-//! delegating OAuth PKCE URL generation, code exchange, refresh, and RFC 7009
-//! revocation to `rmcp::transport::auth::AuthorizationManager` and `oauth2`.
+//! Delegates 100% of sign-in completion and token renewal to `_oauth`'s single
+//! `complete_claimed_return` and `Renewal` implementations (`mcp-access`),
+//! enforcing `named_return` RFC 9207 `iss` verification (Google advertises
+//! `authorization_response_iss_parameter_supported: true`), OIDC `id_token` +
+//! `nonce` + `userinfo` verification, offline-access refusal when an expiring
+//! login lacks a refresh token, `checked = 0` post-renewal identity recheck,
+//! `renewing_until` leasing, and `mcp_generations` fencing under the reserved
+//! internal namespace `inbox:<key>` (unreachable from `instrukt mcp`).
 
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
 
 use instrukt_core::config::{
     Admitted, CompanyInboxConfig, Configuration, SecretSource, SignInClient, resolve_secret_from,
@@ -25,19 +27,18 @@ use rmcp::transport::auth::AuthorizationMetadata;
 use serde::Serialize;
 
 use super::_discover::{DiscoveredAuth, DiscoveryReport};
-use super::_issuer_proof::{ClaimedReturnAction, IssuerProofPin, NewSignInRow, PendingSignIn};
+use super::_issuer_proof::{IssuerProofPin, NewSignInRow, PendingSignIn};
 use super::_oauth::{
-    COMPANY_ITSELF, EXCHANGE_LIFETIME_SECS, LoginKey, RefreshOutcome, SIGN_IN_WAIT_SECS,
-    StoredLogin, close_sign_in_failure, exchange_code_via_rmcp, fetch_userinfo_json,
-    parse_token_response, refresh_via_rmcp, revoke_direct, start_oauth_authorization,
-    verify_userinfo_claims,
+    COMPANY_ITSELF, ClaimedReturn, LoginKey, OAuthTarget, Renewal, RenewalResult, StoredLogin,
+    complete_claimed_return, revoke_direct, start_oauth_authorization,
 };
 use super::_registrations::{
-    Registration, ensure_company_client_registration_named, return_address_for,
+    Registration, ensure_company_client_registration_named, random_base64url_256,
+    return_address_for,
 };
 use super::_sign_in_store::SignInStore;
-use super::_tokens::{cached_login_usable, is_token_fresh};
-use super::McpError;
+use super::_tokens::cached_login_usable;
+use super::{CallLogin, McpError};
 
 /// Optional loopback-only base URL override for Google OAuth endpoints in local tests.
 pub const GOOGLE_OAUTH_URL_ENV: &str = "INSTRUKT_GOOGLE_OAUTH_URL";
@@ -45,11 +46,11 @@ pub const GOOGLE_OAUTH_URL_ENV: &str = "INSTRUKT_GOOGLE_OAUTH_URL";
 const GOOGLE_ISSUER: &str = "https://accounts.google.com";
 const GOOGLE_AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
+const GOOGLE_JWKS_URI: &str = "https://www.googleapis.com/oauth2/v3/certs";
 const GOOGLE_USERINFO_ENDPOINT: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 const GOOGLE_REVOCATION_ENDPOINT: &str = "https://oauth2.googleapis.com/revoke";
 const GMAIL_READONLY_SCOPE: &str = "https://www.googleapis.com/auth/gmail.readonly";
 const INBOX_SIGN_IN_TTL_SECS: i64 = 15 * 60;
-const RENEW_LEASE_SECS: i64 = 90;
 
 /// Reserved internal `mcp_*` server namespace for one company inbox.
 /// Contains `:` which is invalid in `ProjectSlug`, so it cannot collide with
@@ -136,7 +137,7 @@ fn google_oauth_auth(
     caller: &str,
     meter: Option<&CallMeter>,
 ) -> Result<DiscoveredAuth, McpError> {
-    let (issuer, authorize_url, token_url, userinfo_url, revocation_url) =
+    let (issuer, authorize_url, token_url, jwks_uri, userinfo_url, revocation_url) =
         match std::env::var(GOOGLE_OAUTH_URL_ENV) {
             Ok(raw) if !raw.trim().is_empty() => {
                 let trimmed = raw.trim().trim_end_matches('/');
@@ -150,6 +151,7 @@ fn google_oauth_auth(
                     trimmed.to_owned(),
                     format!("{trimmed}/authorize"),
                     format!("{trimmed}/token"),
+                    format!("{trimmed}/certs"),
                     format!("{trimmed}/userinfo"),
                     format!("{trimmed}/revoke"),
                 )
@@ -158,6 +160,7 @@ fn google_oauth_auth(
                 GOOGLE_ISSUER.to_owned(),
                 GOOGLE_AUTH_ENDPOINT.to_owned(),
                 GOOGLE_TOKEN_ENDPOINT.to_owned(),
+                GOOGLE_JWKS_URI.to_owned(),
                 GOOGLE_USERINFO_ENDPOINT.to_owned(),
                 GOOGLE_REVOCATION_ENDPOINT.to_owned(),
             ),
@@ -166,7 +169,12 @@ fn google_oauth_auth(
     metadata.issuer = Some(issuer.clone());
     metadata.authorization_endpoint = authorize_url;
     metadata.token_endpoint = token_url;
+    metadata.jwks_uri = Some(jwks_uri);
     metadata.code_challenge_methods_supported = Some(vec!["S256".to_owned()]);
+    metadata.additional_fields.insert(
+        "authorization_response_iss_parameter_supported".to_owned(),
+        serde_json::Value::Bool(true),
+    );
     metadata.additional_fields.insert(
         "userinfo_endpoint".to_owned(),
         serde_json::Value::String(userinfo_url),
@@ -187,7 +195,7 @@ fn google_oauth_auth(
         scopes_supported: inbox_scopes(),
         registration_supported: false,
         pkce_s256_supported: true,
-        iss_parameter_supported: false,
+        iss_parameter_supported: true,
         openid_provider: true,
         signed_return_offered: false,
         ema_jwt_bearer_supported: false,
@@ -254,10 +262,22 @@ fn ensure_registration_inner(
     Ok((reg, return_address))
 }
 
+fn inbox_target<'a>(server_ns: &'a str, issuer: &'a str, address: &'a str) -> OAuthTarget<'a> {
+    OAuthTarget {
+        server_name: server_ns,
+        resource: issuer,
+        company_account: Some(address),
+        identity: None,
+    }
+}
+
+fn no_sign_in_dm(_: super::SignInDirectMessage<'_>) -> Result<(), String> {
+    Ok(())
+}
+
 /// Ensures a stable registration row exists in `mcp_registrations` for
 /// `(company, inbox:<key>)`, retiring any stale registration whose client ID
-/// or secret digest changed (advancing `mcp_generations` via runner's
-/// registration retirement contract).
+/// or secret digest changed (advancing `mcp_generations`).
 pub fn ensure_inbox_registration(
     home: &Home,
     company: &ProjectSlug,
@@ -277,7 +297,8 @@ pub fn ensure_inbox_registration(
 }
 
 /// Starts an interactive PKCE `S256` OAuth sign-in flow for the company inbox's
-/// designated `address` through `rmcp::transport::auth::AuthorizationManager`.
+/// designated `address` through `rmcp::transport::auth::AuthorizationManager`,
+/// pinning `IssuerProofPin::named_return` and an OIDC `nonce`.
 pub fn start_inbox_sign_in(
     home: &Home,
     company: &ProjectSlug,
@@ -297,7 +318,9 @@ pub fn start_inbox_sign_in(
     let client_secret = resolve_inbox_secret(home, company, inbox)?;
     let scopes = inbox_scopes();
     let scope_param = scopes.join(" ");
+    let nonce = random_base64url_256()?;
     let extra = [
+        ("nonce", nonce.as_str()),
         ("access_type", "offline"),
         ("prompt", "consent"),
         ("login_hint", inbox.address.as_str()),
@@ -322,7 +345,7 @@ pub fn start_inbox_sign_in(
         },
         &code_verifier,
     )?;
-    let pin = IssuerProofPin::accepted(&auth.issuer);
+    let pin = IssuerProofPin::named_return(&auth.issuer);
     let login_key = LoginKey::new(company, COMPANY_ITSELF, &server_ns);
 
     let mut db = StateDb::open(home)?;
@@ -363,7 +386,7 @@ pub fn start_inbox_sign_in(
                 account: Some(&inbox.address),
                 code_verifier: &code_verifier,
                 encrypted_code_verifier: &encrypted_code_verifier,
-                nonce: None,
+                nonce: Some(&nonce),
                 created_at: now,
                 expires_at,
                 pin,
@@ -383,6 +406,40 @@ pub fn start_inbox_sign_in(
         return_address,
         expires_at: expires_at.to_string(),
     })
+}
+
+/// Returns the current generation counter in `mcp_generations` for `(company, inbox)`.
+pub fn current_inbox_generation(
+    home: &Home,
+    company: &ProjectSlug,
+    inbox: &ProjectSlug,
+) -> Result<i64, McpError> {
+    let server_ns = inbox_server_namespace(inbox);
+    let login_key = LoginKey::new(company, COMPANY_ITSELF, &server_ns);
+    let Some(read) = StateRead::open(home)? else {
+        return Ok(0);
+    };
+    Ok(login_key.current_generation(read.conn(), read.path())?)
+}
+
+/// Clears a provider-rejected inbox login locally (deleting `mcp_logins` and
+/// advancing `mcp_generations`) so the inbox enters the held unsigned state
+/// with zero recurring charged calls until re-authorized.
+pub fn clear_revoked_inbox_login(
+    home: &Home,
+    company: &ProjectSlug,
+    inbox: &ProjectSlug,
+    now: Timestamp,
+) -> Result<i64, McpError> {
+    let server_ns = inbox_server_namespace(inbox);
+    let login_key = LoginKey::new(company, COMPANY_ITSELF, &server_ns);
+    let mut db = StateDb::open(home)?;
+    let path = db.path().to_path_buf();
+    let generation = db.write::<_, StateDbError>(|tx| {
+        login_key.clear(tx, &path, now)?;
+        login_key.current_generation(tx, &path)
+    })?;
+    Ok(generation)
 }
 
 /// Clears any stored login, advances `mcp_generations`, cancels open/exchanging
@@ -513,9 +570,8 @@ pub fn inbox_login_state(
     Ok(InboxLoginState::Needed)
 }
 
-/// Completes a pending OAuth sign-in for `(company, inbox)` using runner's
-/// `open -> exchanging -> completed` state machine, generation fencing,
-/// `IssuerProofPin` validation, `rmcp` code exchange, and OIDC email match.
+/// Completes a pending OAuth sign-in for `(company, inbox)` directly through
+/// `_oauth::complete_claimed_return` (shared single lifecycle).
 pub fn complete_pending_inbox_sign_in(
     home: &Home,
     company: &ProjectSlug,
@@ -526,7 +582,6 @@ pub fn complete_pending_inbox_sign_in(
     let server_ns = inbox_server_namespace(&inbox.key);
     let login_key = LoginKey::new(company, COMPANY_ITSELF, &server_ns);
 
-    // Fast path: check read-only whether any open/exchanging row exists.
     let has_candidate = {
         let Some(read) = StateRead::open(home)? else {
             return Ok(InboxSignInCompletion::NoPending);
@@ -603,248 +658,16 @@ pub fn complete_pending_inbox_sign_in(
         return Ok(InboxSignInCompletion::WaitingForReturn);
     };
 
-    let expected_account = pending
-        .account
-        .as_deref()
-        .unwrap_or(&inbox.address)
-        .trim()
-        .to_lowercase();
-    let state_digest = pending.state_digest.as_str();
-    let exchange_by = now
-        .checked_add(SignedDuration::from_secs(EXCHANGE_LIFETIME_SECS))
-        .unwrap_or(now);
-
-    let claimed = {
-        let mut db = StateDb::open(home)?;
-        let path = db.path().to_path_buf();
-        db.write::<_, StateDbError>(|tx| {
-            if login_key.current_generation(tx, &path)? != pending.generation
-                || !reg.active(tx, &path)?
-            {
-                return Ok(false);
-            }
-            if !inbox.address.eq_ignore_ascii_case(&expected_account) {
-                tx.execute(
-                    "UPDATE mcp_sign_ins
-                     SET state = 'cancelled', closed_at = ?2, code_verifier = NULL, nonce = NULL,
-                         failure = 'the inbox address changed after the sign-in link was created'
-                     WHERE state_digest = ?1 AND state = 'open'",
-                    params![state_digest, now.to_string()],
-                )
-                .map_err(StateDbError::sqlite(&path))?;
-                return Ok(false);
-            }
-            let changed = tx
-                .execute(
-                    "UPDATE mcp_sign_ins SET state = 'exchanging', expires_at = MIN(expires_at, ?9)
-                     WHERE state_digest = ?1 AND state = 'open' AND expires_at > ?2
-                       AND company = ?3 AND person = ?4 AND server = ?5
-                       AND resource = ?6 AND return_id = ?7 AND generation = ?8",
-                    params![
-                        state_digest,
-                        now.to_string(),
-                        login_key.company,
-                        login_key.person,
-                        login_key.server,
-                        auth.issuer,
-                        reg.return_id,
-                        pending.generation,
-                        exchange_by.to_string(),
-                    ],
-                )
-                .map_err(StateDbError::sqlite(&path))?;
-            Ok(changed > 0)
-        })?
+    let claimed = ClaimedReturn {
+        login_key,
+        target: inbox_target(&server_ns, &auth.issuer, &inbox.address),
+        auth: &auth,
+        registration: &reg,
+        client_secret: Some(client_secret.as_str()),
+        sign_in_dm: &no_sign_in_dm,
     };
-    if !claimed {
-        return Err(McpError::Server {
-            server: server_ns,
-            cause: "inbox sign-in expired or was no longer open when its return arrived".into(),
-        });
-    }
-
-    let fail = |state_name: &str, msg: String| {
-        let _ = close_sign_in_failure(home, state_digest, state_name, &msg);
-        McpError::Server {
-            server: server_ns.clone(),
-            cause: msg,
-        }
-    };
-
-    let code = match pending
-        .check_claimed_return_envelope(&reg.return_id, &entry)
-        .map_err(|cause| fail("failed", cause))?
-    {
-        ClaimedReturnAction::Declined(err_code) => {
-            let _ = close_sign_in_failure(home, state_digest, "declined", &err_code);
-            return Err(McpError::Server {
-                server: server_ns,
-                cause: format!("authorization server declined inbox sign-in: {err_code}"),
-            });
-        }
-        ClaimedReturnAction::Proceed { code, .. } => code,
-    };
-    let Some(verifier) = pending.code_verifier.as_deref() else {
-        return Err(fail("failed", "missing PKCE code_verifier".into()));
-    };
-
-    let token_response = exchange_code_via_rmcp(
-        &auth.issuer,
-        &auth,
-        &reg,
-        Some(client_secret.as_str()),
-        &pending.pin,
-        state_digest,
-        verifier,
-        &code,
-        entry.iss.as_deref(),
-    )
-    .map_err(|cause| fail("failed", cause))?;
-
-    let parsed =
-        parse_token_response(&token_response, now).map_err(|cause| fail("failed", cause))?;
-    let access_token = parsed.access_token;
-    let refresh_token = parsed.refresh_token;
-
-    let discard = |account: Option<&str>| {
-        if login_key.shares_grant(home, &auth.issuer, account) {
-            return;
-        }
-        revoke_direct(
-            &auth,
-            &reg.client_id,
-            Some(client_secret.as_str()),
-            refresh_token.as_deref(),
-            &access_token,
-        );
-    };
-
-    let userinfo_endpoint = auth.userinfo_endpoint().ok_or_else(|| {
-        fail(
-            "failed",
-            "Google OAuth metadata omits userinfo_endpoint".into(),
-        )
-    })?;
-    let ui = fetch_userinfo_json(userinfo_endpoint, &access_token, &auth).map_err(|cause| {
-        discard(None);
-        fail("failed", cause)
-    })?;
-    let verified_email = verify_userinfo_claims(&ui, None)
-        .map_err(|cause| {
-            discard(None);
-            fail("refused", cause)
-        })?
-        .trim()
-        .to_lowercase();
-    let subject = ui
-        .get("sub")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-
-    if verified_email != expected_account {
-        discard(Some(&verified_email));
-        return Err(fail(
-            "refused",
-            "inbox sign-in refused: authenticated account does not match configured company inbox address"
-                .into(),
-        ));
-    }
-
-    let (enc_access, enc_refresh) =
-        login_key.encrypt_login_tokens(&state_key, &access_token, refresh_token.as_deref())?;
-
-    enum Settlement {
-        Saved,
-        Expired,
-        Cancelled,
-    }
-    let settlement = {
-        let mut db = StateDb::open(home)?;
-        let path = db.path().to_path_buf();
-        db.write::<_, StateDbError>(|tx| {
-            let settle_now = now;
-            let settle_now_str = settle_now.to_string();
-            login_key.expire(tx, &path, settle_now, Some(state_digest))?;
-            let state: Option<String> = tx
-                .query_row(
-                    "SELECT state FROM mcp_sign_ins WHERE state_digest = ?1 AND generation = ?2",
-                    params![state_digest, pending.generation],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(StateDbError::sqlite(&path))?;
-            if state.as_deref() == Some("expired") {
-                return Ok(Settlement::Expired);
-            }
-            if state.as_deref() != Some("exchanging")
-                || login_key.current_generation(tx, &path)? != pending.generation
-                || !reg.active(tx, &path)?
-            {
-                return Ok(Settlement::Cancelled);
-            }
-            tx.execute(
-                "INSERT INTO mcp_logins
-                 (company, person, server, resource, subject, return_id, access_token,
-                  expires_at, checked, refresh_token, scopes, signed_in_at, renewed_at, renewing_until, account)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?11, NULL, NULL, ?12)
-                 ON CONFLICT(company, person, server) DO UPDATE SET
-                   resource = excluded.resource,
-                   subject = excluded.subject,
-                   return_id = excluded.return_id,
-                   access_token = excluded.access_token,
-                   expires_at = excluded.expires_at,
-                   checked = 1,
-                   refresh_token = COALESCE(excluded.refresh_token, mcp_logins.refresh_token),
-                   scopes = excluded.scopes,
-                   signed_in_at = excluded.signed_in_at,
-                   renewed_at = NULL,
-                   renewing_until = NULL,
-                   account = excluded.account",
-                params![
-                    login_key.company,
-                    login_key.person,
-                    login_key.server,
-                    auth.issuer,
-                    subject,
-                    reg.return_id,
-                    enc_access,
-                    parsed.expires_at,
-                    enc_refresh,
-                    parsed.granted_scopes.unwrap_or_else(|| inbox_scopes().join(" ")),
-                    settle_now_str,
-                    inbox.address,
-                ],
-            )
-            .map_err(StateDbError::sqlite(&path))?;
-            tx.execute(
-                "UPDATE mcp_sign_ins
-                 SET state = 'completed', closed_at = ?1, code_verifier = NULL, nonce = NULL,
-                     failure = NULL, account = ?2
-                 WHERE state_digest = ?3",
-                params![settle_now_str, inbox.address, state_digest],
-            )
-            .map_err(StateDbError::sqlite(&path))?;
-            Ok(Settlement::Saved)
-        })?
-    };
-
-    match settlement {
-        Settlement::Saved => Ok(InboxSignInCompletion::Completed),
-        Settlement::Expired => {
-            discard(Some(&verified_email));
-            Err(McpError::Server {
-                server: server_ns,
-                cause: "inbox sign-in expired".into(),
-            })
-        }
-        Settlement::Cancelled => {
-            discard(Some(&verified_email));
-            Err(McpError::Server {
-                server: server_ns,
-                cause: "inbox sign-in was cancelled by a sign-out".into(),
-            })
-        }
-    }
+    let _ = complete_claimed_return(home, claimed, &pending, entry, Some(now))?;
+    Ok(InboxSignInCompletion::Completed)
 }
 
 /// Completes pending OAuth sign-ins for every declared company inbox across
@@ -933,7 +756,7 @@ pub fn complete_pending_inbox_sign_ins(
 
 /// Acquires a valid bearer access token for `(company, inbox)` through
 /// runner-owned `mcp_logins`, completing any pending return first and renewing
-/// under the `renewing_until` lease and `mcp_generations` fence via `rmcp`.
+/// directly through `_oauth::Renewal` (shared single lifecycle).
 pub fn valid_inbox_access_token(
     home: &Home,
     company: &ProjectSlug,
@@ -997,6 +820,15 @@ pub fn valid_inbox_access_token(
             .as_deref()
             .is_some_and(|acct| !acct.eq_ignore_ascii_case(&inbox.address))
     {
+        if let Err(error) = clear_revoked_inbox_login(home, company, &inbox.key, now) {
+            tracing::warn!(
+                target: "instrukt_runner::mcp",
+                event = "inbox_mismatched_login_clear_failed",
+                company = %company,
+                inbox = %inbox.key,
+                %error,
+            );
+        }
         return Err(InboxAccessTokenError::Revoked(
             "stored inbox login no longer matches configured inbox registration or address".into(),
         ));
@@ -1015,297 +847,30 @@ pub fn valid_inbox_access_token(
     let client_secret = resolve_inbox_secret(home, company, inbox)
         .map_err(|e| InboxAccessTokenError::Transient(e.to_string()))?;
 
-    renew_inbox_login(InboxRenewal {
+    let renewal = Renewal {
+        key: login_key,
         home,
-        login_key,
         generation,
+        target: inbox_target(&server_ns, &auth.issuer, &inbox.address),
         auth: &auth,
-        reg: &reg,
-        client_secret: &client_secret,
-        inbox_address: &inbox.address,
-        rejected_access_token,
-        cipher: &cipher,
-        now,
-    })
-}
-
-struct InboxRenewal<'a> {
-    home: &'a Home,
-    login_key: LoginKey<'a>,
-    generation: i64,
-    auth: &'a DiscoveredAuth,
-    reg: &'a Registration,
-    client_secret: &'a str,
-    inbox_address: &'a str,
-    rejected_access_token: Option<&'a str>,
-    cipher: &'a StateCredentialKey,
-    now: Timestamp,
-}
-
-fn renew_inbox_login(ctx: InboxRenewal<'_>) -> Result<String, InboxAccessTokenError> {
-    let deadline = Instant::now() + Duration::from_secs(SIGN_IN_WAIT_SECS);
-    let key = ctx.login_key;
-    let claimed = loop {
-        if Instant::now() >= deadline {
-            return Err(InboxAccessTokenError::Transient(
-                "timed out waiting for in-flight inbox token renewal".into(),
-            ));
-        }
-        let read = StateRead::open(ctx.home)
-            .map_err(|e| InboxAccessTokenError::Transient(e.to_string()))?
-            .ok_or_else(|| InboxAccessTokenError::Revoked("inbox login removed".into()))?;
-        if key
-            .current_generation(read.conn(), read.path())
-            .map_err(|e| InboxAccessTokenError::Transient(e.to_string()))?
-            != ctx.generation
-        {
-            return Err(InboxAccessTokenError::Transient(
-                "inbox login changed during renewal".into(),
-            ));
-        }
-        let raw = key
-            .query_raw_login(read.conn(), read.path())
-            .map_err(|e| InboxAccessTokenError::Transient(e.to_string()))?
-            .ok_or_else(|| InboxAccessTokenError::Revoked("inbox login removed".into()))?;
-        drop(read);
-        let mut row = key
-            .decrypt_login(raw, ctx.cipher)
-            .map_err(|e| InboxAccessTokenError::Revoked(e.to_string()))?;
-        if row.return_id != ctx.reg.return_id
-            || row.resource != ctx.auth.issuer
-            || row
-                .account
-                .as_deref()
-                .is_some_and(|a| !a.eq_ignore_ascii_case(ctx.inbox_address))
-        {
-            return Err(InboxAccessTokenError::Revoked(
-                "inbox login changed during renewal".into(),
-            ));
-        }
-        let check_now = ctx.now;
-        if cached_login_usable(
-            &row.access_token,
-            row.checked,
-            row.expires_at.as_deref(),
-            ctx.rejected_access_token,
-            check_now,
-        ) && is_token_fresh(row.expires_at.as_deref(), ctx.now)
-        {
-            return Ok(row.access_token);
-        }
-        if row
-            .renewing_until
-            .as_deref()
-            .and_then(|v| v.parse::<Timestamp>().ok())
-            .is_some_and(|until| until > check_now)
-        {
-            std::thread::sleep(Duration::from_millis(100));
-            continue;
-        }
-        let until = check_now
-            .checked_add(SignedDuration::from_secs(RENEW_LEASE_SECS))
-            .unwrap_or(check_now)
-            .to_string();
-        let mut db =
-            StateDb::open(ctx.home).map_err(|e| InboxAccessTokenError::Transient(e.to_string()))?;
-        let path = db.path().to_path_buf();
-        let acquired = db
-            .write::<_, StateDbError>(|tx| {
-                if key.current_generation(tx, &path)? != ctx.generation
-                    || !ctx.reg.active(tx, &path)?
-                {
-                    return Err(StateDbError::invalid(
-                        &path,
-                        "inbox login or registration changed during renewal",
-                    ));
-                }
-                let changed = tx
-                    .execute(
-                        "UPDATE mcp_logins SET renewing_until = ?1
-                         WHERE company = ?2 AND person = ?3 AND server = ?4 AND return_id = ?5
-                           AND access_token = ?6 AND refresh_token IS ?7 AND checked = ?8
-                           AND renewing_until IS ?9",
-                        params![
-                            until,
-                            key.company,
-                            key.person,
-                            key.server,
-                            row.return_id,
-                            row.raw_access_token,
-                            row.raw_refresh_token,
-                            row.checked,
-                            row.renewing_until,
-                        ],
-                    )
-                    .map_err(StateDbError::sqlite(&path))?;
-                Ok(changed == 1)
-            })
-            .map_err(|e| InboxAccessTokenError::Transient(e.to_string()))?;
-        if acquired {
-            row.renewing_until = Some(until);
-            break row;
-        }
+        registration: &reg,
+        client_secret: Some(client_secret.as_str()),
+        rejected: rejected_access_token,
+        spent: false,
+        now: Some(now),
     };
-
-    let release_lease = |row: &StoredLogin| {
-        if let Ok(mut db) = StateDb::open(ctx.home) {
-            let path = db.path().to_path_buf();
-            if let Err(error) = db.write::<_, StateDbError>(|tx| {
-                if key.current_generation(tx, &path)? != ctx.generation {
-                    return Ok(());
-                }
-                tx.execute(
-                    "UPDATE mcp_logins SET renewing_until = NULL
-                     WHERE company = ?1 AND person = ?2 AND server = ?3
-                       AND renewing_until IS ?4",
-                    params![key.company, key.person, key.server, row.renewing_until],
-                )
-                .map_err(StateDbError::sqlite(&path))?;
-                Ok(())
-            }) {
-                tracing::warn!(
-                    target: "instrukt_runner::mcp",
-                    event = "inbox_renewal_lease_release_failed",
-                    company = key.company,
-                    server = key.server,
-                    %error
-                );
-            }
+    match renewal.try_refresh_login() {
+        Ok(RenewalResult::Ready(CallLogin::Ready(ready))) => ready
+            .authorization
+            .and_then(|v| v.strip_prefix("Bearer ").map(str::to_owned))
+            .ok_or_else(|| {
+                InboxAccessTokenError::Transient("renewed login omitted bearer token".into())
+            }),
+        Ok(RenewalResult::Ready(CallLogin::Consent(_))) | Ok(RenewalResult::Removed(_)) => {
+            Err(InboxAccessTokenError::Revoked(
+                "inbox OAuth login was rejected or failed identity recheck during renewal".into(),
+            ))
         }
-    };
-
-    let remove_revoked = |row: &StoredLogin| {
-        if let Ok(mut db) = StateDb::open(ctx.home) {
-            let path = db.path().to_path_buf();
-            if let Err(error) = db.write::<_, StateDbError>(|tx| {
-                if key.current_generation(tx, &path)? != ctx.generation
-                    || !key.query_raw_login(tx, &path)?.is_some_and(|cur| {
-                        cur.return_id == row.return_id
-                            && cur.raw_access_token == row.raw_access_token
-                            && cur.raw_refresh_token == row.raw_refresh_token
-                            && cur.renewing_until == row.renewing_until
-                    })
-                {
-                    return Ok(());
-                }
-                key.clear(tx, &path, ctx.now)?;
-                Ok(())
-            }) {
-                tracing::warn!(
-                    target: "instrukt_runner::mcp",
-                    event = "inbox_revoked_login_clear_failed",
-                    company = key.company,
-                    server = key.server,
-                    %error
-                );
-            }
-        }
-    };
-
-    let Some(refresh_token) = claimed.refresh_token.as_deref() else {
-        remove_revoked(&claimed);
-        return Err(InboxAccessTokenError::Revoked(
-            "inbox access token expired and no refresh token is stored".into(),
-        ));
-    };
-
-    let parsed = match refresh_via_rmcp(
-        &ctx.auth.issuer,
-        ctx.auth,
-        ctx.reg,
-        Some(ctx.client_secret),
-        &claimed.access_token,
-        refresh_token,
-    ) {
-        RefreshOutcome::Refreshed(response) => parse_token_response(&response, ctx.now),
-        RefreshOutcome::Rejected => {
-            remove_revoked(&claimed);
-            return Err(InboxAccessTokenError::Revoked(
-                "inbox OAuth refresh token was rejected".into(),
-            ));
-        }
-        RefreshOutcome::Failed(cause) => {
-            release_lease(&claimed);
-            return Err(InboxAccessTokenError::Transient(format!(
-                "inbox token renewal failed: {cause}"
-            )));
-        }
-    };
-
-    let parsed = match parsed {
-        Ok(val) => val,
-        Err(cause) => {
-            release_lease(&claimed);
-            return Err(InboxAccessTokenError::Transient(format!(
-                "invalid inbox token renewal response: {cause}"
-            )));
-        }
-    };
-
-    let rotated = parsed.refresh_token.as_deref().unwrap_or(refresh_token);
-    let (enc_access, enc_refresh) =
-        match key.encrypt_login_tokens(ctx.cipher, &parsed.access_token, Some(rotated)) {
-            Ok(pair) => pair,
-            Err(error) => {
-                release_lease(&claimed);
-                return Err(InboxAccessTokenError::Transient(error.to_string()));
-            }
-        };
-
-    let mut db =
-        StateDb::open(ctx.home).map_err(|e| InboxAccessTokenError::Transient(e.to_string()))?;
-    let path = db.path().to_path_buf();
-    let settled = db
-        .write::<_, StateDbError>(|tx| {
-            if key.current_generation(tx, &path)? != ctx.generation
-                || !key.query_raw_login(tx, &path)?.is_some_and(|cur| {
-                    cur.return_id == claimed.return_id
-                        && cur.raw_access_token == claimed.raw_access_token
-                        && cur.raw_refresh_token == claimed.raw_refresh_token
-                        && cur.renewing_until == claimed.renewing_until
-                })
-            {
-                return Ok(false);
-            }
-            tx.execute(
-                "UPDATE mcp_logins
-                 SET access_token = ?4, expires_at = ?5, refresh_token = ?6,
-                     scopes = COALESCE(?7, scopes), renewed_at = ?8, checked = 1,
-                     renewing_until = NULL
-                 WHERE company = ?1 AND person = ?2 AND server = ?3",
-                params![
-                    key.company,
-                    key.person,
-                    key.server,
-                    enc_access,
-                    parsed.expires_at,
-                    enc_refresh,
-                    parsed.granted_scopes,
-                    ctx.now.to_string(),
-                ],
-            )
-            .map_err(StateDbError::sqlite(&path))?;
-            Ok(true)
-        })
-        .map_err(|e| InboxAccessTokenError::Transient(e.to_string()))?;
-
-    if !settled {
-        if parsed.refresh_token.is_some()
-            && rotated != refresh_token
-            && !key.shares_grant(ctx.home, &ctx.auth.issuer, claimed.account.as_deref())
-        {
-            revoke_direct(
-                ctx.auth,
-                &ctx.reg.client_id,
-                Some(ctx.client_secret),
-                Some(rotated),
-                &parsed.access_token,
-            );
-        }
-        return Err(InboxAccessTokenError::Transient(
-            "inbox login changed while committing renewal".into(),
-        ));
+        Err(error) => Err(InboxAccessTokenError::Transient(error.to_string())),
     }
-
-    Ok(parsed.access_token)
 }

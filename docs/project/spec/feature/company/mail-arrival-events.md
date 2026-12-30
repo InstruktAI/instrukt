@@ -46,7 +46,9 @@ Each company home declares shared inboxes under `inboxes.<key>`
 
 - **Zero periodic mailbox scans:** Mailbox deltas are read only when a verified
   push notice arrives on the company's webhook, once on runner service startup
-  for crash-recovery catch-up, when daily watch renewal observes a higher
+  for crash-recovery catch-up, automatically after re-sign-in completes for a
+  previously held inbox, on bounded `instrukt-outside::Gate` retries of a
+  transiently failed owed delta, when daily watch renewal observes a higher
   provider cursor than stored, or on an explicit operator `sync` command.
 - **Google Workspace push authentication (`verify: google-pubsub`):** Ingress
   verifies the Cloud Pub/Sub OIDC bearer JWT off the serial HTTP accept loop

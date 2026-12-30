@@ -112,9 +112,9 @@ pub fn record_push_seen(
 /// Records a successful Gmail `users.watch` registration/renewal.
 ///
 /// If no `cursor` has been stored yet (first activation), initializes `cursor`
-/// to `initial_cursor` so only newly arriving messages after activation are
-/// processed; never overwrites an existing cursor with a newer watch historyId
-/// (leaving any gap for delta catch-up).
+/// to `initial_cursor` and clears `auth_alerted`; never overwrites an existing
+/// cursor or clears `auth_alerted` while a prior cursor still awaits catch-up
+/// commit (leaving `auth_alerted = 0` to `commit_delta_and_events`).
 pub fn record_watch_renewed(
     home: &Home,
     company: &ProjectSlug,
@@ -135,7 +135,10 @@ pub fn record_watch_renewed(
                  cursor_at = COALESCE(company_inbox_cursors.cursor_at, excluded.cursor_at),
                  watch_expiration = excluded.watch_expiration,
                  watch_renewed_at = excluded.watch_renewed_at,
-                 auth_alerted = 0",
+                 auth_alerted = CASE
+                     WHEN company_inbox_cursors.cursor IS NULL THEN 0
+                     ELSE company_inbox_cursors.auth_alerted
+                 END",
             params![
                 company.as_str(),
                 inbox.as_str(),

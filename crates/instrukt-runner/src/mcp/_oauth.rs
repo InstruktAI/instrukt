@@ -1150,7 +1150,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         return Ok(login_key.ready(
             generation,
             &row.return_id,
-            bearer_logins(&server.name, row.access_token.clone()),
+            bearer_logins(server.name.as_str(), row.access_token.clone()),
             false,
         ));
     }
@@ -1321,12 +1321,13 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
                 key: login_key,
                 home,
                 generation,
-                server,
+                target: OAuthTarget::from_mcp(server),
                 auth: &auth,
                 registration: &registration,
                 client_secret: client_secret.as_deref(),
                 rejected: rejected_access_token,
                 spent: prior.is_some_and(|g| g.renewed),
+                now: None,
             };
             match renewal.try_refresh_login()? {
                 RenewalResult::Ready(login) => return Ok(login),
@@ -1346,7 +1347,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         .map_err(|_| login_key.error("the cluster NATS endpoint is unavailable for MCP sign-in"))?;
     let claimed = ClaimedReturn {
         login_key,
-        server,
+        target: OAuthTarget::from_mcp(server),
         auth: &auth,
         registration: &registration,
         client_secret: client_secret.as_deref(),
@@ -1540,7 +1541,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         let Some(entry) = entry else {
             return Ok(CallLogin::Consent(Consent::Pending));
         };
-        let login = complete_claimed_return(home, claimed, &pending, entry)?;
+        let login = complete_claimed_return(home, claimed, &pending, entry, None)?;
         return Ok(login_key.ready(generation, &registration.return_id, login, false));
     };
 
@@ -1673,16 +1674,16 @@ fn wait_and_complete(
     deadline: Instant,
 ) -> Result<(Login, Vec<Login>), McpError> {
     let ClaimedReturn {
-        login_key, server, ..
+        login_key, target, ..
     } = claimed;
     loop {
         if let Ok(Some(entry)) = store.claim(&pending.state_digest) {
-            return complete_claimed_return(home, claimed, pending, entry);
+            return complete_claimed_return(home, claimed, pending, entry, None);
         }
 
         let (status, completed_raw_token) = {
             let read = StateRead::open(home)?.ok_or_else(|| McpError::Server {
-                server: server.name.to_string(),
+                server: target.server_name.to_owned(),
                 cause: "pending sign-in record disappeared".into(),
             })?;
             let status: Option<(String, Option<String>)> = read
@@ -1705,7 +1706,7 @@ fn wait_and_complete(
         };
         let Some((state, failure)) = status else {
             return Err(McpError::Server {
-                server: server.name.to_string(),
+                server: target.server_name.to_owned(),
                 cause: "pending sign-in record disappeared".into(),
             });
         };
@@ -1714,18 +1715,18 @@ fn wait_and_complete(
                 if let Some(raw_access) = completed_raw_token {
                     let key = StateCredentialKey::load(home)?;
                     let access_token = key.decrypt(login_key.access_aad(), &raw_access)?;
-                    return Ok(bearer_logins(&server.name, access_token));
+                    return Ok(bearer_logins(target.server_name, access_token));
                 }
             }
             "cancelled" => {
                 return Err(McpError::Server {
-                    server: server.name.to_string(),
+                    server: target.server_name.to_owned(),
                     cause: "sign-in was cancelled by a sign-out".into(),
                 });
             }
             "declined" | "refused" | "failed" | "undelivered" | "expired" => {
                 return Err(McpError::Server {
-                    server: server.name.to_string(),
+                    server: target.server_name.to_owned(),
                     cause: format!("sign-in did not complete: {}", failure.unwrap_or(state)),
                 });
             }
@@ -1736,7 +1737,7 @@ fn wait_and_complete(
                     "sign-in is pending; a sign-in link was sent by direct message"
                 };
                 return Err(McpError::Server {
-                    server: server.name.to_string(),
+                    server: target.server_name.to_owned(),
                     cause: msg.into(),
                 });
             }
@@ -2335,13 +2336,13 @@ pub fn complete_pending_company_sign_ins(
         let login_key = LoginKey::new(&company, &person, server.name.as_str());
         let claimed = ClaimedReturn {
             login_key,
-            server,
+            target: OAuthTarget::from_mcp(server),
             auth: &auth,
             registration: &registration,
             client_secret: client_secret.as_deref(),
             sign_in_dm: &sign_in_dm,
         };
-        if let Err(error) = complete_claimed_return(home, claimed, &pending, entry) {
+        if let Err(error) = complete_claimed_return(home, claimed, &pending, entry, None) {
             tracing::warn!(
                 target: "instrukt_runner::mcp",
                 event = "late_sign_in_completion_failed",
@@ -2353,26 +2354,48 @@ pub fn complete_pending_company_sign_ins(
     }
 }
 
-/// Whose return is completed, and with which client.
+/// Target metadata shared by MCP server sign-ins and company inbox sign-ins
+/// so both execute the exact same completion and renewal lifecycle.
 #[derive(Clone, Copy)]
-struct ClaimedReturn<'a> {
-    login_key: LoginKey<'a>,
-    server: &'a McpServer,
-    auth: &'a DiscoveredAuth,
-    registration: &'a Registration,
-    client_secret: Option<&'a str>,
-    sign_in_dm: &'a dyn Fn(super::SignInDirectMessage<'_>) -> Result<(), String>,
+pub(super) struct OAuthTarget<'a> {
+    pub(super) server_name: &'a str,
+    pub(super) resource: &'a str,
+    pub(super) company_account: Option<&'a str>,
+    pub(super) identity: Option<&'a SignInIdentity>,
 }
 
-fn complete_claimed_return(
+impl<'a> OAuthTarget<'a> {
+    pub(super) fn from_mcp(server: &'a McpServer) -> Self {
+        Self {
+            server_name: server.name.as_str(),
+            resource: server.url.as_str(),
+            company_account: server.company_account(),
+            identity: server.sign_in.as_ref().and_then(|s| s.identity.as_ref()),
+        }
+    }
+}
+
+/// Whose return is completed, and with which client.
+#[derive(Clone, Copy)]
+pub(super) struct ClaimedReturn<'a> {
+    pub(super) login_key: LoginKey<'a>,
+    pub(super) target: OAuthTarget<'a>,
+    pub(super) auth: &'a DiscoveredAuth,
+    pub(super) registration: &'a Registration,
+    pub(super) client_secret: Option<&'a str>,
+    pub(super) sign_in_dm: &'a dyn Fn(super::SignInDirectMessage<'_>) -> Result<(), String>,
+}
+
+pub(super) fn complete_claimed_return(
     home: &Home,
     claimed: ClaimedReturn<'_>,
     pending: &PendingSignIn,
     entry: SignInReturnEntry,
+    fixed_now: Option<Timestamp>,
 ) -> Result<(Login, Vec<Login>), McpError> {
     let ClaimedReturn {
         login_key,
-        server,
+        target,
         auth,
         registration,
         client_secret,
@@ -2386,7 +2409,7 @@ fn complete_claimed_return(
         person
     };
     let state_digest = pending.state_digest.as_str();
-    let now = Timestamp::now();
+    let now = fixed_now.unwrap_or_else(Timestamp::now);
     // An exchange that never finishes must not hold up the next sign-in for a day.
     let exchange_by = now
         .checked_add(jiff::SignedDuration::from_secs(EXCHANGE_LIFETIME_SECS))
@@ -2398,7 +2421,7 @@ fn complete_claimed_return(
             if login_key.current_generation(tx, &path)? != pending.generation || !registration.active(tx, &path)? {
                 return Ok(false);
             }
-            if login_key.is_company_itself() && server.company_account() != Some(expected) {
+            if login_key.is_company_itself() && target.company_account != Some(expected) {
                 tx.execute(
                     "UPDATE mcp_sign_ins SET state = 'cancelled', closed_at = ?2, code_verifier = NULL, nonce = NULL,
                             failure = 'the designated account changed after the link was made'
@@ -2413,7 +2436,7 @@ fn complete_claimed_return(
                     "UPDATE mcp_sign_ins SET state = 'exchanging', expires_at = MIN(expires_at, ?9)
                      WHERE state_digest = ?1 AND state = 'open' AND expires_at > ?2 AND company=?3 AND person=?4
                        AND server=?5 AND resource=?6 AND return_id=?7 AND generation=?8",
-                    params![state_digest, now.to_string(),login_key.company,person,login_key.server,server.url,registration.return_id,pending.generation,exchange_by.to_string()],
+                    params![state_digest, now.to_string(),login_key.company,person,login_key.server,target.resource,registration.return_id,pending.generation,exchange_by.to_string()],
                 )
                 .map_err(StateDbError::sqlite(&path))?;
             Ok(changed > 0)
@@ -2421,7 +2444,7 @@ fn complete_claimed_return(
     };
     if !claimed {
         return Err(McpError::Server {
-            server: server.name.to_string(),
+            server: target.server_name.to_owned(),
             cause: "sign-in expired or was no longer open when its return arrived".into(),
         });
     }
@@ -2431,14 +2454,14 @@ fn complete_claimed_return(
             send_outcome_dm(
                 login_key,
                 pending,
-                server.name.as_str(),
+                target.server_name,
                 state_name,
                 Some(&msg),
                 sign_in_dm,
             );
         }
         McpError::Server {
-            server: server.name.to_string(),
+            server: target.server_name.to_owned(),
             cause: msg,
         }
     };
@@ -2460,14 +2483,14 @@ fn complete_claimed_return(
                 send_outcome_dm(
                     login_key,
                     pending,
-                    server.name.as_str(),
+                    target.server_name,
                     "declined",
                     Some(err_code),
                     sign_in_dm,
                 );
             }
             return Err(McpError::Server {
-                server: server.name.to_string(),
+                server: target.server_name.to_owned(),
                 cause: format!("authorization server declined sign-in: {err_code}"),
             });
         }
@@ -2488,7 +2511,7 @@ fn complete_claimed_return(
         .map_err(|cause| fail("failed", cause))?;
 
     let token_response = exchange_code_via_rmcp(
-        &server.url,
+        target.resource,
         auth,
         registration,
         client_secret,
@@ -2500,7 +2523,7 @@ fn complete_claimed_return(
     )
     .map_err(|cause| fail("failed", cause))?;
 
-    let now = Timestamp::now();
+    let now = fixed_now.unwrap_or_else(Timestamp::now);
     let parsed =
         parse_token_response(&token_response, now).map_err(|cause| fail("failed", cause))?;
     let access_token = parsed.access_token;
@@ -2545,7 +2568,7 @@ fn complete_claimed_return(
         }
         (None, post_id.map(|verified| verified.sub))
     } else {
-        let identity_cfg = server.sign_in.as_ref().and_then(|s| s.identity.as_ref());
+        let identity_cfg = target.identity;
         let (verified_email, subject) = match identity_cfg {
             Some(identity) => {
                 let email = verify_declared_identity(identity, &access_token, auth)
@@ -2624,7 +2647,7 @@ fn complete_claimed_return(
         let mut db = StateDb::open(home)?;
         let path = db.path().to_path_buf();
         db.write::<_, StateDbError>(|tx| {
-            let settle_now = Timestamp::now();
+            let settle_now = fixed_now.unwrap_or_else(Timestamp::now);
             let settle_now_str = settle_now.to_string();
             login_key.expire(tx, &path, settle_now, Some(state_digest))?;
             let state: Option<String> = tx.query_row(
@@ -2659,8 +2682,8 @@ fn complete_claimed_return(
                 params![
                     login_key.company,
                     person,
-                    server.name.as_str(),
-                    server.url,
+                    target.server_name,
+                    target.resource,
                     subject,
                     registration.return_id,
                     encrypted_access_token,
@@ -2697,13 +2720,13 @@ fn complete_claimed_return(
                 send_outcome_dm(
                     login_key,
                     pending,
-                    server.name.as_str(),
+                    target.server_name,
                     "completed",
                     None,
                     sign_in_dm,
                 );
             }
-            return Ok(bearer_logins(&server.name, access_token));
+            return Ok(bearer_logins(target.server_name, access_token));
         }
         Settlement::Expired => "sign-in expired",
         Settlement::Cancelled => "sign-in was cancelled by a sign-out",
@@ -3057,24 +3080,29 @@ pub(super) fn refresh_via_rmcp(
 
 /// A lease is valid only for the observed generation, registration and ciphertext.
 /// The holder can replace that ciphertext or release the lease, never a successor's.
-struct Renewal<'a> {
-    key: LoginKey<'a>,
-    home: &'a Home,
-    generation: i64,
-    server: &'a McpServer,
-    auth: &'a DiscoveredAuth,
-    registration: &'a Registration,
-    client_secret: Option<&'a str>,
-    rejected: Option<&'a str>,
-    spent: bool,
+pub(super) struct Renewal<'a> {
+    pub(super) key: LoginKey<'a>,
+    pub(super) home: &'a Home,
+    pub(super) generation: i64,
+    pub(super) target: OAuthTarget<'a>,
+    pub(super) auth: &'a DiscoveredAuth,
+    pub(super) registration: &'a Registration,
+    pub(super) client_secret: Option<&'a str>,
+    pub(super) rejected: Option<&'a str>,
+    pub(super) spent: bool,
+    pub(super) now: Option<Timestamp>,
 }
 
-enum RenewalResult {
+pub(super) enum RenewalResult {
     Ready(CallLogin),
     Removed(i64),
 }
 
 impl Renewal<'_> {
+    fn clock(&self) -> Timestamp {
+        self.now.unwrap_or_else(Timestamp::now)
+    }
+
     fn stale(&self) -> McpError {
         self.key.error("login changed while renewing")
     }
@@ -3098,10 +3126,11 @@ impl Renewal<'_> {
             let mut row = key
                 .decrypt_login(raw, cipher)
                 .map_err(|error| key.credential_error(error))?;
-            if row.return_id != self.registration.return_id || row.resource != self.server.url {
+            if row.return_id != self.registration.return_id || row.resource != self.target.resource
+            {
                 return Err(self.stale());
             }
-            let now = Timestamp::now();
+            let now = self.clock();
             if cached_login_usable(
                 &row.access_token,
                 row.checked,
@@ -3186,7 +3215,7 @@ impl Renewal<'_> {
 
     fn remove(&self, row: &StoredLogin) -> Result<RenewalResult, McpError> {
         self.settle(row, |tx, path| {
-            self.key.clear(tx, path, Timestamp::now())?;
+            self.key.clear(tx, path, self.clock())?;
             self.key
                 .current_generation(tx, path)
                 .map(RenewalResult::Removed)
@@ -3207,7 +3236,7 @@ impl Renewal<'_> {
         );
     }
 
-    fn try_refresh_login(self) -> Result<RenewalResult, McpError> {
+    pub(super) fn try_refresh_login(self) -> Result<RenewalResult, McpError> {
         let cipher = StateCredentialKey::load(self.home)
             .map_err(|error| self.key.credential_error(error))?;
         let mut row = self.claim(&cipher)?;
@@ -3216,7 +3245,7 @@ impl Renewal<'_> {
             RenewalResult::Ready(key.ready(
                 self.generation,
                 &row.return_id,
-                bearer_logins(&self.server.name, access),
+                bearer_logins(self.target.server_name, access),
                 renewed,
             ))
         };
@@ -3224,7 +3253,7 @@ impl Renewal<'_> {
             return Ok(ready(row.access_token, false));
         }
         let refresh = row.checked != 0
-            || !is_token_fresh(row.expires_at.as_deref(), Timestamp::now())
+            || !is_token_fresh(row.expires_at.as_deref(), self.clock())
             || self.rejected == Some(row.access_token.as_str());
         if refresh {
             let Some(token) = row.refresh_token.as_deref() else {
@@ -3235,7 +3264,7 @@ impl Renewal<'_> {
                 return Err(key.error("server rejected the renewed login"));
             }
             let parsed = match refresh_via_rmcp(
-                &self.server.url,
+                self.target.resource,
                 self.auth,
                 self.registration,
                 self.client_secret,
@@ -3243,7 +3272,7 @@ impl Renewal<'_> {
                 token,
             ) {
                 RefreshOutcome::Refreshed(response) => {
-                    parse_token_response(&response, Timestamp::now())
+                    parse_token_response(&response, self.clock())
                 }
                 RefreshOutcome::Rejected => return self.remove(&row),
                 RefreshOutcome::Failed(cause) => Err(cause),
@@ -3279,7 +3308,7 @@ impl Renewal<'_> {
                         parsed.expires_at,
                         renewal,
                         parsed.granted_scopes,
-                        Timestamp::now().to_string(),
+                        self.clock().to_string(),
                         key.is_operator()
                     ],
                 )
@@ -3304,11 +3333,7 @@ impl Renewal<'_> {
             row.refresh_token = Some(rotated.to_owned());
             row.checked = 0;
         }
-        let identity = self
-            .server
-            .sign_in
-            .as_ref()
-            .and_then(|s| s.identity.as_ref());
+        let identity = self.target.identity;
         match recheck_renewed_identity(
             self.auth,
             identity,

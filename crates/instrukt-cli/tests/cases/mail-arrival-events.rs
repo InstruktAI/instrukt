@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -108,6 +108,7 @@ fn make_encrypted_pdf() -> Result<Vec<u8>> {
 
 struct EcSigner {
     kid: String,
+    pkcs8: Vec<u8>,
     key: EncodingKey,
     jwk: Value,
 }
@@ -131,9 +132,11 @@ impl EcSigner {
             "x": x,
             "y": y,
         });
+        let pkcs8_vec = pkcs8.as_ref().to_vec();
         Ok(Self {
             kid: kid.to_owned(),
-            key: EncodingKey::from_ec_der(pkcs8.as_ref()),
+            key: EncodingKey::from_ec_der(&pkcs8_vec),
+            pkcs8: pkcs8_vec,
             jwk,
         })
     }
@@ -160,6 +163,34 @@ impl EcSigner {
         });
         encode(&header, &claims, &self.key).context("encode ES256 OIDC token")
     }
+}
+
+fn sign_oidc_id_token(
+    kid: &str,
+    pkcs8: &[u8],
+    iss: &str,
+    aud: &str,
+    sub: &str,
+    email: &str,
+    nonce: Option<&str>,
+) -> String {
+    let now = jiff::Timestamp::now().as_second();
+    let mut header = Header::new(Algorithm::ES256);
+    header.kid = Some(kid.to_owned());
+    let mut claims = json!({
+        "iss": iss,
+        "aud": aud,
+        "sub": sub,
+        "email": email,
+        "email_verified": true,
+        "iat": now - 10,
+        "exp": now + 3600,
+    });
+    if let Some(n) = nonce {
+        claims["nonce"] = json!(n);
+    }
+    let key = EncodingKey::from_ec_der(pkcs8);
+    encode(&header, &claims, &key).unwrap_or_default()
 }
 
 fn pubsub_push_body(
@@ -220,6 +251,11 @@ struct FakeHistoryRow {
 }
 
 struct FakeGoogleState {
+    issuer: String,
+    id_token_kid: String,
+    id_token_pkcs8: Vec<u8>,
+    last_nonce: Option<String>,
+    omit_refresh_token_once: bool,
     jwks_json: String,
     userinfo_email: String,
     access_token: String,
@@ -227,6 +263,7 @@ struct FakeGoogleState {
     revoked: bool,
     current_history_id: u64,
     expired_before_history_id: Option<u64>,
+    watch_fail_once: Option<(u16, String)>,
     history_fail_once: Option<(u16, String)>,
     messages_page_size: Option<usize>,
     declared_attachment_sizes: BTreeMap<String, u64>,
@@ -239,6 +276,7 @@ struct FakeGoogleState {
 struct FakeGoogleServer {
     base_url: String,
     state: Arc<Mutex<FakeGoogleState>>,
+    history_responses_completed: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -246,7 +284,20 @@ struct FakeGoogleServer {
 impl FakeGoogleServer {
     fn start(signer: &EcSigner, userinfo_email: &str) -> Result<Self> {
         let jwks_json = json!({"keys": [signer.jwk]}).to_string();
+        let server = tiny_http::Server::http("127.0.0.1:0")
+            .map_err(|e| anyhow!("bind fake google server: {e}"))?;
+        let port = server
+            .server_addr()
+            .to_ip()
+            .ok_or_else(|| anyhow!("fake google server missing IP"))?
+            .port();
+        let base_url = format!("http://127.0.0.1:{port}");
         let state = Arc::new(Mutex::new(FakeGoogleState {
+            issuer: base_url.clone(),
+            id_token_kid: signer.kid.clone(),
+            id_token_pkcs8: signer.pkcs8.clone(),
+            last_nonce: None,
+            omit_refresh_token_once: false,
             jwks_json,
             userinfo_email: userinfo_email.to_owned(),
             access_token: "gmail-access-token-1".to_owned(),
@@ -254,6 +305,7 @@ impl FakeGoogleServer {
             revoked: false,
             current_history_id: 100,
             expired_before_history_id: None,
+            watch_fail_once: None,
             history_fail_once: None,
             messages_page_size: None,
             declared_attachment_sizes: BTreeMap::new(),
@@ -262,15 +314,10 @@ impl FakeGoogleServer {
             messages: BTreeMap::new(),
             calls: Vec::new(),
         }));
-        let server = tiny_http::Server::http("127.0.0.1:0")
-            .map_err(|e| anyhow!("bind fake google server: {e}"))?;
-        let port = server
-            .server_addr()
-            .to_ip()
-            .ok_or_else(|| anyhow!("fake google server missing IP"))?
-            .port();
+        let history_responses_completed = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let state_bg = Arc::clone(&state);
+        let history_done_bg = Arc::clone(&history_responses_completed);
         let stop_bg = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
             while !stop_bg.load(Ordering::Relaxed) {
@@ -287,20 +334,21 @@ impl FakeGoogleServer {
                     .find(|h| h.field.equiv("Authorization"))
                     .map(|h| h.value.as_str().to_owned());
 
-                let (status, resp_body) = {
+                let (is_history_get, status, resp_body) = {
                     let mut st = lock_unpoisoned(&state_bg);
                     st.calls.push(RecordedGoogleCall {
                         method: method.clone(),
                         url: url.clone(),
                     });
                     let (path, query) = url.split_once('?').unwrap_or((&url, ""));
+                    let is_history = method == "GET" && path == "/users/me/history";
 
-                    if path == "/certs" {
+                    let (status, resp_body) = if path == "/certs" {
                         (200, st.jwks_json.clone())
                     } else if path == "/token" {
                         if body.contains("grant_type=refresh_token") && st.revoked {
                             (400, json!({"error": "invalid_grant"}).to_string())
-                        } else {
+                        } else if body.contains("grant_type=refresh_token") {
                             (
                                 200,
                                 json!({
@@ -311,11 +359,34 @@ impl FakeGoogleServer {
                                 })
                                 .to_string(),
                             )
+                        } else {
+                            let id_token = sign_oidc_id_token(
+                                &st.id_token_kid,
+                                &st.id_token_pkcs8,
+                                &st.issuer,
+                                "test-google-client-id",
+                                "112233445566778899",
+                                &st.userinfo_email,
+                                st.last_nonce.as_deref(),
+                            );
+                            let mut payload = json!({
+                                "access_token": st.access_token,
+                                "expires_in": 3600,
+                                "token_type": "Bearer",
+                                "id_token": id_token,
+                            });
+                            if st.omit_refresh_token_once {
+                                st.omit_refresh_token_once = false;
+                            } else {
+                                payload["refresh_token"] = json!(st.refresh_token);
+                            }
+                            (200, payload.to_string())
                         }
                     } else if path == "/userinfo" {
                         (
                             200,
                             json!({
+                                "sub": "112233445566778899",
                                 "email": st.userinfo_email,
                                 "email_verified": true
                             })
@@ -326,17 +397,21 @@ impl FakeGoogleServer {
                         if st.revoked || auth_header.as_deref() != Some(expected_auth.as_str()) {
                             (401, json!({"error": {"code": 401}}).to_string())
                         } else if method == "POST" && path == "/users/me/watch" {
-                            let exp_ms = (jiff::Timestamp::now()
-                                + jiff::SignedDuration::from_hours(24 * 7))
-                            .as_millisecond();
-                            (
-                                200,
-                                json!({
-                                    "historyId": st.current_history_id.to_string(),
-                                    "expiration": exp_ms.to_string(),
-                                })
-                                .to_string(),
-                            )
+                            if let Some((fail_status, fail_body)) = st.watch_fail_once.take() {
+                                (fail_status, fail_body)
+                            } else {
+                                let exp_ms = (jiff::Timestamp::now()
+                                    + jiff::SignedDuration::from_hours(24 * 7))
+                                .as_millisecond();
+                                (
+                                    200,
+                                    json!({
+                                        "historyId": st.current_history_id.to_string(),
+                                        "expiration": exp_ms.to_string(),
+                                    })
+                                    .to_string(),
+                                )
+                            }
                         } else if method == "GET" && path == "/users/me/profile" {
                             (
                                 200,
@@ -509,7 +584,8 @@ impl FakeGoogleServer {
                         } else {
                             (404, json!({"error": {"code": 404}}).to_string())
                         }
-                    }
+                    };
+                    (is_history, status, resp_body)
                 };
 
                 let mut response =
@@ -518,14 +594,22 @@ impl FakeGoogleServer {
                     response.add_header(hdr);
                 }
                 let _ = req.respond(response);
+                if is_history_get {
+                    history_done_bg.fetch_add(1, Ordering::SeqCst);
+                }
             }
         });
         Ok(Self {
-            base_url: format!("http://127.0.0.1:{port}"),
+            base_url,
             state,
+            history_responses_completed,
             stop,
             handle: Some(handle),
         })
+    }
+
+    fn history_responses_completed(&self) -> usize {
+        self.history_responses_completed.load(Ordering::SeqCst)
     }
 
     fn jwks_url(&self) -> String {
@@ -738,18 +822,23 @@ procedures:
 }
 
 /// Completes a real PKCE `S256` company inbox sign-in through `instrukt company mail sign-in`
-/// and the real webhook receiver's `/hooks/inbound/sign-in/<return_id>` route.
-fn complete_inbox_sign_in(
+/// and the real webhook receiver's `/hooks/inbound/sign-in/<return_id>` route,
+/// supplying the RFC 9207 `iss` parameter and matching OIDC `nonce`.
+fn complete_inbox_sign_in_with_opts(
     computer: &Computer,
     receiver: &Receiver,
     google: &FakeGoogleServer,
     company: &str,
     inbox: &str,
+    now: Option<jiff::Timestamp>,
+    include_iss: bool,
 ) -> Result<()> {
-    let out = computer
-        .env
-        .instrukt(&computer.env.path(""))
-        .env(GOOGLE_OAUTH_URL_ENV, &google.base_url)
+    let mut cmd = computer.env.instrukt(&computer.env.path(""));
+    cmd.env(GOOGLE_OAUTH_URL_ENV, &google.base_url);
+    if let Some(ts) = now {
+        cmd.env("INSTRUKT_NOW", ts.to_string());
+    }
+    let out = cmd
         .args([
             "company",
             "mail",
@@ -773,14 +862,40 @@ fn complete_inbox_sign_in(
         .query_pairs()
         .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
         .ok_or_else(|| anyhow!("missing state query parameter"))?;
+    let nonce = parsed
+        .query_pairs()
+        .find_map(|(k, v)| (k == "nonce").then(|| v.into_owned()))
+        .ok_or_else(|| anyhow!("missing OIDC nonce query parameter"))?;
+    lock_unpoisoned(&google.state).last_nonce = Some(nonce);
     let return_address = started["return_address"]
         .as_str()
         .ok_or_else(|| anyhow!("missing return_address"))?;
-    let return_path = url::Url::parse(return_address)?.path().to_owned();
-    let route = format!("{return_path}?code=test-auth-code&state={state}");
+    let mut return_url = url::Url::parse(return_address)?;
+    {
+        let mut pairs = return_url.query_pairs_mut();
+        pairs.append_pair("code", "test-auth-code");
+        pairs.append_pair("state", &state);
+        if include_iss {
+            pairs.append_pair("iss", &google.base_url);
+        }
+    }
+    let route = match return_url.query() {
+        Some(q) => format!("{}?{q}", return_url.path()),
+        None => return_url.path().to_owned(),
+    };
     let (status, _body) = receiver.request("GET", &route, b"", &[]);
     assert_eq!(status, 200, "OAuth sign-in return route must succeed");
     Ok(())
+}
+
+fn complete_inbox_sign_in(
+    computer: &Computer,
+    receiver: &Receiver,
+    google: &FakeGoogleServer,
+    company: &str,
+    inbox: &str,
+) -> Result<()> {
+    complete_inbox_sign_in_with_opts(computer, receiver, google, company, inbox, None, true)
 }
 
 fn validate_company(computer: &Computer, company: &str) -> Result<()> {
@@ -1698,21 +1813,69 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
             .assert()
             .success();
     };
+    let read_inbox_status = |ts: jiff::Timestamp| -> Result<Value> {
+        let out = common::lossy_stdout(
+            &computer
+                .env
+                .instrukt(&computer.env.path(""))
+                .env("INSTRUKT_NOW", ts.to_string())
+                .args(["company", "mail", "status", "--company", "acme", "--json"])
+                .assert()
+                .success(),
+        );
+        Ok(serde_json::from_str(&out)?)
+    };
 
-    // 0. Onboarding while `enabled: false`: sign-in completes on runner wake with
-    //    ZERO watch/history calls, and `sync` refuses disabled inboxes.
-    complete_inbox_sign_in(&computer, &receiver, &google, "acme", "invoices")?;
-    validate_company(&computer, "acme")?;
-    tick_at(t0 - jiff::SignedDuration::from_mins(5));
-    let disabled_status_out = common::lossy_stdout(
-        &computer
-            .env
-            .instrukt(&computer.env.path(""))
-            .args(["company", "mail", "status", "--company", "acme", "--json"])
-            .assert()
-            .success(),
+    // 0a. Runner's shared OAuth lifecycle rejects sign-in callbacks missing
+    //     RFC 9207 `iss` AND refuses expiring tokens without a `refresh_token`.
+    let t_onboard = t0 - jiff::SignedDuration::from_mins(5);
+    complete_inbox_sign_in_with_opts(
+        &computer,
+        &receiver,
+        &google,
+        "acme",
+        "invoices",
+        Some(t_onboard),
+        false,
+    )?;
+    tick_at(t_onboard);
+    assert_eq!(
+        read_inbox_status(t_onboard)?[0]["login"]["state"],
+        "needed",
+        "sign-in return omitting RFC 9207 `iss` must be rejected"
     );
-    let disabled_status: Value = serde_json::from_str(&disabled_status_out)?;
+
+    lock_unpoisoned(&google.state).omit_refresh_token_once = true;
+    complete_inbox_sign_in_with_opts(
+        &computer,
+        &receiver,
+        &google,
+        "acme",
+        "invoices",
+        Some(t_onboard),
+        true,
+    )?;
+    tick_at(t_onboard);
+    assert_eq!(
+        read_inbox_status(t_onboard)?[0]["login"]["state"],
+        "needed",
+        "expiring inbox login omitting refresh_token must be refused"
+    );
+
+    // 0b. Onboarding while `enabled: false`: valid sign-in completes on runner
+    //     wake with ZERO watch/history calls, and `sync` refuses disabled inboxes.
+    complete_inbox_sign_in_with_opts(
+        &computer,
+        &receiver,
+        &google,
+        "acme",
+        "invoices",
+        Some(t_onboard),
+        true,
+    )?;
+    validate_company(&computer, "acme")?;
+    tick_at(t_onboard);
+    let disabled_status = read_inbox_status(t_onboard)?;
     assert_eq!(disabled_status[0]["enabled"], false);
     assert_eq!(disabled_status[0]["login"]["state"], "signed_in");
     assert_eq!(disabled_status[0]["cursor_present"], false);
@@ -1727,6 +1890,7 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
     computer
         .env
         .instrukt(&computer.env.path(""))
+        .env("INSTRUKT_NOW", t_onboard.to_string())
         .env(GOOGLE_OAUTH_URL_ENV, &google.base_url)
         .env(GMAIL_API_URL_ENV, &google.base_url)
         .args(["company", "mail", "sync", "--company", "acme", "invoices"])
@@ -1839,7 +2003,8 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
         "revoked inbox must not lose or skip msg-revoked-1"
     );
 
-    // Subsequent tick while still revoked must make ZERO external Gmail/OAuth calls.
+    // Subsequent tick while still revoked must make ZERO external Gmail/OAuth calls,
+    // and explicit `sync` must exit non-zero (never silent success).
     google.clear_calls();
     tick_at(t0 + jiff::SignedDuration::from_hours(51));
     assert!(
@@ -1847,17 +2012,127 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
         "held revoked inbox must make ZERO recurring charged calls: {:?}",
         google.calls()
     );
+    computer
+        .env
+        .instrukt(&computer.env.path(""))
+        .env(
+            "INSTRUKT_NOW",
+            (t0 + jiff::SignedDuration::from_hours(51)).to_string(),
+        )
+        .env(GOOGLE_OAUTH_URL_ENV, &google.base_url)
+        .env(GMAIL_API_URL_ENV, &google.base_url)
+        .args(["company", "mail", "sync", "--company", "acme", "invoices"])
+        .assert()
+        .failure();
 
-    // Re-authorize and confirm automatic catch-up via `instrukt tick` (NO manual `sync`).
-    lock_unpoisoned(&google.state).revoked = false;
-    complete_inbox_sign_in(&computer, &receiver, &google, "acme", "invoices")?;
-    tick_at(t0 + jiff::SignedDuration::from_hours(52));
+    // Re-authorize, inject a transient 503 on the VERY FIRST Gmail call after
+    // re-sign-in, and confirm the inbox does NOT stay permanently stuck: the
+    // subsequent wake (even across a fresh runner process) automatically catches
+    // up `msg-revoked-1` without manual `sync`.
+    {
+        let mut st = lock_unpoisoned(&google.state);
+        st.revoked = false;
+        st.watch_fail_once = Some((503, json!({"error": {"code": 503}}).to_string()));
+    }
+    let t_resign1 = t0 + jiff::SignedDuration::from_hours(52);
+    complete_inbox_sign_in_with_opts(
+        &computer,
+        &receiver,
+        &google,
+        "acme",
+        "invoices",
+        Some(t_resign1),
+        true,
+    )?;
+    tick_at(t_resign1);
+    assert!(
+        !read_event_types()?
+            .iter()
+            .any(|(_, env)| env.contains("msg-revoked-1")),
+        "injected 503 on first post-re-sign-in watch must defer catch-up without losing it"
+    );
+    tick_at(t0 + jiff::SignedDuration::from_hours(53));
     let rows_resumed = read_event_types()?;
     assert!(
         rows_resumed
             .iter()
             .any(|(t, env)| t == "company.mail.received" && env.contains("msg-revoked-1")),
-        "re-authorized inbox must automatically catch up held mail on runner wake; rows={rows_resumed:?}"
+        "re-authorized inbox must recover automatically after transient first-call failure; rows={rows_resumed:?}"
+    );
+
+    // 3b. A SECOND independent revocation raises a SECOND `mail-inbox-auth` alert
+    //     (generation-scoped episode ID), and completing the re-sign-in from a
+    //     CLI command (`show`) before the runner wakes still triggers automatic
+    //     runner catch-up for mail received during the outage.
+    let revoked1_ev_id = {
+        let read = instrukt_core::state_db::StateRead::open(&home)?
+            .ok_or_else(|| anyhow!("missing state db"))?;
+        read.conn().query_row(
+            "SELECT id FROM events WHERE name = 'company.mail.received' ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| row.get::<_, String>(0),
+        )?
+    };
+    lock_unpoisoned(&google.state).revoked = true;
+    google.add_message(
+        125,
+        FakeMessage {
+            id: "msg-revoked-2".to_owned(),
+            sender: CANARY_SENDER.to_owned(),
+            subject: CANARY_SUBJECT.to_owned(),
+            plain_body: Some("Arrived during second revocation".to_owned()),
+            attachments: Vec::new(),
+        },
+        false,
+    );
+    tick_at(t0 + jiff::SignedDuration::from_hours(78));
+    let auth_alerts_after_second = read_event_types()?
+        .into_iter()
+        .filter(|(t, env)| {
+            t == "instrukt.operator.attention_requested" && env.contains("mail-inbox-auth")
+        })
+        .count();
+    assert_eq!(
+        auth_alerts_after_second, 2,
+        "a second separate revocation must raise a second mail-inbox-auth alert"
+    );
+    lock_unpoisoned(&google.state).revoked = false;
+    let t_resign2 = t0 + jiff::SignedDuration::from_hours(79);
+    complete_inbox_sign_in_with_opts(
+        &computer,
+        &receiver,
+        &google,
+        "acme",
+        "invoices",
+        Some(t_resign2),
+        true,
+    )?;
+    // Complete sign-in via `show` BEFORE the runner runs.
+    computer
+        .env
+        .instrukt(&computer.env.path(""))
+        .env("INSTRUKT_NOW", t_resign2.to_string())
+        .env(GOOGLE_OAUTH_URL_ENV, &google.base_url)
+        .env(GMAIL_API_URL_ENV, &google.base_url)
+        .args([
+            "company",
+            "mail",
+            "show",
+            &revoked1_ev_id,
+            "--company",
+            "acme",
+            "--json",
+        ])
+        .assert()
+        .success();
+    // Next runner tick (with empty `just_signed_in`) must still catch up `msg-revoked-2`.
+    tick_at(t_resign2);
+    let rows_resumed2 = read_event_types()?;
+    assert!(
+        rows_resumed2
+            .iter()
+            .any(|(t, env)| t == "company.mail.received" && env.contains("msg-revoked-2")),
+        "runner must catch up automatically even when CLI completed the sign-in first; rows={rows_resumed2:?}"
     );
 
     // 4. Expired historyId (404) recovery with pagination AND multi-label OR union:
@@ -1937,6 +2212,7 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
     std::fs::write(&clock_file, run_t0.to_string())?;
     let clock_env = format!("@{}", clock_file.display());
     google.clear_calls();
+    let history_before_start = google.history_responses_completed();
     let _runner = ChildGuard(
         computer
             .env
@@ -1949,21 +2225,19 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
             .stderr(std::process::Stdio::null())
             .spawn()?,
     );
-    // Wait for `instrukt run` startup catch-up read to settle before injecting the push failure.
+    // Wait until `instrukt run` has completed its startup catch-up history response.
     let start_deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while std::time::Instant::now() < start_deadline {
-        if google
-            .calls()
-            .iter()
-            .any(|c| c.method == "GET" && c.url.starts_with("/users/me/history"))
-        {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    while google.history_responses_completed() <= history_before_start {
+        assert!(
+            std::time::Instant::now() < start_deadline,
+            "timed out waiting for startup history read to finish; calls={:?}; logs={}",
+            google.calls(),
+            collect_logs(&computer.env)
+        );
+        std::thread::sleep(Duration::from_millis(50));
     }
-    std::thread::sleep(Duration::from_millis(200));
 
-    let calls_before_push = google.calls().len();
+    let history_before_push = google.history_responses_completed();
     {
         let mut st = lock_unpoisoned(&google.state);
         st.history_fail_once = Some((
@@ -1993,25 +2267,22 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
         &[("Authorization", &format!("Bearer {token}"))],
     );
     assert_eq!(push_status, 202, "push failed with body={push_resp}");
-    // Wait for the first push-triggered history read to hit the injected 403 rateLimitExceeded.
+    // Wait until the server has finished sending the injected 403 rateLimitExceeded response.
     let fail_deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while std::time::Instant::now() < fail_deadline {
-        if google.calls()[calls_before_push..]
-            .iter()
-            .any(|c| c.method == "GET" && c.url.starts_with("/users/me/history"))
-        {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    while google.history_responses_completed() <= history_before_push {
+        assert!(
+            std::time::Instant::now() < fail_deadline,
+            "timed out waiting for injected 403 history response; calls={:?}; logs={}",
+            google.calls(),
+            collect_logs(&computer.env)
+        );
+        std::thread::sleep(Duration::from_millis(50));
     }
-    // Wait past the 1s initial outside-gate backoff, then advance the runner's
-    // file clock to trigger its next wake with NO second push or watch renewal.
-    std::thread::sleep(Duration::from_millis(1200));
-    std::fs::write(
-        &clock_file,
-        (run_t0 + jiff::SignedDuration::from_mins(2)).to_string(),
-    )?;
+    // Advance the runner's file clock in a bounded poll loop until the runner
+    // retries past its 1s outside-gate backoff with NO second push or watch renewal.
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut clock_step = 1i64;
+    let mut last_clock_advance = std::time::Instant::now() - Duration::from_secs(1);
     let mut recovered_transient = false;
     while std::time::Instant::now() < deadline {
         if read_event_types()?
@@ -2021,7 +2292,15 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
             recovered_transient = true;
             break;
         }
-        std::thread::sleep(Duration::from_millis(150));
+        if last_clock_advance.elapsed() >= Duration::from_millis(400) {
+            std::fs::write(
+                &clock_file,
+                (run_t0 + jiff::SignedDuration::from_mins(2 * clock_step)).to_string(),
+            )?;
+            clock_step += 1;
+            last_clock_advance = std::time::Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
     assert!(
         recovered_transient,

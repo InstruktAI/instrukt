@@ -258,6 +258,6 @@ pub(super) fn complete_waiting_return(
         });
     };
     let return_id = request.registration.return_id.clone();
-    let login = complete_claimed_return(home, request, &pending, entry)?;
+    let login = complete_claimed_return(home, request, &pending, entry, None)?;
     Ok(login_key.ready(generation, &return_id, login, false))
 }
