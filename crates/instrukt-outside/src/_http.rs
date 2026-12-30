@@ -7,6 +7,7 @@ use std::time::Duration;
 use http::HeaderMap;
 use http::header::RETRY_AFTER;
 use jiff::Timestamp;
+use rustls_platform_verifier::BuilderVerifierExt as _;
 
 use crate::_gate::Settings;
 use crate::_judgment::{Extent, Named, Reason, Unavailable};
@@ -37,6 +38,21 @@ impl Default for ClientConfig {
 /// client initializes.
 pub fn ensure_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+/// The TLS client configuration of an SDK that brings its own transport, with
+/// the certificate checks [`build_client`]'s clients make: the operating
+/// system's verifier judges each server. On macOS that asks the system about
+/// the one chain in hand. Listing every certificate the computer trusts, as
+/// native root loading does, fails there while the system is busy.
+pub fn platform_tls_config() -> Result<rustls::ClientConfig, rustls::Error> {
+    let provider = rustls::crypto::ring::default_provider();
+    Ok(
+        rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(provider))
+            .with_safe_default_protocol_versions()?
+            .with_platform_verifier()?
+            .with_no_client_auth(),
+    )
 }
 
 const INVALID_URL_PLACEHOLDER: &str = "<invalid-url>";

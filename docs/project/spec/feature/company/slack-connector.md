@@ -92,6 +92,14 @@ disconnected at the wake that admits the change
 (`project/instrukt/spec/feature/runner/work-dispatch`: the runner works from its
 admitted configuration).
 
+<!-- planned:fix-slack-offline-on-trust-store-read-failure -->
+
+Each time it connects, the connector checks Slack's certificate against what the
+computer trusts at that moment. On macOS the system itself makes that check, so
+a computer that cannot list the certificates it trusts still reaches Slack.
+
+<!-- /planned:fix-slack-offline-on-trust-store-read-failure -->
+
 At admission the connector reads the scopes Slack names
 for its bot token; one the manifest requires that is missing withholds the
 connector with a finding naming it, except `files:read`,
@@ -799,6 +807,19 @@ And people keep writing in the channel and in other threads
 When the member edits that reply to tag the agent
 Then the agent receives the edited reply and answers in that thread
 ```
+
+<!-- planned:fix-slack-offline-on-trust-store-read-failure -->
+
+### UC-SL11: Be answered in Slack while the Mac cannot list the certificates it trusts
+
+```gherkin
+Given a company's agent serves its Slack workspace from a Mac
+And macOS cannot list the certificates the computer trusts
+When a member addresses the agent
+Then the message reaches the agent and the member receives its answer
+```
+
+<!-- /planned:fix-slack-offline-on-trust-store-read-failure -->
 
 
 ### Conversation display facts
