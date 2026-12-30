@@ -66,7 +66,6 @@ jobs:
       workspace_version: ${{ steps.plan.outputs.workspace_version }}
       target_commit: ${{ steps.plan.outputs.target_commit }}
       tag: ${{ steps.plan.outputs.tag }}
-      draft_id: ${{ steps.plan.outputs.draft_id }}
       pending_branch_sha: ${{ steps.plan.outputs.pending_branch_sha }}
       stale_candidate: ${{ steps.plan.outputs.stale_candidate }}
     steps:

@@ -63,9 +63,8 @@ emit_plan() {
     p_summary_file=$4
     p_target_commit=$5
     p_tag=$6
-    p_draft_id=$7
-    p_pending_sha=$8
-    p_stale=$9
+    p_pending_sha=$7
+    p_stale=$8
     {
         printf 'action=%s\n' "$p_action"
         printf 'operation=%s\n' "$p_operation"
@@ -73,7 +72,6 @@ emit_plan() {
         printf 'workspace_version=%s\n' "$workspace_version"
         printf 'target_commit=%s\n' "$p_target_commit"
         printf 'tag=%s\n' "$p_tag"
-        printf 'draft_id=%s\n' "$p_draft_id"
         printf 'pending_branch_sha=%s\n' "$p_pending_sha"
         printf 'stale_candidate=%s\n' "$p_stale"
     } >> "$github_output"
@@ -124,6 +122,10 @@ EOF
 }
 
 # Emit `promote` or `finish-draft` for a validated unpublished release commit.
+# Draft release listing on GitHub requires push access (`contents: write`), so
+# `plan` (which stays `contents: read`) routes any unpublished remote tag on
+# `HEAD`'s ancestry to `finish-draft`, where `publish-release.sh --finish-draft`
+# verifies the complete draft asset set with `contents: write` before publishing.
 route_promoted_release() {
     r_prep_sha=$1
     r_publish_sha=$2
@@ -134,18 +136,15 @@ route_promoted_release() {
     existing_tag_sha=$(tag_remote_sha "$r_tag")
     if [ -z "$existing_tag_sha" ]; then
         write_note "Promoting integrated release \`$r_tag\` at \`$r_publish_sha\` (prepared by \`$r_prep_sha\`)."
-        emit_plan promote release "$r_ver" "$r_summary_file" "$r_publish_sha" "$r_tag" "" "$pending_branch_sha" false
+        emit_plan promote release "$r_ver" "$r_summary_file" "$r_publish_sha" "$r_tag" "$pending_branch_sha" false
         exit 0
     fi
     if ! git merge-base --is-ancestor "$existing_tag_sha" "$head_sha" 2>/dev/null; then
         fail "remote tag $r_tag already points to $existing_tag_sha, which is not an ancestor of $head_sha"
     fi
-    targets=$("$script_dir/release-targets.sh")
-    draft_id=$(python3 -I "$script_dir/release-handoff.py" --check-draft-assets "$tmp/releases.json" "$r_tag" "$targets") \
-        || fail "remote tag $r_tag points to $existing_tag_sha without a complete draft release; manual recovery required without moving the tag"
-    write_note "Recovering interrupted publication of \`$r_tag\` at \`$existing_tag_sha\` from complete draft \`$draft_id\`."
+    write_note "Routing interrupted publication of \`$r_tag\` at \`$existing_tag_sha\` to \`finish-draft\` for draft verification and publication."
     : > "$tmp/empty.txt"
-    emit_plan finish-draft release "$r_ver" "$tmp/empty.txt" "$existing_tag_sha" "$r_tag" "$draft_id" "$pending_branch_sha" false
+    emit_plan finish-draft release "$r_ver" "$tmp/empty.txt" "$existing_tag_sha" "$r_tag" "$pending_branch_sha" false
     exit 0
 }
 
@@ -190,69 +189,68 @@ fi
 if [ "$event_name" = "push" ]; then
     write_note "Push commit \`$head_sha\` is not an unpublished release-preparation commit; skipping."
     : > "$tmp/empty.txt"
-    emit_plan noop release "" "$tmp/empty.txt" "$head_sha" "" "" "$pending_branch_sha" false
+    emit_plan noop release "" "$tmp/empty.txt" "$head_sha" "" "$pending_branch_sha" false
     exit 0
 fi
 
-# 2. Schedule or default workflow_dispatch: if main already carries an
-# unpublished higher workspace version from an earlier promoted release-preparation
-# commit (e.g. a later repair commit landed before publication completed):
-# - If the remote tag already points to an ancestor of HEAD with a complete
-#   draft release, recover publication via `finish-draft`.
-# - If the ancestor was an explicit `stated` request, preserve and promote that
-#   stated version and summary on HEAD.
+# 2. Schedule or default workflow_dispatch: if main carries an unpublished
+# workspace version (first release with no published baseline yet, or an
+# unpublished higher version from an earlier promoted release-preparation commit):
+# - If the remote tag already exists on an ancestor of HEAD (not yet published),
+#   route to `finish-draft`, where `publish-release.sh --finish-draft` verifies
+#   the complete draft release under `contents: write` and publishes it.
+# - Otherwise, if an ancestor was an explicit `stated` request, preserve and
+#   promote that stated version and summary on HEAD.
 # - If the ancestor was an automatic `judged` decision, fall through to `judge`
 #   so Claude judges `baseline..HEAD` fresh (and `route-release.sh` keeps the
 #   released version >= workspace_version so a weaker re-judgment never fails
 #   with a downgrade while a stronger judgment steps to a new candidate).
 workspace_tag="v$workspace_version"
 if [ "$input_operation" != "dry-run" ] && [ -z "$input_version" ] \
-    && [ -n "$baseline_version" ] \
     && ! tag_is_published "$workspace_tag" \
-    && python3 -I "$script_dir/release-handoff.py" --semver-gt "$workspace_version" "$baseline_version"; then
+    && { [ -z "$baseline_version" ] || python3 -I "$script_dir/release-handoff.py" --semver-gt "$workspace_version" "$baseline_version"; }; then
     existing_ws_tag_sha=$(tag_remote_sha "$workspace_tag")
     if [ -n "$existing_ws_tag_sha" ]; then
         if ! git merge-base --is-ancestor "$existing_ws_tag_sha" "$head_sha" 2>/dev/null; then
             fail "remote tag $workspace_tag already points to $existing_ws_tag_sha, which is not an ancestor of $head_sha"
         fi
-        targets=$("$script_dir/release-targets.sh")
-        draft_id=$(python3 -I "$script_dir/release-handoff.py" --check-draft-assets "$tmp/releases.json" "$workspace_tag" "$targets") \
-            || fail "remote tag $workspace_tag points to $existing_ws_tag_sha without a complete draft release; manual recovery required without moving the tag"
-        write_note "Recovering interrupted publication of \`$workspace_tag\` at \`$existing_ws_tag_sha\` from complete draft \`$draft_id\`."
+        write_note "Routing interrupted publication of \`$workspace_tag\` at \`$existing_ws_tag_sha\` to \`finish-draft\` for draft verification and publication."
         : > "$tmp/empty.txt"
-        emit_plan finish-draft release "$workspace_version" "$tmp/empty.txt" "$existing_ws_tag_sha" "$workspace_tag" "$draft_id" "$pending_branch_sha" false
+        emit_plan finish-draft release "$workspace_version" "$tmp/empty.txt" "$existing_ws_tag_sha" "$workspace_tag" "$pending_branch_sha" false
         exit 0
     fi
-    if [ -n "$baseline_commit" ] && git merge-base --is-ancestor "$baseline_commit" "$head_sha" 2>/dev/null; then
-        range_spec="${baseline_commit}..${head_sha}"
-    else
-        range_spec="$head_sha"
-    fi
-    git rev-list --first-parent "$range_spec" > "$tmp/ancestors.txt" \
-        || fail 'cannot inspect first-parent ancestry for unpublished release commit'
-    while IFS= read -r anc_sha; do
-        [ -n "$anc_sha" ] || continue
-        [ "$anc_sha" = "$head_sha" ] && continue
-        git show -s --format=%B "$anc_sha" > "$tmp/anc-msg.txt" \
-            || fail "cannot read commit message of $anc_sha"
-        python3 -I "$script_dir/release-handoff.py" --parse-candidate-message "$tmp/anc-msg.txt" \
-            > "$tmp/anc-meta.json" || fail "cannot parse metadata of $anc_sha"
-        anc_valid=$(json_field "$tmp/anc-meta.json" valid)
-        [ "$anc_valid" = "true" ] || continue
-        anc_ver=$(json_field "$tmp/anc-meta.json" version)
-        anc_tag=$(json_field "$tmp/anc-meta.json" tag)
-        anc_mode=$(json_field "$tmp/anc-meta.json" decision_mode)
-        anc_base_commit=$(json_field "$tmp/anc-meta.json" baseline_commit)
-        anc_source_commit=$(json_field "$tmp/anc-meta.json" source_commit)
-        if [ "$anc_ver" = "$workspace_version" ] && [ "$anc_base_commit" = "$baseline_commit" ]; then
-            validate_promoted_commit "$anc_sha" "$anc_source_commit"
-            if [ "$anc_mode" = "stated" ]; then
-                json_field "$tmp/anc-meta.json" summary > "$tmp/anc-summary.txt"
-                route_promoted_release "$anc_sha" "$head_sha" "$anc_ver" "$anc_tag" "$tmp/anc-summary.txt"
-            fi
-            break
+    if [ -n "$baseline_version" ]; then
+        if [ -n "$baseline_commit" ] && git merge-base --is-ancestor "$baseline_commit" "$head_sha" 2>/dev/null; then
+            range_spec="${baseline_commit}..${head_sha}"
+        else
+            range_spec="$head_sha"
         fi
-    done < "$tmp/ancestors.txt"
+        git rev-list --first-parent "$range_spec" > "$tmp/ancestors.txt" \
+            || fail 'cannot inspect first-parent ancestry for unpublished release commit'
+        while IFS= read -r anc_sha; do
+            [ -n "$anc_sha" ] || continue
+            [ "$anc_sha" = "$head_sha" ] && continue
+            git show -s --format=%B "$anc_sha" > "$tmp/anc-msg.txt" \
+                || fail "cannot read commit message of $anc_sha"
+            python3 -I "$script_dir/release-handoff.py" --parse-candidate-message "$tmp/anc-msg.txt" \
+                > "$tmp/anc-meta.json" || fail "cannot parse metadata of $anc_sha"
+            anc_valid=$(json_field "$tmp/anc-meta.json" valid)
+            [ "$anc_valid" = "true" ] || continue
+            anc_ver=$(json_field "$tmp/anc-meta.json" version)
+            anc_tag=$(json_field "$tmp/anc-meta.json" tag)
+            anc_mode=$(json_field "$tmp/anc-meta.json" decision_mode)
+            anc_base_commit=$(json_field "$tmp/anc-meta.json" baseline_commit)
+            anc_source_commit=$(json_field "$tmp/anc-meta.json" source_commit)
+            if [ "$anc_ver" = "$workspace_version" ] && [ "$anc_base_commit" = "$baseline_commit" ]; then
+                validate_promoted_commit "$anc_sha" "$anc_source_commit"
+                if [ "$anc_mode" = "stated" ]; then
+                    json_field "$tmp/anc-meta.json" summary > "$tmp/anc-summary.txt"
+                    route_promoted_release "$anc_sha" "$head_sha" "$anc_ver" "$anc_tag" "$tmp/anc-summary.txt"
+                fi
+                break
+            fi
+        done < "$tmp/ancestors.txt"
+    fi
 fi
 
 # 3. Schedule or workflow_dispatch: inspect any pending candidate branch.
@@ -281,7 +279,7 @@ if [ -n "$pending_branch_sha" ]; then
                 if [ "$input_operation" != "dry-run" ] && [ -z "$input_version" ]; then
                     write_note "Release candidate \`$p_tag\` at \`$pending_branch_sha\` for current \`main\` (\`$head_sha\`) is already pending integration on \`$candidate_branch\`."
                     : > "$tmp/empty.txt"
-                    emit_plan noop release "" "$tmp/empty.txt" "$head_sha" "$p_tag" "" "$pending_branch_sha" false
+                    emit_plan noop release "" "$tmp/empty.txt" "$head_sha" "$p_tag" "$pending_branch_sha" false
                     exit 0
                 fi
             else
@@ -299,4 +297,4 @@ if [ -n "$pending_branch_sha" ]; then
     fi
 fi
 
-emit_plan judge "$input_operation" "$effective_version" "$tmp/effective-summary.txt" "$head_sha" "" "" "$pending_branch_sha" "$stale_candidate"
+emit_plan judge "$input_operation" "$effective_version" "$tmp/effective-summary.txt" "$head_sha" "" "$pending_branch_sha" "$stale_candidate"

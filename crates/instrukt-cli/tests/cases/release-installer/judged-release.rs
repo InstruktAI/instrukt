@@ -696,6 +696,7 @@ fn plan_handles_stale_candidate_stated_preservation_retire_and_interrupted_draft
         .collect();
     assets.push(serde_json::json!({"name": "SHA256SUMS"}));
     assets.push(serde_json::json!({"name": "install.sh"}));
+    // Plan runs with contents: read, so GitHub's List Releases API omits drafts.
     std::fs::write(
         &releases_file,
         serde_json::json!([
@@ -706,13 +707,6 @@ fn plan_handles_stale_candidate_stated_preservation_retire_and_interrupted_draft
                 "prerelease": false,
                 "published_at": "2026-12-30T00:00:00Z",
                 "assets": []
-            },
-            {
-                "id": 99,
-                "tag_name": "v1.0.0",
-                "draft": true,
-                "prerelease": false,
-                "assets": assets
             }
         ])
         .to_string(),
@@ -737,7 +731,31 @@ fn plan_handles_stale_candidate_stated_preservation_retire_and_interrupted_draft
     let recover_kv = parse_github_output(&recover_out);
     assert_eq!(recover_kv["action"], "finish-draft");
     assert_eq!(recover_kv["tag"], "v1.0.0");
-    assert_eq!(recover_kv["draft_id"], "99");
+    assert_eq!(recover_kv["target_commit"], b_sha);
+
+    // finish-draft runs with contents: write, where drafts are visible.
+    std::fs::write(
+        &releases_file,
+        serde_json::json!([
+            {
+                "id": 10,
+                "tag_name": "v0.1.0",
+                "draft": false,
+                "prerelease": false,
+                "published_at": "2026-12-30T00:00:00Z",
+                "assets": []
+            },
+            {
+                "id": 99,
+                "tag_name": "v1.0.0",
+                "draft": true,
+                "prerelease": false,
+                "assets": assets
+            }
+        ])
+        .to_string(),
+    )
+    .unwrap();
 
     std::fs::remove_file(&calls).ok();
     let finish = env
@@ -1005,6 +1023,7 @@ fn plan_recovers_complete_draft_for_tagged_ancestor_after_main_advances() {
         .collect();
     assets.push(serde_json::json!({"name": "SHA256SUMS"}));
     assets.push(serde_json::json!({"name": "install.sh"}));
+    // Plan runs with contents: read (drafts omitted by GitHub API).
     std::fs::write(
         &releases_file,
         serde_json::json!([
@@ -1015,13 +1034,6 @@ fn plan_recovers_complete_draft_for_tagged_ancestor_after_main_advances() {
                 "prerelease": false,
                 "published_at": "2026-12-30T00:00:00Z",
                 "assets": []
-            },
-            {
-                "id": 77,
-                "tag_name": "v1.0.0",
-                "draft": true,
-                "prerelease": false,
-                "assets": assets
             }
         ])
         .to_string(),
@@ -1045,7 +1057,142 @@ fn plan_recovers_complete_draft_for_tagged_ancestor_after_main_advances() {
     let kv = parse_github_output(&plan_out);
     assert_eq!(kv["action"], "finish-draft");
     assert_eq!(kv["target_commit"], b_sha);
-    assert_eq!(kv["draft_id"], "77");
+    assert_eq!(kv["tag"], "v1.0.0");
+
+    // finish-draft runs with contents: write (drafts visible) at the tagged commit.
+    std::fs::write(
+        &releases_file,
+        serde_json::json!([
+            {
+                "id": 10,
+                "tag_name": "v0.1.0",
+                "draft": false,
+                "prerelease": false,
+                "published_at": "2026-12-30T00:00:00Z",
+                "assets": []
+            },
+            {
+                "id": 77,
+                "tag_name": "v1.0.0",
+                "draft": true,
+                "prerelease": false,
+                "assets": assets
+            }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let tagged_checkout = env.clone_repo(&remote, "tagged-100");
+    tagged_checkout.git(["checkout", "--quiet", "--detach", &b_sha]);
+    let finish = env
+        .command(Path::new("/bin/sh"), tagged_checkout.path())
+        .arg(repo_script("publish-release.sh"))
+        .arg("--finish-draft")
+        .env("RELEASE_TAG", "v1.0.0")
+        .env("RELEASE_COMMIT", &b_sha)
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .output()
+        .unwrap();
+    assert!(
+        finish.status.success(),
+        "{}",
+        String::from_utf8_lossy(&finish.stderr)
+    );
+}
+
+#[test]
+fn plan_recovers_interrupted_first_release_draft_even_after_main_advances() {
+    let mut env = TestEnv::new();
+    let calls = env.path("gh-calls");
+    // No published releases yet; read-only plan sees an empty list even when a draft exists.
+    let releases_file = install_gh_stub(&mut env, &calls, "[]");
+    let remote = env.bare_remote("origin");
+    let (repo, r1_sha) = seed_workspace_repo(&env, &remote, "first-release", "0.1.0");
+
+    // Simulate interrupted first release: tag v0.1.0 pushed at r1_sha while still a draft.
+    env.git(&remote, ["update-ref", "refs/tags/v0.1.0", &r1_sha]);
+
+    // 1. Scheduled run at r1_sha routes to finish-draft without seeing drafts.
+    let out1 = env.path("plan-first-at-tag");
+    let plan1 = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("plan-release.sh"))
+        .env("GITHUB_EVENT_NAME", "schedule")
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .env("GITHUB_OUTPUT", &out1)
+        .output()
+        .unwrap();
+    assert!(
+        plan1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan1.stderr)
+    );
+    let kv1 = parse_github_output(&out1);
+    assert_eq!(kv1["action"], "finish-draft");
+    assert_eq!(kv1["tag"], "v0.1.0");
+    assert_eq!(kv1["target_commit"], r1_sha);
+
+    // 2. Main moves on while v0.1.0 is still a draft -> scheduled run still recovers at r1_sha.
+    repo.write("crates/alpha/src/lib.rs", "pub fn ok() { /* later */ }\n");
+    repo.commit("feat: later commit on main");
+    repo.git(["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+
+    let out2 = env.path("plan-first-after-advance");
+    let plan2 = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("plan-release.sh"))
+        .env("GITHUB_EVENT_NAME", "schedule")
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .env("GITHUB_OUTPUT", &out2)
+        .output()
+        .unwrap();
+    assert!(
+        plan2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan2.stderr)
+    );
+    let kv2 = parse_github_output(&out2);
+    assert_eq!(kv2["action"], "finish-draft");
+    assert_eq!(kv2["tag"], "v0.1.0");
+    assert_eq!(kv2["target_commit"], r1_sha);
+
+    // 3. finish-draft (contents: write) verifies complete draft assets and publishes at r1_sha.
+    let mut assets: Vec<serde_json::Value> = TARGETS
+        .iter()
+        .map(|t| serde_json::json!({"name": format!("instrukt-v0.1.0-{t}.tar.gz")}))
+        .collect();
+    assets.push(serde_json::json!({"name": "SHA256SUMS"}));
+    assets.push(serde_json::json!({"name": "install.sh"}));
+    std::fs::write(
+        &releases_file,
+        serde_json::json!([{
+            "id": 55,
+            "tag_name": "v0.1.0",
+            "draft": true,
+            "prerelease": false,
+            "assets": assets
+        }])
+        .to_string(),
+    )
+    .unwrap();
+
+    let tagged = env.clone_repo(&remote, "first-tagged");
+    tagged.git(["checkout", "--quiet", "--detach", &r1_sha]);
+    let finish = env
+        .command(Path::new("/bin/sh"), tagged.path())
+        .arg(repo_script("publish-release.sh"))
+        .arg("--finish-draft")
+        .env("RELEASE_TAG", "v0.1.0")
+        .env("RELEASE_COMMIT", &r1_sha)
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .output()
+        .unwrap();
+    assert!(
+        finish.status.success(),
+        "{}",
+        String::from_utf8_lossy(&finish.stderr)
+    );
+    assert_eq!(env.git(&remote, ["rev-parse", "refs/tags/v0.1.0"]), r1_sha);
 }
 
 #[test]
