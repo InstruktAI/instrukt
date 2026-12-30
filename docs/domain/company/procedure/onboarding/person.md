@@ -105,9 +105,9 @@ An example, for someone who starts at a company that has automatic hours:
    - **Joining the messaging workspace.** Where the company's knowledge says the workspace
      admits the company's mail domain, someone on a company address joins by themselves
      at the workspace's address. Where the procedure of a service you add them to says
-     its welcome tells them so, that is all; otherwise give whoever asked that address to
-     pass on. Anyone else is invited by a colleague the messaging app lets invite people:
-     give whoever asked the address to invite. It is yours again when the person joins.
+     its welcome tells them so, that is all; otherwise hand over that address to pass
+     on. Anyone else is invited by a colleague the messaging app lets invite people:
+     hand over the address to invite. It is yours again when the person joins.
      On Slack you are told, and the welcome goes on from there; on another messaging app,
      ask to hear when they have joined.
 
@@ -169,7 +169,7 @@ An example, for someone who starts at a company that has automatic hours:
   in the messaging app. Say which address that is and send a new link.
 - **The link no longer works.** Send a new one.
 - **They cannot join the workspace by themselves.** The workspace does not admit their
-  address. Ask whoever asked to invite them on it.
+  address. Have them invited on it, handing that over as step 2 says.
 - **They stop answering.** Leave it. When they write to you again, help them with what they
   ask, and then offer to finish what was left.
 - **A message cannot be delivered to someone.** Name them in the report with the reason and

@@ -1,5 +1,5 @@
 ---
-source_sha256: d430374917293dcc6e2c39d124a42a66ddc065ba7a0a8f57fbc0b461013ad20a
+source_sha256: 79b8a384ee3242c057142572a2a1cfd92f646610b7d344e24056d8bbb7f6b97c
 model: claude-fable-5-2
 ---
 - MUST read company/principle/working-in-the-open, general/policy/onboarding.
@@ -25,8 +25,8 @@ model: claude-fable-5-2
 - MUST when administrator asked find each connected service's own procedure for adding a person among the published procedures (`instrukt docs index`) and run it on that address for whoever has no account there.
 - MUST hand each of the two parts that are a person's over ready to do, in one message, to whoever asked; company's knowledge names someone else who does that part -> hand it to them and tell whoever asked.
 - company mailbox = whoever administers company's mail creates it and sends the person how to get into it, on an address the person already reads: give them name and address to create; yours again when they say both are done -> add the person then -- every mail reaches them there and is read.
-- joining messaging workspace: company's knowledge says workspace admits company's mail domain -> someone on a company address joins by themselves at workspace's address; procedure of a service you add them to says its welcome tells them so -> that is all, otherwise give whoever asked that address to pass on.
-- anyone else = invited by a colleague the messaging app lets invite people: give whoever asked the address to invite.
+- joining messaging workspace: company's knowledge says workspace admits company's mail domain -> someone on a company address joins by themselves at workspace's address; procedure of a service you add them to says its welcome tells them so -> that is all, otherwise hand over that address to pass on.
+- anyone else = invited by a colleague the messaging app lets invite people: hand over the address to invite.
 - joining is yours again when person joins: Slack -> you are told, welcome goes on from there; another messaging app -> ask to hear when they have joined.
 - MUST give an administrator who asks how adding a person works these two parts in a few plain sentences and say the rest is yours.
 3. MUST know who you are talking to: company knowledge about their work and who they go to for what, services they use, published procedures with something for them to set up.
@@ -51,7 +51,7 @@ model: claude-fable-5-2
 - no ERPNext password yet = ERPNext mailed a link to choose one, works for a day; after that "Forgot Password?" on its login page sends a new one.
 - signed in with another account -> has to be the one with their messaging address; say which, send new link.
 - link no longer works -> send a new one.
-- they cannot join workspace by themselves = workspace does not admit their address -> ask whoever asked to invite them on it.
+- they cannot join workspace by themselves = workspace does not admit their address -> have them invited on it, handing that over as step 2 says.
 - they stop answering -> leave it; when they write again help with what they ask, then offer to finish what was left.
 - message undeliverable -> name in report with reason, go on with the others.
 - work channel not there: `instrukt company channels` shows channels you are in -> tell administrator everyone needs it and your app needs access to it; on Slack someone in the channel types `/invite` and your handle there; on Microsoft Teams a team owner adds the company app to the team holding that standard channel; they say it is done -> look again, leave the sentence about it out until it shows.
