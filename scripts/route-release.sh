@@ -18,6 +18,8 @@ released=${JUDGE_RELEASED:-false}
 dry_run=${JUDGE_DRY_RUN:-false}
 decision_mode=${JUDGE_DECISION_MODE:-}
 decided_version=${JUDGE_VERSION:-}
+judge_commit=${JUDGE_COMMIT:-}
+expected_commit=${EXPECTED_COMMIT:-}
 workspace_version=${WORKSPACE_VERSION:?WORKSPACE_VERSION is required}
 stale_candidate=${PLAN_STALE_CANDIDATE:-false}
 pending_sha=${PLAN_PENDING_BRANCH_SHA:-}
@@ -56,6 +58,12 @@ if [ "$released" != "true" ]; then
 fi
 
 [ -n "$decided_version" ] || fail 'JUDGE_VERSION is empty for a released decision'
+
+if [ -n "$expected_commit" ]; then
+    [ -n "$judge_commit" ] || fail 'JUDGE_COMMIT is empty for a released decision'
+    [ "$judge_commit" = "$expected_commit" ] \
+        || fail "judged commit $judge_commit does not match workflow commit $expected_commit"
+fi
 
 if [ "$decided_version" = "$workspace_version" ]; then
     emit_route publish "v$workspace_version" false

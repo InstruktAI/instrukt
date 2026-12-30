@@ -26,8 +26,8 @@ on:
         type: string
         default: ""
   # edge-release.yml passes ref and edge_verified_sha for the selected nightly
-  # green main revision (full workspace); release.yml passes ref for the judged
-  # main revision.
+  # green main revision (full workspace); release.yml checks the judged main
+  # revision via default github.sha.
   workflow_call:
     inputs:
       ref:

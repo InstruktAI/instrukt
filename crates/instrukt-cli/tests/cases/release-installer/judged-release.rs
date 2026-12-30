@@ -249,24 +249,49 @@ fn release_commit_steps_version_deterministically_and_refuses_noop_or_downgrade(
         vec!["Cargo.lock", "Cargo.toml", "skills/instrukt/SKILL.md"]
     );
 
-    let meta = env
-        .command(Path::new(env!("CARGO")), repo_a.path())
-        .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
+    // Verify version agreement and TOML/lockfile consistency without spawning
+    // `cargo` (CI nextest shard runners run prebuilt binaries without rustup).
+    let check_ver = env
+        .command(Path::new("/bin/sh"), repo_a.path())
+        .arg(repo_script("check-release-version.sh"))
+        .arg("v0.3.0")
         .output()
         .unwrap();
     assert!(
-        meta.status.success(),
+        check_ver.status.success(),
         "{}",
-        String::from_utf8_lossy(&meta.stderr)
+        String::from_utf8_lossy(&check_ver.stderr)
     );
-    let parsed: serde_json::Value = serde_json::from_slice(&meta.stdout).unwrap();
-    let versions: Vec<(&str, &str)> = parsed["packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| (p["name"].as_str().unwrap(), p["version"].as_str().unwrap()))
-        .collect();
-    assert_eq!(versions, vec![("alpha", "0.3.0"), ("beta", "0.3.0")]);
+    let parsed_out = env
+        .command(Path::new("python3"), repo_a.path())
+        .args([
+            "-I",
+            "-c",
+            concat!(
+                "import json, tomllib\n",
+                "manifest = tomllib.load(open('Cargo.toml', 'rb'))\n",
+                "lock = tomllib.load(open('Cargo.lock', 'rb'))\n",
+                "print(json.dumps({\n",
+                "  'workspace_version': manifest['workspace']['package']['version'],\n",
+                "  'dep_alpha': manifest['workspace']['dependencies']['alpha']['version'],\n",
+                "  'packages': [[p['name'], p['version']] for p in lock['package']],\n",
+                "}))\n",
+            ),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        parsed_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&parsed_out.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&parsed_out.stdout).unwrap();
+    assert_eq!(parsed["workspace_version"], "0.3.0");
+    assert_eq!(parsed["dep_alpha"], "0.3.0");
+    assert_eq!(
+        parsed["packages"],
+        serde_json::json!([["alpha", "0.3.0"], ["beta", "0.3.0"]])
+    );
 }
 
 #[test]
@@ -1205,6 +1230,31 @@ fn route_release_distinguishes_publish_step_and_floor_promotion() {
     assert!(
         stderr.contains("refusing to downgrade"),
         "unexpected stderr: {stderr}"
+    );
+
+    // 5. Mismatched JUDGE_COMMIT vs EXPECTED_COMMIT -> refused fail-closed
+    let out_mismatch = env.path("route-commit-mismatch");
+    let commit_mismatch = env
+        .command(Path::new("/bin/sh"), &work_dir)
+        .arg(repo_script("route-release.sh"))
+        .env("JUDGE_RELEASED", "true")
+        .env("JUDGE_DRY_RUN", "false")
+        .env("JUDGE_DECISION_MODE", "judged")
+        .env("JUDGE_VERSION", "0.2.0")
+        .env("JUDGE_COMMIT", "a".repeat(40))
+        .env("EXPECTED_COMMIT", "b".repeat(40))
+        .env("WORKSPACE_VERSION", "0.2.0")
+        .env("GITHUB_OUTPUT", &out_mismatch)
+        .output()
+        .unwrap();
+    assert!(
+        !commit_mismatch.status.success(),
+        "expected mismatched judged commit to fail closed"
+    );
+    let mismatch_err = String::from_utf8_lossy(&commit_mismatch.stderr);
+    assert!(
+        mismatch_err.contains("does not match workflow commit"),
+        "unexpected stderr: {mismatch_err}"
     );
 }
 

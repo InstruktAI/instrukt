@@ -54,6 +54,7 @@ concurrency:
 
 jobs:
   plan:
+    if: ${{ github.event_name == 'schedule' || github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -118,6 +119,8 @@ jobs:
           JUDGE_DRY_RUN: ${{ needs.judge.outputs.dry-run }}
           JUDGE_DECISION_MODE: ${{ needs.judge.outputs.decision-mode }}
           JUDGE_VERSION: ${{ needs.judge.outputs.version }}
+          JUDGE_COMMIT: ${{ needs.judge.outputs.commit }}
+          EXPECTED_COMMIT: ${{ github.sha }}
           WORKSPACE_VERSION: ${{ needs.plan.outputs.workspace_version }}
           PLAN_STALE_CANDIDATE: ${{ needs.plan.outputs.stale_candidate }}
           PLAN_PENDING_BRANCH_SHA: ${{ needs.plan.outputs.pending_branch_sha }}
@@ -132,7 +135,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ needs.judge.outputs.commit }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -191,15 +194,13 @@ jobs:
     needs: [route, judge]
     if: ${{ !cancelled() && needs.route.outputs.next_action == 'publish' }}
     uses: ./.github/workflows/macos.yml
-    with:
-      ref: ${{ needs.judge.outputs.commit }}
 
   build:
     needs: [route, judge, checks, macos]
     if: ${{ !cancelled() && needs.route.outputs.next_action == 'publish' && needs.checks.result == 'success' && needs.macos.result == 'success' }}
     uses: ./.github/workflows/build-release.yml
     with:
-      ref: ${{ needs.judge.outputs.commit }}
+      ref: ${{ github.sha }}
       targets: all
       release_label: ${{ needs.route.outputs.release_tag }}
 
@@ -212,7 +213,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ needs.judge.outputs.commit }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
