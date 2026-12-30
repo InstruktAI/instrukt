@@ -502,7 +502,7 @@ The stable commands, for when a release exists:
 
 ```sh
 curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh
-npx skills add InstruktAI/instrukt@v0.1.0 --skill instrukt -g -y
+npx skills add InstruktAI/instrukt@v<version> --skill instrukt -g -y
 ```
 
 - The installer verifies `SHA256SUMS` and writes only the `instrukt` binary, to `$INSTRUKT_INSTALL_DIR`, `$XDG_BIN_HOME` or `~/.local/bin`.
