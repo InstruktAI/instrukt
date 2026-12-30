@@ -1617,16 +1617,16 @@ again without a second effect.
 
 - What it says of itself: its name, whether it is a build computer, and any
   projects it is fetching or could not fetch, with their causes.
-- Whether it takes a todo of a project, naming the project's repository
-  (`github.repository`, `owner/name`) as an optional field. A build computer
-  that lacks the project's published code makes sure of the named repository
-  through its runtime, publishes a finished clone through the existing
-  publication path, and declines meanwhile without holding up the asker's
-  five-second window — also when a person chose that computer; a project without
-  a named repository is declined for lacking the code. A computer that takes the
-  todo answers with where its runtime starts the session and the model that
-  session runs on, chosen there because accounts are that computer's. One that
-  does not names the reason.
+- Whether it takes a todo of a project, naming the project's GitHub repository
+  (`owner/name`, from `github.repository` or the remote its default branch
+  tracks) as an optional field. A build computer that lacks the project's
+  published code makes sure of the named repository through its runtime,
+  publishes a finished clone through the existing publication path, and declines
+  meanwhile without holding up the asker's five-second window — also when a
+  person chose that computer; a project without a GitHub repository is declined
+  for lacking the code. A computer that takes the todo answers with where its
+  runtime starts the session and the model that session runs on, chosen there
+  because accounts are that computer's. One that does not names the reason.
 
 <!-- /planned-change:agents-get-their-surroundings-in-shape -->
 - That the runtime it named is its own. The home computer has just signed in

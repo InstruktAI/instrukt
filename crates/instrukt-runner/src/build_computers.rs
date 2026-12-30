@@ -357,8 +357,11 @@ impl<'a> BuildComputers<'a> {
         let repository = PublishedRecord::load(self.home, project)
             .ok()
             .flatten()
-            .and_then(|record| Configuration::load(self.home, Some(&record.checkout)).ok())
-            .and_then(|config| config.github_repository().ok().flatten().map(str::to_owned));
+            .and_then(|record| {
+                let config = Configuration::load(self.home, Some(&record.checkout)).ok()?;
+                let api_url = config.github_api_url().ok()?;
+                instrukt_core::github::repository(&config, api_url, &record.checkout).ok()
+            });
         let message = PeerMessage::Offer {
             project: project.clone(),
             role: role.clone(),
