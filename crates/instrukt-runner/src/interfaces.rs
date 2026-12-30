@@ -1699,11 +1699,25 @@ pub struct CompanyInboxSyncRequest<'a> {
     pub home: &'a instrukt_core::home::Home,
     pub env: &'a instrukt_core::config::Env,
     pub admitted: &'a instrukt_core::config::Admitted,
+    /// Freshly push-notified `(company, inbox)` pairs from `change-notices`.
     pub noticed: &'a std::collections::BTreeSet<(
         instrukt_core::ids::ProjectSlug,
         instrukt_core::ids::ProjectSlug,
     )>,
+    /// Previously noticed/owed `(company, inbox)` pairs whose delta read failed
+    /// transiently and must be retried without needing another push or renewal.
+    pub owed_deltas: &'a std::collections::BTreeSet<(
+        instrukt_core::ids::ProjectSlug,
+        instrukt_core::ids::ProjectSlug,
+    )>,
+    /// `(company, inbox)` pairs whose pending OAuth sign-in just completed,
+    /// triggering immediate automatic catch-up on enabled inboxes.
+    pub just_signed_in: &'a std::collections::BTreeSet<(
+        instrukt_core::ids::ProjectSlug,
+        instrukt_core::ids::ProjectSlug,
+    )>,
     pub service_start: bool,
+    pub gate: &'a instrukt_outside::Gate,
     pub meter: &'a instrukt_outside::CallMeter,
     pub now: jiff::Timestamp,
 }
@@ -1775,12 +1789,20 @@ pub trait CompanyPorts: Send + Sync {
         Ok(())
     }
     /// Handles push-triggered company shared-mailbox arrival notices, startup
-    /// catch-up, and ~daily watch renewal (zero periodic mailbox scans).
+    /// catch-up, post-sign-in catch-up, and ~daily watch renewal (zero periodic
+    /// mailbox scans). Returns any `(company, inbox)` pairs whose delta read
+    /// remains owed after a transient provider error or outside-gate wait.
     fn sync_company_inboxes(
         &self,
         _request: CompanyInboxSyncRequest<'_>,
-    ) -> Result<(), CompanyError> {
-        Ok(())
+    ) -> Result<
+        std::collections::BTreeSet<(
+            instrukt_core::ids::ProjectSlug,
+            instrukt_core::ids::ProjectSlug,
+        )>,
+        CompanyError,
+    > {
+        Ok(std::collections::BTreeSet::new())
     }
     /// Whether `admitted` hosts any company's connector.
     fn demand(&self, admitted: &instrukt_core::config::Admitted) -> bool;

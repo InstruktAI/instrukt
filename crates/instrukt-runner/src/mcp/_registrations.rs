@@ -363,6 +363,28 @@ pub(crate) fn ensure_company_client_registration(
     ingress_url: Option<&str>,
     now: Timestamp,
 ) -> Result<Registration, McpError> {
+    ensure_company_client_registration_named(
+        home,
+        company,
+        server.as_str(),
+        client,
+        issuer,
+        ingress_url,
+        now,
+    )
+}
+
+/// Ensure a company-scoped declared client registration for an arbitrary
+/// runner-owned namespace key (e.g. a server slug or reserved `inbox:<key>`).
+pub(super) fn ensure_company_client_registration_named(
+    home: &Home,
+    company: &ProjectSlug,
+    server: &str,
+    client: &SignInClient,
+    issuer: &str,
+    ingress_url: Option<&str>,
+    now: Timestamp,
+) -> Result<Registration, McpError> {
     let source = SecretSource::Company(company.clone());
     let client_id = resolve_secret_from(home, &source, &client.id)?;
     let secret_digest = client
@@ -372,14 +394,13 @@ pub(crate) fn ensure_company_client_registration(
         .transpose()?;
 
     if let Some(read) = StateRead::open(&home.opened(instrukt_core::home::Opening::Quiet))?
-        && let Some(row) =
-            query_company_row(read.conn(), read.path(), company.as_str(), server.as_str())?
+        && let Some(row) = query_company_row(read.conn(), read.path(), company.as_str(), server)?
         && row.client_id == client_id
         && row.secret_digest == secret_digest
     {
         if !row.issuer.is_empty() && !issuer.is_empty() && row.issuer != issuer {
             return Err(McpError::Server {
-                server: server.to_string(),
+                server: server.to_owned(),
                 cause: format!(
                     "discovered authorization server `{issuer}` does not match declared client's pinned issuer `{}`; restore `url` to the pinned authorization server or rotate `sign_in.client` credentials as the local operator to rebind",
                     row.issuer
@@ -398,7 +419,7 @@ pub(crate) fn ensure_company_client_registration(
     let mut db = StateDb::open(home)?;
     let path = db.path().to_path_buf();
     let result: Result<Result<Registration, String>, StateDbError> = db.write(|tx| {
-        if let Some(row) = query_company_row(tx, &path, company.as_str(), server.as_str())? {
+        if let Some(row) = query_company_row(tx, &path, company.as_str(), server)? {
             if row.client_id == client_id && row.secret_digest == secret_digest {
                 if !row.issuer.is_empty() && !issuer.is_empty() && row.issuer != issuer {
                     return Ok(Err(format!(
@@ -441,7 +462,7 @@ pub(crate) fn ensure_company_client_registration(
             params![
                 fresh_return_id,
                 company.as_str(),
-                server.as_str(),
+                server,
                 issuer,
                 client_id,
                 secret_digest,
@@ -464,7 +485,7 @@ pub(crate) fn ensure_company_client_registration(
     match result.map_err(McpError::State)? {
         Ok(reg) => Ok(reg),
         Err(cause) => Err(McpError::Server {
-            server: server.to_string(),
+            server: server.to_owned(),
             cause,
         }),
     }

@@ -293,9 +293,13 @@ pub(super) fn tick_phase(
         cx.wiring.company.as_deref(),
         now,
     );
+    let owed = OwedSources::default();
     if let Some(company) = cx.wiring.company.as_deref() {
         crate::mcp::complete_pending_company_sign_ins(cx.home, cx.env, company, cx.meter, now);
     }
+    let completed_inboxes =
+        crate::mcp::inbox::complete_pending_inbox_sign_ins(cx.home, &admitted, cx.meter, now);
+    owed.put_completed_inboxes(completed_inboxes);
     crate::outside_calls::notify_nearing_allowances(
         cx.home,
         admitted.global(),
@@ -342,7 +346,6 @@ pub(super) fn tick_phase(
         Arc::new(std::time::Instant::now),
         instrukt_outside::Report::log(),
     );
-    let owed = OwedSources::default();
     let woke = event_platform(cx, &state, &admitted, false).and_then(|platform| {
         wake(
             cx,
@@ -537,6 +540,8 @@ fn run(
     let mut evaluation = crate::computer_fleet::EvaluationHost::default();
     let mut peer_commands = crate::computer_fleet::CommandHost::default();
     let (supervise, mut supervision) = tokio::sync::mpsc::channel::<()>(8);
+    // Transient in-process owed source reads retained across wakes in `run`.
+    let owed = OwedSources::default();
     let company = cx.wiring.company.as_ref();
     let initial = current.get();
     crate::jailed::reap_on_startup(cx.home, &initial, clock());
@@ -553,6 +558,12 @@ fn run(
             now,
         );
     }
+    owed.put_completed_inboxes(crate::mcp::inbox::complete_pending_inbox_sign_ins(
+        cx.home,
+        &initial,
+        cx.meter,
+        clock(),
+    ));
     let publisher: Arc<dyn crate::interfaces::ConversationPublisher> =
         Arc::new(consumers::LiveConversationPublisher::new(current.clone()));
     let mut conv_consumer = consumers::ConversationConsumerHost::new(supervise.clone());
@@ -615,8 +626,6 @@ fn run(
     // The first wake after runner service startup runs a safety sweep regardless
     // of when an earlier process swept, then hands off to `runner.sweep` cadence.
     let mut service_start = true;
-    // Transient in-process owed GitHub reads retained across wakes in `run`.
-    let owed = OwedSources::default();
     // Ephemeral rotating cursor for obsolete feedback start retirement across sweeps.
     let mut feedback_retirement_cursor: Option<(String, String)> = None;
     loop {
@@ -694,6 +703,9 @@ fn run(
             conv_consumer.reconcile(cx, &state, &current, &admitted, &clock);
             conv_consumer.check_connectors(&admitted, connections.as_mut());
         }
+        owed.put_completed_inboxes(crate::mcp::inbox::complete_pending_inbox_sign_ins(
+            cx.home, &admitted, cx.meter, woke_at,
+        ));
         if platform.is_some() && (handover_pending || platform_transport != transport_settings) {
             handover_pending = true;
             if readers
@@ -940,18 +952,26 @@ fn run(
                             && let Some(company) = cx.wiring.company.as_deref()
                         {
                             let now = clock();
-                            if let Err(error) = company.sync_company_inboxes(
+                            let empty = std::collections::BTreeSet::new();
+                            match company.sync_company_inboxes(
                                 crate::interfaces::CompanyInboxSyncRequest {
                                     home: cx.home,
                                     env: cx.env,
                                     admitted: &admitted,
                                     noticed: &noticed_inboxes,
+                                    owed_deltas: &empty,
+                                    just_signed_in: &empty,
                                     service_start: false,
+                                    gate: &outside_gate,
                                     meter: cx.meter,
                                     now,
                                 },
                             ) {
-                                tracing::warn!(event = "company_inbox_sync_failed", %error);
+                                Ok(still_owed) => owed.put_company_inboxes(still_owed),
+                                Err(error) => {
+                                    owed.put_company_inboxes(noticed_inboxes.clone());
+                                    tracing::warn!(event = "company_inbox_sync_failed", %error);
+                                }
                             }
                             let log = DbEventLog::new(state.clone(), now);
                             if log
@@ -1428,6 +1448,18 @@ struct OwedSources {
         >,
     >,
     reflection_sweep: std::sync::Mutex<std::collections::BTreeSet<instrukt_core::ids::ProjectSlug>>,
+    company_inboxes: std::sync::Mutex<
+        std::collections::BTreeSet<(
+            instrukt_core::ids::ProjectSlug,
+            instrukt_core::ids::ProjectSlug,
+        )>,
+    >,
+    completed_inboxes: std::sync::Mutex<
+        std::collections::BTreeSet<(
+            instrukt_core::ids::ProjectSlug,
+            instrukt_core::ids::ProjectSlug,
+        )>,
+    >,
 }
 
 impl OwedSources {
@@ -1450,6 +1482,7 @@ impl OwedSources {
     }
 
     fn retain_mailbox(&self, mailbox: &consumers::ChangeNoticeBox) {
+        self.put_company_inboxes(mailbox.take_company_inboxes());
         for (project, notices) in mailbox.take_all() {
             let mut owed = self.take_project(&project);
             owed.retain_notices(&notices, false);
@@ -1501,6 +1534,64 @@ impl OwedSources {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(project);
+    }
+
+    fn take_company_inboxes(
+        &self,
+    ) -> std::collections::BTreeSet<(
+        instrukt_core::ids::ProjectSlug,
+        instrukt_core::ids::ProjectSlug,
+    )> {
+        let mut guard = self
+            .company_inboxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *guard)
+    }
+
+    fn put_company_inboxes(
+        &self,
+        inboxes: std::collections::BTreeSet<(
+            instrukt_core::ids::ProjectSlug,
+            instrukt_core::ids::ProjectSlug,
+        )>,
+    ) {
+        if inboxes.is_empty() {
+            return;
+        }
+        self.company_inboxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(inboxes);
+    }
+
+    fn take_completed_inboxes(
+        &self,
+    ) -> std::collections::BTreeSet<(
+        instrukt_core::ids::ProjectSlug,
+        instrukt_core::ids::ProjectSlug,
+    )> {
+        let mut guard = self
+            .completed_inboxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *guard)
+    }
+
+    fn put_completed_inboxes(
+        &self,
+        inboxes: std::collections::BTreeSet<(
+            instrukt_core::ids::ProjectSlug,
+            instrukt_core::ids::ProjectSlug,
+        )>,
+    ) {
+        if inboxes.is_empty() {
+            return;
+        }
+        self.completed_inboxes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(inboxes);
     }
 }
 
@@ -1672,19 +1763,29 @@ fn wake(
     let noticed_inboxes = platform
         .map(|platform| platform.notices.take_company_inboxes())
         .unwrap_or_default();
-    if let Some(company) = cx.wiring.company.as_deref()
-        && let Err(error) =
-            company.sync_company_inboxes(crate::interfaces::CompanyInboxSyncRequest {
-                home: cx.home,
-                env: cx.env,
-                admitted,
-                noticed: &noticed_inboxes,
-                service_start: mode.service_start,
-                meter: cx.meter,
-                now,
-            })
-    {
-        tracing::warn!(event = "company_inbox_sync_failed", %error);
+    let owed_inboxes = owed.take_company_inboxes();
+    let completed_inboxes = owed.take_completed_inboxes();
+    if let Some(company) = cx.wiring.company.as_deref() {
+        match company.sync_company_inboxes(crate::interfaces::CompanyInboxSyncRequest {
+            home: cx.home,
+            env: cx.env,
+            admitted,
+            noticed: &noticed_inboxes,
+            owed_deltas: &owed_inboxes,
+            just_signed_in: &completed_inboxes,
+            service_start: mode.service_start,
+            gate: outside_gate,
+            meter: cx.meter,
+            now,
+        }) {
+            Ok(still_owed) => owed.put_company_inboxes(still_owed),
+            Err(error) => {
+                owed.put_company_inboxes(noticed_inboxes);
+                owed.put_company_inboxes(owed_inboxes);
+                owed.put_completed_inboxes(completed_inboxes);
+                tracing::warn!(event = "company_inbox_sync_failed", %error);
+            }
+        }
     }
     if !round_notices.is_empty() {
         tracing::debug!(

@@ -50,15 +50,15 @@ pub(super) use _company::{
     company_login_status, request_company_sign_in_attention, sign_in_command,
 };
 
-const SIGN_IN_WAIT_SECS: u64 = 90;
-const COMPANY_SIGN_IN_LIFETIME_SECS: i64 = 86_400;
+pub(super) const SIGN_IN_WAIT_SECS: u64 = 90;
+pub(super) const COMPANY_SIGN_IN_LIFETIME_SECS: i64 = 86_400;
 const OPERATOR_SIGN_IN_LIFETIME_SECS: i64 = 600;
 /// The key's person for a login that belongs to the company itself.
-const COMPANY_ITSELF: &str = "";
+pub(super) const COMPANY_ITSELF: &str = "";
 /// How long an open link is waited on before a call replaces it with a fresh one.
 const FRESH_LINK_AFTER_SECS: i64 = 600;
 /// How long a claimed return may take to exchange before a new sign-in may start.
-const EXCHANGE_LIFETIME_SECS: i64 = 600;
+pub(super) const EXCHANGE_LIFETIME_SECS: i64 = 600;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Result of `instrukt mcp check-ingress [--json]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -69,43 +69,43 @@ pub struct IngressCheckReport {
     pub callback_verified: bool,
 }
 
-struct RawStoredLogin {
-    resource: String,
-    subject: Option<String>,
-    return_id: String,
-    raw_access_token: String,
-    expires_at: Option<String>,
-    checked: i32,
-    raw_refresh_token: Option<String>,
-    renewing_until: Option<String>,
-    account: Option<String>,
+pub(super) struct RawStoredLogin {
+    pub(super) resource: String,
+    pub(super) subject: Option<String>,
+    pub(super) return_id: String,
+    pub(super) raw_access_token: String,
+    pub(super) expires_at: Option<String>,
+    pub(super) checked: i32,
+    pub(super) raw_refresh_token: Option<String>,
+    pub(super) renewing_until: Option<String>,
+    pub(super) account: Option<String>,
 }
 
-struct StoredLogin {
-    resource: String,
-    subject: Option<String>,
+pub(super) struct StoredLogin {
+    pub(super) resource: String,
+    pub(super) subject: Option<String>,
     /// The address this login was accepted for, where one is on record.
-    account: Option<String>,
-    return_id: String,
-    access_token: String,
-    raw_access_token: String,
-    expires_at: Option<String>,
-    checked: i32,
-    refresh_token: Option<String>,
-    raw_refresh_token: Option<String>,
-    renewing_until: Option<String>,
+    pub(super) account: Option<String>,
+    pub(super) return_id: String,
+    pub(super) access_token: String,
+    pub(super) raw_access_token: String,
+    pub(super) expires_at: Option<String>,
+    pub(super) checked: i32,
+    pub(super) refresh_token: Option<String>,
+    pub(super) raw_refresh_token: Option<String>,
+    pub(super) renewing_until: Option<String>,
 }
 
 /// The database key and both token contexts must identify the same login.
 #[derive(Clone, Copy)]
 pub(super) struct LoginKey<'a> {
-    company: &'a str,
-    person: &'a str,
-    server: &'a str,
+    pub(super) company: &'a str,
+    pub(super) person: &'a str,
+    pub(super) server: &'a str,
 }
 
 impl<'a> LoginKey<'a> {
-    fn new(company: &'a ProjectSlug, person: &'a str, server: &'a str) -> Self {
+    pub(super) fn new(company: &'a ProjectSlug, person: &'a str, server: &'a str) -> Self {
         Self {
             company: company.as_str(),
             person,
@@ -145,7 +145,7 @@ impl<'a> LoginKey<'a> {
             .unwrap_or(0))
     }
 
-    fn query_raw_login(
+    pub(super) fn query_raw_login(
         self,
         conn: &Connection,
         path: &Path,
@@ -174,7 +174,7 @@ impl<'a> LoginKey<'a> {
         .map_err(StateDbError::sqlite(path))
     }
 
-    fn decrypt_login(
+    pub(super) fn decrypt_login(
         self,
         raw: RawStoredLogin,
         key: &StateCredentialKey,
@@ -200,7 +200,7 @@ impl<'a> LoginKey<'a> {
         })
     }
 
-    fn encrypt_login_tokens(
+    pub(super) fn encrypt_login_tokens(
         self,
         key: &StateCredentialKey,
         access_token: &str,
@@ -607,7 +607,7 @@ fn oauth_client_config(
 
 /// Start an OAuth 2.1 PKCE S256 authorization flow through `rmcp`'s
 /// `AuthorizationManager`, returning `(auth_link, state, code_verifier)`.
-fn start_oauth_authorization(
+pub(super) fn start_oauth_authorization(
     server_url: &str,
     auth: &DiscoveredAuth,
     registration: &Registration,
@@ -797,7 +797,7 @@ impl<'a> LoginKey<'a> {
     /// computer tells which clients share a project. So the issuer and the
     /// account decide, and an unknown one counts as the same. It matters where
     /// a company's own login is on either side.
-    fn shares_grant(self, home: &Home, issuer: &str, account: Option<&str>) -> bool {
+    pub(super) fn shares_grant(self, home: &Home, issuer: &str, account: Option<&str>) -> bool {
         let shared = StateRead::open(home).and_then(|read| {
             let Some(read) = read else { return Ok(false) };
             read.conn()
@@ -881,7 +881,12 @@ impl<'a> LoginKey<'a> {
         })
     }
 
-    fn clear(self, tx: &Connection, path: &Path, now: Timestamp) -> Result<usize, StateDbError> {
+    pub(super) fn clear(
+        self,
+        tx: &Connection,
+        path: &Path,
+        now: Timestamp,
+    ) -> Result<usize, StateDbError> {
         let now_str = now.to_string();
         let mut affected = 0;
         tx.execute(
@@ -923,7 +928,7 @@ impl<'a> LoginKey<'a> {
             .map_err(StateDbError::sqlite(read.path()))
     }
 
-    fn expire(
+    pub(super) fn expire(
         self,
         conn: &Connection,
         path: &Path,
@@ -1742,12 +1747,27 @@ fn wait_and_complete(
     }
 }
 
-fn close_sign_in_failure(home: &Home, state_digest: &str, state_name: &str, cause: &str) -> bool {
-    let Ok(mut db) = StateDb::open(home) else {
-        return false;
+pub(super) fn close_sign_in_failure(
+    home: &Home,
+    state_digest: &str,
+    state_name: &str,
+    cause: &str,
+) -> bool {
+    let mut db = match StateDb::open(home) {
+        Ok(db) => db,
+        Err(error) => {
+            tracing::warn!(
+                target: "instrukt_runner::mcp",
+                event = "mcp_sign_in_close_failed",
+                state = state_name,
+                %error,
+                "failed opening state database to close failed sign-in"
+            );
+            return false;
+        }
     };
     let path = db.path().to_path_buf();
-    db.write::<_, StateDbError>(|tx| {
+    match db.write::<_, StateDbError>(|tx| {
         let changed = tx
             .execute(
                 "UPDATE mcp_sign_ins
@@ -1762,8 +1782,19 @@ fn close_sign_in_failure(home: &Home, state_digest: &str, state_name: &str, caus
             )
             .map_err(StateDbError::sqlite(&path))?;
         Ok(changed > 0)
-    })
-    .unwrap_or(false)
+    }) {
+        Ok(changed) => changed,
+        Err(error) => {
+            tracing::warn!(
+                target: "instrukt_runner::mcp",
+                event = "mcp_sign_in_close_failed",
+                state = state_name,
+                %error,
+                "failed committing closed state on sign-in row"
+            );
+            false
+        }
+    }
 }
 
 fn send_outcome_dm(
@@ -1823,15 +1854,15 @@ fn send_outcome_dm(
     }
 }
 
-struct ParsedTokenResponse {
-    access_token: String,
-    refresh_token: Option<String>,
-    granted_scopes: Option<String>,
-    expires_at: Option<String>,
-    id_token: Option<String>,
+pub(super) struct ParsedTokenResponse {
+    pub(super) access_token: String,
+    pub(super) refresh_token: Option<String>,
+    pub(super) granted_scopes: Option<String>,
+    pub(super) expires_at: Option<String>,
+    pub(super) id_token: Option<String>,
 }
 
-fn parse_token_response(
+pub(super) fn parse_token_response(
     response: &OAuthTokenResponse,
     now: Timestamp,
 ) -> Result<ParsedTokenResponse, String> {
@@ -2682,7 +2713,7 @@ fn complete_claimed_return(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn exchange_code_via_rmcp(
+pub(super) fn exchange_code_via_rmcp(
     server_url: &str,
     auth: &DiscoveredAuth,
     registration: &Registration,
@@ -2783,7 +2814,7 @@ fn verify_declared_identity(
         })
 }
 
-fn fetch_userinfo_json(
+pub(super) fn fetch_userinfo_json(
     userinfo_endpoint: &str,
     access_token: &str,
     auth: &DiscoveredAuth,
@@ -2812,7 +2843,10 @@ fn fetch_userinfo_json(
     serde_json::from_str(&text).map_err(|_| "UserInfo response is not JSON".to_owned())
 }
 
-fn verify_userinfo_claims(ui: &Value, expected_sub: Option<&str>) -> Result<String, String> {
+pub(super) fn verify_userinfo_claims(
+    ui: &Value,
+    expected_sub: Option<&str>,
+) -> Result<String, String> {
     if let Some(sub) = expected_sub
         && ui.get("sub").and_then(Value::as_str) != Some(sub)
     {
@@ -2848,7 +2882,7 @@ fn verify_oidc_userinfo(
 /// Best-effort RFC 7009 revocation using `oauth2::basic::BasicClient` over the
 /// gated `AdmittedOAuthHttpClient` (revokes `refresh_token` when present, else
 /// `access_token`).
-fn revoke_direct(
+pub(super) fn revoke_direct(
     auth: &DiscoveredAuth,
     client_id: &str,
     client_secret: Option<&str>,
@@ -2965,13 +2999,13 @@ fn recheck_renewed_identity(
     }
 }
 
-enum RefreshOutcome {
+pub(super) enum RefreshOutcome {
     Refreshed(OAuthTokenResponse),
     Rejected,
     Failed(String),
 }
 
-fn refresh_via_rmcp(
+pub(super) fn refresh_via_rmcp(
     server_url: &str,
     auth: &DiscoveredAuth,
     registration: &Registration,

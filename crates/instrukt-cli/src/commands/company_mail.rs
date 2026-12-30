@@ -292,7 +292,7 @@ pub fn run(
             for inbox in &inboxes {
                 regs.push(
                     ensure_inbox_registration(&ctx.home, &company, inbox, now)
-                        .map_err(anyhow::Error::msg)?,
+                        .map_err(|e| anyhow::anyhow!("{e}"))?,
                 );
             }
             if json {
@@ -329,7 +329,7 @@ pub fn run(
                     anyhow::anyhow!("inbox `{inbox}` is not declared for `{company}`")
                 })?;
             let started = start_inbox_sign_in(&ctx.home, &company, &target, now)
-                .map_err(anyhow::Error::msg)?;
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
             if json {
                 ctx.out.json(&started)?;
             } else {
@@ -343,8 +343,8 @@ pub fn run(
         }
         CompanyMailCommand::SignOut { inbox, company } => {
             let company = resolve_target_company(bound_company, company.as_ref())?;
-            let removed =
-                sign_out_inbox(&ctx.home, &company, &inbox, now).map_err(anyhow::Error::msg)?;
+            let removed = sign_out_inbox(&ctx.home, &company, &inbox, now, Some(&ctx.meter))
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
             if removed {
                 ctx.out.line(&format!(
                     "Cleared company inbox login for `{company}/{inbox}`."

@@ -14,6 +14,7 @@ mod _issuer_proof;
 mod _logins;
 mod _oauth;
 mod _operation;
+pub mod inbox;
 pub use _operation::{Access, Listed, Operation};
 mod _registrations;
 mod _sign_in_store;

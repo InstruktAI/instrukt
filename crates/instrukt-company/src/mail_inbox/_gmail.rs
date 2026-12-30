@@ -3,22 +3,25 @@
 //! (`project/instrukt/adr/0014-direct-gmail-rest-client-for-company-inboxes`,
 //! `project/instrukt/spec/feature/company/mail-arrival-events`).
 //!
-//! Exposes strictly five read-only operations: `watch`, `list_history`,
-//! `list_recent_inbox_messages`, `get_profile_history_id`, `get_message`, and
-//! `get_attachment_bytes`. Zero send, draft, modify, or delete endpoints exist.
+//! Exposes strictly five read-only operations over six Gmail v1 endpoints:
+//! `watch` (`POST /users/me/watch`), `list_history` (`GET /users/me/history`),
+//! `recover_expired_history` (`GET /users/me/profile` + `GET /users/me/messages`),
+//! `get_message` (`GET /users/me/messages/{id}`), and `get_attachment_bytes`
+//! (`GET /users/me/messages/{id}/attachments/{attachmentId}`).
+//! Zero send, draft, modify, or delete endpoints exist.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
 
 use base64::Engine as _;
 use instrukt_outside::http::{
-    ClientConfig, build_direct_single_send_client, read_bounded_body, send_metered,
+    ClientConfig, build_direct_single_send_client, read_bounded_body, retry_after, send_metered,
 };
-use instrukt_outside::{CallKey, CallMeter, ChargeRule};
+use instrukt_outside::{CallKey, CallMeter, ChargeRule, Named};
+use instrukt_runner::mcp::inbox::is_loopback_http_url;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use super::_oauth::is_loopback_http_url;
 use super::_pdf::MAX_PDF_BYTES;
 
 /// Percent-encoding set for Gmail URL path segments: keeps ASCII alphanumerics,
@@ -34,15 +37,23 @@ const GMAIL_API_BASE: &str = "https://gmail.googleapis.com/gmail/v1";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_JSON_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
 /// Base64 encoding inflates 25 MiB binary by ~33% plus JSON wrapper overhead.
 const MAX_ATTACHMENT_RESPONSE_BYTES: usize = (MAX_PDF_BYTES * 4) / 3 + 64 * 1024;
-const MAX_HISTORY_PAGES: usize = 20;
+const MAX_HISTORY_PAGES: usize = 50;
+const MAX_RECOVERY_PAGES_PER_LABEL: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GmailError {
     Unauthorized,
+    PermissionDenied(String),
+    RateLimited {
+        retry_after: Option<Named>,
+        detail: String,
+    },
     NotFound,
     HistoryExpired,
+    IncompleteRecovery(String),
     TooLarge,
     Unavailable(String),
 }
@@ -107,13 +118,110 @@ fn build_client() -> Result<reqwest::Client, GmailError> {
     .map_err(|_| GmailError::Unavailable("failed creating Gmail HTTP client".into()))
 }
 
-fn map_status_error(status: reqwest::StatusCode, is_history: bool) -> GmailError {
+#[derive(Deserialize)]
+struct GoogleErrorEnvelope {
+    #[serde(default)]
+    error: Option<GoogleErrorDetail>,
+}
+
+#[derive(Deserialize)]
+struct GoogleErrorDetail {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    errors: Vec<GoogleErrorReason>,
+}
+
+#[derive(Deserialize)]
+struct GoogleErrorReason {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// Extracts only the closed Google API error `reason` (or `status`) identifier
+/// from a Gmail error JSON body — never echoing free-text `message` fields.
+fn parse_google_error_reason(body: &[u8]) -> Option<String> {
+    let parsed: GoogleErrorEnvelope = serde_json::from_slice(body).ok()?;
+    let detail = parsed.error?;
+    let raw = detail
+        .errors
+        .into_iter()
+        .find_map(|e| e.reason)
+        .or(detail.status)?;
+    let trimmed = raw.trim();
+    if !trimmed.is_empty()
+        && trimmed.len() <= 64
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn map_error_response(
+    status: reqwest::StatusCode,
+    named_wait: Option<Named>,
+    body: &[u8],
+    is_history: bool,
+) -> GmailError {
     match status.as_u16() {
-        401 | 403 => GmailError::Unauthorized,
+        401 => GmailError::Unauthorized,
+        429 => GmailError::RateLimited {
+            retry_after: named_wait,
+            detail: "Gmail API rate limited (HTTP 429)".into(),
+        },
+        403 => {
+            let reason = parse_google_error_reason(body);
+            match reason.as_deref() {
+                Some(
+                    r @ ("rateLimitExceeded"
+                    | "userRateLimitExceeded"
+                    | "dailyLimitExceeded"
+                    | "quotaExceeded"
+                    | "sharingRateLimitExceeded"
+                    | "backendError"),
+                ) => GmailError::RateLimited {
+                    retry_after: named_wait,
+                    detail: format!("Gmail API quota or rate limit (HTTP 403 {r})"),
+                },
+                Some("authError") => GmailError::Unauthorized,
+                Some(other) => GmailError::PermissionDenied(format!(
+                    "Gmail API denied permission (HTTP 403 {other})"
+                )),
+                None => GmailError::PermissionDenied("Gmail API denied access (HTTP 403)".into()),
+            }
+        }
         404 if is_history => GmailError::HistoryExpired,
         404 => GmailError::NotFound,
         code => GmailError::Unavailable(format!("Gmail API returned HTTP {code}")),
     }
+}
+
+async fn read_or_map_error(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    is_history: bool,
+    too_large_on_overflow: bool,
+    overflow_label: &'static str,
+) -> Result<Vec<u8>, GmailError> {
+    let status = resp.status();
+    if !status.is_success() {
+        let named_wait = retry_after(resp.headers(), Timestamp::now());
+        let body = read_bounded_body(resp, MAX_ERROR_BODY_BYTES)
+            .await
+            .unwrap_or_default();
+        return Err(map_error_response(status, named_wait, &body, is_history));
+    }
+    read_bounded_body(resp, max_bytes).await.map_err(|_| {
+        if too_large_on_overflow {
+            GmailError::TooLarge
+        } else {
+            GmailError::Unavailable(overflow_label.into())
+        }
+    })
 }
 
 /// Calls `POST /users/me/watch` to register or renew push notifications for
@@ -143,12 +251,14 @@ pub fn watch(
         )
         .await
         .map_err(|_| GmailError::Unavailable("Gmail watch endpoint unreachable".into()))?;
-        if !resp.status().is_success() {
-            return Err(map_status_error(resp.status(), false));
-        }
-        read_bounded_body(resp, MAX_JSON_RESPONSE_BYTES)
-            .await
-            .map_err(|_| GmailError::Unavailable("Gmail watch response exceeded size limit".into()))
+        read_or_map_error(
+            resp,
+            MAX_JSON_RESPONSE_BYTES,
+            false,
+            false,
+            "Gmail watch response exceeded size limit",
+        )
+        .await
     })
     .map_err(|_| GmailError::Unavailable("async runtime unavailable".into()))??;
 
@@ -174,6 +284,10 @@ pub fn watch(
 
 /// Calls `GET /users/me/history` starting from `start_history_id` for
 /// `messageAdded` and `labelAdded` events within `label_ids`.
+///
+/// Fails closed with [`GmailError::IncompleteRecovery`] if pagination hits the
+/// safety page cap with `nextPageToken` still present so the caller never
+/// advances the cursor past unread messages.
 pub fn list_history(
     access_token: &str,
     start_history_id: &str,
@@ -191,6 +305,7 @@ pub fn list_history(
     let mut ordered_ids = Vec::new();
     let mut first_history_id: Option<String> = None;
     let mut page_token: Option<String> = None;
+    let mut exhausted = false;
 
     for _ in 0..MAX_HISTORY_PAGES {
         let mut url = url::Url::parse(&format!("{base}/users/me/history"))
@@ -198,6 +313,7 @@ pub fn list_history(
         {
             let mut pairs = url.query_pairs_mut();
             pairs.append_pair("startHistoryId", start_history_id);
+            pairs.append_pair("maxResults", "500");
             pairs.append_pair("historyTypes", "messageAdded");
             pairs.append_pair("historyTypes", "labelAdded");
             if let Some(label) = single_label {
@@ -217,14 +333,14 @@ pub fn list_history(
             )
             .await
             .map_err(|_| GmailError::Unavailable("Gmail history endpoint unreachable".into()))?;
-            if !resp.status().is_success() {
-                return Err(map_status_error(resp.status(), true));
-            }
-            read_bounded_body(resp, MAX_JSON_RESPONSE_BYTES)
-                .await
-                .map_err(|_| {
-                    GmailError::Unavailable("Gmail history response exceeded limit".into())
-                })
+            read_or_map_error(
+                resp,
+                MAX_JSON_RESPONSE_BYTES,
+                true,
+                false,
+                "Gmail history response exceeded limit",
+            )
+            .await
         })
         .map_err(|_| GmailError::Unavailable("async runtime unavailable".into()))??;
 
@@ -296,8 +412,17 @@ pub fn list_history(
         }
         match page.next_page_token.filter(|t| !t.trim().is_empty()) {
             Some(token) => page_token = Some(token),
-            None => break,
+            None => {
+                exhausted = true;
+                break;
+            }
         }
+    }
+
+    if !exhausted {
+        return Err(GmailError::IncompleteRecovery(format!(
+            "Gmail history delta exceeded {MAX_HISTORY_PAGES} pages; holding cursor without advancing"
+        )));
     }
 
     Ok(HistoryDelta {
@@ -307,8 +432,13 @@ pub fn list_history(
 }
 
 /// Bounded fallback invoked ONLY when `users.history.list` returns HTTP 404
-/// (expired `historyId`): lists recent messages with configured labels after
-/// `after_epoch_secs` and returns them together with the current profile `historyId`.
+/// (expired `historyId`): reads the current profile `historyId` and paginates
+/// `users.messages.list` per configured label (OR semantics matching `watch`
+/// and `history.list`), deduplicating across labels.
+///
+/// Fails closed with [`GmailError::IncompleteRecovery`] if any label exceeds
+/// the safety page cap with `nextPageToken` still present so the cursor never
+/// advances past unread messages.
 pub fn recover_expired_history(
     access_token: &str,
     after_epoch_secs: i64,
@@ -331,12 +461,14 @@ pub fn recover_expired_history(
         )
         .await
         .map_err(|_| GmailError::Unavailable("Gmail profile endpoint unreachable".into()))?;
-        if !resp.status().is_success() {
-            return Err(map_status_error(resp.status(), false));
-        }
-        read_bounded_body(resp, 64 * 1024)
-            .await
-            .map_err(|_| GmailError::Unavailable("Gmail profile response exceeded limit".into()))
+        read_or_map_error(
+            resp,
+            64 * 1024,
+            false,
+            false,
+            "Gmail profile response exceeded limit",
+        )
+        .await
     })
     .map_err(|_| GmailError::Unavailable("async runtime unavailable".into()))??;
 
@@ -350,57 +482,93 @@ pub fn recover_expired_history(
     let current_history_id = json_id_to_string(&profile.history_id)
         .ok_or_else(|| GmailError::Unavailable("Gmail profile omitted historyId".into()))?;
 
-    // 2. Bounded recent messages list (max 100) since `after_epoch_secs`.
-    let mut url = url::Url::parse(&format!("{base}/users/me/messages"))
-        .map_err(|_| GmailError::Unavailable("invalid Gmail messages URL".into()))?;
-    {
-        let mut pairs = url.query_pairs_mut();
-        pairs.append_pair("maxResults", "100");
-        pairs.append_pair("q", &format!("after:{}", after_epoch_secs.max(0)));
-        for label in label_ids {
-            pairs.append_pair("labelIds", label);
-        }
-    }
-    let url_str: String = url.into();
-    let list_key = CallKey::new("gmail", scope, "mail_inbox.gmail.recovery_list");
-    let list_bytes = instrukt_outside::runtime::block_on(async {
-        let resp = send_metered(
-            client.get(&url_str).bearer_auth(access_token),
-            meter,
-            &list_key,
-            ChargeRule::AllCharged,
-        )
-        .await
-        .map_err(|_| GmailError::Unavailable("Gmail messages endpoint unreachable".into()))?;
-        if !resp.status().is_success() {
-            return Err(map_status_error(resp.status(), false));
-        }
-        read_bounded_body(resp, MAX_JSON_RESPONSE_BYTES)
-            .await
-            .map_err(|_| {
-                GmailError::Unavailable("Gmail messages list response exceeded limit".into())
-            })
-    })
-    .map_err(|_| GmailError::Unavailable("async runtime unavailable".into()))??;
-
+    // 2. Paginate `users.messages.list` per configured label (logical OR across
+    //    labels, since Gmail treats multiple `labelIds` query parameters as AND).
     #[derive(Deserialize)]
     struct WireMsgList {
         #[serde(default)]
         messages: Vec<WireMsgId>,
+        #[serde(rename = "nextPageToken")]
+        next_page_token: Option<String>,
     }
     #[derive(Deserialize)]
     struct WireMsgId {
         id: String,
     }
-    let list: WireMsgList = serde_json::from_slice(&list_bytes)
-        .map_err(|_| GmailError::Unavailable("invalid Gmail messages list JSON".into()))?;
+
+    let list_key = CallKey::new("gmail", scope, "mail_inbox.gmail.recovery_list");
+    let query_labels: Vec<Option<&str>> = if label_ids.is_empty() {
+        vec![None]
+    } else {
+        label_ids.iter().map(|l| Some(l.as_str())).collect()
+    };
+
     let mut ids = Vec::new();
     let mut seen = BTreeSet::new();
-    for msg in list.messages {
-        if !msg.id.trim().is_empty() && seen.insert(msg.id.clone()) {
-            ids.push(msg.id);
+    let after_q = format!("after:{}", after_epoch_secs.max(0));
+
+    for label in query_labels {
+        let mut page_token: Option<String> = None;
+        let mut exhausted = false;
+        for _ in 0..MAX_RECOVERY_PAGES_PER_LABEL {
+            let mut url = url::Url::parse(&format!("{base}/users/me/messages"))
+                .map_err(|_| GmailError::Unavailable("invalid Gmail messages URL".into()))?;
+            {
+                let mut pairs = url.query_pairs_mut();
+                pairs.append_pair("maxResults", "500");
+                pairs.append_pair("q", &after_q);
+                if let Some(label_id) = label {
+                    pairs.append_pair("labelIds", label_id);
+                }
+                if let Some(ref token) = page_token {
+                    pairs.append_pair("pageToken", token);
+                }
+            }
+            let url_str: String = url.into();
+            let list_bytes = instrukt_outside::runtime::block_on(async {
+                let resp = send_metered(
+                    client.get(&url_str).bearer_auth(access_token),
+                    meter,
+                    &list_key,
+                    ChargeRule::AllCharged,
+                )
+                .await
+                .map_err(|_| {
+                    GmailError::Unavailable("Gmail messages endpoint unreachable".into())
+                })?;
+                read_or_map_error(
+                    resp,
+                    MAX_JSON_RESPONSE_BYTES,
+                    false,
+                    false,
+                    "Gmail messages list response exceeded limit",
+                )
+                .await
+            })
+            .map_err(|_| GmailError::Unavailable("async runtime unavailable".into()))??;
+
+            let list: WireMsgList = serde_json::from_slice(&list_bytes)
+                .map_err(|_| GmailError::Unavailable("invalid Gmail messages list JSON".into()))?;
+            for msg in list.messages {
+                if !msg.id.trim().is_empty() && seen.insert(msg.id.clone()) {
+                    ids.push(msg.id);
+                }
+            }
+            match list.next_page_token.filter(|t| !t.trim().is_empty()) {
+                Some(token) => page_token = Some(token),
+                None => {
+                    exhausted = true;
+                    break;
+                }
+            }
+        }
+        if !exhausted {
+            return Err(GmailError::IncompleteRecovery(format!(
+                "Gmail expired-cursor recovery exceeded {MAX_RECOVERY_PAGES_PER_LABEL} pages for label; holding cursor without advancing"
+            )));
         }
     }
+
     Ok(HistoryDelta {
         message_ids: ids,
         latest_history_id: current_history_id,
@@ -429,12 +597,14 @@ pub fn get_message(
         )
         .await
         .map_err(|_| GmailError::Unavailable("Gmail get_message endpoint unreachable".into()))?;
-        if !resp.status().is_success() {
-            return Err(map_status_error(resp.status(), false));
-        }
-        read_bounded_body(resp, MAX_JSON_RESPONSE_BYTES)
-            .await
-            .map_err(|_| GmailError::Unavailable("Gmail message response exceeded limit".into()))
+        read_or_map_error(
+            resp,
+            MAX_JSON_RESPONSE_BYTES,
+            false,
+            false,
+            "Gmail message response exceeded limit",
+        )
+        .await
     })
     .map_err(|_| GmailError::Unavailable("async runtime unavailable".into()))??;
 
@@ -578,12 +748,14 @@ pub fn get_attachment_bytes(
         )
         .await
         .map_err(|_| GmailError::Unavailable("Gmail attachment endpoint unreachable".into()))?;
-        if !resp.status().is_success() {
-            return Err(map_status_error(resp.status(), false));
-        }
-        read_bounded_body(resp, MAX_ATTACHMENT_RESPONSE_BYTES)
-            .await
-            .map_err(|_| GmailError::TooLarge)
+        read_or_map_error(
+            resp,
+            MAX_ATTACHMENT_RESPONSE_BYTES,
+            false,
+            true,
+            "Gmail attachment exceeded size limit",
+        )
+        .await
     })
     .map_err(|_| GmailError::Unavailable("async runtime unavailable".into()))??;
 
@@ -637,5 +809,42 @@ fn json_i64(v: &serde_json::Value) -> Option<i64> {
         serde_json::Value::Number(n) => n.as_i64(),
         serde_json::Value::String(s) => s.trim().parse::<i64>().ok(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_gmail_403_reasons_accurately_without_false_revocation() {
+        let rate_limit = br#"{"error":{"code":403,"errors":[{"reason":"rateLimitExceeded","message":"User-rate limit exceeded"}]}}"#;
+        assert!(matches!(
+            map_error_response(reqwest::StatusCode::FORBIDDEN, None, rate_limit, false),
+            GmailError::RateLimited { .. }
+        ));
+
+        let quota = br#"{"error":{"code":403,"errors":[{"reason":"userRateLimitExceeded"}]}}"#;
+        assert!(matches!(
+            map_error_response(reqwest::StatusCode::FORBIDDEN, None, quota, false),
+            GmailError::RateLimited { .. }
+        ));
+
+        let perms = br#"{"error":{"code":403,"errors":[{"reason":"insufficientPermissions"}]}}"#;
+        assert!(matches!(
+            map_error_response(reqwest::StatusCode::FORBIDDEN, None, perms, false),
+            GmailError::PermissionDenied(_)
+        ));
+
+        let auth_err = br#"{"error":{"code":403,"errors":[{"reason":"authError"}]}}"#;
+        assert_eq!(
+            map_error_response(reqwest::StatusCode::FORBIDDEN, None, auth_err, false),
+            GmailError::Unauthorized
+        );
+
+        assert_eq!(
+            map_error_response(reqwest::StatusCode::UNAUTHORIZED, None, b"{}", false),
+            GmailError::Unauthorized
+        );
     }
 }

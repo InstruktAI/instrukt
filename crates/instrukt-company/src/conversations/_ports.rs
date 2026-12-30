@@ -686,17 +686,14 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
     fn sync_company_inboxes(
         &self,
         request: instrukt_runner::interfaces::CompanyInboxSyncRequest<'_>,
-    ) -> Result<(), CompanyError> {
-        let _ = crate::mail_inbox::sync_company_inboxes(
-            request.home,
-            request.admitted,
-            request.noticed,
-            request.service_start,
-            request.meter,
-            request.now,
-        )
-        .map_err(CompanyError)?;
-        Ok(())
+    ) -> Result<
+        std::collections::BTreeSet<(
+            instrukt_core::ids::ProjectSlug,
+            instrukt_core::ids::ProjectSlug,
+        )>,
+        CompanyError,
+    > {
+        crate::mail_inbox::sync_company_inboxes(request).map_err(CompanyError)
     }
 
     fn demand(&self, admitted: &Admitted) -> bool {

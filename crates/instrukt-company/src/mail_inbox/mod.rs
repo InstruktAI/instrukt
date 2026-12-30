@@ -4,7 +4,6 @@
 //! `project/instrukt/adr/0014-direct-gmail-rest-client-for-company-inboxes`).
 
 pub mod _gmail;
-pub mod _oauth;
 pub mod _pdf;
 pub mod _store;
 
@@ -13,36 +12,54 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use instrukt_core::config::{Admitted, CompanyInboxConfig, Configuration};
+use instrukt_core::config::{CompanyInboxConfig, Configuration};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::machine::machine_id;
-use instrukt_outside::{CallMeter, Gate};
+use instrukt_outside::{
+    Attempted, Backoff, CallMeter, Extent, Gate, Key, Named, Reason, Settings, Tried, Unavailable,
+};
 use instrukt_runner::event_log;
 use instrukt_runner::events::{
     CompanyMailReceived, EmissionContext, EventHome, EventHomeOwner, OperatorAttentionRequested,
     ReferenceKind,
 };
-use instrukt_runner::interfaces::{ScreeningOutcome, ScreeningRequest, TextScreening};
+use instrukt_runner::interfaces::{
+    CompanyInboxSyncRequest, ScreeningOutcome, ScreeningRequest, TextScreening,
+};
+use instrukt_runner::mcp::inbox::{
+    self as inbox_oauth, InboxAccessTokenError, InboxLoginState, InboxSignInCompletion,
+};
 use instrukt_runner::standing::BindingHome;
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
 use crate::email_responder::strip_html_to_plain_text;
 pub use _gmail::{GMAIL_API_URL_ENV, MessagePartMeta};
-pub use _oauth::{
-    AccessTokenError, GOOGLE_OAUTH_URL_ENV, InboxClientRegistration, InboxLoginState,
-    InboxSignInStart, complete_pending_inbox_sign_in, ensure_inbox_registration, inbox_login_state,
-    sign_out_inbox, start_inbox_sign_in,
-};
 pub use _pdf::{MAX_EVIDENCE_TEXT_BYTES, MAX_PDF_BYTES, PdfError};
 use _store::{AlertColumn, InboxCursorRecord};
+pub use instrukt_runner::mcp::inbox::{
+    GOOGLE_OAUTH_URL_ENV, InboxClientRegistration, InboxSignInStart,
+    complete_pending_inbox_sign_in, ensure_inbox_registration, inbox_login_state, sign_out_inbox,
+    start_inbox_sign_in,
+};
 
 const WATCH_RENEW_INTERVAL_SECS: i64 = 24 * 60 * 60;
 const WATCH_EXPIRY_MARGIN_SECS: i64 = 6 * 24 * 60 * 60;
 const WATCH_PUSH_GRACE_SECS: i64 = 15 * 60;
 const EXPIRED_HISTORY_OVERLAP_SECS: i64 = 60 * 60;
 const SCREENING_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Backoff applied through runner's `outside_gate` when Gmail API calls fail
+/// transiently (429, 403 quota/rate-limit, 5xx, timeout, or unreachable):
+/// starts at 1s and doubles up to 5 minutes, honoring `Retry-After` when sent.
+fn gmail_gate_settings() -> Settings<'static> {
+    Settings {
+        backoff: Backoff::new(Duration::from_secs(1), Duration::from_secs(300))
+            .unwrap_or(Backoff::DEFAULT),
+        rules: &[],
+    }
+}
 
 /// Closed outcome vocabulary for `show`, `fetch`, and `evidence` commands
 /// (`project/instrukt/spec/feature/company/mail-arrival-events`).
@@ -277,13 +294,15 @@ fn load_company_inbox(
         })
 }
 
-fn map_token_error(err: AccessTokenError) -> MailOutcomeError {
+fn map_token_error(err: InboxAccessTokenError) -> MailOutcomeError {
     match err {
-        AccessTokenError::NotSignedIn | AccessTokenError::Revoked(_) => MailOutcomeError {
-            outcome: ClosedMailOutcome::Revoked,
-            message: "company inbox OAuth access is missing or revoked".into(),
-        },
-        AccessTokenError::Transient(msg) => MailOutcomeError {
+        InboxAccessTokenError::NotSignedIn | InboxAccessTokenError::Revoked(_) => {
+            MailOutcomeError {
+                outcome: ClosedMailOutcome::Revoked,
+                message: "company inbox OAuth access is missing or revoked".into(),
+            }
+        }
+        InboxAccessTokenError::Transient(msg) => MailOutcomeError {
             outcome: ClosedMailOutcome::Unavailable,
             message: msg,
         },
@@ -296,9 +315,21 @@ fn map_gmail_error(err: _gmail::GmailError) -> MailOutcomeError {
             outcome: ClosedMailOutcome::Revoked,
             message: "company inbox OAuth grant rejected by provider".into(),
         },
+        _gmail::GmailError::PermissionDenied(msg) => MailOutcomeError {
+            outcome: ClosedMailOutcome::Unavailable,
+            message: msg,
+        },
+        _gmail::GmailError::RateLimited { detail, .. } => MailOutcomeError {
+            outcome: ClosedMailOutcome::Unavailable,
+            message: detail,
+        },
         _gmail::GmailError::NotFound | _gmail::GmailError::HistoryExpired => MailOutcomeError {
             outcome: ClosedMailOutcome::Gone,
             message: "referenced message or attachment no longer exists".into(),
+        },
+        _gmail::GmailError::IncompleteRecovery(msg) => MailOutcomeError {
+            outcome: ClosedMailOutcome::Unavailable,
+            message: msg,
         },
         _gmail::GmailError::TooLarge => MailOutcomeError {
             outcome: ClosedMailOutcome::TooLarge,
@@ -340,6 +371,115 @@ fn map_pdf_error(err: PdfError) -> MailOutcomeError {
     }
 }
 
+enum InboxCallError {
+    Revoked(String),
+    PermissionDenied(String),
+    RateLimited {
+        retry_after: Option<Named>,
+        detail: String,
+    },
+    HistoryExpired,
+    IncompleteRecovery(String),
+    NotFound,
+    TooLarge,
+    Transient(String),
+}
+
+impl InboxCallError {
+    fn from_token(err: InboxAccessTokenError) -> Self {
+        match err {
+            InboxAccessTokenError::NotSignedIn => {
+                Self::Revoked("company inbox is not signed in".into())
+            }
+            InboxAccessTokenError::Revoked(msg) => Self::Revoked(msg),
+            InboxAccessTokenError::Transient(msg) => Self::Transient(msg),
+        }
+    }
+
+    fn from_gmail(err: _gmail::GmailError) -> Self {
+        match err {
+            _gmail::GmailError::Unauthorized => {
+                Self::Revoked("company inbox OAuth grant rejected by provider".into())
+            }
+            _gmail::GmailError::PermissionDenied(msg) => Self::PermissionDenied(msg),
+            _gmail::GmailError::RateLimited {
+                retry_after,
+                detail,
+            } => Self::RateLimited {
+                retry_after,
+                detail,
+            },
+            _gmail::GmailError::NotFound => Self::NotFound,
+            _gmail::GmailError::HistoryExpired => Self::HistoryExpired,
+            _gmail::GmailError::IncompleteRecovery(msg) => Self::IncompleteRecovery(msg),
+            _gmail::GmailError::TooLarge => Self::TooLarge,
+            _gmail::GmailError::Unavailable(msg) => Self::Transient(msg),
+        }
+    }
+
+    fn into_tried<T>(self) -> Tried<T, Self> {
+        match self {
+            Self::RateLimited {
+                ref retry_after, ..
+            } => {
+                let named = *retry_after;
+                Tried::Unavailable(
+                    Unavailable {
+                        reason: Reason::RateLimited,
+                        extent: Extent::Scope,
+                        named,
+                    },
+                    self,
+                )
+            }
+            Self::Transient(_) | Self::PermissionDenied(_) => Tried::Unavailable(
+                Unavailable {
+                    reason: Reason::Unavailable { status: None },
+                    extent: Extent::Key,
+                    named: None,
+                },
+                self,
+            ),
+            Self::Revoked(_)
+            | Self::HistoryExpired
+            | Self::IncompleteRecovery(_)
+            | Self::NotFound
+            | Self::TooLarge => Tried::Defect(self),
+        }
+    }
+}
+
+fn with_inbox_token_raw<T, F>(
+    home: &Home,
+    company: &ProjectSlug,
+    inbox: &CompanyInboxConfig,
+    meter: &CallMeter,
+    now: Timestamp,
+    op: F,
+) -> Result<T, InboxCallError>
+where
+    F: Fn(&str) -> Result<T, _gmail::GmailError>,
+{
+    let token = inbox_oauth::valid_inbox_access_token(home, company, inbox, meter, now, None)
+        .map_err(InboxCallError::from_token)?;
+    match op(&token) {
+        Ok(val) => Ok(val),
+        Err(_gmail::GmailError::Unauthorized) => {
+            let refreshed = inbox_oauth::valid_inbox_access_token(
+                home,
+                company,
+                inbox,
+                meter,
+                now,
+                Some(token.as_str()),
+            )
+            .map_err(InboxCallError::from_token)?;
+            op(&refreshed).map_err(InboxCallError::from_gmail)
+        }
+        Err(other) => Err(InboxCallError::from_gmail(other)),
+    }
+}
+
 fn with_inbox_token<T, F>(
     home: &Home,
     company: &ProjectSlug,
@@ -351,13 +491,20 @@ fn with_inbox_token<T, F>(
 where
     F: Fn(&str) -> Result<T, _gmail::GmailError>,
 {
-    let token = _oauth::valid_access_token(home, company, inbox, meter, now, false)
+    let token = inbox_oauth::valid_inbox_access_token(home, company, inbox, meter, now, None)
         .map_err(map_token_error)?;
     match op(&token) {
         Ok(val) => Ok(val),
         Err(_gmail::GmailError::Unauthorized) => {
-            let refreshed = _oauth::valid_access_token(home, company, inbox, meter, now, true)
-                .map_err(map_token_error)?;
+            let refreshed = inbox_oauth::valid_inbox_access_token(
+                home,
+                company,
+                inbox,
+                meter,
+                now,
+                Some(token.as_str()),
+            )
+            .map_err(map_token_error)?;
             op(&refreshed).map_err(map_gmail_error)
         }
         Err(other) => Err(map_gmail_error(other)),
@@ -618,7 +765,8 @@ pub fn list_inbox_status(
         .map_err(|e| format!("invalid `inboxes` configuration: {e}"))?;
     let mut out = Vec::with_capacity(inboxes.len());
     for inbox in inboxes {
-        let login = _oauth::inbox_login_state(home, company, &inbox.key, now)?;
+        let login = inbox_oauth::inbox_login_state(home, company, &inbox.key, now)
+            .map_err(|e| format!("failed reading inbox login state: {e}"))?;
         let rec = _store::load_cursor(home, company, &inbox.key)
             .map_err(|e| format!("failed reading inbox cursor state: {e}"))?;
         out.push(InboxStatusEntry {
@@ -650,48 +798,46 @@ pub fn list_inbox_status(
 /// Push-triggered & daily-watch-renewal runner hook (zero periodic mailbox scans).
 ///
 /// Executes ONLY on the reacting computer (`ingress.reacting() == this_computer`):
-/// - Completes any pending inbox OAuth sign-ins.
-/// - Records `last_push_at` for every `(company, inbox)` in `noticed`.
-/// - Renews Gmail `users.watch` ~once every 24h (~1 idle call/inbox/day) and
-///   checks whether a push arrived within 15 minutes of renewal.
-/// - Runs incremental `users.history.list` ONLY when `noticed` named the inbox,
-///   on `service_start` (crash-recovery catch-up), or when daily watch renewal
-///   observed a higher `historyId` than stored.
+/// - Records `last_push_at` for every `(company, inbox)` in `request.noticed`.
+/// - Skips watch/delta work for disabled (`enabled: false`) inboxes (pending
+///   sign-ins already completed via `instrukt_runner::mcp::inbox::complete_pending_inbox_sign_ins`).
+/// - Skips external calls for held/unsigned inboxes (`auth_alerted` or no login)
+///   until a new sign-in completes (`request.just_signed_in`).
+/// - Routes Gmail API calls through `request.gate` (`instrukt-outside::Gate`)
+///   for exponential backoff and `Retry-After` handling, returning any
+///   `(company, inbox)` whose delta read remains owed for automatic retry.
 pub fn sync_company_inboxes(
-    home: &Home,
-    admitted: &Admitted,
-    noticed: &BTreeSet<(ProjectSlug, ProjectSlug)>,
-    service_start: bool,
-    meter: &CallMeter,
-    now: Timestamp,
-) -> Result<Vec<InboxSyncSummary>, String> {
+    request: CompanyInboxSyncRequest<'_>,
+) -> Result<BTreeSet<(ProjectSlug, ProjectSlug)>, String> {
+    let CompanyInboxSyncRequest {
+        home,
+        admitted,
+        noticed,
+        owed_deltas,
+        just_signed_in,
+        service_start,
+        gate,
+        meter,
+        now,
+        ..
+    } = request;
     let computer = machine_id(home).map_err(|e| format!("cannot read machine ID: {e}"))?;
-    // When ingress is configured, only the designated reacting computer syncs
-    // company inboxes and emits `company.mail.received`.
     if let Ok(ingress) = admitted.global().ingress()
         && ingress.reacting() != &computer
     {
-        return Ok(Vec::new());
+        return Ok(BTreeSet::new());
     }
 
-    let mut summaries = Vec::new();
+    let mut still_owed = BTreeSet::new();
     for company in admitted.companies() {
         for inbox in &company.inboxes {
             if !inbox.enabled {
                 continue;
             }
-            if let Err(error) =
-                complete_pending_inbox_sign_in(home, &company.name, inbox, meter, now)
-            {
-                tracing::warn!(
-                    event = "company_inbox_sign_in_complete_failed",
-                    company = %company.name,
-                    inbox = %inbox.key,
-                    %error
-                );
-            }
             let pair = (company.name.clone(), inbox.key.clone());
             let was_noticed = noticed.contains(&pair);
+            let was_owed = owed_deltas.contains(&pair);
+            let newly_signed_in = just_signed_in.contains(&pair);
             if was_noticed
                 && let Err(error) = _store::record_push_seen(home, &company.name, &inbox.key, now)
             {
@@ -702,22 +848,30 @@ pub fn sync_company_inboxes(
                     %error
                 );
             }
-            let summary = sync_inbox_inner(
+            let outcome = sync_inbox_inner(InboxSyncCtx {
                 home,
-                computer.as_str(),
-                &company.name,
+                computer: computer.as_str(),
+                company: &company.name,
                 inbox,
-                was_noticed || service_start,
+                trigger: InboxSyncTrigger {
+                    run_delta: was_noticed || was_owed || newly_signed_in || service_start,
+                    just_signed_in: newly_signed_in,
+                },
+                gate,
                 meter,
                 now,
-            )?;
-            summaries.push(summary);
+            })?;
+            if outcome.delta_still_owed {
+                still_owed.insert(pair);
+            }
         }
     }
-    Ok(summaries)
+    Ok(still_owed)
 }
 
-/// Explicit operator catch-up sync for one configured inbox (`instrukt company mail sync`).
+/// Explicit operator catch-up sync for one enabled company inbox
+/// (`instrukt company mail sync`). Refuses disabled inboxes so onboarding
+/// never activates a watch or emits events before cutover.
 pub fn sync_one_inbox(
     home: &Home,
     company: &ProjectSlug,
@@ -734,18 +888,57 @@ pub fn sync_one_inbox(
         .into_iter()
         .find(|i| &i.key == inbox_key)
         .ok_or_else(|| format!("inbox `{inbox_key}` is not declared for company `{company}`"))?;
-    if let Err(error) = complete_pending_inbox_sign_in(home, company, &inbox, meter, now) {
-        tracing::warn!(
-            event = "company_inbox_sign_in_complete_failed",
-            company = %company,
-            inbox = %inbox.key,
-            %error
-        );
+    if !inbox.enabled {
+        return Err(format!(
+            "inbox `{inbox_key}` is disabled (`enabled: false`); enable its subscribed procedure first, then set `inboxes.{inbox_key}.enabled: true` before syncing"
+        ));
     }
+    let just_signed_in =
+        match inbox_oauth::complete_pending_inbox_sign_in(home, company, &inbox, meter, now) {
+            Ok(InboxSignInCompletion::Completed) => true,
+            Ok(InboxSignInCompletion::NoPending | InboxSignInCompletion::WaitingForReturn) => false,
+            Err(error) => {
+                tracing::warn!(
+                    event = "company_inbox_sign_in_complete_failed",
+                    company = %company,
+                    inbox = %inbox.key,
+                    %error
+                );
+                false
+            }
+        };
     let computer = machine_id(home).map_err(|e| format!("cannot read machine ID: {e}"))?;
-    let summary = sync_inbox_inner(home, computer.as_str(), company, &inbox, true, meter, now)?;
+    let gate = Gate::new(
+        Arc::new(move || now),
+        Arc::new(std::time::Instant::now),
+        instrukt_outside::Report::log(),
+    );
+    let outcome = sync_inbox_inner(InboxSyncCtx {
+        home,
+        computer: computer.as_str(),
+        company,
+        inbox: &inbox,
+        trigger: InboxSyncTrigger {
+            run_delta: true,
+            just_signed_in,
+        },
+        gate: &gate,
+        meter,
+        now,
+    })?;
     publish_local_pending_best_effort(home, now);
-    Ok(summary)
+    Ok(outcome.summary)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct InboxSyncTrigger {
+    run_delta: bool,
+    just_signed_in: bool,
+}
+
+struct InboxSyncOutcome {
+    summary: InboxSyncSummary,
+    delta_still_owed: bool,
 }
 
 fn watch_renewal_due(rec: Option<&InboxCursorRecord>, now: Timestamp) -> bool {
@@ -791,6 +984,82 @@ fn history_id_greater(candidate: &str, stored: &str) -> bool {
     }
 }
 
+enum InboxAlert {
+    Once {
+        column: AlertColumn,
+        kind: &'static str,
+        episode: String,
+        summary: String,
+    },
+    Single {
+        kind: &'static str,
+        episode: String,
+        summary: String,
+    },
+}
+
+fn emit_inbox_alert(
+    home: &Home,
+    computer: &str,
+    company: &ProjectSlug,
+    inbox: &ProjectSlug,
+    alert: InboxAlert,
+    now: Timestamp,
+) {
+    let ctx = emission_context(computer, now);
+    let (kind, episode, summary, column) = match alert {
+        InboxAlert::Once {
+            column,
+            kind,
+            episode,
+            summary,
+        } => (kind, episode, summary, Some(column)),
+        InboxAlert::Single {
+            kind,
+            episode,
+            summary,
+        } => (kind, episode, summary, None),
+    };
+    let envelope = match (OperatorAttentionRequested {
+        session: None,
+        role: None,
+        home: Some(BindingHome::Company(company.clone())),
+        episode,
+        summary,
+        run_id: None,
+        deep_link: None,
+    })
+    .envelope(&ctx)
+    {
+        Ok(env) => env,
+        Err(error) => {
+            tracing::warn!(
+                event = "company_inbox_alert_build_failed",
+                kind,
+                company = %company,
+                inbox = %inbox,
+                %error
+            );
+            return;
+        }
+    };
+    let persist = match column {
+        Some(col) => {
+            _store::record_alert_once(home, company, inbox, col, &envelope, now).map(|_| ())
+        }
+        None => _store::record_single_event(home, &envelope, now).map(|_| ()),
+    };
+    if let Err(error) = persist {
+        tracing::warn!(
+            event = "company_inbox_alert_persist_failed",
+            kind,
+            company = %company,
+            inbox = %inbox,
+            %error
+        );
+    }
+}
+
 fn emit_auth_alert(
     home: &Home,
     computer: &str,
@@ -798,23 +1067,21 @@ fn emit_auth_alert(
     inbox: &ProjectSlug,
     now: Timestamp,
 ) {
-    let ctx = emission_context(computer, now);
-    let summary = format!(
-        "Company `{company}` inbox `{inbox}` OAuth login is missing or revoked; cursor held safely. Re-authorize with `instrukt company mail sign-in --company {company} {inbox}`."
+    emit_inbox_alert(
+        home,
+        computer,
+        company,
+        inbox,
+        InboxAlert::Once {
+            column: AlertColumn::Auth,
+            kind: "auth",
+            episode: format!("mail-inbox-auth:{company}:{inbox}"),
+            summary: format!(
+                "Company `{company}` inbox `{inbox}` OAuth login is missing or revoked; cursor held safely. Re-authorize with `instrukt company mail sign-in --company {company} {inbox}`."
+            ),
+        },
+        now,
     );
-    if let Ok(envelope) = (OperatorAttentionRequested {
-        session: None,
-        role: None,
-        home: Some(BindingHome::Company(company.clone())),
-        episode: format!("mail-inbox-auth:{company}:{inbox}"),
-        summary,
-        run_id: None,
-        deep_link: None,
-    })
-    .envelope(&ctx)
-    {
-        let _ = _store::record_alert_once(home, company, inbox, AlertColumn::Auth, &envelope, now);
-    }
 }
 
 fn emit_missing_push_alert(
@@ -824,24 +1091,21 @@ fn emit_missing_push_alert(
     inbox: &ProjectSlug,
     now: Timestamp,
 ) {
-    let ctx = emission_context(computer, now);
-    let summary = format!(
-        "Company `{company}` inbox `{inbox}` received no verified Pub/Sub push notification within 15 minutes of Gmail watch renewal; check Pub/Sub subscription and ingress delivery."
+    emit_inbox_alert(
+        home,
+        computer,
+        company,
+        inbox,
+        InboxAlert::Once {
+            column: AlertColumn::Delivery,
+            kind: "delivery",
+            episode: format!("mail-inbox-delivery:{company}:{inbox}"),
+            summary: format!(
+                "Company `{company}` inbox `{inbox}` received no verified Pub/Sub push notification within 15 minutes of Gmail watch renewal; check Pub/Sub subscription and ingress delivery."
+            ),
+        },
+        now,
     );
-    if let Ok(envelope) = (OperatorAttentionRequested {
-        session: None,
-        role: None,
-        home: Some(BindingHome::Company(company.clone())),
-        episode: format!("mail-inbox-delivery:{company}:{inbox}"),
-        summary,
-        run_id: None,
-        deep_link: None,
-    })
-    .envelope(&ctx)
-    {
-        let _ =
-            _store::record_alert_once(home, company, inbox, AlertColumn::Delivery, &envelope, now);
-    }
 }
 
 fn emit_cursor_recovery_alert(
@@ -852,41 +1116,129 @@ fn emit_cursor_recovery_alert(
     recovered_count: usize,
     now: Timestamp,
 ) {
-    let ctx = emission_context(computer, now);
-    let summary = format!(
-        "Company `{company}` inbox `{inbox}` Gmail history cursor expired (HTTP 404) and was reset via bounded fallback recovery ({recovered_count} message references queued)."
+    emit_inbox_alert(
+        home,
+        computer,
+        company,
+        inbox,
+        InboxAlert::Single {
+            kind: "cursor_reset",
+            episode: format!(
+                "mail-inbox-cursor-reset:{company}:{inbox}:{}",
+                now.as_second()
+            ),
+            summary: format!(
+                "Company `{company}` inbox `{inbox}` Gmail history cursor expired (HTTP 404) and was reset via bounded fallback recovery ({recovered_count} message references queued)."
+            ),
+        },
+        now,
     );
-    if let Ok(envelope) = (OperatorAttentionRequested {
-        session: None,
-        role: None,
-        home: Some(BindingHome::Company(company.clone())),
-        episode: format!(
-            "mail-inbox-cursor-reset:{company}:{inbox}:{}",
-            now.as_second()
-        ),
-        summary,
-        run_id: None,
-        deep_link: None,
-    })
-    .envelope(&ctx)
-    {
-        let _ = _store::record_single_event(home, &envelope, now);
-    }
 }
 
-fn sync_inbox_inner(
+fn emit_incomplete_recovery_alert(
     home: &Home,
     computer: &str,
     company: &ProjectSlug,
-    inbox: &CompanyInboxConfig,
-    mut run_delta: bool,
-    meter: &CallMeter,
+    inbox: &ProjectSlug,
+    detail: &str,
     now: Timestamp,
-) -> Result<InboxSyncSummary, String> {
+) {
+    emit_inbox_alert(
+        home,
+        computer,
+        company,
+        inbox,
+        InboxAlert::Single {
+            kind: "recovery_incomplete",
+            episode: format!(
+                "mail-inbox-recovery-incomplete:{company}:{inbox}:{}",
+                now.as_second() / 3600
+            ),
+            summary: format!(
+                "Company `{company}` inbox `{inbox}` recovery did not complete ({detail}); cursor held without advancing past unread mail."
+            ),
+        },
+        now,
+    );
+}
+
+fn emit_permission_alert(
+    home: &Home,
+    computer: &str,
+    company: &ProjectSlug,
+    inbox: &ProjectSlug,
+    detail: &str,
+    now: Timestamp,
+) {
+    emit_inbox_alert(
+        home,
+        computer,
+        company,
+        inbox,
+        InboxAlert::Single {
+            kind: "permission",
+            episode: format!(
+                "mail-inbox-permission:{company}:{inbox}:{}",
+                now.as_second() / 3600
+            ),
+            summary: format!(
+                "Company `{company}` inbox `{inbox}` Gmail API denied permission ({detail}); check Gmail API enablement and `gmail.readonly` grant."
+            ),
+        },
+        now,
+    );
+}
+
+struct InboxSyncCtx<'a> {
+    home: &'a Home,
+    computer: &'a str,
+    company: &'a ProjectSlug,
+    inbox: &'a CompanyInboxConfig,
+    trigger: InboxSyncTrigger,
+    gate: &'a Gate,
+    meter: &'a CallMeter,
+    now: Timestamp,
+}
+
+fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
+    let InboxSyncCtx {
+        home,
+        computer,
+        company,
+        inbox,
+        trigger,
+        gate,
+        meter,
+        now,
+    } = ctx;
     let mut rec = _store::load_cursor(home, company, &inbox.key)
         .map_err(|e| format!("failed reading inbox cursor: {e}"))?;
+    let mut run_delta = trigger.run_delta;
     let mut watch_renewed = false;
     let mut cursor_recovered = false;
+
+    let idle_outcome = |watch_renewed: bool, delta_still_owed: bool| InboxSyncOutcome {
+        summary: InboxSyncSummary {
+            company: company.to_string(),
+            inbox: inbox.key.to_string(),
+            watch_renewed,
+            events_appended: 0,
+            cursor_recovered: false,
+        },
+        delta_still_owed,
+    };
+
+    // 0. A held/unsigned inbox makes ZERO recurring external calls until a
+    //    new sign-in completes (`trigger.just_signed_in`).
+    let login_state = inbox_oauth::inbox_login_state(home, company, &inbox.key, now)
+        .map_err(|e| format!("failed reading inbox login state: {e}"))?;
+    if !matches!(login_state, InboxLoginState::SignedIn { .. }) {
+        emit_auth_alert(home, computer, company, &inbox.key, now);
+        return Ok(idle_outcome(false, false));
+    }
+    if !trigger.just_signed_in && rec.as_ref().is_some_and(|r| r.auth_alerted) {
+        return Ok(idle_outcome(false, false));
+    }
 
     // 1. Check whether previous watch renewal failed to elicit a push within grace window.
     if watch_push_missing(rec.as_ref(), now) {
@@ -895,13 +1247,22 @@ fn sync_inbox_inner(
             .map_err(|e| format!("failed reloading inbox cursor: {e}"))?;
     }
 
-    // 2. Daily watch renewal (~1 call/inbox/day when idle). Also serves as
-    //    missed-push detector when watch returns a higher historyId than stored.
+    let settings = gmail_gate_settings();
+    let gmail_key = Key::new("gmail", [company.as_str(), inbox.key.as_str()]);
+
+    // 2. Daily watch renewal (~2 idle calls/inbox/day including Google's
+    //    immediate post-watch notification + delta). Gated through outside_gate.
     if watch_renewal_due(rec.as_ref(), now) {
-        match with_inbox_token(home, company, inbox, meter, now, |tok| {
-            _gmail::watch(tok, &inbox.topic, &inbox.label_ids, meter)
+        let watch_key = gmail_key.item("watch");
+        match gate.attempt(&watch_key, &settings, || {
+            match with_inbox_token_raw(home, company, inbox, meter, now, |tok| {
+                _gmail::watch(tok, &inbox.topic, &inbox.label_ids, meter)
+            }) {
+                Ok(val) => Tried::Done(val),
+                Err(err) => err.into_tried(),
+            }
         }) {
-            Ok(watch) => {
+            Attempted::Done(watch) => {
                 if let Some(stored) = rec.as_ref().and_then(|r| r.cursor.as_deref())
                     && history_id_greater(&watch.history_id, stored)
                 {
@@ -920,145 +1281,144 @@ fn sync_inbox_inner(
                 rec = _store::load_cursor(home, company, &inbox.key)
                     .map_err(|e| format!("failed reloading inbox cursor: {e}"))?;
             }
-            Err(err) if err.outcome == ClosedMailOutcome::Revoked => {
-                emit_auth_alert(home, computer, company, &inbox.key, now);
-                return Ok(InboxSyncSummary {
-                    company: company.to_string(),
-                    inbox: inbox.key.to_string(),
-                    watch_renewed: false,
-                    events_appended: 0,
-                    cursor_recovered: false,
-                });
+            Attempted::Wait { wait, error } => {
+                if let Some(InboxCallError::PermissionDenied(ref detail)) = error {
+                    emit_permission_alert(home, computer, company, &inbox.key, detail, now);
+                }
+                tracing::warn!(
+                    event = "company_inbox_watch_waiting",
+                    company = %company,
+                    inbox = %inbox.key,
+                    wait = %wait,
+                );
+                return Ok(idle_outcome(false, run_delta));
             }
-            Err(err) => {
+            Attempted::Defect(InboxCallError::Revoked(_)) => {
+                emit_auth_alert(home, computer, company, &inbox.key, now);
+                return Ok(idle_outcome(false, false));
+            }
+            Attempted::Defect(other) => {
                 tracing::warn!(
                     event = "company_inbox_watch_failed",
                     company = %company,
                     inbox = %inbox.key,
-                    outcome = outcome_label(err.outcome),
-                    error = %err.message
+                    error = %describe_call_error(&other),
                 );
-                return Ok(InboxSyncSummary {
-                    company: company.to_string(),
-                    inbox: inbox.key.to_string(),
-                    watch_renewed: false,
-                    events_appended: 0,
-                    cursor_recovered: false,
-                });
+                return Ok(idle_outcome(false, false));
             }
         }
     }
 
-    // 3. Incremental delta read ONLY when push arrived, runner started, or
-    //    daily watch revealed a higher historyId (never periodic mailbox scan).
+    // 3. Incremental delta read ONLY when push arrived, owed retry, fresh
+    //    sign-in completed, runner started, or daily watch revealed a higher
+    //    historyId (never periodic mailbox scan).
     if !run_delta {
-        return Ok(InboxSyncSummary {
-            company: company.to_string(),
-            inbox: inbox.key.to_string(),
-            watch_renewed,
-            events_appended: 0,
-            cursor_recovered: false,
-        });
+        return Ok(idle_outcome(watch_renewed, false));
     }
     let Some(stored_cursor) = rec.as_ref().and_then(|r| r.cursor.as_deref()) else {
-        return Ok(InboxSyncSummary {
-            company: company.to_string(),
-            inbox: inbox.key.to_string(),
-            watch_renewed,
-            events_appended: 0,
-            cursor_recovered: false,
-        });
+        return Ok(idle_outcome(watch_renewed, false));
     };
 
-    let delta_res = _oauth::valid_access_token(home, company, inbox, meter, now, false)
-        .map_err(map_token_error)
-        .and_then(
-            |tok| match _gmail::list_history(&tok, stored_cursor, &inbox.label_ids, meter) {
-                Ok(d) => Ok(Ok(d)),
-                Err(_gmail::GmailError::HistoryExpired) => Ok(Err(())),
-                Err(_gmail::GmailError::Unauthorized) => {
-                    let refreshed =
-                        _oauth::valid_access_token(home, company, inbox, meter, now, true)
-                            .map_err(map_token_error)?;
-                    match _gmail::list_history(&refreshed, stored_cursor, &inbox.label_ids, meter) {
-                        Ok(d) => Ok(Ok(d)),
-                        Err(_gmail::GmailError::HistoryExpired) => Ok(Err(())),
-                        Err(other) => Err(map_gmail_error(other)),
-                    }
-                }
-                Err(other) => Err(map_gmail_error(other)),
-            },
-        );
+    let delta_key = gmail_key.item("delta");
+    let delta_attempt = gate.attempt(&delta_key, &settings, || {
+        match with_inbox_token_raw(home, company, inbox, meter, now, |tok| {
+            _gmail::list_history(tok, stored_cursor, &inbox.label_ids, meter)
+        }) {
+            Ok(delta) => Tried::Done(delta),
+            Err(err) => err.into_tried(),
+        }
+    });
 
-    let delta = match delta_res {
-        Ok(Ok(d)) => d,
-        Ok(Err(())) => {
-            // Expired historyId (HTTP 404): bounded recovery from last good cursor_at minus 1h overlap.
+    let delta = match delta_attempt {
+        Attempted::Done(d) => d,
+        Attempted::Wait { wait, error } => {
+            if let Some(InboxCallError::PermissionDenied(ref detail)) = error {
+                emit_permission_alert(home, computer, company, &inbox.key, detail, now);
+            }
+            tracing::warn!(
+                event = "company_inbox_delta_waiting",
+                company = %company,
+                inbox = %inbox.key,
+                wait = %wait,
+            );
+            return Ok(idle_outcome(watch_renewed, true));
+        }
+        Attempted::Defect(InboxCallError::HistoryExpired) => {
+            // Expired historyId (HTTP 404): paginated per-label OR recovery
+            // from last good cursor_at minus 1h overlap.
             let after_ts = rec
                 .as_ref()
                 .and_then(|r| r.cursor_at)
                 .unwrap_or(now)
                 .checked_sub(SignedDuration::from_secs(EXPIRED_HISTORY_OVERLAP_SECS))
                 .unwrap_or(now);
-            let recovered = match with_inbox_token(home, company, inbox, meter, now, |tok| {
-                _gmail::recover_expired_history(tok, after_ts.as_second(), &inbox.label_ids, meter)
-            }) {
-                Ok(d) => d,
-                Err(err) if err.outcome == ClosedMailOutcome::Revoked => {
-                    emit_auth_alert(home, computer, company, &inbox.key, now);
-                    return Ok(InboxSyncSummary {
-                        company: company.to_string(),
-                        inbox: inbox.key.to_string(),
-                        watch_renewed,
-                        events_appended: 0,
-                        cursor_recovered: false,
-                    });
+            let recovery_key = gmail_key.item("recovery");
+            match gate.attempt(&recovery_key, &settings, || {
+                match with_inbox_token_raw(home, company, inbox, meter, now, |tok| {
+                    _gmail::recover_expired_history(
+                        tok,
+                        after_ts.as_second(),
+                        &inbox.label_ids,
+                        meter,
+                    )
+                }) {
+                    Ok(delta) => Tried::Done(delta),
+                    Err(err) => err.into_tried(),
                 }
-                Err(err) => {
+            }) {
+                Attempted::Done(d) => {
+                    cursor_recovered = true;
+                    d
+                }
+                Attempted::Wait { wait, error } => {
+                    if let Some(InboxCallError::PermissionDenied(ref detail)) = error {
+                        emit_permission_alert(home, computer, company, &inbox.key, detail, now);
+                    }
+                    tracing::warn!(
+                        event = "company_inbox_recovery_waiting",
+                        company = %company,
+                        inbox = %inbox.key,
+                        wait = %wait,
+                    );
+                    return Ok(idle_outcome(watch_renewed, true));
+                }
+                Attempted::Defect(InboxCallError::Revoked(_)) => {
+                    emit_auth_alert(home, computer, company, &inbox.key, now);
+                    return Ok(idle_outcome(watch_renewed, false));
+                }
+                Attempted::Defect(InboxCallError::IncompleteRecovery(detail)) => {
+                    emit_incomplete_recovery_alert(
+                        home, computer, company, &inbox.key, &detail, now,
+                    );
+                    return Ok(idle_outcome(watch_renewed, false));
+                }
+                Attempted::Defect(other) => {
                     tracing::warn!(
                         event = "company_inbox_recovery_failed",
                         company = %company,
                         inbox = %inbox.key,
-                        outcome = outcome_label(err.outcome),
-                        error = %err.message
+                        error = %describe_call_error(&other),
                     );
-                    return Ok(InboxSyncSummary {
-                        company: company.to_string(),
-                        inbox: inbox.key.to_string(),
-                        watch_renewed,
-                        events_appended: 0,
-                        cursor_recovered: false,
-                    });
+                    return Ok(idle_outcome(watch_renewed, false));
                 }
-            };
-            cursor_recovered = true;
-            recovered
+            }
         }
-        Err(err) if err.outcome == ClosedMailOutcome::Revoked => {
+        Attempted::Defect(InboxCallError::Revoked(_)) => {
             emit_auth_alert(home, computer, company, &inbox.key, now);
-            return Ok(InboxSyncSummary {
-                company: company.to_string(),
-                inbox: inbox.key.to_string(),
-                watch_renewed,
-                events_appended: 0,
-                cursor_recovered: false,
-            });
+            return Ok(idle_outcome(watch_renewed, false));
         }
-        Err(err) => {
+        Attempted::Defect(InboxCallError::IncompleteRecovery(detail)) => {
+            emit_incomplete_recovery_alert(home, computer, company, &inbox.key, &detail, now);
+            return Ok(idle_outcome(watch_renewed, false));
+        }
+        Attempted::Defect(other) => {
             tracing::warn!(
                 event = "company_inbox_delta_failed",
                 company = %company,
                 inbox = %inbox.key,
-                outcome = outcome_label(err.outcome),
-                error = %err.message
+                error = %describe_call_error(&other),
             );
-            return Ok(InboxSyncSummary {
-                company: company.to_string(),
-                inbox: inbox.key.to_string(),
-                watch_renewed,
-                events_appended: 0,
-                cursor_recovered: false,
-            });
+            return Ok(idle_outcome(watch_renewed, false));
         }
     };
 
@@ -1088,13 +1448,29 @@ fn sync_inbox_inner(
         emit_cursor_recovery_alert(home, computer, company, &inbox.key, envelopes.len(), now);
     }
 
-    Ok(InboxSyncSummary {
-        company: company.to_string(),
-        inbox: inbox.key.to_string(),
-        watch_renewed,
-        events_appended,
-        cursor_recovered,
+    Ok(InboxSyncOutcome {
+        summary: InboxSyncSummary {
+            company: company.to_string(),
+            inbox: inbox.key.to_string(),
+            watch_renewed,
+            events_appended,
+            cursor_recovered,
+        },
+        delta_still_owed: false,
     })
+}
+
+fn describe_call_error(err: &InboxCallError) -> &str {
+    match err {
+        InboxCallError::Revoked(s)
+        | InboxCallError::PermissionDenied(s)
+        | InboxCallError::RateLimited { detail: s, .. }
+        | InboxCallError::IncompleteRecovery(s)
+        | InboxCallError::Transient(s) => s,
+        InboxCallError::HistoryExpired => "Gmail history cursor expired",
+        InboxCallError::NotFound => "Gmail resource not found",
+        InboxCallError::TooLarge => "Gmail attachment exceeded size limit",
+    }
 }
 
 fn emission_context(computer: &str, now: Timestamp) -> EmissionContext {
@@ -1115,5 +1491,10 @@ fn publish_local_pending_best_effort(home: &Home, now: Timestamp) {
     };
     let state = instrukt_runner::state::RunnerState::new(home);
     let log = event_log::DbEventLog::new(state, now);
-    let _ = transport.publish_pending(&log);
+    if let Err(error) = transport.publish_pending(&log) {
+        tracing::warn!(
+            event = "company_inbox_local_publish_failed",
+            %error
+        );
+    }
 }

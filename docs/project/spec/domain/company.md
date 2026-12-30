@@ -814,6 +814,11 @@ Knowledge proposals extend this boundary:
 - **Mail delivery** — [project/instrukt/spec/feature/company/mail-delivery](../feature/company/mail-delivery.md)
   — one internal, provider-neutral transactional SMTP sending path (`instrukt-company::mail`) for deterministic platform flows, consuming admitted per-company SMTP settings and committed company template overrides (`email-templates/<name>.yaml`) with shipped defaults, mandatory TLS/STARTTLS, zero local pre-effect outbox, and outside-call counting under `service = "smtp"`.
 
+<!-- planned:company-mail-arrival-events -->
+- **Mail arrival events** — [project/instrukt/spec/feature/company/mail-arrival-events](../feature/company/mail-arrival-events.md)
+  — push-triggered company shared-mailbox intake (`instrukt-company::mail_inbox`) emitting `company.mail.received` events on the `mail_message` subject (`ReferenceKind::MailMessage`), keeping cursor, watch, and alert-episode bookmarks in `company_inbox_cursors` inside `state/instrukt.db` atomically with `events`, routing read-only Gmail v1 REST calls through runner's `instrukt-outside::Gate` and `CallMeter`, delegating company inbox OAuth registration/sign-in/renewal/revocation (`inbox:<key>`) to runner's `mcp::inbox` contract, and exposing event-confined `instrukt company mail show|fetch|evidence|retry|clients|sign-in|sign-out|status|sync` commands (separate from `email_responders` and `state/helpdesk.db`).
+<!-- /planned:company-mail-arrival-events -->
+
 ## Governing designs and decisions
 
 - [project/instrukt/adr/0010-use-narrow-teams-rest-clients](../../adr/0010-use-narrow-teams-rest-clients.md) — choice of Microsoft protocol client and transport boundary.
@@ -822,6 +827,9 @@ Knowledge proposals extend this boundary:
 - [project/instrukt/design/architecture/company-hosting](../../design/architecture/company-hosting.md) — uniform host-box to per-company Linux guest isolation and migration topology.
 - [project/instrukt/adr/0005-per-company-linux-guest-isolation](../../adr/0005-per-company-linux-guest-isolation.md) — why each company is isolated in its own full Linux guest rather than host-orchestrated thin Docker containers.
 - [project/instrukt/adr/0006-direct-openai-compatible-audio-transcription-client](../../adr/0006-direct-openai-compatible-audio-transcription-client.md) — why `instrukt-company`'s audio transcription adapter posts multipart requests directly through `instrukt_outside::http::build_client` and `instrukt-outside::Gate` rather than adopting `async-openai`, `genai`, or `openai-api-rs`.
+<!-- planned:company-mail-arrival-events -->
+- [project/instrukt/adr/0014-direct-gmail-rest-client-for-company-inboxes](../../adr/0014-direct-gmail-rest-client-for-company-inboxes.md) — narrow read-only Gmail v1 REST client over `instrukt-outside` and runner-owned `inbox:<key>` OAuth storage.
+<!-- /planned:company-mail-arrival-events -->
 
 ## Context map position
 

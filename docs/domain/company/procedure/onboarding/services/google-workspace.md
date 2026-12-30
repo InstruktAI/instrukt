@@ -412,7 +412,10 @@ separate from per-person MCP sign-in and from `email_responders`:
    (`enabled: false`), run `instrukt company mail clients --company <company>`
    to register the redirect URI, and complete `instrukt company mail sign-in
    --company <company> <key>` as the dedicated mailbox account (no personal
-   sign-in).
+   sign-in). The runner completes the sign-in return and stores the login while
+   `enabled: false` without registering a Gmail watch or emitting arrival
+   events; confirm `signed_in` with `instrukt company mail status --company
+   <company>`.
 4. **Independent restricted document storage.** Provision the company's
    restricted document storage (for example Google Drive `Management` folder
    under `company/policy/file-storage`) under a **separate** Workspace account
@@ -430,11 +433,12 @@ separate from per-person MCP sign-in and from `email_responders`:
 6. **Delivery verification and recovery.** Check watch expiry, last push, and
    login standing via `instrukt company mail status --company <company>`. If
    a password change or Google revocation invalidates the inbox token, run
-   `instrukt company mail sign-in --company <company> <key>` — the held cursor
-   catches up missed mail automatically on the next push or explicit
-   `instrukt company mail sync --company <company> <key>`. For a failed or
-   transiently blocked message, re-trigger its procedure with
-   `instrukt company mail retry <event-id> --company <company>`.
+   `instrukt company mail sign-in --company <company> <key>` — once the sign-in
+   completes, the held cursor catches up missed mail automatically on the
+   reacting computer (explicit `instrukt company mail sync --company <company>
+   <key>` remains available for enabled inboxes). For a failed or transiently
+   blocked message, re-trigger its procedure with `instrukt company mail retry
+   <event-id> --company <company>`.
 <!-- /planned:company-mail-arrival-events -->
 
 ## See Also

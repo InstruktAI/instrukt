@@ -2836,6 +2836,23 @@ verdict per observation through the CLI-wired port to
 `project/instrukt/spec/domain/screening`. Configuration supplies the
 admitted feedback inputs (`project/instrukt/spec/domain/configuration`).
 
+<!-- planned:company-mail-arrival-events -->
+**Company mail arrival intake (runner ↔ company).** Runner owns Google Cloud
+Pub/Sub OIDC verification (`verify: google-pubsub`) on company inbound webhook
+routes, coalesced company inbox wakeups on `change-notices` plus in-process
+owed retry tracking (`OwedSources`), per-message subject identity activation
+(`procedures.<key>.identity: subject`) on `ReferenceKind::MailMessage` subjects,
+`--file-base64` local-file payload injection on `instrukt mcp call`, and the
+`inbox:<key>` OAuth registration, sign-in, completion (including disabled
+inboxes during onboarding), generation-fenced renewal lease, and revocation
+contract (`instrukt-runner::mcp::inbox`) over `mcp_registrations`, `mcp_logins`,
+`mcp_sign_ins`, and `mcp_generations`. Company implements
+`CompanyPorts::sync_company_inboxes` consuming runner's `outside_gate`,
+`CallMeter`, and `mcp::inbox` contract to maintain `company_inbox_cursors` and
+emit `company.mail.received`
+(`project/instrukt/spec/feature/company/mail-arrival-events`).
+<!-- /planned:company-mail-arrival-events -->
+
 ## Known caveats
 
 - The target delivery contract requires durable acceptance, bounded batch

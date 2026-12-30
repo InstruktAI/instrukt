@@ -71,24 +71,38 @@ Each company home declares shared inboxes under `inboxes.<key>`
   - `data`: `{"inbox": "<key>", "message": "<message_id>"}` only — zero raw
     mail text, sender, subject, filename, document bytes, or credentials.
 - **Daily watch renewal and failure recovery:** The runner renews Gmail
-  `users.watch` approximately once every 24 hours (~1 idle call/inbox/day,
-  metered under `service = "gmail"`). If the watch response `historyId` exceeds
-  the stored cursor, one catch-up delta runs immediately. If no push arrives
-  within 15 minutes after renewal, one redacted operator alert is raised per
-  episode. On expired `historyId` (HTTP 404), one bounded `messages.list`
-  recovery query from `cursor_at` minus 1 hour overlap runs with a redacted
-  operator alert. On revoked or missing company login, the cursor holds without
-  advancing, one redacted operator alert names the recovery command, and catch-up
-  resumes automatically after re-sign-in. Transport holds only `gmail.readonly`
-  and never sends mail or writes business records.
+  `users.watch` approximately once every 24 hours (~2 idle calls/inbox/day
+  including the one `users.history.list` delta triggered by Google's immediate
+  post-watch notification, metered under `service = "gmail"`). Every
+  runner-driven Gmail call runs through `instrukt-outside::Gate`, so transient
+  failures (HTTP 429, HTTP 403 quota/rate-limit reasons, 5xx, timeouts, or
+  unreachability) retain the owed inbox delta in-process and retry with
+  exponential backoff (`Retry-After` honored) without needing another push,
+  restart, or daily renewal. Non-quota HTTP 403 permission failures surface
+  their own operator alert without misclassifying the login as revoked. If the
+  watch response `historyId` exceeds the stored cursor, one catch-up delta runs
+  immediately. If no push arrives within 15 minutes after renewal, one redacted
+  operator alert is raised per episode. On expired `historyId` (HTTP 404), one
+  paginated per-label (OR union, deduplicated) `messages.list` recovery query
+  from `cursor_at` minus 1 hour overlap runs with a redacted operator alert; if
+  either history or fallback pagination hits its safety page bound with
+  `nextPageToken` still present, the cursor holds without advancing and a
+  redacted operator alert is raised. On revoked or missing company login, the
+  cursor holds without advancing, no recurring external calls are made while
+  held, one redacted operator alert names the recovery command, and catch-up
+  resumes automatically once re-sign-in completes. Transport holds only
+  `gmail.readonly` and never sends mail or writes business records.
 
 ### Dedicated company inbox OAuth grant
 
-Inbox tokens live in `state/instrukt.db` encrypted at rest under
-`INSTRUKT_STATE_KEY` (`project/instrukt/adr/0009-application-level-aead-for-state-db-credentials`)
-under the reserved internal server namespace `inbox:<key>`, outside
-`instrukt mcp list|list-tools|call`. Sign-in uses PKCE `S256` through
-`/hooks/inbound/sign-in/<return_id>` and verifies the signed-in account email
+Runner's MCP sign-in home (`instrukt-runner::mcp::inbox`) owns inbox client
+registrations, pending sign-ins, encrypted tokens, renewal leases, and
+generation fencing in `state/instrukt.db` (`mcp_registrations`, `mcp_logins`,
+`mcp_sign_ins`, `mcp_generations`) under the reserved internal server namespace
+`inbox:<key>`, outside `instrukt mcp list|list-tools|call`. Sign-in uses PKCE
+`S256` through `rmcp`/`oauth2` and `/hooks/inbound/sign-in/<return_id>`,
+completes for declared inboxes even while `enabled: false` (without starting a
+watch or emitting arrival events), and verifies the signed-in account email
 equals `inboxes.<key>.address` (company mailbox account only; personal accounts
 refused). Scopes are fixed to `gmail.readonly`, `openid`, and `email` with
 offline access.

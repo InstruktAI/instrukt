@@ -9,11 +9,12 @@ description: Use a narrow direct Gmail v1 REST client over instrukt-outside's me
 ## Context
 
 Event-driven shared-mailbox intake (`project/instrukt/spec/feature/company/mail-arrival-events`)
-needs five narrow read-only Gmail operations for a designated company inbox:
-registering and renewing push watches (`POST /gmail/v1/users/me/watch`),
-reading incremental INBOX history deltas (`GET /gmail/v1/users/me/history`),
-bounded fallback listing when a history cursor expires
-(`GET /gmail/v1/users/me/messages`), reading a single verified message's MIME
+needs five narrow read-only Gmail operations over six Gmail v1 endpoints for a
+designated company inbox: registering and renewing push watches
+(`POST /gmail/v1/users/me/watch`), reading incremental INBOX history deltas
+(`GET /gmail/v1/users/me/history`), bounded fallback recovery when a history
+cursor expires (`GET /gmail/v1/users/me/profile` and
+`GET /gmail/v1/users/me/messages`), reading a single verified message's MIME
 structure (`GET /gmail/v1/users/me/messages/{id}?format=full`), and fetching a
 verified MIME part's binary attachment bytes
 (`GET /gmail/v1/users/me/messages/{id}/attachments/{attachmentId}`).
@@ -31,11 +32,14 @@ agent sessions direct unscreened access to arbitrary mailbox messages.
 Implement a narrow Gmail v1 REST client in
 `crates/instrukt-company/src/mail_inbox/_gmail.rs` directly over
 `instrukt_outside::http::build_direct_single_send_client`, `send_metered`, and
-`read_bounded_body`. Keep the company inbox OAuth grant inside the existing
-encrypted `mcp_registrations`/`mcp_logins`/`mcp_sign_ins` storage under a
+`read_bounded_body`, gated through `instrukt-outside::Gate`. Keep the company
+inbox OAuth lifecycle inside runner's existing MCP sign-in owner
+(`crates/instrukt-runner/src/mcp/inbox.rs`) over `rmcp`/`oauth2` and
+`mcp_registrations`/`mcp_logins`/`mcp_sign_ins`/`mcp_generations` under a
 reserved non-slug namespace (`inbox:<key>`) that `instrukt mcp list|list-tools|call`
 never exposes, reusing `/hooks/inbound/sign-in/<return_id>`, PKCE `S256`,
-OIDC account matching against `inboxes.<key>.address`, and automatic refresh.
+generation fencing, renewal leases, issuer-proof checks, OIDC account matching
+against `inboxes.<key>.address`, and RFC 7009 revocation.
 
 ## Alternatives Considered
 
@@ -56,9 +60,10 @@ OIDC account matching against `inboxes.<key>.address`, and automatic refresh.
 
 ## Consequences
 
-All company inbox Gmail calls share `instrukt`'s metered, bounded, no-redirect
-HTTP client and encrypted token storage with zero new Cargo dependencies and
-zero exposure of arbitrary mailbox reads to agent MCP sessions. The project
-owns the five Gmail v1 REST endpoint shapes and tracks upstream Gmail API
-changes; adding another provider later adds a sibling adapter behind the same
-provider-neutral `company.mail.received` event and `instrukt company mail` CLI.
+All company inbox Gmail calls share `instrukt`'s metered, gated, bounded,
+no-redirect HTTP client and runner-owned `rmcp`/`oauth2` encrypted token
+storage with zero new Cargo dependencies and zero exposure of arbitrary mailbox
+reads to agent MCP sessions. The project owns the six Gmail v1 REST endpoint
+shapes and tracks upstream Gmail API changes; adding another provider later
+adds a sibling adapter behind the same provider-neutral `company.mail.received`
+event and `instrukt company mail` CLI.

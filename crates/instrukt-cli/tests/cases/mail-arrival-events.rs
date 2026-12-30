@@ -227,6 +227,10 @@ struct FakeGoogleState {
     revoked: bool,
     current_history_id: u64,
     expired_before_history_id: Option<u64>,
+    history_fail_once: Option<(u16, String)>,
+    messages_page_size: Option<usize>,
+    declared_attachment_sizes: BTreeMap<String, u64>,
+    message_labels: BTreeMap<String, Vec<String>>,
     history: Vec<FakeHistoryRow>,
     messages: BTreeMap<String, FakeMessage>,
     calls: Vec<RecordedGoogleCall>,
@@ -250,6 +254,10 @@ impl FakeGoogleServer {
             revoked: false,
             current_history_id: 100,
             expired_before_history_id: None,
+            history_fail_once: None,
+            messages_page_size: None,
+            declared_attachment_sizes: BTreeMap::new(),
+            message_labels: BTreeMap::new(),
             history: Vec::new(),
             messages: BTreeMap::new(),
             calls: Vec::new(),
@@ -339,57 +347,97 @@ impl FakeGoogleServer {
                                 .to_string(),
                             )
                         } else if method == "GET" && path == "/users/me/history" {
-                            let start_id = query
-                                .split('&')
-                                .find_map(|kv| kv.strip_prefix("startHistoryId="))
-                                .and_then(|v| v.parse::<u64>().ok())
-                                .unwrap_or(0);
-                            if st
-                                .expired_before_history_id
-                                .is_some_and(|floor| start_id < floor)
-                            {
-                                (404, json!({"error": {"code": 404}}).to_string())
+                            if let Some((fail_status, fail_body)) = st.history_fail_once.take() {
+                                (fail_status, fail_body)
                             } else {
-                                let mut entries = Vec::new();
-                                for row in &st.history {
-                                    if row.history_id > start_id {
-                                        if row.is_label_added {
-                                            entries.push(json!({
-                                                "id": row.history_id.to_string(),
-                                                "labelsAdded": [{
-                                                    "message": {
-                                                        "id": row.message_id,
+                                let start_id = query
+                                    .split('&')
+                                    .find_map(|kv| kv.strip_prefix("startHistoryId="))
+                                    .and_then(|v| v.parse::<u64>().ok())
+                                    .unwrap_or(0);
+                                if st
+                                    .expired_before_history_id
+                                    .is_some_and(|floor| start_id < floor)
+                                {
+                                    (404, json!({"error": {"code": 404}}).to_string())
+                                } else {
+                                    let mut entries = Vec::new();
+                                    for row in &st.history {
+                                        if row.history_id > start_id {
+                                            if row.is_label_added {
+                                                entries.push(json!({
+                                                    "id": row.history_id.to_string(),
+                                                    "labelsAdded": [{
+                                                        "message": {
+                                                            "id": row.message_id,
+                                                            "labelIds": row.labels,
+                                                        },
                                                         "labelIds": row.labels,
-                                                    },
-                                                    "labelIds": row.labels,
-                                                }]
-                                            }));
-                                        } else {
-                                            entries.push(json!({
-                                                "id": row.history_id.to_string(),
-                                                "messagesAdded": [{
-                                                    "message": {
-                                                        "id": row.message_id,
-                                                        "labelIds": row.labels,
-                                                    }
-                                                }]
-                                            }));
+                                                    }]
+                                                }));
+                                            } else {
+                                                entries.push(json!({
+                                                    "id": row.history_id.to_string(),
+                                                    "messagesAdded": [{
+                                                        "message": {
+                                                            "id": row.message_id,
+                                                            "labelIds": row.labels,
+                                                        }
+                                                    }]
+                                                }));
+                                            }
                                         }
                                     }
+                                    (
+                                        200,
+                                        json!({
+                                            "history": entries,
+                                            "historyId": st.current_history_id.to_string(),
+                                        })
+                                        .to_string(),
+                                    )
                                 }
-                                (
-                                    200,
-                                    json!({
-                                        "history": entries,
-                                        "historyId": st.current_history_id.to_string(),
-                                    })
-                                    .to_string(),
-                                )
                             }
                         } else if method == "GET" && path == "/users/me/messages" {
-                            let list: Vec<Value> =
-                                st.messages.keys().map(|id| json!({"id": id})).collect();
-                            (200, json!({"messages": list}).to_string())
+                            // Emulate real Gmail `messages.list`: multiple `labelIds`
+                            // parameters require ALL listed labels (logical AND),
+                            // and `pageToken` paginates slices of `messages_page_size`.
+                            let required_labels: Vec<String> = query
+                                .split('&')
+                                .filter_map(|kv| kv.strip_prefix("labelIds="))
+                                .map(str::to_owned)
+                                .collect();
+                            let offset = query
+                                .split('&')
+                                .find_map(|kv| kv.strip_prefix("pageToken="))
+                                .and_then(|v| v.parse::<usize>().ok())
+                                .unwrap_or(0);
+                            let matching: Vec<String> = st
+                                .messages
+                                .keys()
+                                .filter(|id| {
+                                    let default_labels = vec!["INBOX".to_owned()];
+                                    let msg_labels =
+                                        st.message_labels.get(*id).unwrap_or(&default_labels);
+                                    required_labels
+                                        .iter()
+                                        .all(|req| msg_labels.iter().any(|l| l == req))
+                                })
+                                .cloned()
+                                .collect();
+                            let page_size = st.messages_page_size.unwrap_or(matching.len().max(1));
+                            let slice: Vec<Value> = matching
+                                .iter()
+                                .skip(offset)
+                                .take(page_size)
+                                .map(|id| json!({"id": id}))
+                                .collect();
+                            let next_offset = offset + slice.len();
+                            let mut body = json!({"messages": slice});
+                            if next_offset < matching.len() {
+                                body["nextPageToken"] = json!(next_offset.to_string());
+                            }
+                            (200, body.to_string())
                         } else if method == "GET" && path.starts_with("/users/me/messages/") {
                             let rest = &path["/users/me/messages/".len()..];
                             if let Some((msg_id, att_id)) = rest.split_once("/attachments/") {
@@ -425,13 +473,18 @@ impl FakeGoogleServer {
                                     }));
                                 }
                                 for att in &msg.attachments {
+                                    let reported_size = st
+                                        .declared_attachment_sizes
+                                        .get(&att.attachment_id)
+                                        .copied()
+                                        .unwrap_or(att.bytes.len() as u64);
                                     parts.push(json!({
                                         "partId": att.part_id,
                                         "mimeType": att.mime_type,
                                         "filename": att.filename,
                                         "body": {
                                             "attachmentId": att.attachment_id,
-                                            "size": att.bytes.len(),
+                                            "size": reported_size,
                                         }
                                     }));
                                 }
@@ -1476,10 +1529,20 @@ fn company_mail_evidence_enforces_isolated_extraction_and_fail_closed_screening(
                     attachment_id: "att-notpdf".to_owned(),
                     bytes: b"definitely not a pdf document".to_vec(),
                 },
+                FakeAttachment {
+                    part_id: "6".to_owned(),
+                    filename: "oversized.pdf".to_owned(),
+                    mime_type: "application/pdf".to_owned(),
+                    attachment_id: "att-oversized".to_owned(),
+                    bytes: make_pdf_with_text("SHOULD-NEVER-RELEASE-OVERSIZED"),
+                },
             ],
         },
         false,
     );
+    lock_unpoisoned(&google.state)
+        .declared_attachment_sizes
+        .insert("att-oversized".to_owned(), 26 * 1024 * 1024);
     let event_id = sync_and_get_latest_mail_event_id(&computer, &google, "acme", "invoices")?;
 
     let run_evidence = |extra: &[&str]| -> Result<std::process::Output> {
@@ -1551,7 +1614,39 @@ fn company_mail_evidence_enforces_isolated_extraction_and_fail_closed_screening(
     let not_pdf_json: Value = serde_json::from_slice(&not_pdf.stdout)?;
     assert_eq!(not_pdf_json["outcome"], "not_pdf");
 
-    // 7. Screening endpoint unavailable -> unscreenable (fail closed, zero text)
+    // 7. Oversized attachment (> 25 MiB) -> too_large on both evidence and fetch, zero text released
+    let too_large = run_evidence(&["--part", "6"])?;
+    assert!(!too_large.status.success());
+    let tl_json: Value = serde_json::from_slice(&too_large.stdout)?;
+    assert_eq!(tl_json["outcome"], "too_large");
+    assert!(!String::from_utf8_lossy(&too_large.stdout).contains("SHOULD-NEVER-RELEASE-OVERSIZED"));
+
+    let oversize_out = computer.env.path("oversize-fetch.pdf");
+    let fetch_tl = computer
+        .env
+        .instrukt(&computer.env.path(""))
+        .env(GOOGLE_OAUTH_URL_ENV, &google.base_url)
+        .env(GMAIL_API_URL_ENV, &google.base_url)
+        .args([
+            "company",
+            "mail",
+            "fetch",
+            &event_id,
+            "--part",
+            "6",
+            "--output",
+            &oversize_out.display().to_string(),
+            "--company",
+            "acme",
+            "--json",
+        ])
+        .output()?;
+    assert!(!fetch_tl.status.success());
+    let fetch_tl_json: Value = serde_json::from_slice(&fetch_tl.stdout)?;
+    assert_eq!(fetch_tl_json["outcome"], "too_large");
+    assert!(!oversize_out.exists());
+
+    // 8. Screening endpoint unavailable -> unscreenable (fail closed, zero text)
     screening.fail_unavailable.store(true, Ordering::Relaxed);
     let unscreenable = run_evidence(&["--part", "1"])?;
     assert!(!unscreenable.status.success());
@@ -1570,16 +1665,27 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
     let computer = Computer::new();
     let nats = NatsServer::new();
     publish_mail_procedure(&computer);
-    write_company_with_inbox(&computer, "acme", INBOX_ADDR, true, "")?;
+    // Start disabled (`enabled: false`) to prove the exact documented onboarding
+    // order: sign-in completes while disabled with zero watch/event activation.
+    write_company_with_inbox(&computer, "acme", INBOX_ADDR, false, "")?;
+    // Configure two labels so expired-cursor recovery exercises OR union across labels.
+    let company_dir = computer.env.instrukt_home().join("companies").join("acme");
+    let company_yaml_path = company_dir.join("company.yaml");
+    let with_labels = std::fs::read_to_string(&company_yaml_path)?.replace(
+        "    topic:",
+        "    label_ids:\n      - INBOX\n      - Label_Rescued\n    topic:",
+    );
+    std::fs::write(&company_yaml_path, &with_labels)?;
+    computer.env.git(&company_dir, ["add", "company.yaml"]);
+    computer
+        .env
+        .git(&company_dir, ["commit", "--quiet", "-m", "add label_ids"]);
 
     let receiver = Receiver::start_with_url_and_env(
         &computer,
         &nats,
         &[(GOOGLE_JWKS_URL_ENV, &google.jwks_url())],
     );
-    complete_inbox_sign_in(&computer, &receiver, &google, "acme", "invoices")?;
-    validate_company(&computer, "acme")?;
-
     let t0 = jiff::Timestamp::from_second(1_780_000_000)?;
     let tick_at = |ts: jiff::Timestamp| {
         computer
@@ -1593,7 +1699,52 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
             .success();
     };
 
-    // Initial tick registers watch & initializes cursor=100.
+    // 0. Onboarding while `enabled: false`: sign-in completes on runner wake with
+    //    ZERO watch/history calls, and `sync` refuses disabled inboxes.
+    complete_inbox_sign_in(&computer, &receiver, &google, "acme", "invoices")?;
+    validate_company(&computer, "acme")?;
+    tick_at(t0 - jiff::SignedDuration::from_mins(5));
+    let disabled_status_out = common::lossy_stdout(
+        &computer
+            .env
+            .instrukt(&computer.env.path(""))
+            .args(["company", "mail", "status", "--company", "acme", "--json"])
+            .assert()
+            .success(),
+    );
+    let disabled_status: Value = serde_json::from_str(&disabled_status_out)?;
+    assert_eq!(disabled_status[0]["enabled"], false);
+    assert_eq!(disabled_status[0]["login"]["state"], "signed_in");
+    assert_eq!(disabled_status[0]["cursor_present"], false);
+    assert!(
+        !google
+            .calls()
+            .iter()
+            .any(|c| c.url.contains("/users/me/watch") || c.url.contains("/users/me/history")),
+        "disabled inbox must register no watch and run no history read: {:?}",
+        google.calls()
+    );
+    computer
+        .env
+        .instrukt(&computer.env.path(""))
+        .env(GOOGLE_OAUTH_URL_ENV, &google.base_url)
+        .env(GMAIL_API_URL_ENV, &google.base_url)
+        .args(["company", "mail", "sync", "--company", "acme", "invoices"])
+        .assert()
+        .failure();
+
+    // Enable the inbox at cutover (onboarding step 5) and commit company.yaml.
+    std::fs::write(
+        &company_yaml_path,
+        with_labels.replace("    enabled: false", "    enabled: true"),
+    )?;
+    computer.env.git(&company_dir, ["add", "company.yaml"]);
+    computer
+        .env
+        .git(&company_dir, ["commit", "--quiet", "-m", "enable inbox"]);
+    validate_company(&computer, "acme")?;
+
+    // Initial enabled tick registers watch & initializes cursor=100.
     tick_at(t0);
     google.clear_calls();
 
@@ -1656,7 +1807,9 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
         "daily watch renewal must catch up dropped-push mail"
     );
 
-    // 3. Revoked OAuth grant: cursor holds, redacted auth alert fires, re-sign-in resumes catch-up.
+    // 3. Revoked OAuth grant: cursor holds, redacted auth alert fires, ZERO
+    //    recurring Gmail calls while held, and re-sign-in resumes AUTOMATICALLY
+    //    on runner wake (`instrukt tick`) without manual `sync`.
     lock_unpoisoned(&google.state).revoked = true;
     google.add_message(
         120,
@@ -1669,17 +1822,8 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
         },
         false,
     );
-    let _ = computer
-        .env
-        .instrukt(&computer.env.path(""))
-        .env(
-            "INSTRUKT_NOW",
-            (t0 + jiff::SignedDuration::from_hours(26)).to_string(),
-        )
-        .env(GOOGLE_OAUTH_URL_ENV, &google.base_url)
-        .env(GMAIL_API_URL_ENV, &google.base_url)
-        .args(["company", "mail", "sync", "--company", "acme", "invoices"])
-        .output()?;
+    // Advance past 24h so watch renewal encounters the revocation on a runner tick.
+    tick_at(t0 + jiff::SignedDuration::from_hours(50));
     let rows_revoked = read_event_types()?;
     assert!(
         rows_revoked
@@ -1695,25 +1839,39 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
         "revoked inbox must not lose or skip msg-revoked-1"
     );
 
-    // Re-authorize and resume.
+    // Subsequent tick while still revoked must make ZERO external Gmail/OAuth calls.
+    google.clear_calls();
+    tick_at(t0 + jiff::SignedDuration::from_hours(51));
+    assert!(
+        google.calls().is_empty(),
+        "held revoked inbox must make ZERO recurring charged calls: {:?}",
+        google.calls()
+    );
+
+    // Re-authorize and confirm automatic catch-up via `instrukt tick` (NO manual `sync`).
     lock_unpoisoned(&google.state).revoked = false;
     complete_inbox_sign_in(&computer, &receiver, &google, "acme", "invoices")?;
-    validate_company(&computer, "acme")?;
-    let revoked_ev_id = sync_and_get_latest_mail_event_id(&computer, &google, "acme", "invoices")?;
-    assert!(!revoked_ev_id.is_empty());
+    tick_at(t0 + jiff::SignedDuration::from_hours(52));
     let rows_resumed = read_event_types()?;
     assert!(
         rows_resumed
             .iter()
             .any(|(t, env)| t == "company.mail.received" && env.contains("msg-revoked-1")),
-        "re-authorized inbox must catch up held mail"
+        "re-authorized inbox must automatically catch up held mail on runner wake; rows={rows_resumed:?}"
     );
 
-    // 4. Expired historyId (404) recovery: bounded fallback recovers msg-expired-1 and emits alert.
+    // 4. Expired historyId (404) recovery with pagination AND multi-label OR union:
+    //    `msg-expired-1` has only `INBOX`, `msg-expired-2` has only `Label_Rescued`,
+    //    and `messages_page_size = 1` forces multi-page `nextPageToken` pagination.
     {
         let mut st = lock_unpoisoned(&google.state);
         st.expired_before_history_id = Some(200);
         st.current_history_id = 250;
+        st.messages_page_size = Some(1);
+        st.message_labels
+            .insert("msg-expired-1".to_owned(), vec!["INBOX".to_owned()]);
+        st.message_labels
+            .insert("msg-expired-2".to_owned(), vec!["Label_Rescued".to_owned()]);
     }
     google.add_message(
         250,
@@ -1721,7 +1879,18 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
             id: "msg-expired-1".to_owned(),
             sender: CANARY_SENDER.to_owned(),
             subject: CANARY_SUBJECT.to_owned(),
-            plain_body: Some("Arrived across expired history window".to_owned()),
+            plain_body: Some("Arrived across expired history window (INBOX)".to_owned()),
+            attachments: Vec::new(),
+        },
+        false,
+    );
+    google.add_message(
+        251,
+        FakeMessage {
+            id: "msg-expired-2".to_owned(),
+            sender: CANARY_SENDER.to_owned(),
+            subject: CANARY_SUBJECT.to_owned(),
+            plain_body: Some("Arrived across expired history window (Label_Rescued)".to_owned()),
             attachments: Vec::new(),
         },
         false,
@@ -1732,7 +1901,13 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
         rows_expired
             .iter()
             .any(|(t, env)| t == "company.mail.received" && env.contains("msg-expired-1")),
-        "expired historyId 404 must recover via bounded fallback"
+        "expired historyId 404 must recover INBOX message via paginated fallback"
+    );
+    assert!(
+        rows_expired
+            .iter()
+            .any(|(t, env)| t == "company.mail.received" && env.contains("msg-expired-2")),
+        "expired historyId 404 must recover Label_Rescued message via per-label OR recovery"
     );
     assert!(
         rows_expired
@@ -1741,6 +1916,130 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
                 && env.contains("mail-inbox-cursor-reset")),
         "expired historyId recovery must raise redacted operator alert; rows={rows_expired:?}"
     );
+
+    // 4b. Transient HTTP 403 `rateLimitExceeded` on push-triggered delta in long-lived
+    //     `instrukt run`: NOT misclassified as `revoked` (no new auth alert), retained
+    //     in owed inboxes, and retried automatically on the next wake without a second push.
+    {
+        let mut st = lock_unpoisoned(&google.state);
+        st.expired_before_history_id = None;
+        st.messages_page_size = None;
+    }
+    let auth_alerts_before = read_event_types()?
+        .into_iter()
+        .filter(|(t, env)| {
+            t == "instrukt.operator.attention_requested" && env.contains("mail-inbox-auth")
+        })
+        .count();
+    let _fake_t3 = FakeT3::create(&computer.env);
+    let clock_file = computer.env.path("runner-clock.txt");
+    let run_t0 = jiff::Timestamp::now();
+    std::fs::write(&clock_file, run_t0.to_string())?;
+    let clock_env = format!("@{}", clock_file.display());
+    google.clear_calls();
+    let _runner = ChildGuard(
+        computer
+            .env
+            .instrukt_process(&computer.env.path(""))
+            .env("INSTRUKT_NOW", &clock_env)
+            .env(GOOGLE_OAUTH_URL_ENV, &google.base_url)
+            .env(GMAIL_API_URL_ENV, &google.base_url)
+            .arg("run")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?,
+    );
+    // Wait for `instrukt run` startup catch-up read to settle before injecting the push failure.
+    let start_deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < start_deadline {
+        if google
+            .calls()
+            .iter()
+            .any(|c| c.method == "GET" && c.url.starts_with("/users/me/history"))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+
+    let calls_before_push = google.calls().len();
+    {
+        let mut st = lock_unpoisoned(&google.state);
+        st.history_fail_once = Some((
+            403,
+            json!({"error": {"code": 403, "errors": [{"reason": "rateLimitExceeded"}]}})
+                .to_string(),
+        ));
+    }
+    google.add_message(
+        260,
+        FakeMessage {
+            id: "msg-transient-1".to_owned(),
+            sender: CANARY_SENDER.to_owned(),
+            subject: CANARY_SUBJECT.to_owned(),
+            plain_body: Some("Arrived during transient 403 rateLimitExceeded".to_owned()),
+            attachments: Vec::new(),
+        },
+        false,
+    );
+    let aud = format!("{}/hooks/inbound/company/acme/mail", receiver.url());
+    let token = signer.sign_oidc("https://accounts.google.com", &aud, PUSH_SA, true, 300)?;
+    let push_body = pubsub_push_body(INBOX_ADDR, 260, "pubsub-transient-1", Some(1))?;
+    let (push_status, push_resp) = receiver.request(
+        "POST",
+        "/hooks/inbound/company/acme/mail",
+        &push_body,
+        &[("Authorization", &format!("Bearer {token}"))],
+    );
+    assert_eq!(push_status, 202, "push failed with body={push_resp}");
+    // Wait for the first push-triggered history read to hit the injected 403 rateLimitExceeded.
+    let fail_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < fail_deadline {
+        if google.calls()[calls_before_push..]
+            .iter()
+            .any(|c| c.method == "GET" && c.url.starts_with("/users/me/history"))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Wait past the 1s initial outside-gate backoff, then advance the runner's
+    // file clock to trigger its next wake with NO second push or watch renewal.
+    std::thread::sleep(Duration::from_millis(1200));
+    std::fs::write(
+        &clock_file,
+        (run_t0 + jiff::SignedDuration::from_mins(2)).to_string(),
+    )?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut recovered_transient = false;
+    while std::time::Instant::now() < deadline {
+        if read_event_types()?
+            .iter()
+            .any(|(t, env)| t == "company.mail.received" && env.contains("msg-transient-1"))
+        {
+            recovered_transient = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    assert!(
+        recovered_transient,
+        "transient 403 rateLimitExceeded delta failure must retry automatically without a second push; calls={:?}; logs={}",
+        google.calls(),
+        collect_logs(&computer.env)
+    );
+    let auth_alerts_after = read_event_types()?
+        .into_iter()
+        .filter(|(t, env)| {
+            t == "instrukt.operator.attention_requested" && env.contains("mail-inbox-auth")
+        })
+        .count();
+    assert_eq!(
+        auth_alerts_after, auth_alerts_before,
+        "HTTP 403 rateLimitExceeded must NOT emit a revoked-auth alert"
+    );
+    drop(_runner);
 
     // 5. `retry` emits a new occurrence on the same subject referencing original event via `causationid`.
     let retry_out = common::lossy_stdout(
