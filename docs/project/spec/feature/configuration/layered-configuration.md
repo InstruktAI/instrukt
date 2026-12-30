@@ -471,6 +471,11 @@ unrelated settings, and the generated editor schema declares the key.
 | `workflow.domain` (published domain name, default `sdlc`; a domain published from some project's `docs/domain/<x>/`) | project only | workflow |
 | `channel` (`edge` \| `stable`, default `stable`; no third `nightly` channel) | global only | runner self-update and fleet membership advertisement (`project/instrukt/spec/feature/runner/self-update`, `project/instrukt/spec/feature/runner/computer-fleet-compatibility`) |
 
+Each `events.watch` entry accepts an optional `purpose` (`upstream`, default, or
+`integration`). Entries with `purpose: integration` require a branch ref under
+`refs/heads/` and route unmerged branch heads to the standing integrator via
+`runner.branch_submitted` (`project/instrukt/spec/feature/runner/event-activation`).
+
 
 `runner.build_computer` (boolean) is global only and read by the runner. It
 decides whether this computer runs todos of the developer's other computers

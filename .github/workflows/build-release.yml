@@ -1,10 +1,8 @@
 # A declared local variant of InstruktAI/workflows
 # (project/instrukt/policy/shared-workflows, sdlc/policy/ci-pipeline-conventions).
-# InstruktAI/workflows v1.3.1 has no multi-target Rust binary release builder
-# and no intelligence-operated-release. The way back: release-through-shared-
-# workflow (#268) adopts intelligence-operated-release for stable, and this
-# multi-target Rust build moves into InstruktAI/workflows when a second Rust
-# binary repository needs it.
+# InstruktAI/workflows has no multi-target Rust binary release builder. The way
+# back: move this multi-target Rust build into InstruktAI/workflows when a
+# second Rust binary repository needs it.
 #
 # Builds and packages the release binaries for both channels. release.yml
 # (stable) always builds every supported target; edge-release.yml (edge) builds
@@ -64,9 +62,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.ref }}
+      - name: Verify release version
+        if: inputs.edge_sha == ''
+        env:
+          RELEASE_LABEL: ${{ inputs.release_label }}
+        run: scripts/check-release-version.sh "$RELEASE_LABEL"
       - name: Resolve checked-out source commit
         id: source
-        run: echo "sha=$(git rev-parse --verify HEAD^{commit})" >> "$GITHUB_OUTPUT"
+        run: echo "sha=$(git rev-parse --verify 'HEAD^{commit}')" >> "$GITHUB_OUTPUT"
       - name: Install the repository toolchain
         run: rustup toolchain install
       - name: Install release target for the repository toolchain
@@ -122,4 +125,4 @@ jobs:
         with:
           name: instrukt-${{ matrix.target }}
           path: instrukt-*.tar.gz
-          retention-days: 1
+          retention-days: 5

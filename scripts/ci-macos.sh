@@ -1,7 +1,7 @@
 #!/bin/sh
 # CI's macOS check (project/instrukt/policy/testing), run inside the nightly
 # edge refresh on the selected green main revision, by hand, and on every
-# tagged release (.github/workflows/macos.yml): clippy, the nextest suite, and
+# live stable release (.github/workflows/macos.yml): clippy, the nextest suite, and
 # workspace doctests. Formatting, document, configuration, coverage, Python and
 # shell checks are OS-independent and run on Linux alone.
 #   scripts/ci-macos.sh

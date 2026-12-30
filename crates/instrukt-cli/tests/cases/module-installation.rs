@@ -126,9 +126,10 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     repo
 }
 /// `text` with the test's folder shown as `[TMP]`, a runtime project's id
-/// (derived from its folder) as `[PROJECT]`, and the pinned Graphify release
-/// version as `[GRAPHIFY_PIN]` so unrelated dependency bumps do not churn
-/// installation snapshots.
+/// (derived from its folder) as `[PROJECT]`, the pinned Graphify release
+/// version as `[GRAPHIFY_PIN]`, and the crate's own version as `[VERSION]`
+/// so version bumps and unrelated dependency bumps do not churn installation
+/// snapshots.
 fn masked(env: &TestEnv, text: &str) -> String {
     let folder = env.path("");
     let canonical = folder.canonicalize().unwrap_or_else(|_| folder.clone());
@@ -138,6 +139,14 @@ fn masked(env: &TestEnv, text: &str) -> String {
         .replace(
             &format!("release pin {}", instrukt_blueprint::graphify_version()),
             "release pin [GRAPHIFY_PIN]",
+        )
+        .replace(
+            &format!("instrukt release {}", env!("CARGO_PKG_VERSION")),
+            "instrukt release [VERSION]",
+        )
+        .replace(
+            &format!("instrukt {}", env!("CARGO_PKG_VERSION")),
+            "instrukt [VERSION]",
         );
     while let Some(at) = text.find("project project-") {
         let id = at + "project ".len();
@@ -2228,11 +2237,22 @@ fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
         .run(env.home(), ["install", "--check", "--json"])
         .failure();
     let result: serde_json::Value = serde_json::from_slice(&full.get_output().stdout).unwrap();
-    assert_eq!(result["findings"].as_array().unwrap().len(), 2);
-    insta::assert_json_snapshot!(result["findings"], @r#"
+    let findings: Vec<String> = result["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            f.as_str().unwrap().replace(
+                &format!("instrukt {}", env!("CARGO_PKG_VERSION")),
+                "instrukt [VERSION]",
+            )
+        })
+        .collect();
+    assert_eq!(findings.len(), 2);
+    insta::assert_json_snapshot!(findings, @r#"
     [
       "nats: `nats` not written yet; run `instrukt install`",
-      "platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, ops, sdlc, system); run `instrukt install`"
+      "platform docs: platform documentation for instrukt [VERSION] is missing (company, general, marketing, ops, sdlc, system); run `instrukt install`"
     ]
     "#);
 }
@@ -2620,13 +2640,17 @@ fn installation_reports_event_responses_without_the_event_transport() {
                 .replace(canonical.to_str().unwrap(), "[base]/")
                 .replace(base.to_str().unwrap(), "[base]/")
                 .replace("[base]//", "[base]/")
+                .replace(
+                    &format!("instrukt {}", env!("CARGO_PKG_VERSION")),
+                    "instrukt [VERSION]",
+                )
         })
         .collect::<Vec<_>>();
     insta::assert_json_snapshot!(findings, @r#"
     [
       "project events: `events` [base]/home/.instrukt/state/configuration/events.yaml has no retained desired configuration; run instrukt install to record it",
       "nats: `nats` not written yet; run `instrukt install`",
-      "platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, ops, sdlc, system); run `instrukt install`",
+      "platform docs: platform documentation for instrukt [VERSION] is missing (company, general, marketing, ops, sdlc, system); run `instrukt install`",
       "runtime project [base]/home/.instrukt/platform: platform execution root is absent; run `instrukt install`",
       "wake-up: missing/broken registration; run instrukt install after resolving prerequisites"
     ]
@@ -3970,6 +3994,10 @@ fn upgrade_boundary_includes_activity_store_via_module_stores() {
                 .unwrap()
                 .replace(&activity_db_display, "[ACTIVITY_DB]")
                 .replace(&home_display, "[INSTRUKT_HOME]")
+                .replace(
+                    &format!("instrukt {}", env!("CARGO_PKG_VERSION")),
+                    "instrukt [VERSION]",
+                )
         })
         .collect();
     insta::assert_json_snapshot!("activity-store-newer-install-check-findings", findings);
@@ -4872,7 +4900,7 @@ fn incomplete_install_flushes_unmet_lines_before_closing_stderr_line() {
     insta::assert_snapshot!(
         masked(&env, &combined),
         @r"
-    installed: platform docs | [TMP]/home/.instrukt/docs | projects: instrukt-release | published instrukt release 0.1.0 (company, general, marketing, ops, sdlc, system)
+    installed: platform docs | [TMP]/home/.instrukt/docs | projects: instrukt-release | published instrukt release [VERSION] (company, general, marketing, ops, sdlc, system)
     unmet: backup timer | [TMP]/home/.instrukt-crontab | projects:  | backup configuration is withheld; fix findings in ~/.instrukt/instrukt.yaml and rerun `instrukt install`
     unmet: backup timer: `backup.access_key_id`: `${BK_KEY}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set BK_KEY`; daily home backup timer is withheld without withdrawing any existing timer
     unmet: backup timer: `backup.secret_access_key`: `${BK_SECRET}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set BK_SECRET`; daily home backup timer is withheld without withdrawing any existing timer

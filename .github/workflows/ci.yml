@@ -23,14 +23,20 @@ on:
   # defers carry other names there, so its commit lacks required checks and
   # GitHub refuses it on main.
   pull_request:
-  # A release runs all Linux checks on the tagged revision before it builds.
+  # A release runs all Linux checks on the release commit before it builds.
   workflow_call:
+    inputs:
+      force_full:
+        description: Run every check without reusing pull-request proof.
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -104,7 +110,7 @@ jobs:
           fetch-depth: 0
       - name: Check pull-request verification proof
         id: push-proof
-        if: ${{ github.event_name == 'push' }}
+        if: ${{ github.event_name == 'push' && !inputs.force_full }}
         env:
           GH_TOKEN: ${{ github.token }}
           BEFORE_SHA: ${{ github.event.before }}
@@ -120,6 +126,7 @@ jobs:
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           PUSH_REUSED: ${{ steps.push-proof.outputs.reused }}
           PUSH_PROOF_REASON: ${{ steps.push-proof.outputs.reason }}
+          FORCE_FULL: ${{ inputs.force_full && 'true' || 'false' }}
         run: scripts/ci-changes.sh >> "$GITHUB_OUTPUT"
       - name: Record push-reuse proof
         if: ${{ github.event_name == 'pull_request' && steps.changes.outputs.pr_proof_eligible == 'true' }}

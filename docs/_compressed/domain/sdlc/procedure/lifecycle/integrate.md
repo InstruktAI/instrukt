@@ -1,5 +1,5 @@
 ---
-source_sha256: 71e16de3682c21e2ba43e430c422b1a0256a311aed112ce5bb347825320921b3
+source_sha256: 682fcd237b70186c0a945edc3ac00b019fd57792811cec6e4b761b4c305f01a4
 model: gemini-4-neon
 ---
 - goal = standing integrator composes finalized work, ready one-off heads, approved company knowledge proposals into verified candidate (company rendered agent material included), advances canonical main to exact commit, restores red baseline before cause repair, settles dependency updates left open by update bots, clears provably zero-loss project upkeep obstructions or surfaces human-owned ones without discarding unique work; owns composition/failure interpretation/promotion/recovery/dependency-update settlement/project upkeep response.
@@ -31,6 +31,7 @@ model: gemini-4-neon
 - `runner.main_failing` (remote main head red CI) -> step 5 revert offending delivery then separate repair todo.
 - `runner.proposal_approved` (company home's open PR/branch/exact approved head) -> fetch branch, confirm head still exact event commit and `instrukt review show <head>` approving; moved/nonapproving wait newer event; compose exact head step 2 ready one-off; replay project/head one handoff; verdict not event authorizes.
 - `runner.worktree_submitted` (ordinary project submitted ad hoc branch/exact head via `instrukt repo submit`, `general/policy/commits`) -> inspect branch and exact `head`, NEVER company home (only proposal event admits); verify range review/exemptions (`instrukt review show <head>`), compose exact head onto `origin/integrate` via existing review/CI gate; replay project/branch/head one handoff; authority = coverage/exemptions + green, not event.
+- `runner.branch_submitted` (ordinary project watched remote integration branch under `events.watch` `purpose: integration`, head not yet in remote canonical main) -> NEVER company home (only proposal event admits); fetch remote main and submitted ref, confirm ref still equals `revision` and not in remote main; compose `revision` alone step 2 (no batching/rebase/merge commit): confirm direct single-parent child of remote main (`revision^ == origin/<main>`), else leave main and branch untouched for producing workflow refresh; push exact `revision` to `origin/integrate`, open/reuse PR under integrator identity so required CI and automatic independent review run; NEVER `instrukt review exempt` automated branch commits (no authoring session); once CI and independent exact-SHA review approve, fast-forward remote main to exact `revision` and delete remote submitted branch with `--force-with-lease=<ref>:<revision>` only if still at promoted commit; replay project/remote/ref/revision one handoff; authority = independent review approval + green CI, not event.
 - `instrukt.upkeep.<area>.stalled` | `instrukt.upkeep.<area>.recovered` (`checkout`, `publication`, `graph_handoff`, `reclamation`, `proposals`, `review_readiness`) -> handle under *Resolve or surface project upkeep obstructions*; event names upkeep to reconsider and authorizes nothing by itself, MUST re-read live state first.
 - event delivery = idempotency keys/per-consumer cursors; wake reason to inspect evidence, never authority to repeat merge/promote current arbitrary branch head.
 
@@ -108,6 +109,7 @@ model: gemini-4-neon
 - MUST inspect `instrukt todo show <slug>@<identity-prefix> --json`, finish each recorded non-standing delivered orchestrator via `runtime.finish_thread` per `sdlc/policy/todo-creation-discipline`, never standing integrator; owed removal visible ledger not gate; retain thread record/attempt evidence.
 - knowledge proposal = no todo/delivery record; confirm remote main contains exact head, GitHub marks PR merged, author removes branch/worktree.
 - submitted ad hoc `runner.worktree_submitted` = no todo/delivery record; confirm remote main contains exact head, runner mechanically removes submitted worktree/local and `origin` branches once merged (`general/policy/shared-machine-resources`).
+- watched remote integration branch `runner.branch_submitted` = no todo/delivery record; after fast-forwarding remote main to exact head, delete remote submitted branch with `--force-with-lease` against promoted SHA so concurrently refreshed candidate stays intact.
 - MUST park/finish standing thread per `general/procedure/event-handling/overview` when no open verification candidate/pending delivery or conflict/open human question; next subscribed event (step 1, incl. project `instrukt.upkeep.*`) resumes in place, mandate across idle under standing binding.
 
 ## Outputs

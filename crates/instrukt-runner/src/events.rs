@@ -86,6 +86,9 @@ acquisition_events! {
     UpstreamChanged, "runner.upstream_changed", "A watched upstream ref changed.", State, RepositoryRef {
         project: ProjectSlug, remote: String, r#ref: String, revision: CommitSha
     };
+    BranchSubmitted, "runner.branch_submitted", "A watched remote integration branch carries a head not yet contained in canonical main.", State, RepositoryRef {
+        project: ProjectSlug, remote: String, r#ref: String, revision: CommitSha
+    };
     CiCompleted, "runner.ci_completed", "The integrate candidate CI completed, including a no-CI observation.", State, Commit {
         project: ProjectSlug, candidate: CommitSha, result: CiResult
     };
@@ -156,6 +159,7 @@ impl Event {
     pub fn project(&self) -> &ProjectSlug {
         match self {
             Self::UpstreamChanged { project, .. }
+            | Self::BranchSubmitted { project, .. }
             | Self::CiCompleted { project, .. }
             | Self::MainFailing { project, .. }
             | Self::DependencyUpdateWaiting { project, .. }
@@ -184,6 +188,12 @@ impl Event {
         let mut key = vec![self.name(), self.project().as_str()];
         match self {
             Self::UpstreamChanged {
+                remote,
+                r#ref,
+                revision,
+                ..
+            }
+            | Self::BranchSubmitted {
                 remote,
                 r#ref,
                 revision,
