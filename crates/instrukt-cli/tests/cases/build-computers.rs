@@ -11,6 +11,7 @@ use instrukt_core::config::Env;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::machine::MachineId;
+use instrukt_core::publication::PublishedRecord;
 use instrukt_runner::interfaces::{
     HostReply, HostedTodo, Offer, PeerMessage, Placements as _, ProjectRef,
 };
@@ -1318,6 +1319,10 @@ fn a_failed_project_publication_stays_visible_and_waits_before_retrying() -> any
         listed = computers(&home, ["computers"]).unwrap_or_default();
         listed.contains(&format!("demo · could not fetch: {expected}"))
     });
+
+    let other = ProjectSlug::parse("other")?;
+    let published = PublishedRecord::load(&laptop_home, &other)?;
+    assert!(published.is_none(), "nothing of the other project is taken");
 
     let clone_calls = || {
         laptop

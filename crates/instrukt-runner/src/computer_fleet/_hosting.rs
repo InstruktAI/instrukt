@@ -278,71 +278,50 @@ impl Hosting {
                 let keep_going = || !stop.load(Ordering::Relaxed);
                 let admitted = current.get();
                 let sessions = Sessions::new(&home, admitted.global(), &env, &wiring.runtimes);
-                let cloned =
-                    match sessions
-                        .adapter()
-                        .map_err(|e| e.to_string())
-                        .and_then(|adapter| {
-                            adapter
-                                .ensure_project(&home, &repository, &keep_going)
-                                .map_err(|e| e.to_string())
-                        }) {
-                        Ok(Some(cloned)) => cloned,
-                        Ok(None) => {
-                            lock(&fetches).remove(&target);
-                            return;
-                        }
-                        Err(reason) => {
-                            tracing::warn!(
-                                event = "build_project_fetch_failed",
-                                project = %target,
-                                %reason
-                            );
-                            lock(&fetches).insert(
-                                target,
-                                FetchRecord::Failed {
-                                    reason,
-                                    at: Timestamp::now(),
-                                },
-                            );
-                            return;
-                        }
+                let fetched = || -> Result<(), String> {
+                    let adapter = sessions.adapter().map_err(|error| error.to_string())?;
+                    let Some(cloned) = adapter
+                        .ensure_project(&home, &repository, &keep_going)
+                        .map_err(|error| error.to_string())?
+                    else {
+                        return Ok(());
                     };
-                let failed = match publication::sync(&SyncRequest {
-                    home: &home,
-                    cwd: &cloned.root,
-                    wiring: &wiring.publication,
-                    now: Timestamp::now(),
-                }) {
-                    Ok(report) => match report.outcome {
-                        SyncOutcome::Published { project: slug, .. }
-                        | SyncOutcome::Unchanged { project: slug, .. }
-                            if slug == target =>
-                        {
-                            tracing::info!(event = "build_project_published", project = %target);
-                            lock(&fetches).remove(&target);
-                            return;
+                    // Publishing takes the project the checkout names, which
+                    // would put this one's documents in place of another's.
+                    let named = Configuration::load(&home, Some(&cloned.root))
+                        .and_then(|config| config.project())
+                        .map_err(|error| error.to_string())?;
+                    match named {
+                        Some(slug) if slug == target => {}
+                        Some(slug) => {
+                            return Err(format!(
+                                "the cloned repository is project `{slug}`, not `{target}`"
+                            ));
                         }
-                        SyncOutcome::Published { project: slug, .. }
-                        | SyncOutcome::Unchanged { project: slug, .. } => {
-                            format!("the cloned repository is project `{slug}`, not `{target}`")
-                        }
-                        SyncOutcome::Refused { refusal, .. } => refusal.to_string(),
-                    },
-                    Err(error) => error.error.to_string(),
+                        None => return Err("the cloned repository is no instrukt project".into()),
+                    }
+                    let published = publication::sync(&SyncRequest {
+                        home: &home,
+                        cwd: &cloned.root,
+                        wiring: &wiring.publication,
+                        now: Timestamp::now(),
+                    })
+                    .map_err(|error| error.error.to_string())?;
+                    match published.outcome {
+                        SyncOutcome::Refused { refusal, .. } => Err(refusal.to_string()),
+                        _ => Ok(()),
+                    }
                 };
-                tracing::warn!(
-                    event = "build_project_publish_failed",
-                    project = %target,
-                    reason = %failed
-                );
-                lock(&fetches).insert(
-                    target,
-                    FetchRecord::Failed {
-                        reason: failed,
-                        at: Timestamp::now(),
-                    },
-                );
+                match fetched() {
+                    Ok(()) => {
+                        lock(&fetches).remove(&target);
+                    }
+                    Err(reason) => {
+                        tracing::warn!(event = "build_project_fetch_failed", project = %target, %reason);
+                        let at = Timestamp::now();
+                        lock(&fetches).insert(target, FetchRecord::Failed { reason, at });
+                    }
+                }
             });
         if let Err(error) = spawn {
             tracing::warn!(event = "project_fetch_spawn_failed", %project, %error);
