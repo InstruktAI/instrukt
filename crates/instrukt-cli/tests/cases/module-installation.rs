@@ -125,14 +125,20 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     repo.commit("configure fixture");
     repo
 }
-/// `text` with the test's folder shown as `[TMP]` and a runtime project's
-/// id, derived from its folder, as `[PROJECT]`: both differ per run.
+/// `text` with the test's folder shown as `[TMP]`, a runtime project's id
+/// (derived from its folder) as `[PROJECT]`, and the pinned Graphify release
+/// version as `[GRAPHIFY_PIN]` so unrelated dependency bumps do not churn
+/// installation snapshots.
 fn masked(env: &TestEnv, text: &str) -> String {
     let folder = env.path("");
     let canonical = folder.canonicalize().unwrap_or_else(|_| folder.clone());
     let mut text = text
         .replace(canonical.to_str().unwrap().trim_end_matches('/'), "[TMP]")
-        .replace(folder.to_str().unwrap().trim_end_matches('/'), "[TMP]");
+        .replace(folder.to_str().unwrap().trim_end_matches('/'), "[TMP]")
+        .replace(
+            &format!("release pin {}", instrukt_blueprint::graphify_version()),
+            "release pin [GRAPHIFY_PIN]",
+        );
     while let Some(at) = text.find("project project-") {
         let id = at + "project ".len();
         let end = id + "project-".len() + 64;
