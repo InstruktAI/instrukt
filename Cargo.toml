@@ -33,7 +33,7 @@ darwin-libproc = "=0.1.2"
 jsonwebtoken = { version = "=10.4.0", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 pem = "=3.0.6"
 ring = "=0.17.14"
-rustls = { version = "=0.23.46", default-features = false, features = ["ring"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring"] }
 rustls-platform-verifier = "=0.7.1"
 instrukt-core = { path = "crates/instrukt-core", version = "0.1.0" }
 instrukt-blueprint = { path = "crates/instrukt-blueprint", version = "0.1.0" }
