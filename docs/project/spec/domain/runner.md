@@ -2481,7 +2481,8 @@ recovery is silent. Both types are excluded from procedure activation
 (`project/instrukt/spec/feature/runner/procedure-subscription-routing`).
 
 The installation upkeep families of Maintenance attention,
-`instrukt.upkeep.backup.*` and `instrukt.upkeep.self_update.*`, are platform
+`instrukt.upkeep.backup.*`, `instrukt.upkeep.self_update.*`, and
+`instrukt.upkeep.host_pressure.*`, are platform
 lifecycle families declaring `stalled` and `recovered`, both
 `delivery_kind: state`, version `1`, origin `none`, subject
 `install:<computer>/instrukt` (`ReferenceKind::Install`) and local publication
@@ -2490,11 +2491,17 @@ only. Their occurrence identities derive as the project families' do. A
 `stalled` fact carries `stuck_state` and, for backup, `standing` (`failed`,
 `stale` or `bookkeeping_unreadable`), boolean `stale`, nullable `last_success`
 and nullable redacted `failure`; for self-update, `stage` (`poll`, `install`,
-`converge` or `assessment`), `active_release` and redacted `failure`. A `recovered` fact carries the `stuck_state` it ends.
+`converge` or `assessment`), `active_release` and redacted `failure`; for
+host pressure, non-empty `strains` (`processor`, `memory`) and RFC 3339
+timestamp `since` when continuous `severe` pressure began (with a constant
+per-ceiling `stuck_state` so shifts between processor and memory stay one
+episode). A `recovered` fact carries the `stuck_state` it ends.
 They
 activate the local standing `installation-inspector` where published; operator
-notification of the same conditions stays as
-`project/instrukt/spec/feature/runner/anomaly-notification` states.
+notification of backup and self-update conditions stays as
+`project/instrukt/spec/feature/runner/anomaly-notification` states, while host
+pressure routes to the inspector alone (which alerts the operator only when it
+cannot resolve the overload).
 
 
 For `instrukt.agents.reconfigured`, what a role starts on in a home changed

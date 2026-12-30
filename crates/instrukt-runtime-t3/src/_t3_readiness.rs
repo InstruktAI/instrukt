@@ -22,7 +22,7 @@ pub(crate) use _projects::{
 };
 pub(crate) use _rpc::{
     Access, Admission, ReadSession, RpcFailure, dispatch, get_thread_family, get_thread_projection,
-    rpc_within, stream_while,
+    rpc_within, stream_while, stream_while_polling,
 };
 pub(crate) use _snapshot::{configured, snapshot};
 

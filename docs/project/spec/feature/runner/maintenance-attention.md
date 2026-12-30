@@ -29,6 +29,16 @@ decides none of it again (`sdlc/policy/domain-ownership`).
 | On a project opted in to automatic review, review readiness is unmet. | Work's readiness answer (`project/instrukt/spec/feature/work/github-apps`). | The project. |
 | A home backup fails or becomes stale. | The runner's home backup standing (`project/instrukt/spec/feature/runner/home-backup`). | None: this computer's installation. |
 | An automatic self-update stage fails. | The runner's self-update standing (`project/instrukt/spec/feature/runner/self-update`). | None: this computer's installation. |
+| This computer's processor or memory stays severely overloaded past the sustained threshold. | Host-resource admission's observation of the runtime's pressure grades (`project/instrukt/spec/feature/runner/host-resource-admission`). | None: this computer's installation. |
+
+Sustained processor or memory pressure is an installation obstruction once
+`project/instrukt/spec/feature/runner/host-resource-admission` observes the
+runtime's `severe` grade continuously past the sustained threshold. One episode
+spans processor and memory together: shifts between them or drops to `elevated`
+leave the open obstruction unchanged, and recovery closes it once when both
+return to `none`. Unlike disk pressure, both transitions route through
+procedure subscriptions to the local standing installation inspector and carry
+no direct code-level operator alert.
 
 Disk pressure is an installation obstruction when
 `project/instrukt/spec/feature/runner/host-resource-admission` confirms a

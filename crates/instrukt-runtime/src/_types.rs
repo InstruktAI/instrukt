@@ -238,7 +238,8 @@ pub struct ResolvedLaunchModes {
 }
 
 /// A resource of a computer that work on it is short of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HostStrain {
     Processor,
     Memory,
@@ -255,11 +256,69 @@ impl fmt::Display for HostStrain {
     }
 }
 
+/// Graded pressure reported by the runtime for one resource.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PressureLevel {
+    #[default]
+    None,
+    Elevated,
+    Severe,
+}
+
+/// Graded host pressure reported by the runtime across processor, memory, and disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostPressure {
+    pub processor: PressureLevel,
+    pub memory: PressureLevel,
+    pub disk: PressureLevel,
+    /// Earliest time the runtime reports processor or memory entered [`PressureLevel::Severe`],
+    /// when tracked by the runtime.
+    pub severe_since: Option<Timestamp>,
+}
+
+impl HostPressure {
+    /// Resources graded above [`PressureLevel::None`] (admission ceiling).
+    pub fn strains(&self) -> Vec<HostStrain> {
+        [
+            (HostStrain::Processor, self.processor),
+            (HostStrain::Memory, self.memory),
+            (HostStrain::Disk, self.disk),
+        ]
+        .into_iter()
+        .filter(|(_, level)| *level != PressureLevel::None)
+        .map(|(strain, _)| strain)
+        .collect()
+    }
+
+    /// Processor and/or memory resources currently graded [`PressureLevel::Severe`],
+    /// excluding disk (which keeps its dedicated disk-headroom route).
+    pub fn severe_compute_strains(&self) -> Vec<HostStrain> {
+        [
+            (HostStrain::Processor, self.processor),
+            (HostStrain::Memory, self.memory),
+        ]
+        .into_iter()
+        .filter(|(_, level)| *level == PressureLevel::Severe)
+        .map(|(strain, _)| strain)
+        .collect()
+    }
+
+    /// Whether both processor and memory are graded [`PressureLevel::None`].
+    pub fn compute_calm(&self) -> bool {
+        self.processor == PressureLevel::None && self.memory == PressureLevel::None
+    }
+}
+
 /// What the runtime says of its computer's room for more work.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HostRoom {
     /// What it is short of now; with nothing in it the computer has room.
     pub strains: Vec<HostStrain>,
+    /// Graded pressure across processor, memory, and disk.
+    pub pressure: HostPressure,
     /// Idle processor capacity, in cores.
     pub idle_cores: f64,
 }

@@ -931,11 +931,6 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
             );
             insert_at(
                 &mut root,
-                &["runner", "max_active_todos"],
-                Value::Number(super::_active_todos::DEFAULT_MAX_ACTIVE_TODOS.get().into()),
-            );
-            insert_at(
-                &mut root,
                 &["workflow", "irreversible_sign_off"],
                 Value::Bool(false),
             );

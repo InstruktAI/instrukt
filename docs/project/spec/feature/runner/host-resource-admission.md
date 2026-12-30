@@ -36,13 +36,35 @@ computer.
 - Before the runner starts a todo it has not claimed yet, in any phase, it
   reads the room the runtime reports for the computer
   (`project/instrukt/spec/feature/runtime/adapter`). While that names pressure
-  on processor, memory or disk, or cannot be read, the todo waits unclaimed and
-  is considered again on a later wake.
+  on processor, memory or disk (`elevated` or `severe`), or cannot be read,
+  the todo waits unclaimed and is considered again on a later wake.
 - The reading is made only when such a todo has a free place, and serves the
   whole wake.
-- It decides about new todos alone. Claimed todos, running sessions, task runs,
-  standing agents and maintenance go on. No cleanup, transition or alert
-  belongs to it.
+- For admission it decides about new todos alone: claimed todos, running
+  sessions, task runs, standing agents and maintenance go on.
+- Separately from admission, the runner watches the runtime's processor and
+  memory pressure grades for sustained overload over the runtime's standing
+  pressure report while `instrukt run` is active (demanded by `instrukt install`
+  for every computer running todos on a configured runtime,
+  `project/instrukt/spec/feature/runner/module-installation`, so the standing
+  watch stays connected whether or not another runtime client is subscribed),
+  and via the wake's reading when running standalone `instrukt tick`:
+  - Only the runtime's `severe` grade on processor or memory opens an overload
+    episode — `elevated` blocks new todo pickup without waking an agent, and
+    disk pressure keeps its dedicated `disk_headroom` route directly to the
+    operator.
+  - When processor or memory stays `severe` continuously for at least 3
+    minutes, the runner records one deduplicated stalled maintenance transition
+    (`instrukt.upkeep.host_pressure.stalled`,
+    `project/instrukt/spec/feature/runner/maintenance-attention`) routed to the
+    standing installation inspector on this computer, independent of the
+    dispatch lock.
+  - While the episode stays open — including across shifts between processor
+    and memory, brief `elevated` periods, repeated wakes, and runner restarts —
+    nothing further is emitted.
+  - Once both processor and memory return to `none`, the runner closes the
+    episode once (`instrukt.upkeep.host_pressure.recovered`). An unreadable or
+    disconnected runtime neither opens nor closes an episode.
 - A build computer applies both ceilings to itself before it takes a todo
   (`project/instrukt/spec/feature/runner/build-computers`).
 
@@ -135,12 +157,28 @@ Then unattended work-phase autostart pickup resumes automatically
 And the runner records one deduplicated recovered maintenance transition for the episode
 ```
 
+<!-- planned:wake-inspector-when-a-computer-stays-overloaded -->
+### UC-HRA4: Wake the standing installation inspector once on sustained overload and once on recovery
+
+```gherkin
+Given a developer's computer runs with a runtime reporting host pressure and a standing installation inspector subscribed to overload obstructions
+When processor or memory pressure reaches the severe grade briefly and returns to normal before the sustained threshold passes
+Then no overload obstruction is recorded and the inspector is not woken
+When processor or memory pressure stays at the severe grade continuously past the sustained threshold
+Then one overload obstruction is recorded and the standing installation inspector is woken once
+And while processor or memory remains under pressure — including across grade shifts and runner restarts — no further obstruction is recorded and the inspector is not woken again
+When both processor and memory return to normal pressure
+Then one recovery is recorded and the standing installation inspector is woken once
+```
+<!-- /planned:wake-inspector-when-a-computer-stays-overloaded -->
+
 ## Known caveats
 
-- Only disk headroom is enforced under this contract; future host ceilings
-  (such as RAM pressure) plug into the same admission seam when warranted.
 - Because in-flight builds are neither killed nor frozen, an already-running
-  build can continue consuming disk until it finishes.
+  build can continue consuming disk, processor, or memory until it finishes.
+- On one-shot `instrukt tick` without a standing runner service, sustained
+  overload detection relies on the runtime reporting when the severe grade
+  began; if the runtime omits that timestamp, the standing remains unchanged.
 - A failed local write defers fresh unattended work-phase pickup until a
   later wake can establish standing. Publication needs event transport.
   Notification also needs a working route. A full store can delay the alert

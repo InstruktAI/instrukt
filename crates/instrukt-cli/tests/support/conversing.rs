@@ -652,7 +652,9 @@ impl Company {
             .calls()
             .iter()
             .filter(|call| {
-                call.starts_with("auth session issue ") && !call.contains("instrukt-run-watch")
+                call.starts_with("auth session issue ")
+                    && !call.contains("instrukt-run-watch")
+                    && !call.contains("instrukt-pressure-watch")
             })
             .count()
     }

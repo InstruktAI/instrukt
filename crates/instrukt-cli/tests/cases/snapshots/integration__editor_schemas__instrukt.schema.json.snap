@@ -386,9 +386,8 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
         },
         "max_active_todos": {
           "type": "integer",
-          "description": "How many of a project's todos are worked on at once on this computer (default 5).",
-          "minimum": 1,
-          "default": 5
+          "description": "Optional limit on how many of a project's todos are worked on at once on this computer; omitted means no limit.",
+          "minimum": 1
         }
       },
       "additionalProperties": false

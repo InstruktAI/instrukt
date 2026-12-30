@@ -41,6 +41,7 @@ mod _github_pass;
 pub(crate) use _github_pass::RoundTrigger;
 mod _capacity_watch;
 mod _holder;
+mod _pressure_watch;
 mod _readiness;
 
 /// Live connection diagnostic published per hosted connector inside
@@ -313,6 +314,7 @@ pub(super) fn tick_phase(
             wiring: cx.wiring,
             now,
             deferred_reclamation_busy: false,
+            pressure_watch_active: false,
         });
     let Some(invocation) = crate::keyed::RuntimeInvocation::try_acquire(cx.home)?
         .map(|inv| inv.with_attribution(cx.wiring.session_attribution.clone()))
@@ -511,6 +513,13 @@ fn run(
         None => None,
     };
     let work = cx.wiring.work.as_ref().map(|w| Arc::clone(&w.bindings));
+    let pressure_watch = adapter.as_ref().and_then(|adapter| {
+        _pressure_watch::Worker::start(cx.home, Arc::clone(adapter), Arc::clone(&clock))
+            .unwrap_or_else(|error| {
+                tracing::error!(event = "pressure_watch_unstarted", %error);
+                None
+            })
+    });
     let quota_watch = adapter.and_then(|adapter| {
         _capacity_watch::Worker::start(cx.home, adapter, work, Arc::clone(&clock)).unwrap_or_else(
             |error| {
@@ -659,6 +668,9 @@ fn run(
         if let Some(readiness) = &readiness {
             readiness.wake();
         }
+        if let Some(watch) = &pressure_watch {
+            watch.wake();
+        }
         if let Some(watch) = &quota_watch {
             watch.wake();
         }
@@ -730,6 +742,7 @@ fn run(
                 wiring: cx.wiring,
                 now: woke_at,
                 deferred_reclamation_busy,
+                pressure_watch_active: pressure_watch.is_some(),
             });
         let events_enabled = admitted.events_admitted();
         if platform.is_none() && events_enabled {

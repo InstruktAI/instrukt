@@ -1612,3 +1612,55 @@ fn a_running_home_computer_records_a_command_from_the_computer_a_todo_runs_on() 
     assert_eq!(log.trim_end(), "Written on the laptop.");
     Ok(())
 }
+
+#[test]
+fn unlimited_build_computer_keeps_wire_offer_compatible_and_admits_past_five() -> anyhow::Result<()>
+{
+    use instrukt_runner::interfaces::UNLIMITED_PLACES;
+
+    // Mixed-version wire compatibility: an earlier home computer parses
+    // `OpenOffer` with a required non-null integer `places: usize`.
+    #[derive(serde::Deserialize)]
+    struct LegacyOpenOffer {
+        places: usize,
+        idle_cores: f64,
+    }
+
+    // End-to-end: with `runner.max_active_todos` omitted on both home and build
+    // computer, the build computer's live wire offer stays deserializable by an
+    // earlier home computer and six ready todos start without hitting 5.
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    computers(&laptop, ["ready", "--needs", "instrukt.yaml"])?;
+    _links::link(&home.env, &laptop.env);
+    let _runner = answering(&cluster, &laptop, LAPTOP)?;
+
+    _room::load(&home.env, 4, 0.75);
+    _room::load(&laptop.env, 16, 0.1);
+
+    let live_offer = offer_of(&cluster, LAPTOP)?.context("expected live offer from laptop")?;
+    let raw: serde_json::Value = serde_json::to_value(&live_offer)?;
+    let legacy: LegacyOpenOffer = serde_json::from_value(raw["open"].clone())?;
+    assert_eq!(legacy.places, UNLIMITED_PLACES);
+    assert!(legacy.places > 5);
+    assert!(legacy.idle_cores > 10.0);
+
+    for index in 1..=6 {
+        change(&home, &format!("remote-{index}"));
+    }
+    home.tick();
+    assert_eq!(
+        home.rt.started_count() + laptop.rt.started_count(),
+        6,
+        "home={} laptop={}",
+        home.rt.started_count(),
+        laptop.rt.started_count()
+    );
+    assert_eq!(
+        laptop.rt.started_count(),
+        6,
+        "unlimited build computer with more idle cores should start all 6 todos"
+    );
+    Ok(())
+}

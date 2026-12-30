@@ -437,9 +437,12 @@ in admission (`project/instrukt/spec/feature/runner/host-resource-admission`).
 
 Configuration admits `runner.max_active_todos` in the global and project
 layers; the project's value replaces the global one. The value is a positive
-whole number, and anything else is a finding at the key. Both schemas, editing,
-validation and the typed read share this rule and the default. The key is
-additive on the current schema versions
+whole number, and anything else is a finding at the key. The key has no
+built-in default: when omitted from both layers, the typed read returns absent
+(unlimited). Both schemas, editing, validation and the typed read share this
+rule. Removing the default changes no schema version; older installations keep
+reading an omitted key under their previous default while explicit numbers
+validate identically across versions
 (`project/instrukt/spec/feature/configuration/layered-configuration`). The
 runner owns what counts against it
 (`project/instrukt/spec/feature/runner/work-dispatch`).

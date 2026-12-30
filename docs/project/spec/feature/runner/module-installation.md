@@ -51,7 +51,7 @@ unused; withdrawal waits for a complete demand read.
 | History on an operator computer, a configured `runner.runtime` (or receive-only ingress), or a company home's MCP server declared with sign-in | One owned local NATS server with its executable, configuration and key, its `nats` entry written by installation (Local NATS server below). No minute wake-up, receiver, or runtime solely for history or sign-in. |
 | History enabled globally (default) | Shared wake-up unless ticks are off, serving bounded periodic history maintenance under `project/instrukt/spec/domain/runner`. On an operator computer, the local NATS server; optional merged search travels over the cluster NATS endpoint (Local NATS server below). In a company environment, history demands no NATS server, shared search connection or history responder. Local capture, requests, lookup and host-side company search require no NATS. Without `runner.runtime` configured, no event streams, event consumers or receiver solely for history. |
 | A company home's declared connector | A selected capable runtime and the owned runner service that keeps the long-lived `instrukt run` running. No receiver solely for conversations; once `nats` is written, the runner service keeps the local NATS server (Local NATS server below). |
-| Todos enabled in an adopted project (default; implicitly enables blueprint) | One shared minute wake-up unless `ticks: off`; release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>` (`uv` is an unmet prerequisite when installation is needed and `uv` is absent; non-blocking graceful fallback on plain CLI machines without `graphifyy`); selected capable runtime and existing GitHub repository/access/reflection prerequisites. No receiver solely for todos; on a runner-enabled host (`runner.runtime` configured), the local NATS server and event streams/readers converge alongside it. Repositories with `modules.todos: false` demand no `graphifyy`. |
+| Todos enabled in an adopted project (default; implicitly enables blueprint) | One shared minute wake-up unless `ticks: off`; release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>` (`uv` is an unmet prerequisite when installation is needed and `uv` is absent; non-blocking graceful fallback on plain CLI machines without `graphifyy`); selected capable runtime and existing GitHub repository/access/reflection prerequisites. No receiver solely for todos; on a runner-enabled host (`runner.runtime` configured, not receive-only, and ticks not off), the local NATS server, event streams/readers, and the owned runner service (`instrukt run`, keeping the standing host-pressure watch connected) converge alongside it. Repositories with `modules.todos: false` demand no `graphifyy`. |
 | `runner.runtime` configured (or receive-only ingress), no receiver demand | Shared wake-up unless `ticks: off`; the local NATS server (Local NATS server below) with its event streams and readers prepared before producers on both messaging endpoints; `Feature::StandingAgents` and runtime projects for adopted projects (including `modules.todos: false` repositories), company homes, and `~/.instrukt/platform/` when this computer activates standing procedures (excluding receive-only ingress computers). No receiver. |
 | `runner.runtime` configured (or receive-only ingress) with nonempty valid `webhooks:` in a project or a company home | The events dependencies, plus receiver/socket service on the designated ingress computer only. Other computers, the reacting computer included, retain consumers without listeners. |
 | A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: the cluster NATS endpoint reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
@@ -235,10 +235,13 @@ For a matching alert it resolves the volume and ranked references against
 this computer's home and registered checkouts, including the current
 repository. A changed, missing, ambiguous or unreadable match remains
 unresolved. Only local registrations and home information supply paths
-(`system/policy/information-boundaries`). This read needs no running
-service or transport, remains available on configuration failure and
-reports its own errors separately. It performs no sizing or reclamation
-(`project/instrukt/spec/domain/runner`).
+(`system/policy/information-boundaries`). `host_pressure` likewise reports
+this computer's local sustained processor/memory overload standing (`healthy`
+or `stalled`) and the latest local overload stall occurrence (`occurrence_id`,
+`open`, `recorded_at`, `strains`, `since`) when one exists. Both reads need no
+running service or transport, remain available on configuration failure and
+report their own errors separately. Neither performs sizing, reclamation, or
+runtime queries (`project/instrukt/spec/domain/runner`).
 
 The optional module filter limits which dependency set is converged or checked;
 it never overrides disabled configuration, ingress placement or other projects'
@@ -453,8 +456,17 @@ Todos on several computers of one developer
 connector does, since only a running `instrukt run` answers the others. The
 demand exists where `nats.cluster.url` names the shared server, on a build
 computer and on a computer that picks up todos of its own. A company
-environment never has it. The service is withdrawn once neither a connector nor
-this demand is left.
+environment never has it.
+
+An adopted project with `modules.todos` enabled on a computer with
+`runner.runtime` configured (not receive-only, and `ticks` not `off`) likewise
+demands the owned runner service even on a single computer without a cluster, so
+`instrukt run` keeps the standing host-pressure watch connected whether or not
+another runtime client is subscribed
+(`project/instrukt/spec/feature/runner/host-resource-admission`).
+
+The service is withdrawn once no connector, shared-todos, or local
+runtime-todos demand remains.
 
 
 ### Local NATS server

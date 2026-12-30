@@ -26,12 +26,13 @@ pub use _checkout::{observe_checkout_remote_defect, observe_checkout_sync_error}
 pub use _events::{
     BackupObstructionStanding, BackupStalled, CheckoutRefusal, CheckoutStalled,
     DiskDirectoryEstimate, DiskHeadroomStalled, DiskVolumeRef, GraphHandoffStalled,
-    InstallUpkeepRecovered, MAX_DISK_DIRECTORIES, MAX_DISK_STALLED_JSON_BYTES,
+    HostPressureStalled, InstallUpkeepRecovered, MAX_DISK_DIRECTORIES, MAX_DISK_STALLED_JSON_BYTES,
     ProjectUpkeepRecovered, ProposalBlockCause, ProposalBlockedItem, ProposalsStalled,
     PublicationOutcome, PublicationStalled, ReclamationCause, ReclamationOwedItem,
     ReclamationStalled, ReviewReadinessStalled, SelfUpdateStage, SelfUpdateStalled, UpkeepArea,
     UpkeepFact, declarations, validate_disk_headroom_stalled,
-    validate_disk_headroom_stalled_payload,
+    validate_disk_headroom_stalled_payload, validate_host_pressure_stalled,
+    validate_host_pressure_stalled_payload,
 };
 
 /// Observation of one upkeep area on a wake or pass.

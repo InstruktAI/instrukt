@@ -417,10 +417,22 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
         admission_findings(request, &mut report);
         _backup::converge(request, &mut report);
     }
-    if matches!(
-        request.scope,
-        InstallScope::All | InstallScope::Conversations
-    ) || (request.migrated && _services::registered(request, ResourceKind::Runner))
+    let runner_in_scope = match request.scope {
+        InstallScope::All => true,
+        InstallScope::Conversations => {
+            !demand.conversations.is_empty()
+                || !demand.conversation_blockers.is_empty()
+                || !demand.unreadable_homes.is_empty()
+                || _services::registered(request, ResourceKind::Runner)
+        }
+        InstallScope::Todos => {
+            !demand.watched_todos.is_empty()
+                || !demand.shared_todos.is_empty()
+                || _services::registered(request, ResourceKind::Runner)
+        }
+        InstallScope::History | InstallScope::Events => false,
+    };
+    if runner_in_scope || (request.migrated && _services::registered(request, ResourceKind::Runner))
     {
         runner_service(request, &demand, &mut report);
     }
@@ -779,8 +791,9 @@ fn fleet_permissions(request: &Request<'_>, demand: &Demand, report: &mut Report
 }
 
 /// The owned service that keeps `instrukt run` running while a company home
-/// declares a connector or this computer shares todos with others; withdrawn
-/// when that demand ends. Its state is recorded in the report as it was found.
+/// declares a connector or todos demand it on this computer (shared across
+/// computers or running on a configured runtime); withdrawn when that demand
+/// ends. Its state is recorded in the report as it was found.
 fn runner_service(request: &Request<'_>, demand: &Demand, report: &mut Report) {
     let desired = _services::runner(request);
     let demanded = demand.runner_service();
@@ -809,7 +822,7 @@ fn runner_service(request: &Request<'_>, demand: &Demand, report: &mut Report) {
             {
                 Ok(()) if check => status(
                     ServiceState::Obsolete,
-                    Some("no company home declares a connector and no todos are shared with other computers".into()),
+                    Some("no company home declares a connector and no todos demand the runner service".into()),
                 ),
                 Ok(()) => status(ServiceState::NoDemand, None),
                 Err(error) => {
@@ -827,7 +840,7 @@ fn runner_service(request: &Request<'_>, demand: &Demand, report: &mut Report) {
             &demanded,
             "no service manager keeps a process running",
         );
-        let cause = "conversations and todos on several computers need a service manager that keeps `instrukt run` running: launchd on macOS or a systemd user manager on Linux; cron cannot keep a process running";
+        let cause = "conversations and todos on a runtime need a service manager that keeps `instrukt run` running: launchd on macOS or a systemd user manager on Linux; cron cannot keep a process running";
         report.finding(ResourceKind::Runner, cause);
         status(ServiceState::Unmet, Some(cause.into()))
     } else {

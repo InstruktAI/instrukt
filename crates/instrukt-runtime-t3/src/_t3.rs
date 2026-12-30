@@ -379,6 +379,13 @@ impl RuntimeAdapter for T3 {
         )))
     }
 
+    fn pressure_watch(&self) -> Option<Box<dyn instrukt_runtime::PressureWatch>> {
+        Some(Box::new(crate::_t3_room::Watch::new(
+            self.env.clone(),
+            self.issuing.clone(),
+        )))
+    }
+
     fn runtime_name(&self) -> &'static str {
         crate::T3_DECLARATION.name
     }

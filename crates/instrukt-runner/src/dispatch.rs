@@ -34,8 +34,8 @@ use crate::executions::{Execution, Executions, Round, continue_todo_here};
 use crate::fleet_attention;
 use crate::interfaces::{
     ChosenComputer, ClaimOutcome, Claimant, FleetRecord, HoldCause, HostReply, Lane, Offer,
-    PickupCandidate, ProjectRef, RunnerWiring, SessionBinding, TaskOutcome, TodoKind, WorkPorts,
-    WorkflowAssignments,
+    PickupCandidate, ProjectRef, RunnerWiring, SessionBinding, TaskOutcome, TodoKind,
+    UNLIMITED_PLACES, WorkPorts, WorkflowAssignments,
 };
 use crate::launch;
 use crate::sessions::{
@@ -261,13 +261,14 @@ fn pickup(
         }
     };
     let places = match config.runner_max_active_todos() {
-        Ok(limit) => match active_todos::count(cx.state, work, workflow, project, None) {
+        Ok(Some(limit)) => match active_todos::count(cx.state, work, workflow, project, None) {
             Ok(running) => Places::beside(running, limit),
             Err(err) => {
                 tracing::warn!(event = "active_todos_unreadable", project = %project.slug, error = %err);
                 return Vec::new();
             }
         },
+        Ok(None) => Places::unlimited(),
         Err(err) => {
             tracing::warn!(event = "active_todo_limit_unreadable", project = %project.slug, error = %err);
             return Vec::new();
@@ -630,14 +631,16 @@ fn elsewhere(
         .filter(|candidate| here.is_none_or(|here| candidate.offer.idle_cores > here))
         .find(|candidate| {
             let computer = &candidate.computer;
-            let placed_there =
-                active_todos::count(cx.state, env.work, env.workflow, project, Some(computer));
-            match placed_there {
-                Ok(running) if running < candidate.offer.places => {}
-                Ok(_) => return false,
-                Err(error) => {
-                    tracing::warn!(event = "active_todos_unreadable", project = %project.slug, %computer, %error);
-                    return false;
+            if candidate.offer.places < UNLIMITED_PLACES {
+                let placed_there =
+                    active_todos::count(cx.state, env.work, env.workflow, project, Some(computer));
+                match placed_there {
+                    Ok(running) if running < candidate.offer.places => {}
+                    Ok(_) => return false,
+                    Err(error) => {
+                        tracing::warn!(event = "active_todos_unreadable", project = %project.slug, %computer, %error);
+                        return false;
+                    }
                 }
             }
             // Only now: this signs in at that computer.

@@ -261,6 +261,10 @@ fn todos_install_shared_wakeup_and_event_transport_without_receiver() {
             .count(),
         1
     );
+    assert!(
+        resources.contains(&ResourceKind::Runner),
+        "todos on a configured runtime must demand the owned runner service for standing pressure watch: {resources:?}"
+    );
     assert!(!resources.contains(&ResourceKind::Receiver));
     assert!(env.path("runtime-bin/active").exists());
     assert!(!env.instrukt_home().join("state/receiver").exists());

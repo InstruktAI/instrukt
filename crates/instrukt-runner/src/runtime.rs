@@ -5,9 +5,10 @@ use instrukt_core::ids::SessionRef;
 pub use instrukt_runtime::{
     ActiveTurn, Capability, CapacityOutcome, CapacityReport, CapacityResult, CapacityWatch,
     DeliveryRealization, DispatchError, ExecutionRootCause, ExecutionRootMode, ExecutionRootStatus,
-    HostRoom, InputObservation, InputState, LaunchInteractionMode, LaunchRuntimeMode,
-    NativeActivity, NativeCause, NativeDiagnostic, NativeLaunch, ObservedSnapshot, ObservedTurn,
-    OpeningInput, OpeningText, Presence, ProjectClone, ProviderFacts, ProviderSnapshot,
+    HostPressure, HostRoom, HostStrain, InputObservation, InputState, LaunchInteractionMode,
+    LaunchRuntimeMode, NativeActivity, NativeCause, NativeDiagnostic, NativeLaunch,
+    ObservedSnapshot, ObservedTurn, OpeningInput, OpeningText, Presence, PressureLevel,
+    PressureReport, PressureWatch, ProjectClone, ProviderFacts, ProviderSnapshot,
     RUNTIME_COMMAND_TIMEOUT, Readiness, ReportedModel, ResolvedLaunchModes, RuntimeAdapter,
     RuntimeError, RuntimeFactory, RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence,
     SessionPlace, SessionPlaces, SessionState, Thread, ThreadLifecycle, TurnFile, TurnState,
