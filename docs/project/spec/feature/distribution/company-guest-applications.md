@@ -232,6 +232,17 @@ And subsequent execution or credential access fails while unrelated external res
 
 ## Known caveats
 
+- Inside a single-company guest
+  (`project/instrukt/design/architecture/company-hosting`), the `company` OS
+  account retains administrator (`sudo`) rights. Guest-application custody and
+  unprivileged execution (`iapp-*`) isolate external application packages from
+  the company's files, secrets, and sibling applications and keep
+  operator-reviewed release admission out of normal application execution,
+  rather than isolating application credentials or installed releases from a
+  compromised `company` agent. Cross-company isolation sits at the per-company
+  Linux guest boundary, and stranger-facing isolation sits at the ephemeral
+  networkless Docker jail boundary
+  (`project/instrukt/spec/feature/runner/procedure-isolation`).
 - Host-key `systemd-creds` protection prevents casual disclosure of encrypted
   credential files outside the guest or by the unprivileged application user; a
   fully compromised root administrator on the guest can still access unattended

@@ -28,9 +28,7 @@ use crate::_context::{
 use crate::_intake::message_time;
 use crate::_outbound::OUTREACH_TEXT_BLOCK_ID;
 use crate::_outside::{BoundedPager, PageLoopError, connector_error};
-
-/// Tracing target the connectors share.
-const LOG_TARGET: &str = "instrukt_runner::connectors";
+use crate::LOG_TARGET;
 
 /// Why a personal chat could not be read.
 pub(crate) enum Unreadable {

@@ -20,6 +20,15 @@ use crate::_http::{
 /// activity, which would otherwise have brought its own.
 pub const PROACTIVE_SERVICE_URL: &str = "https://smba.trafficmanager.net/teams";
 
+/// Verified Microsoft Entra user mention for an Adaptive Card notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardMention {
+    /// Verified Microsoft Entra object ID (`aadObjectId`).
+    pub id: String,
+    /// Display name rendered inside `<at>...</at>` and `mentioned.name`.
+    pub name: String,
+}
+
 /// Outbound Bot Connector message payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutboundPayload {
@@ -32,6 +41,13 @@ pub enum OutboundPayload {
     /// Adaptive Card with a single wrapped `TextBlock` whose non-visible `id`
     /// carries the caller's opaque authorship marker for shared spaces.
     SharedCard { text: String, text_block_id: String },
+    /// Adaptive Card notice carrying an optional verified Entra-ID user mention
+    /// (`msteams.entities`) for unavailability notices.
+    NoticeCard {
+        text: String,
+        text_block_id: String,
+        mention: Option<CardMention>,
+    },
     /// Adaptive Card rendering a platform voice transcript echo using
     /// `RichTextBlock` `TextRun` elements (which never parse Markdown) so
     /// unaltered speaker names render bold before normal-weight `" said:"` and
@@ -467,6 +483,54 @@ fn build_outbound_body(payload: &OutboundPayload) -> Value {
                 },
             }],
         }),
+        OutboundPayload::NoticeCard {
+            text,
+            text_block_id,
+            mention,
+        } => {
+            let (body_text, msteams) = match mention {
+                Some(CardMention { id, name }) => {
+                    let at_tag = format!("<at>{name}</at>");
+                    (
+                        format!("{at_tag} {text}"),
+                        Some(json!({
+                            "entities": [{
+                                "type": "mention",
+                                "text": at_tag,
+                                "mentioned": {
+                                    "id": id,
+                                    "name": name,
+                                },
+                            }],
+                        })),
+                    )
+                }
+                None => (text.clone(), None),
+            };
+            let mut content = json!({
+                "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                "type": "AdaptiveCard",
+                "version": "1.4",
+                "body": [{
+                    "type": "TextBlock",
+                    "id": text_block_id,
+                    "text": body_text,
+                    "wrap": true,
+                }],
+            });
+            if let Some(msteams) = msteams
+                && let Some(obj) = content.as_object_mut()
+            {
+                obj.insert("msteams".to_owned(), msteams);
+            }
+            json!({
+                "type": "message",
+                "attachments": [{
+                    "contentType": "application/vnd.microsoft.card.adaptive",
+                    "content": content,
+                }],
+            })
+        }
         OutboundPayload::VoiceTranscriptCard {
             marker_id,
             speaker,

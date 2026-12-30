@@ -415,6 +415,7 @@ fn held(
         reply_to_activity_id: "activity".to_owned(),
         bot_app_id: app.to_owned(),
         sender_aad_id: ADA.to_owned(),
+        sender_name: None,
         tenant_id: TENANT.to_owned(),
     };
     Ok(serde_json::to_string(&ReplyReferenceEnvelope {

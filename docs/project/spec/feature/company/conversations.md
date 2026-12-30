@@ -407,7 +407,15 @@ handling preserve that same audience (`sdlc/policy/security-awareness`).
   `--conversation` defaults to the session's own bound conversation and refuses
   any other target; under `session_scope: company`, `--conversation <id>` is
   required and must name an admitted conversation of that `(company, connector)`.
-  The command takes the reply text verbatim without searching for or replacing
+  When `instrukt company reply` runs outside an active addressed member turn
+  (for example, during an unattended scheduled wakeup or cross-conversation
+  post), a connector that supports live target verification confirms that the
+  destination and any direct-message member standing still hold before posting
+  anything, while preserving the verified reply reference and native reply
+  rendering (`sdlc/policy/security-awareness`). A revoked member, removed or
+  archived channel, deleted thread root, mismatched registration, missing
+  reference, or unavailable verification fails closed with zero posts. The
+  command takes the reply text verbatim without searching for or replacing
   secret values, splits it to the connector kind's declared message limit, and
   posts ordered pieces directly through the connector without persisting
   pre-effect local outbox rows. Its own output is the posted reply summary
@@ -496,7 +504,10 @@ handling preserve that same audience (`sdlc/policy/security-awareness`).
   shows the message's state where the provider supports it: the calm working
   indication from admission, any curated update written via
   `instrukt company status` while the turn runs, and the temporarily unavailable
-  indication while its no-work interval is open ("The minute", below). The
+  indication while its no-work interval is open ("The minute", below). Where a
+  provider exposes only an ephemeral typing indicator (such as Microsoft Teams)
+  rather than an editable thread status bar (such as Slack), status updates
+  emit best-effort typing indicators only and clearing is a no-op. The
   indication and the unavailable notice read the same interval.
 - **Operator status surface:** `instrukt events status` shows each connector's
   live connection state (from `state/runner-hosts.json`), conversations with
@@ -657,10 +668,14 @@ no separate messaging queue or local outbox
   or numeric timezone offset and lie strictly in the future; ambiguous naive
   timestamps, past timestamps, empty text, and text exceeding the connector's
   single-message character limit are refused locally before any provider call.
-  Connectors without native scheduled-message support refuse `--at`,
-  `instrukt company scheduled list`, and `instrukt company scheduled cancel`
-  before any target lookup or provider call with a clear unsupported refusal so
-  company agents fall back cleanly to runtime scheduling.
+  Connectors without native scheduled-message support (such as Microsoft Teams,
+  where Bot Framework and Microsoft Graph expose no bot scheduled-send API)
+  refuse `--at`, `instrukt company scheduled list`, and
+  `instrukt company scheduled cancel` before any target lookup or provider call
+  with a clear unsupported refusal so company agents fall back cleanly to
+  documented runtime scheduling (`company/procedure/scheduling`) or committed
+  `company.yaml` scheduled procedures without any parallel scheduler or local
+  reminder store (`project/instrukt/principle/one-home-per-concern`).
   `instrukt company scheduled list` returns pending scheduled messages created
   on the resolved `(company, connector)` (optionally filtered to a resolved
   `--to` target), and `instrukt company scheduled cancel` deletes a pending
@@ -1288,6 +1303,14 @@ And the agent works only from the message as it received it
   thread from the start.
 
 
+
+- Settled conversation turns are pruned after 30 days or beyond 1,000 settled
+  turns per binding, removing their persisted reply references as well. A
+  long-delayed unattended reminder that relies on `instrukt company reply`
+  (or company-scoped admitted-conversation lookup) can lose its reference once
+  pruned and refuses rather than widening the destination; prefer fresh target
+  resolution with `instrukt company message` for named personal and channel
+  reminders.
 
 ## See Also
 

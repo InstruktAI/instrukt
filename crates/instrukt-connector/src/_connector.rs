@@ -249,6 +249,17 @@ pub trait Connector: Send + Sync {
             "this connector does not support direct outreach",
         )))
     }
+    /// Confirm that an existing reply destination still stands for an
+    /// unattended or cross-conversation reply without replacing the caller's
+    /// verified reply reference or changing native reply rendering.
+    /// Connectors without live target verification leave this as a no-op.
+    async fn confirm_reply_destination(
+        &self,
+        _conversation: &str,
+        _context: RequestContext<'_>,
+    ) -> Result<(), TargetError> {
+        Ok(())
+    }
     /// Whether anything has been written in the direct conversation between
     /// `recipient`, a resolved member's provider identity, and this app. An
     /// error means the connector cannot tell.
