@@ -68,7 +68,7 @@ if args[:3]==['auth','session','issue']:
     # its session whenever its thread gets there. A runner's stop ends a running
     # issue anywhere, so the counter is replaced whole and never left empty.
     import fcntl
-    series,name=('9000','watch-sessions') if label=='instrukt-run-watch' else ('8000','sessions')
+    series,name=('9000','watch-sessions') if label in ('instrukt-run-watch','instrukt-pressure-watch') else ('8000','sessions')
     with open(root/'sessions.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         counter=root/name; n=int(counter.read_text())+1 if counter.exists() else 1
