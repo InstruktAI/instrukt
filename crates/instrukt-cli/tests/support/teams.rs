@@ -36,6 +36,7 @@ use crate::fixtures::conversing::{Running, wait_for_binding};
 use crate::fixtures::documented;
 use crate::fixtures::history::T3Store;
 use crate::fixtures::t3::FakeT3;
+use crate::fixtures::webhooks::Receiver;
 
 pub const COMPANY: &str = "acme";
 pub const ROUTE_TOKEN: &str = "teams-route-acme";
@@ -1120,7 +1121,7 @@ fn handle_graph_request(
 /// Real-binary Teams company environment: `instrukt webhooks serve` +
 /// `instrukt run` + `FakeT3` + `NatsServer` + `FakeTeams`.
 pub struct TeamsCompany {
-    receiver: Option<Running>,
+    receiver: Option<Receiver>,
     runner: Option<Running>,
     _nats: common::nats::NatsServer,
     pub env: TestEnv,
@@ -1146,9 +1147,10 @@ impl TeamsCompany {
         let home = Home::at_user_home(env.home().into());
         let computer = machine_id(&home)?;
 
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let webhook_port = listener.local_addr()?.port();
-        drop(listener);
+        // Keep the loopback port reservation held through setup and runner startup
+        // so parallel tests cannot claim it before `instrukt webhooks serve` binds.
+        let initial_listener = TcpListener::bind("127.0.0.1:0")?;
+        let initial_port = initial_listener.local_addr()?.port();
 
         std::fs::write(
             home.global_config(),
@@ -1175,7 +1177,7 @@ impl TeamsCompany {
                 g = GLOBAL_SCHEMA_VERSION,
                 nats_decl = nats_decl,
                 comp = computer.as_str(),
-                port = webhook_port,
+                port = initial_port,
                 route = ROUTE_TOKEN,
                 company = COMPANY,
                 tenant = TENANT_ID,
@@ -1289,16 +1291,9 @@ impl TeamsCompany {
             })
         })?;
 
-        // Start real `instrukt webhooks serve` and wait for loopback TCP listener.
-        let mut wh_cmd = env.instrukt_process(env.home());
-        wh_cmd
-            .args(["webhooks", "serve"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        let receiver = Running::spawn(&mut wh_cmd);
-        wait_condition("webhooks serve listening", Duration::from_secs(15), || {
-            std::net::TcpStream::connect(("127.0.0.1", webhook_port)).is_ok()
-        })?;
+        // Start real `instrukt webhooks serve` and verify this child's own bind completion.
+        let receiver = spawn_teams_receiver(&env, &home, Some(initial_listener))?;
+        let webhook_port = receiver.port();
 
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
@@ -1319,9 +1314,7 @@ impl TeamsCompany {
     }
 
     pub fn restart_processes(&mut self) -> anyhow::Result<()> {
-        if let Some(mut r) = self.receiver.take() {
-            r.stop();
-        }
+        drop(self.receiver.take());
         if let Some(mut r) = self.runner.take() {
             r.stop();
         }
@@ -1344,18 +1337,9 @@ impl TeamsCompany {
             },
         )?;
 
-        let mut wh_cmd = self.env.instrukt_process(self.env.home());
-        wh_cmd
-            .args(["webhooks", "serve"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        self.receiver = Some(Running::spawn(&mut wh_cmd));
-        let port = self.webhook_port;
-        wait_condition(
-            "webhooks serve listening after restart",
-            Duration::from_secs(15),
-            || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok(),
-        )?;
+        let receiver = spawn_teams_receiver(&self.env, &home, None)?;
+        self.webhook_port = receiver.port();
+        self.receiver = Some(receiver);
         Ok(())
     }
 
@@ -1531,13 +1515,77 @@ impl TeamsCompany {
 
 impl Drop for TeamsCompany {
     fn drop(&mut self) {
-        if let Some(mut r) = self.receiver.take() {
-            r.stop();
-        }
+        drop(self.receiver.take());
         if let Some(mut r) = self.runner.take() {
             r.stop();
         }
     }
+}
+
+fn spawn_teams_receiver(
+    env: &TestEnv,
+    home: &Home,
+    mut initial_listener: Option<TcpListener>,
+) -> anyhow::Result<Receiver> {
+    for _ in 0..10 {
+        let (listener, port, needs_rewrite) = match initial_listener.take() {
+            Some(listener) => {
+                let port = listener.local_addr()?.port();
+                (listener, port, false)
+            }
+            None => {
+                let listener = TcpListener::bind("127.0.0.1:0")?;
+                let port = listener.local_addr()?.port();
+                (listener, port, true)
+            }
+        };
+        if needs_rewrite {
+            rewrite_ingress_port(&home.global_config(), port)?;
+        }
+        drop(listener);
+        match Receiver::spawn_for_env(env, port) {
+            Ok(receiver) => return Ok(receiver),
+            Err(detail) if detail.contains("Address already in use") => continue,
+            Err(detail) => {
+                return Err(anyhow!(
+                    "Teams webhook receiver did not start on port {port}: {detail}"
+                ));
+            }
+        }
+    }
+    Err(anyhow!(
+        "could not reserve a loopback port for Teams webhooks serve after ten bind collisions"
+    ))
+}
+
+fn rewrite_ingress_port(global_config: &std::path::Path, port: u16) -> anyhow::Result<()> {
+    let content = std::fs::read_to_string(global_config)?;
+    let mut in_ingress = false;
+    let mut replaced = false;
+    let mut out = String::with_capacity(content.len() + 8);
+    for line in content.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed == "ingress:" {
+            in_ingress = true;
+        } else if !trimmed.is_empty() && !trimmed.starts_with([' ', '\t']) {
+            in_ingress = false;
+        }
+        if in_ingress && !replaced && trimmed.starts_with("  port: ") {
+            let ending = &line[trimmed.len()..];
+            out.push_str(&format!("  port: {port}{ending}"));
+            replaced = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    if !replaced {
+        return Err(anyhow!(
+            "ingress.port line not found in {}",
+            global_config.display()
+        ));
+    }
+    std::fs::write(global_config, out)?;
+    Ok(())
 }
 
 pub fn wait_condition(
