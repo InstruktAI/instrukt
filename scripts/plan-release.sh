@@ -137,8 +137,8 @@ route_promoted_release() {
         emit_plan promote release "$r_ver" "$r_summary_file" "$r_publish_sha" "$r_tag" "" "$pending_branch_sha" false
         exit 0
     fi
-    if [ "$existing_tag_sha" != "$r_prep_sha" ] && [ "$existing_tag_sha" != "$r_publish_sha" ]; then
-        fail "remote tag $r_tag already points to $existing_tag_sha, expected $r_prep_sha or $r_publish_sha"
+    if ! git merge-base --is-ancestor "$existing_tag_sha" "$head_sha" 2>/dev/null; then
+        fail "remote tag $r_tag already points to $existing_tag_sha, which is not an ancestor of $head_sha"
     fi
     targets=$("$script_dir/release-targets.sh")
     draft_id=$(python3 -I "$script_dir/release-handoff.py" --check-draft-assets "$tmp/releases.json" "$r_tag" "$targets") \
@@ -196,13 +196,33 @@ fi
 
 # 2. Schedule or default workflow_dispatch: if main already carries an
 # unpublished higher workspace version from an earlier promoted release-preparation
-# commit (e.g. a later repair commit landed before publication completed),
-# recover and promote that version on HEAD (or finish its complete draft).
+# commit (e.g. a later repair commit landed before publication completed):
+# - If the remote tag already points to an ancestor of HEAD with a complete
+#   draft release, recover publication via `finish-draft`.
+# - If the ancestor was an explicit `stated` request, preserve and promote that
+#   stated version and summary on HEAD.
+# - If the ancestor was an automatic `judged` decision, fall through to `judge`
+#   so Claude judges `baseline..HEAD` fresh (and `route-release.sh` keeps the
+#   released version >= workspace_version so a weaker re-judgment never fails
+#   with a downgrade while a stronger judgment steps to a new candidate).
 workspace_tag="v$workspace_version"
 if [ "$input_operation" != "dry-run" ] && [ -z "$input_version" ] \
     && [ -n "$baseline_version" ] \
     && ! tag_is_published "$workspace_tag" \
     && python3 -I "$script_dir/release-handoff.py" --semver-gt "$workspace_version" "$baseline_version"; then
+    existing_ws_tag_sha=$(tag_remote_sha "$workspace_tag")
+    if [ -n "$existing_ws_tag_sha" ]; then
+        if ! git merge-base --is-ancestor "$existing_ws_tag_sha" "$head_sha" 2>/dev/null; then
+            fail "remote tag $workspace_tag already points to $existing_ws_tag_sha, which is not an ancestor of $head_sha"
+        fi
+        targets=$("$script_dir/release-targets.sh")
+        draft_id=$(python3 -I "$script_dir/release-handoff.py" --check-draft-assets "$tmp/releases.json" "$workspace_tag" "$targets") \
+            || fail "remote tag $workspace_tag points to $existing_ws_tag_sha without a complete draft release; manual recovery required without moving the tag"
+        write_note "Recovering interrupted publication of \`$workspace_tag\` at \`$existing_ws_tag_sha\` from complete draft \`$draft_id\`."
+        : > "$tmp/empty.txt"
+        emit_plan finish-draft release "$workspace_version" "$tmp/empty.txt" "$existing_ws_tag_sha" "$workspace_tag" "$draft_id" "$pending_branch_sha" false
+        exit 0
+    fi
     if [ -n "$baseline_commit" ] && git merge-base --is-ancestor "$baseline_commit" "$head_sha" 2>/dev/null; then
         range_spec="${baseline_commit}..${head_sha}"
     else
@@ -221,12 +241,16 @@ if [ "$input_operation" != "dry-run" ] && [ -z "$input_version" ] \
         [ "$anc_valid" = "true" ] || continue
         anc_ver=$(json_field "$tmp/anc-meta.json" version)
         anc_tag=$(json_field "$tmp/anc-meta.json" tag)
+        anc_mode=$(json_field "$tmp/anc-meta.json" decision_mode)
         anc_base_commit=$(json_field "$tmp/anc-meta.json" baseline_commit)
         anc_source_commit=$(json_field "$tmp/anc-meta.json" source_commit)
         if [ "$anc_ver" = "$workspace_version" ] && [ "$anc_base_commit" = "$baseline_commit" ]; then
             validate_promoted_commit "$anc_sha" "$anc_source_commit"
-            json_field "$tmp/anc-meta.json" summary > "$tmp/anc-summary.txt"
-            route_promoted_release "$anc_sha" "$head_sha" "$anc_ver" "$anc_tag" "$tmp/anc-summary.txt"
+            if [ "$anc_mode" = "stated" ]; then
+                json_field "$tmp/anc-meta.json" summary > "$tmp/anc-summary.txt"
+                route_promoted_release "$anc_sha" "$head_sha" "$anc_ver" "$anc_tag" "$tmp/anc-summary.txt"
+            fi
+            break
         fi
     done < "$tmp/ancestors.txt"
 fi

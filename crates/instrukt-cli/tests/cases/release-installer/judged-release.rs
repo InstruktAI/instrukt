@@ -1022,3 +1022,183 @@ fn plan_recovers_complete_draft_for_tagged_ancestor_after_main_advances() {
     assert_eq!(kv["target_commit"], b_sha);
     assert_eq!(kv["draft_id"], "77");
 }
+
+#[test]
+fn plan_rejudges_unpublished_judged_ancestor_after_main_advances() {
+    let mut env = TestEnv::new();
+    let calls = env.path("gh-calls");
+    let releases_file = install_gh_stub(&mut env, &calls, "[]");
+    let remote = env.bare_remote("origin");
+    let (_seed, r1_sha) = seed_workspace_repo(&env, &remote, "seed", "0.1.0");
+    env.git(&remote, ["update-ref", "refs/tags/v0.1.0", &r1_sha]);
+    std::fs::write(
+        &releases_file,
+        serde_json::json!([{
+            "id": 10,
+            "tag_name": "v0.1.0",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-12-30T00:00:00Z",
+            "assets": []
+        }])
+        .to_string(),
+    )
+    .unwrap();
+
+    // Prepare a judged 0.1.1 patch candidate and promote it to main without publishing.
+    let handoff = env.path("judged-handoff");
+    write_handoff(
+        &handoff,
+        &HandoffSpec {
+            tag: "v0.1.1",
+            commit: &r1_sha,
+            decision_mode: "judged",
+            baseline_version: "0.1.0",
+            baseline_commit: &r1_sha,
+            truncated: false,
+        },
+    );
+    let attempt = env.path("judged-attempt");
+    write_attempt(&attempt, "Old patch summary.");
+    let prep_clone = env.clone_repo(&remote, "prep");
+    let prep = env
+        .command(Path::new("/bin/sh"), prep_clone.path())
+        .arg(repo_script("prepare-release-candidate.sh"))
+        .env("RELEASE_VERSION", "0.1.1")
+        .env("RELEASE_TAG", "v0.1.1")
+        .env("RELEASE_COMMIT", &r1_sha)
+        .env("RELEASE_DECISION_MODE", "judged")
+        .env("RELEASE_CLASSIFICATION", "patch")
+        .env("RELEASE_BASELINE_VERSION", "0.1.0")
+        .env("RELEASE_BASELINE_COMMIT", &r1_sha)
+        .env("RELEASE_HANDOFF_DIR", &handoff)
+        .env("RELEASE_ATTEMPT_DIR", &attempt)
+        .output()
+        .unwrap();
+    assert!(
+        prep.status.success(),
+        "{}",
+        String::from_utf8_lossy(&prep.stderr)
+    );
+    let b_sha = env.git(&remote, ["rev-parse", "refs/heads/release/stable"]);
+    env.git(&remote, ["update-ref", "refs/heads/main", &b_sha]);
+    env.git(&remote, ["update-ref", "-d", "refs/heads/release/stable"]);
+
+    // A later breaking commit lands on main while v0.1.1 is still unpublished.
+    let later = env.clone_repo(&remote, "later");
+    later.write("crates/alpha/src/lib.rs", "pub fn breaking() {}\n");
+    later.commit("feat!: breaking change after judged patch");
+    later.git(["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+
+    // Scheduled run MUST re-judge baseline..HEAD (never promote stale 0.1.1 patch).
+    let plan_out = env.path("plan-rejudge");
+    let plan = env
+        .command(Path::new("/bin/sh"), later.path())
+        .arg(repo_script("plan-release.sh"))
+        .env("GITHUB_EVENT_NAME", "schedule")
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .env("GITHUB_OUTPUT", &plan_out)
+        .output()
+        .unwrap();
+    assert!(
+        plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let kv = parse_github_output(&plan_out);
+    assert_eq!(kv["action"], "judge");
+    assert_eq!(kv["version"], "");
+    assert_eq!(kv["workspace_version"], "0.1.1");
+}
+
+#[test]
+fn route_release_distinguishes_publish_step_and_floor_promotion() {
+    let env = TestEnv::new();
+    let handoff = env.path("handoff");
+    write_handoff(
+        &handoff,
+        &HandoffSpec {
+            tag: "v0.1.1",
+            commit: &"a".repeat(40),
+            decision_mode: "judged",
+            baseline_version: "0.1.0",
+            baseline_commit: &"b".repeat(40),
+            truncated: false,
+        },
+    );
+    let attempt = env.path("attempt");
+    write_attempt(&attempt, "Fresh re-judged summary covering baseline..HEAD.");
+
+    let work_dir = env.path("");
+
+    // 1. Equal -> publish
+    let out_eq = env.path("route-eq");
+    let eq = env
+        .command(Path::new("/bin/sh"), &work_dir)
+        .arg(repo_script("route-release.sh"))
+        .env("JUDGE_RELEASED", "true")
+        .env("JUDGE_DRY_RUN", "false")
+        .env("JUDGE_DECISION_MODE", "judged")
+        .env("JUDGE_VERSION", "0.2.0")
+        .env("WORKSPACE_VERSION", "0.2.0")
+        .env("GITHUB_OUTPUT", &out_eq)
+        .output()
+        .unwrap();
+    assert!(
+        eq.status.success(),
+        "{}",
+        String::from_utf8_lossy(&eq.stderr)
+    );
+    assert_eq!(parse_github_output(&out_eq)["next_action"], "publish");
+
+    // 2. Greater -> prepare-candidate (including multi-digit SemVer 0.10.0 > 0.2.0)
+    let out_gt = env.path("route-gt");
+    let gt = env
+        .command(Path::new("/bin/sh"), &work_dir)
+        .arg(repo_script("route-release.sh"))
+        .env("JUDGE_RELEASED", "true")
+        .env("JUDGE_DRY_RUN", "false")
+        .env("JUDGE_DECISION_MODE", "judged")
+        .env("JUDGE_VERSION", "0.10.0")
+        .env("WORKSPACE_VERSION", "0.2.0")
+        .env("GITHUB_OUTPUT", &out_gt)
+        .output()
+        .unwrap();
+    assert!(
+        gt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&gt.stderr)
+    );
+    assert_eq!(
+        parse_github_output(&out_gt)["next_action"],
+        "prepare-candidate"
+    );
+
+    // 3. Lower than unpublished workspace_version -> promote-floor with fresh summary
+    let out_lt = env.path("route-lt");
+    let lt = env
+        .command(Path::new("/bin/sh"), &work_dir)
+        .arg(repo_script("route-release.sh"))
+        .env("JUDGE_RELEASED", "true")
+        .env("JUDGE_DRY_RUN", "false")
+        .env("JUDGE_DECISION_MODE", "judged")
+        .env("JUDGE_VERSION", "0.1.1")
+        .env("WORKSPACE_VERSION", "0.2.0")
+        .env("RELEASE_HANDOFF_DIR", &handoff)
+        .env("RELEASE_ATTEMPT_DIR", &attempt)
+        .env("GITHUB_OUTPUT", &out_lt)
+        .output()
+        .unwrap();
+    assert!(
+        lt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lt.stderr)
+    );
+    let lt_kv = parse_github_output(&out_lt);
+    assert_eq!(lt_kv["next_action"], "promote-floor");
+    assert_eq!(lt_kv["floor_version"], "0.2.0");
+    assert_eq!(
+        lt_kv["floor_summary"],
+        "Fresh re-judged summary covering baseline..HEAD."
+    );
+}
