@@ -235,10 +235,13 @@ For a matching alert it resolves the volume and ranked references against
 this computer's home and registered checkouts, including the current
 repository. A changed, missing, ambiguous or unreadable match remains
 unresolved. Only local registrations and home information supply paths
-(`system/policy/information-boundaries`). This read needs no running
-service or transport, remains available on configuration failure and
-reports its own errors separately. It performs no sizing or reclamation
-(`project/instrukt/spec/domain/runner`).
+(`system/policy/information-boundaries`). `host_pressure` likewise reports
+this computer's local sustained processor/memory overload standing (`healthy`
+or `stalled`) and the latest local overload stall occurrence (`occurrence_id`,
+`open`, `recorded_at`, `strains`, `since`) when one exists. Both reads need no
+running service or transport, remain available on configuration failure and
+report their own errors separately. Neither performs sizing, reclamation, or
+runtime queries (`project/instrukt/spec/domain/runner`).
 
 The optional module filter limits which dependency set is converged or checked;
 it never overrides disabled configuration, ingress placement or other projects'

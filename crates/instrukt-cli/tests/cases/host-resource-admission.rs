@@ -789,3 +789,307 @@ fn disk_headroom_admission_and_status_work_without_event_transport()
     assert_eq!(disk_headroom_events(&project)?.len(), 2);
     Ok(())
 }
+
+struct RunnerGuard(std::process::Child);
+
+impl RunnerGuard {
+    fn spawn(env: &crate::common::TestEnv) -> Result<Self, Box<dyn std::error::Error>> {
+        let child = env
+            .command(Path::new(env!("CARGO_BIN_EXE_instrukt")), env.home())
+            .arg("run")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        Ok(Self(child))
+    }
+
+    fn stop(mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for RunnerGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct HostPressureEventRow {
+    id: String,
+    name: String,
+    envelope: String,
+}
+
+fn host_pressure_events(
+    project: &Tracked,
+) -> Result<Vec<HostPressureEventRow>, Box<dyn std::error::Error>> {
+    let db_path = project.env.instrukt_home().join("state/instrukt.db");
+    if !db_path.exists() {
+        return Ok(Vec::new());
+    }
+    let db = Connection::open(db_path)?;
+    let mut stmt = db.prepare(
+        "SELECT id, name, envelope FROM events \
+         WHERE name IN ('instrukt.upkeep.host_pressure.stalled', 'instrukt.upkeep.host_pressure.recovered') \
+         ORDER BY seq",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(HostPressureEventRow {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                envelope: row.get(2)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+// spec: project/instrukt/spec/feature/runner/host-resource-admission UC-HRA4
+#[test]
+fn sustained_host_pressure_wakes_inspector_once_and_recovers_once()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::time::Duration;
+
+    use crate::common::clock::OperatorClock;
+    use crate::common::t3_readiness::_room;
+    use crate::common::wait_until;
+
+    let mut project = Tracked::new(false);
+    let mut clock = OperatorClock::on(&mut project.env, "2030-05-01T10:00:00Z");
+    project.env.place_platform_project();
+    project.repo.write(
+        "docs/domain/acme/procedure/inspect-pressure.md",
+        &snippet(
+            "procedure",
+            "Inspect host pressure",
+            "Diagnose sustained host processor or memory overload.",
+            "role: installation-inspector\nsubscription_home: platform\nsubscriptions: [instrukt.upkeep.host_pressure.*]\n",
+            &[],
+            "Inspect live processes and sessions causing overload.\n",
+        ),
+    );
+    project
+        .repo
+        .commit("docs: subscribe installation-inspector to host pressure");
+    project.repo.git(["push", "--quiet", "origin", "main"]);
+    sync(&project.env, &project.repo);
+
+    // Ensure the fake T3 readiness server is listening and starts calm before `run`.
+    _room::grade(&project.env, "cpu", "none");
+    let runner = RunnerGuard::spawn(&project.env)?;
+
+    // Wait for `instrukt run` to finish its opening wake and initialize state.
+    wait_until("runner initial state", Duration::from_secs(20), || {
+        project
+            .env
+            .instrukt_home()
+            .join("state/instrukt.db")
+            .exists()
+    });
+    std::thread::sleep(Duration::from_millis(300));
+
+    // 1. Brief `severe` below the 3-minute sustained threshold followed by calm
+    //    must emit zero events and wake nobody.
+    _room::grade(&project.env, "cpu", "severe");
+    std::thread::sleep(Duration::from_millis(150));
+    clock.advance_seconds(120);
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(
+        host_pressure_events(&project)?.is_empty(),
+        "severe below 3 minutes must not open an episode"
+    );
+    assert_eq!(project.rt.started_count(), 0);
+    _room::grade(&project.env, "cpu", "none");
+    std::thread::sleep(Duration::from_millis(150));
+    clock.advance_seconds(120);
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(
+        host_pressure_events(&project)?.is_empty(),
+        "returning to calm before 3 minutes must reset the streak"
+    );
+
+    // 2. Sustained `disk` severe is excluded from `HostPressure` (disk keeps
+    //    its own `disk_headroom` route).
+    _room::grade(&project.env, "disk", "severe");
+    std::thread::sleep(Duration::from_millis(150));
+    clock.advance_seconds(240);
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(
+        host_pressure_events(&project)?.is_empty(),
+        "disk pressure must never open a host_pressure episode"
+    );
+    _room::grade(&project.env, "disk", "none");
+    std::thread::sleep(Duration::from_millis(150));
+
+    // 3. Sustained `cpu` severe past 3 minutes opens one `stalled` episode and
+    //    wakes `installation-inspector` once without alerting the operator.
+    _room::grade(&project.env, "cpu", "severe");
+    std::thread::sleep(Duration::from_millis(150));
+    clock.advance_seconds(185);
+    wait_until(
+        "host_pressure.stalled recorded and delivered to inspector",
+        Duration::from_secs(20),
+        || {
+            host_pressure_events(&project).is_ok_and(|events| events.len() == 1)
+                && project.rt.started_count() == 1
+        },
+    );
+    let stalled_events = host_pressure_events(&project)?;
+    assert_eq!(stalled_events.len(), 1);
+    assert_eq!(
+        stalled_events[0].name,
+        "instrukt.upkeep.host_pressure.stalled"
+    );
+    let stalled_envelope: Value = serde_json::from_str(&stalled_events[0].envelope)?;
+    let stalled_payload = &stalled_envelope["data"];
+    assert_eq!(stalled_payload["strains"], serde_json::json!(["processor"]));
+    assert!(stalled_payload["since"].is_string());
+    assert!(stalled_payload["stuck_state"].is_string());
+
+    let inspector = project
+        .rt
+        .fake()
+        .threads()
+        .into_iter()
+        .next()
+        .ok_or("expected installation-inspector thread")?;
+    assert_eq!(project.rt.message_count(&inspector), 1);
+    assert!(
+        project.rt.notifications().is_empty(),
+        "host_pressure.stalled must route to installation-inspector, never direct operator-alert"
+    );
+    let stalled_status = events_status_json(&project)?;
+    assert_eq!(stalled_status["host_pressure"]["standing"], "stalled");
+    assert_eq!(
+        stalled_status["host_pressure"]["latest_stall"]["open"],
+        true
+    );
+    assert_eq!(
+        stalled_status["host_pressure"]["latest_stall"]["occurrence_id"],
+        stalled_events[0].id.as_str()
+    );
+
+    // 4. Strain shift (`cpu` -> `memory`), drop to `elevated`, re-escalation to
+    //    `severe`, a broken stream, and a runner restart must neither emit a
+    //    second `stalled` nor spuriously close the episode.
+    _room::grade(&project.env, "cpu", "none");
+    _room::grade(&project.env, "memory", "severe");
+    std::thread::sleep(Duration::from_millis(150));
+    clock.advance_seconds(200);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(host_pressure_events(&project)?.len(), 1);
+    assert_eq!(project.rt.message_count(&inspector), 1);
+
+    _room::grade(&project.env, "memory", "elevated");
+    std::thread::sleep(Duration::from_millis(150));
+    clock.advance_seconds(200);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(
+        host_pressure_events(&project)?.len(),
+        1,
+        "elevated must keep the open episode active without emitting recovered"
+    );
+    assert_eq!(
+        events_status_json(&project)?["host_pressure"]["standing"],
+        "stalled"
+    );
+
+    _room::grade(&project.env, "memory", "severe");
+    std::thread::sleep(Duration::from_millis(150));
+    clock.advance_seconds(200);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(host_pressure_events(&project)?.len(), 1);
+    assert_eq!(project.rt.message_count(&inspector), 1);
+
+    // Stream break during an open episode must leave standing unchanged.
+    _room::stream_off(&project.env, true);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        host_pressure_events(&project)?.len(),
+        1,
+        "broken pressure connection must neither open nor close an episode"
+    );
+    _room::stream_off(&project.env, false);
+
+    // Restart `instrukt run` while still overloaded: zero duplicate events.
+    runner.stop();
+    let _restarted = RunnerGuard::spawn(&project.env)?;
+    std::thread::sleep(Duration::from_millis(300));
+    clock.advance_seconds(200);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(host_pressure_events(&project)?.len(), 1);
+    assert_eq!(project.rt.message_count(&inspector), 1);
+
+    // 5. Return to `none` on both processor and memory emits one `recovered`
+    //    and wakes the inspector once more.
+    _room::grade(&project.env, "memory", "none");
+    wait_until(
+        "host_pressure.recovered recorded and delivered to inspector",
+        Duration::from_secs(20),
+        || {
+            host_pressure_events(&project).is_ok_and(|events| events.len() == 2)
+                && project.rt.message_count(&inspector) == 2
+        },
+    );
+    let final_events = host_pressure_events(&project)?;
+    assert_eq!(final_events.len(), 2);
+    assert_eq!(
+        final_events[1].name,
+        "instrukt.upkeep.host_pressure.recovered"
+    );
+    assert_eq!(project.rt.started_count(), 1);
+    assert_eq!(project.rt.message_count(&inspector), 2);
+    assert!(project.rt.notifications().is_empty());
+
+    let recovered_status = events_status_json(&project)?;
+    assert_eq!(recovered_status["host_pressure"]["standing"], "healthy");
+    assert_eq!(
+        recovered_status["host_pressure"]["latest_stall"]["open"],
+        false
+    );
+    assert_eq!(
+        recovered_status["host_pressure"]["latest_stall"]["occurrence_id"],
+        final_events[0].id.as_str()
+    );
+    Ok(())
+}
+
+#[test]
+fn tick_host_pressure_uses_severe_since_and_records_even_when_dispatch_lock_is_held()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::common::clock::OperatorClock;
+    use crate::common::t3_readiness::_room;
+
+    let mut project = Tracked::without_nats(false);
+    let mut clock = OperatorClock::on(&mut project.env, "2030-05-01T12:00:00Z");
+
+    // Hold the dispatch lock so `tick` cannot enter dispatch and returns busy.
+    let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
+    let _dispatch_lock = instrukt_runner::keyed::RuntimeInvocation::try_acquire(&home)?
+        .ok_or("expected to acquire test dispatch lock")?;
+
+    let since: jiff::Timestamp = "2030-05-01T11:55:00Z".parse()?;
+    _room::grade_since(&project.env, "cpu", "severe", Some(since.as_millisecond()));
+
+    // Tick evaluates host pressure before taking the dispatch lock.
+    project.tick().success();
+    let events = host_pressure_events(&project)?;
+    assert_eq!(
+        events.len(),
+        1,
+        "tick must record sustained host_pressure.stalled even while the dispatch lock is held"
+    );
+    assert_eq!(events[0].name, "instrukt.upkeep.host_pressure.stalled");
+
+    // Recovery closes the episode once processor and memory return to `none`.
+    clock.advance_seconds(60);
+    _room::grade(&project.env, "cpu", "none");
+    project.tick().success();
+    let events = host_pressure_events(&project)?;
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].name, "instrukt.upkeep.host_pressure.recovered");
+    Ok(())
+}

@@ -77,10 +77,17 @@ started on, with the contract it has here.
 
 ### Room for more work
 
-An adapter can report the room its runtime sees on this computer: which of
-processor, memory and disk are under pressure, as the runtime grades it over
-time, and how much processor capacity is idle. The runtime is the only judge.
-Without a reading the adapter reports an error, never room.
+An adapter can report the room its runtime sees on this computer: the graded
+pressure level (`none`, `elevated`, or `severe`) on each of processor, memory,
+and disk as the runtime grades it over time, an optional timestamp stating when
+processor or memory entered `severe` when the runtime tracks it, and how much
+processor capacity is idle. The runtime is the only judge. Without a reading
+the adapter reports an error, never room.
+
+An adapter can also expose an optional standing pressure watch
+(`pressure_watch`), analogous to `capacity_watch`, streaming each grade change
+as the runtime reports it until stopped. The default is none. The consumer
+decides what follows (`project/instrukt/spec/feature/runner/host-resource-admission`).
 
 
 ### Neutral state, presence, delivery, and activity vocabulary

@@ -1295,6 +1295,11 @@ pub enum Offer {
     Closed { reason: String },
 }
 
+/// Wire sentinel for `OpenOffer.places` when a build computer has no configured
+/// `runner.max_active_todos` limit. Fits in both 32-bit and 64-bit `usize` so
+/// earlier home computers deserialize `places: usize` cleanly.
+pub const UNLIMITED_PLACES: usize = u32::MAX as usize;
+
 /// Where a todo's orchestrator starts on the computer that answers, and what
 /// it runs on: accounts are that computer's, so it chooses there.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1308,7 +1313,7 @@ pub struct OpenOffer {
     /// Its idle processor capacity, in cores.
     pub idle_cores: f64,
     /// The todos of the project it works on at once, less those of its own
-    /// it works on now.
+    /// it works on now, or [`UNLIMITED_PLACES`] when no limit is set.
     pub places: usize,
 }
 

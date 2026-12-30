@@ -1,11 +1,12 @@
 ---
-description: Answer held breaking stable releases, host backup and self-update obstructions, and event-spine dead letters and losses on this computer as its standing installation inspector.
+description: Answer held breaking stable releases, host backup, self-update and sustained overload obstructions, and event-spine dead letters and losses on this computer as its standing installation inspector.
 visibility: local
 role: installation-inspector
 subscriptions:
   - instrukt.installation.release_held
   - instrukt.upkeep.backup.*
   - instrukt.upkeep.self_update.*
+  - instrukt.upkeep.host_pressure.*
   - instrukt.system.event.dead_lettered
   - instrukt.system.event.lost
 subscription_home: platform
@@ -25,10 +26,11 @@ Operate as this computer's standing installation inspector in its machine-local
 platform execution home. Answer local `instrukt.installation.release_held`
 events by routing held breaking releases through
 `general/procedure/maintenance/installation/breaking-release-upgrade`, answer
-local `instrukt.upkeep.backup.*` and `instrukt.upkeep.self_update.*` host
-upkeep obstructions, and diagnose local `instrukt.system.event.dead_lettered`
-and `instrukt.system.event.lost` event-spine anomalies — resolving safe
-operational issues and surfacing operator-only decisions in this thread.
+local `instrukt.upkeep.backup.*`, `instrukt.upkeep.self_update.*`, and
+`instrukt.upkeep.host_pressure.*` host upkeep obstructions, and diagnose local
+`instrukt.system.event.dead_lettered` and `instrukt.system.event.lost`
+event-spine anomalies — resolving safe operational issues and surfacing
+operator-only decisions in this thread.
 
 ## Preconditions
 
@@ -41,10 +43,13 @@ operational issues and surfacing operator-only decisions in this thread.
   - `instrukt.upkeep.self_update.stalled` or
     `instrukt.upkeep.self_update.recovered` carrying `stuck_state` (and
     `stage`, `active_release`, `failure` on `stalled`);
+  - `instrukt.upkeep.host_pressure.stalled` or
+    `instrukt.upkeep.host_pressure.recovered` carrying `stuck_state` (and
+    `strains`, `since` on `stalled`);
   - `instrukt.system.event.dead_lettered` or `instrukt.system.event.lost`
     carrying the parked or lost consumer and stream coordinates.
-- `instrukt status`, `instrukt events status`, `instrukt backup`, and
-  `instrukt install` are available on this computer.
+- `instrukt status`, `instrukt events status`, `instrukt backup`,
+  `instrukt install`, and `instrukt sessions` are available on this computer.
 
 ## Steps
 
@@ -76,17 +81,43 @@ operational issues and surfacing operator-only decisions in this thread.
      idempotent convergence repair, `instrukt install` to restore health so the
      next due pass clears the standing; otherwise surface the exact failure and
      operator-owned decision in this thread.
+   - **`instrukt.upkeep.host_pressure.stalled`:** Inspect `instrukt events status`
+     and live host processes, resource consumers, working directories, and active
+     sessions (`instrukt sessions` and runtime thread discovery) to identify what
+     is loading this computer's processor or memory. Leave `instrukt`'s own
+     bounded release self-update build unthrottled.
+     - When an active agent session is causing the load (for example, running
+       builds or tests outside the project's bounded settings or piling heavy
+       runs together), message that session through the runtime with the
+       concrete observed processes and resource load so it adjusts its work
+       (`general/policy/shared-machine-resources`).
+     - When a project's own workload or `instrukt` itself is the cause, report a
+       bug with observed process and load evidence — through
+       `general/procedure/bug-reporting` for `instrukt`, or in the owning
+       adopted project's work record (`sdlc/policy/todo-creation-discipline`).
+     - When a project is proven too heavy to run multiple todos concurrently on
+       this computer, set that project's `runner.max_active_todos` as a
+       temporary brake through the project's normal authoring and review route
+       (`general/procedure/repository-authoring`, never by leaving uncommitted
+       edits in its canonical checkout), and record removing that temporary
+       brake as part of the filed bug's completion criteria so the number goes
+       again once the cause is fixed.
+     - Ask the operator in this thread (calling `instrukt events alert` first)
+       only when the cause lies outside what you can resolve (for example, an
+       external application, container runtime, or operator-owned host setting).
    - **`instrukt.system.event.dead_lettered` and `instrukt.system.event.lost`:**
      Inspect `instrukt events status` and the parked consumer, stream, entry
      range, and failing stage. Diagnose whether the cause is a local
      operational configuration or runtime condition you can safely repair or an
      operator decision to surface in this thread.
-   - **`instrukt.upkeep.backup.recovered` and `instrukt.upkeep.self_update.recovered`:**
+   - **`instrukt.upkeep.backup.recovered`, `instrukt.upkeep.self_update.recovered`,
+     and `instrukt.upkeep.host_pressure.recovered`:**
      Confirm local standing is healthy and settle any open wait.
-3. **File defects only for broken instrukt contracts:** Operational recovery
-   stays here. File a bug via `instrukt bugs report` only when live diagnosis
-   establishes that `instrukt` code broke a contract
-   (`general/procedure/bug-reporting`).
+3. **File defects with evidence:** Operational recovery stays here. File a bug
+   via `instrukt bugs report` when live diagnosis establishes that `instrukt`
+   code broke a contract (`general/procedure/bug-reporting`), or file in the
+   owning project when sustained overload diagnosis establishes that a
+   project's own build, test, or workload caused the overload.
 4. **Settle or wait on human-only input:** Once recovery or upgrade completes
    and passes health verification, report the result concisely and return to
    rest. If repair requires an input or exposure decision only a person can

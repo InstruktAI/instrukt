@@ -1,5 +1,5 @@
 //! Declarations, closed cause vocabularies, and envelope builders for the
-//! nine `instrukt.upkeep.*` platform lifecycle families
+//! ten `instrukt.upkeep.*` platform lifecycle families
 //! (`project/instrukt/spec/domain/runner`).
 
 use std::collections::BTreeSet;
@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use instrukt_core::event_type::DeliveryKind;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::interfaces::UpdateFailureStage;
+use instrukt_runtime::HostStrain;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -31,10 +32,11 @@ pub enum UpkeepArea {
     Backup,
     SelfUpdate,
     DiskHeadroom,
+    HostPressure,
 }
 
 impl UpkeepArea {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Checkout,
         Self::Publication,
         Self::GraphHandoff,
@@ -44,6 +46,7 @@ impl UpkeepArea {
         Self::Backup,
         Self::SelfUpdate,
         Self::DiskHeadroom,
+        Self::HostPressure,
     ];
 
     pub const fn family(self) -> &'static str {
@@ -57,6 +60,7 @@ impl UpkeepArea {
             Self::Backup => "instrukt.upkeep.backup",
             Self::SelfUpdate => "instrukt.upkeep.self_update",
             Self::DiskHeadroom => "instrukt.upkeep.disk_headroom",
+            Self::HostPressure => "instrukt.upkeep.host_pressure",
         }
     }
 
@@ -71,6 +75,7 @@ impl UpkeepArea {
             Self::Backup => "instrukt.upkeep.backup.stalled",
             Self::SelfUpdate => "instrukt.upkeep.self_update.stalled",
             Self::DiskHeadroom => "instrukt.upkeep.disk_headroom.stalled",
+            Self::HostPressure => "instrukt.upkeep.host_pressure.stalled",
         }
     }
 
@@ -85,6 +90,7 @@ impl UpkeepArea {
             Self::Backup => "instrukt.upkeep.backup.recovered",
             Self::SelfUpdate => "instrukt.upkeep.self_update.recovered",
             Self::DiskHeadroom => "instrukt.upkeep.disk_headroom.recovered",
+            Self::HostPressure => "instrukt.upkeep.host_pressure.recovered",
         }
     }
 
@@ -111,6 +117,7 @@ impl UpkeepArea {
             Self::Backup => BackupStalled::declaration(),
             Self::SelfUpdate => SelfUpdateStalled::declaration(),
             Self::DiskHeadroom => DiskHeadroomStalled::declaration(),
+            Self::HostPressure => HostPressureStalled::declaration(),
         }
     }
 
@@ -132,6 +139,9 @@ impl UpkeepArea {
             Self::SelfUpdate => "This computer's automatic self-update standing cleared.",
             Self::DiskHeadroom => {
                 "This computer's monitored volumes recovered above the disk headroom recovery mark."
+            }
+            Self::HostPressure => {
+                "This computer's processor and memory pressure returned to normal."
             }
         };
         let (subject_kind, home_kinds, data_fields) = if self.is_project() {
@@ -167,7 +177,7 @@ impl UpkeepArea {
     }
 }
 
-/// All 18 `instrukt.upkeep.*` declarations for builtin catalog registration.
+/// All 20 `instrukt.upkeep.*` declarations for builtin catalog registration.
 pub fn declarations() -> Vec<EventDeclaration> {
     let mut out = Vec::with_capacity(UpkeepArea::ALL.len() * 2);
     for area in UpkeepArea::ALL {
@@ -337,6 +347,7 @@ string_field_type!(
     ProposalBlockCause,
     BackupObstructionStanding,
     SelfUpdateStage,
+    HostStrain,
 );
 
 /// One owed worktree or branch item that reclamation cannot clear on retry.
@@ -672,6 +683,71 @@ pub fn validate_disk_headroom_stalled(
     Ok(payload)
 }
 
+/// Payload for `instrukt.upkeep.host_pressure.stalled`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostPressureStalled {
+    pub stuck_state: String,
+    pub strains: Vec<HostStrain>,
+    pub since: Timestamp,
+}
+
+impl HostPressureStalled {
+    pub fn declaration() -> EventDeclaration {
+        install_stalled_declaration(
+            UpkeepArea::HostPressure,
+            "This computer's processor or memory remained severely overloaded past the sustained threshold.",
+            vec![
+                DataField::of::<String>("stuck_state"),
+                DataField::of::<Vec<HostStrain>>("strains"),
+                DataField::of::<Timestamp>("since"),
+            ],
+        )
+    }
+}
+
+/// Validates semantic invariants on a decoded [`HostPressureStalled`] payload.
+pub fn validate_host_pressure_stalled_payload(
+    payload: &HostPressureStalled,
+) -> Result<(), &'static str> {
+    if payload.stuck_state.len() != 64
+        || !payload
+            .stuck_state
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err("invalid host_pressure.stalled payload: invalid stuck_state");
+    }
+    if payload.strains.is_empty() || payload.strains.len() > 2 {
+        return Err("invalid host_pressure.stalled payload: invalid strains");
+    }
+    let mut seen = BTreeSet::new();
+    for strain in &payload.strains {
+        if !matches!(strain, HostStrain::Processor | HostStrain::Memory) {
+            return Err("invalid host_pressure.stalled payload: unexpected strain");
+        }
+        if !seen.insert(*strain) {
+            return Err("invalid host_pressure.stalled payload: duplicate strain");
+        }
+    }
+    Ok(())
+}
+
+/// Decodes and validates an `instrukt.upkeep.host_pressure.stalled` event data object.
+pub fn validate_host_pressure_stalled(
+    data: &Map<String, Value>,
+) -> Result<HostPressureStalled, &'static str> {
+    let encoded = serde_json::to_vec(data)
+        .map_err(|_| "invalid host_pressure.stalled payload: unreadable json")?;
+    if encoded.len() > 1024 {
+        return Err("invalid host_pressure.stalled payload: exceeds maximum size");
+    }
+    let payload: HostPressureStalled = serde_json::from_slice(&encoded)
+        .map_err(|_| "invalid host_pressure.stalled payload: malformed schema")?;
+    validate_host_pressure_stalled_payload(&payload)?;
+    Ok(payload)
+}
+
 /// Payload for `instrukt.upkeep.<project-area>.recovered`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectUpkeepRecovered {
@@ -698,6 +774,7 @@ pub enum UpkeepFact {
     BackupStalled(BackupStalled),
     SelfUpdateStalled(SelfUpdateStalled),
     DiskHeadroomStalled(DiskHeadroomStalled),
+    HostPressureStalled(HostPressureStalled),
     ProjectRecovered {
         area: UpkeepArea,
         payload: ProjectUpkeepRecovered,
@@ -720,6 +797,7 @@ impl UpkeepFact {
             Self::BackupStalled(_) => UpkeepArea::Backup,
             Self::SelfUpdateStalled(_) => UpkeepArea::SelfUpdate,
             Self::DiskHeadroomStalled(_) => UpkeepArea::DiskHeadroom,
+            Self::HostPressureStalled(_) => UpkeepArea::HostPressure,
             Self::ProjectRecovered { area, .. } | Self::InstallRecovered { area, .. } => *area,
         }
     }
@@ -735,6 +813,7 @@ impl UpkeepFact {
             Self::BackupStalled(_) => BackupStalled::declaration(),
             Self::SelfUpdateStalled(_) => SelfUpdateStalled::declaration(),
             Self::DiskHeadroomStalled(_) => DiskHeadroomStalled::declaration(),
+            Self::HostPressureStalled(_) => HostPressureStalled::declaration(),
             Self::ProjectRecovered { area, .. } | Self::InstallRecovered { area, .. } => {
                 area.recovered_declaration()
             }
@@ -790,6 +869,11 @@ impl UpkeepFact {
                 serde_json::to_value(p)?,
             ),
             Self::DiskHeadroomStalled(p) => (
+                install_subject(&context.source)?,
+                EventHome::None,
+                serde_json::to_value(p)?,
+            ),
+            Self::HostPressureStalled(p) => (
                 install_subject(&context.source)?,
                 EventHome::None,
                 serde_json::to_value(p)?,

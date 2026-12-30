@@ -341,7 +341,14 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
         return;
     }
     if request["tag"] == "subscribeServerConfig" {
-        _room::stream(dir, &mut socket, &request);
+        let token = authenticated.map(|sid| dir.join(format!("tokens/{sid}.json")));
+        let authorized = || {
+            token
+                .as_ref()
+                .is_none_or(|path| path.exists() && !IssuedSession::read(path).revoked)
+        };
+        _room::stream(dir, &mut socket, &request, &authorized);
+        let _ = socket.close(None);
         return;
     }
     if request["tag"] == "server.getHostResources" {

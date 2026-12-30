@@ -69,10 +69,13 @@ through existing operator attention
 
 **Host resources at pickup.** The runner's host-resource admission is the
 single home for local resource ceilings on unattended work. It joins
-configuration's admitted settings and publication's checkout locations to
-the runner's pickup decision. It uses worktree reclamation for relief,
-maintenance attention for episode history and the retained operator alert
-consumer for delivery
+configuration's admitted settings, publication's checkout locations, and the
+runtime's pressure grades to the runner's pickup decision. For disk headroom it
+uses worktree reclamation for relief, maintenance attention for episode history
+and the retained operator alert consumer for delivery. For sustained processor
+or memory overload it uses the runtime's standing pressure report (falling back
+to the wake's reading on one-shot ticks) and maintenance attention to wake the
+standing installation inspector through its subscriptions
 (`project/instrukt/spec/feature/runner/host-resource-admission`,
 `project/instrukt/spec/domain/runner`).
 
@@ -86,12 +89,13 @@ delivery applies it. No other schedule, queue or table takes part
 (`project/instrukt/spec/feature/configuration/agent-selection`,
 `project/instrukt/spec/feature/runner/session-continuity`).
 
-**What a runtime reports as it happens.** A runtime can report a fact about
-its sessions over a standing connection. Its adapter keeps the connection's
-shapes and hands the runner the same neutral fact a read gives. The runner's
-service keeps one such report on a thread of its own, records what it says
-where a read's result is recorded, and stores no position. What the report
-missed is found by the reads that exist without it
+**What a runtime reports as it happens.** A runtime can report facts about
+its sessions or computer (such as runs ending on quota or host pressure grade
+changes) over a standing connection. Its adapter keeps the connection's shapes
+and hands the runner the same neutral fact a read gives. The runner's service
+keeps each such report on a thread of its own, records what it says where a
+read's result is recorded, and stores no position. What the report missed is
+found by the reads that exist without it
 (`project/instrukt/spec/feature/runtime/adapter`).
 
 

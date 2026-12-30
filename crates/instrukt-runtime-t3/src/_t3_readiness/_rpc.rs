@@ -932,6 +932,25 @@ pub(crate) fn stream_while(
     open: &dyn Fn() -> bool,
     item: &mut dyn FnMut(&serde_json::Value) -> Result<(), RuntimeError>,
 ) -> Result<(), RpcFailure> {
+    stream_while_polling(endpoint, token, tag, payload, open, &mut |event| {
+        if let Some(value) = event {
+            item(value)?;
+        }
+        Ok(())
+    })
+}
+
+/// Calls a streaming RPC like [`stream_while`], passing `Some(value)` for each
+/// streamed item and `None` each time a bounded socket read times out while the
+/// stream remains open.
+pub(crate) fn stream_while_polling(
+    endpoint: &url::Url,
+    token: &str,
+    tag: &str,
+    payload: &serde_json::Value,
+    open: &dyn Fn() -> bool,
+    on_event: &mut dyn FnMut(Option<&serde_json::Value>) -> Result<(), RuntimeError>,
+) -> Result<(), RpcFailure> {
     let broken = |cause: &'static str| RpcFailure::Dispatch(AfterFrame(refused(cause)));
     let mut socket = open_socket(endpoint, token, TIMEOUT)?;
     let send = |socket: &mut Socket, frame: serde_json::Value| {
@@ -957,6 +976,7 @@ pub(crate) fn stream_while(
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
+                on_event(None).map_err(|error| RpcFailure::Dispatch(AfterFrame(error)))?;
                 continue;
             }
             Err(_) => return Err(broken("RPC stream broke off")),
@@ -984,7 +1004,8 @@ pub(crate) fn stream_while(
                         json!({"_tag":"Ack","requestId":RPC_REQUEST_ID}),
                     )?;
                     for value in frame["values"].as_array().into_iter().flatten() {
-                        item(value).map_err(|error| RpcFailure::Dispatch(AfterFrame(error)))?;
+                        on_event(Some(value))
+                            .map_err(|error| RpcFailure::Dispatch(AfterFrame(error)))?;
                     }
                 }
                 Some("Exit") => return Err(broken("the server ended the stream")),

@@ -86,8 +86,10 @@ every computer that takes part, itself included, by the same conditions:
   another computer (`project/instrukt/spec/domain/runner`);
 - it is ready for the todo's project; the home computer counts as ready;
 - it has room;
-- it is below its own active todo limit for the project
-  (`project/instrukt/spec/feature/runner/work-dispatch`).
+- it is below its own active todo limit for the project when one is configured
+  (`project/instrukt/spec/feature/runner/work-dispatch`); without one, no count
+  limit applies and the computer offers unlimited places on the wire using a
+  maximum count compatible with earlier releases.
 
 A computer has room while the runtime reports no pressure on its processor,
 memory or disk. The runtime's reading is the only source for this, for every

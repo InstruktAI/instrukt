@@ -11,23 +11,31 @@ use crate::executions::Executions;
 use crate::interfaces::{Lane, ProjectRef, WorkInterfaceError, WorkPorts, WorkflowAssignments};
 use crate::state::{RunnerState, StateError};
 
-/// The places left for new todos in one project's pickup pass.
+/// The places left for new todos in one project's pickup pass (`None` means no
+/// configured count limit).
 #[derive(Debug)]
-pub(crate) struct Places(Cell<usize>);
+pub(crate) struct Places(Cell<Option<usize>>);
 
 impl Places {
+    /// No active-todo count limit configured.
+    pub(crate) fn unlimited() -> Self {
+        Self(Cell::new(None))
+    }
+
     /// What `limit` leaves beside the `running` todos.
     pub(crate) fn beside(running: usize, limit: NonZeroU32) -> Self {
         let limit = usize::try_from(limit.get()).unwrap_or(usize::MAX);
-        Self(Cell::new(limit.saturating_sub(running)))
+        Self(Cell::new(Some(limit.saturating_sub(running))))
     }
 
     pub(crate) fn free(&self) -> bool {
-        self.0.get() > 0
+        self.0.get().is_none_or(|left| left > 0)
     }
 
     pub(crate) fn take(&self) {
-        self.0.set(self.0.get().saturating_sub(1));
+        if let Some(left) = self.0.get() {
+            self.0.set(Some(left.saturating_sub(1)));
+        }
     }
 }
 

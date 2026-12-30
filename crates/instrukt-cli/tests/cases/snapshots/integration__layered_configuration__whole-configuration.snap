@@ -1,5 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/layered-configuration.rs
+assertion_line: 134
 expression: "read(&[\"config\", \"get\"])"
 ---
 modules:
@@ -27,7 +28,6 @@ runner:
   purge_finished_after: 'off'
   sweep: 30m
   disk_headroom_floor: 30
-  max_active_todos: 5
   build_computer: false
   runtime: t3
 workflow:

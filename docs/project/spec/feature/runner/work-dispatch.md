@@ -226,19 +226,22 @@ attention nor a GitHub mention authorizes a firing.
 
 
 `runner.max_active_todos`
-(`project/instrukt/spec/feature/configuration/layered-configuration`) is how
-many of a project's todos are worked on at once on the computer that sets it.
-The runner starts another on a computer only while fewer run there, and the rest
-wait in pickup order, unclaimed and unheld, until one finishes, is held or comes
-to wait on a person.
+(`project/instrukt/spec/feature/configuration/layered-configuration`) is an
+optional limit on how many of a project's todos are worked on at once on the
+computer that sets it. When omitted from both layers, there is no active-todo
+limit and the runtime's pressure reading alone decides whether another todo
+starts. When set (for example, as a temporary brake on a project proven too
+heavy), the runner starts another on a computer only while fewer run there, and
+the rest wait in pickup order, unclaimed and unheld, until one finishes, is held
+or comes to wait on a person.
 
-A todo counts on the computer it runs on
+When a limit applies, a todo counts on the computer it runs on
 (`project/instrukt/spec/feature/runner/build-computers`) while its orchestrator
 holds the claim, however that session was started, and while a claim has no
 recorded session yet. A held todo, one waiting on a person, one whose
-orchestrator was reported as stopped, and a task's run do not count. When the
-count of a computer cannot be established, the project's pickup starts nothing
-there in that round.
+orchestrator was reported as stopped, and a task's run do not count. When a
+limit is configured and the count of a computer cannot be established, the
+project's pickup starts nothing there in that round.
 
 
 The limit only decides whether the runner starts another todo. It stops no
@@ -443,6 +446,17 @@ Then it starts todos up to the limit and leaves the rest waiting without a claim
 When a started todo is put on hold
 Then the runner starts the next waiting todo
 ```
+
+<!-- planned:wake-inspector-when-a-computer-stays-overloaded -->
+### UC-RD10: Start todos without a count cap when no active todo limit is set
+
+```gherkin
+Given a developer sets no active todo limit in global or project configuration
+And more than five todos of the project are ready for automatic pickup while the computer has room
+When the runner picks up work
+Then all of those todos start without stopping at a built-in count limit
+```
+<!-- /planned:wake-inspector-when-a-computer-stays-overloaded -->
 
 ## Known caveats
 

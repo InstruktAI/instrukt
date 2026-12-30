@@ -19,9 +19,9 @@ use crate::build_readiness::{self, Verdict};
 use crate::host_resources::disk_admits;
 use crate::interfaces::{
     HostReply, HostedTodo, Introduction, ListPresence, ListStanding, Offer, OpenOffer,
-    ProjectReadiness, ProjectRef, RunnerWiring,
+    ProjectReadiness, ProjectRef, RunnerWiring, UNLIMITED_PLACES,
 };
-use crate::runtime::{ExecutionRootMode, HostRoom, SessionPlace};
+use crate::runtime::{ExecutionRootMode, HostPressure, HostRoom, SessionPlace};
 use crate::sessions::Sessions;
 use crate::state::RunnerState;
 
@@ -242,6 +242,7 @@ impl Hosting {
         let room = match adapter.room(&self.home) {
             Err(_) if chosen => HostRoom {
                 strains: Vec::new(),
+                pressure: HostPressure::default(),
                 idle_cores: 0.0,
             },
             read => read?,
@@ -252,12 +253,19 @@ impl Hosting {
         let (Some(work), Some(workflow)) = (&self.wiring.work, &self.wiring.workflow) else {
             return Err(because("it records no todos"));
         };
-        let own = ProjectRef {
-            slug: project.clone(),
-            root: root.to_path_buf(),
+        let places = match config.runner_max_active_todos()? {
+            Some(limit) => {
+                let own = ProjectRef {
+                    slug: project.clone(),
+                    root: root.to_path_buf(),
+                };
+                let running = active_todos::count(&state, work, workflow.as_ref(), &own, None)?;
+                usize::try_from(limit.get())
+                    .unwrap_or(usize::MAX)
+                    .saturating_sub(running)
+            }
+            None => UNLIMITED_PLACES,
         };
-        let running = active_todos::count(&state, work, workflow.as_ref(), &own, None)?;
-        let limit = usize::try_from(config.runner_max_active_todos()?.get()).unwrap_or(usize::MAX);
         let there = adapter
             .execution_root(root, ExecutionRootMode::Ensure)?
             .project_id
@@ -278,7 +286,7 @@ impl Hosting {
             },
             selection: adapter.native_selection(&selection),
             idle_cores: room.idle_cores,
-            places: limit.saturating_sub(running),
+            places,
         })
     }
 

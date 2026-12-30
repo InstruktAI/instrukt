@@ -13,9 +13,9 @@ use jiff::Timestamp;
 use crate::cold_text::ColdTextSource;
 use crate::{
     Capability, CapacityOutcome, DeliveryRealization, DispatchError, ExecutionRootMode,
-    ExecutionRootStatus, HostRoom, InputObservation, NativeDiagnostic, ObservedSnapshot,
-    ProviderSnapshot, RuntimeEnvironment, RuntimeError, RuntimeStart, SelectionOperation,
-    SendEvidence, SessionPlace, Thread, TurnFile, WorktreeActivity, diagnose,
+    ExecutionRootStatus, HostPressure, HostRoom, InputObservation, NativeDiagnostic,
+    ObservedSnapshot, ProviderSnapshot, RuntimeEnvironment, RuntimeError, RuntimeStart,
+    SelectionOperation, SendEvidence, SessionPlace, Thread, TurnFile, WorktreeActivity, diagnose,
 };
 
 /// A runtime's readiness kept by the runner: refreshed on the runner's own wake,
@@ -56,6 +56,31 @@ pub trait CapacityWatch: Send {
     fn stopper(&self) -> Box<dyn Fn() + Send + Sync>;
 }
 
+/// What a [`PressureWatch`] reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PressureReport {
+    /// The runtime reports pressure changes from here on.
+    Watching,
+    /// Current graded host pressure reported by the runtime.
+    Reading(HostPressure),
+    /// Periodic idle poll while the stream stays open without a new change,
+    /// allowing the consumer to evaluate sustained duration without polling the runtime.
+    Tick,
+}
+
+/// Graded host pressure reported as it changes over a standing runtime connection.
+pub trait PressureWatch: Send {
+    /// Reports until stopped. An error says the report broke off; it can be started again.
+    fn watch(
+        &mut self,
+        home: &Home,
+        report: &mut dyn FnMut(PressureReport),
+    ) -> Result<(), RuntimeError>;
+
+    /// Stops the watch for good, from any thread.
+    fn stopper(&self) -> Box<dyn Fn() + Send + Sync>;
+}
+
 /// The record of where sessions were started, which a runtime asks before it
 /// reaches one: a session elsewhere is reached there and looks gone here.
 pub trait SessionPlaces: Send + Sync {
@@ -81,6 +106,11 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
 
     /// The runtime's report of runs that end on their quota, if it has one.
     fn capacity_watch(&self) -> Option<Box<dyn CapacityWatch>> {
+        None
+    }
+
+    /// The runtime's standing report of host pressure changes, if it has one.
+    fn pressure_watch(&self) -> Option<Box<dyn PressureWatch>> {
         None
     }
 

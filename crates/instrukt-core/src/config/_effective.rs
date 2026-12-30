@@ -821,17 +821,18 @@ impl Configuration {
             .unwrap_or(false))
     }
 
-    /// `runner.max_active_todos` (defaults to
-    /// [`super::DEFAULT_MAX_ACTIVE_TODOS`]).
-    pub fn runner_max_active_todos(&self) -> Result<std::num::NonZeroU32, ConfigError> {
+    /// Optional `runner.max_active_todos` (`None` means no count limit).
+    pub fn runner_max_active_todos(&self) -> Result<Option<std::num::NonZeroU32>, ConfigError> {
         match self.at(&["runner", "max_active_todos"]) {
-            None => Ok(super::DEFAULT_MAX_ACTIVE_TODOS),
-            Some(value) => super::_active_todos::parse_value(value).ok_or_else(|| {
-                invalid(
-                    super::RUNNER_MAX_ACTIVE_TODOS_KEY,
-                    super::_active_todos::REFUSAL,
-                )
-            }),
+            None => Ok(None),
+            Some(value) => super::_active_todos::parse_value(value)
+                .map(Some)
+                .ok_or_else(|| {
+                    invalid(
+                        super::RUNNER_MAX_ACTIVE_TODOS_KEY,
+                        super::_active_todos::REFUSAL,
+                    )
+                }),
         }
     }
 

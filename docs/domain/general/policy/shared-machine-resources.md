@@ -62,6 +62,18 @@ visibility: local
 - **Bound synthetic load at launch.** Limit concurrency to what the test
   needs on a shared machine. Give each load worker a wall-clock deadline
   that stops it even if the controlling session disappears or cleanup fails.
+- **Use the project's bounded build and test commands.** Run builds and tests
+  through the project's configured parallelism and memory bounds without
+  raising them on a shared computer (for example, keeping a repository's
+  checked-in job limits intact instead of overriding them to all cores).
+  instrukt's own bounded release build is driven by the background service and
+  is not throttled by this rule.
+- **Run one heavy build or test at a time on a shared computer.** Before
+  starting a full workspace build, test suite, or multi-container test stack on
+  a computer shared with other work, check whether another heavy build or test
+  run is already active on that computer. When one is already running, wait for
+  it to finish or run only the narrowest targeted check you need rather than
+  piling a second heavy run onto the same processor and memory.
 
 ## Rationale
 
@@ -74,7 +86,10 @@ Output is regenerable, so removing it costs only a rebuild; keeping it costs
 everyone on the machine. The same holds for ephemeral processes: a detached
 reproduction server, container or load generator left running after a session
 moves on steals CPU and memory from every other agent and application on the
-host until someone hunts it down.
+host until someone hunts it down. Likewise, raising a project's build or test
+parallelism or starting a second full build or test suite beside one already
+running multiplies runnable threads and memory footprints across shared cores,
+stalling every other session on the computer until the load clears.
 
 A todo's worktree sits idle for the whole of a wait — on integration, on a
 person, or on preparation — with no live build inside it. Keeping its

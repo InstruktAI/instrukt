@@ -13,9 +13,6 @@ use super::_schema::KeyFinding;
 /// Key limiting how many of a project's todos are worked on at once.
 pub const RUNNER_MAX_ACTIVE_TODOS_KEY: &str = "runner.max_active_todos";
 
-/// Default `runner.max_active_todos` when no layer declares it.
-pub const DEFAULT_MAX_ACTIVE_TODOS: NonZeroU32 = NonZeroU32::MIN.saturating_add(4);
-
 /// Why a refused `runner.max_active_todos` value is refused.
 pub(super) const REFUSAL: &str =
     "must be a positive whole number of todos; stop automatic pickup with runner.autostart";
@@ -23,10 +20,7 @@ pub(super) const REFUSAL: &str =
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(transparent)]
 #[schemars(extend(
-    "default" = DEFAULT_MAX_ACTIVE_TODOS,
-    "description" = format!(
-        "How many of a project's todos are worked on at once on this computer (default {DEFAULT_MAX_ACTIVE_TODOS})."
-    ),
+    "description" = "Optional limit on how many of a project's todos are worked on at once on this computer; omitted means no limit.",
 ))]
 struct MaxActiveTodosWire(NonZeroU32);
 
