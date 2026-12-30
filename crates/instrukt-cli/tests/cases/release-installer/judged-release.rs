@@ -837,3 +837,188 @@ fn publish_release_refuses_detached_commit_version_mismatch_and_already_publishe
     assert!(!published.status.success());
     assert!(env.git(&remote, ["tag", "--list", "v0.1.0"]).is_empty());
 }
+
+#[test]
+fn plan_promotes_unpublished_higher_version_ancestor_after_main_advances() {
+    let mut env = TestEnv::new();
+    let calls = env.path("gh-calls");
+    let releases_file = install_gh_stub(&mut env, &calls, "[]");
+    let remote = env.bare_remote("origin");
+    let (_seed, r1_sha) = seed_workspace_repo(&env, &remote, "seed", "0.1.0");
+    env.git(&remote, ["update-ref", "refs/tags/v0.1.0", &r1_sha]);
+    std::fs::write(
+        &releases_file,
+        serde_json::json!([{
+            "id": 10,
+            "tag_name": "v0.1.0",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-12-30T00:00:00Z",
+            "assets": []
+        }])
+        .to_string(),
+    )
+    .unwrap();
+
+    // Prepare stated 1.0.0 candidate and promote it to main without publishing yet.
+    let handoff = env.path("stated-handoff");
+    write_handoff(
+        &handoff,
+        &HandoffSpec {
+            tag: "v1.0.0",
+            commit: &r1_sha,
+            decision_mode: "stated",
+            baseline_version: "0.1.0",
+            baseline_commit: &r1_sha,
+            truncated: false,
+        },
+    );
+    let prep_clone = env.clone_repo(&remote, "prep");
+    let prep = env
+        .command(Path::new("/bin/sh"), prep_clone.path())
+        .arg(repo_script("prepare-release-candidate.sh"))
+        .env("RELEASE_VERSION", "1.0.0")
+        .env("RELEASE_TAG", "v1.0.0")
+        .env("RELEASE_COMMIT", &r1_sha)
+        .env("RELEASE_DECISION_MODE", "stated")
+        .env("RELEASE_CLASSIFICATION", "")
+        .env("RELEASE_BASELINE_VERSION", "0.1.0")
+        .env("RELEASE_BASELINE_COMMIT", &r1_sha)
+        .env("RELEASE_HANDOFF_DIR", &handoff)
+        .env("RELEASE_SUMMARY", "Major 1.0.0 release summary.")
+        .output()
+        .unwrap();
+    assert!(
+        prep.status.success(),
+        "{}",
+        String::from_utf8_lossy(&prep.stderr)
+    );
+    let b_sha = env.git(&remote, ["rev-parse", "refs/heads/release/stable"]);
+    env.git(&remote, ["update-ref", "refs/heads/main", &b_sha]);
+    env.git(&remote, ["update-ref", "-d", "refs/heads/release/stable"]);
+
+    // A follow-up repair commit C lands on main while v1.0.0 is still unpublished.
+    let repair = env.clone_repo(&remote, "repair");
+    repair.write("crates/alpha/src/lib.rs", "pub fn ok() { /* fix */ }\n");
+    let c_sha = repair.commit("fix: repair check blocking 1.0.0");
+    repair.git(["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+
+    // Scheduled run on C preserves and promotes 1.0.0 + its summary at C (no downgrade).
+    let plan_out = env.path("plan-recover-promote");
+    let plan = env
+        .command(Path::new("/bin/sh"), repair.path())
+        .arg(repo_script("plan-release.sh"))
+        .env("GITHUB_EVENT_NAME", "schedule")
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .env("GITHUB_OUTPUT", &plan_out)
+        .output()
+        .unwrap();
+    assert!(
+        plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let kv = parse_github_output(&plan_out);
+    assert_eq!(kv["action"], "promote");
+    assert_eq!(kv["version"], "1.0.0");
+    assert_eq!(kv["workspace_version"], "1.0.0");
+    assert_eq!(kv["target_commit"], c_sha);
+    assert_eq!(kv["summary"], "Major 1.0.0 release summary.");
+}
+
+#[test]
+fn plan_recovers_complete_draft_for_tagged_ancestor_after_main_advances() {
+    let mut env = TestEnv::new();
+    let calls = env.path("gh-calls");
+    let releases_file = install_gh_stub(&mut env, &calls, "[]");
+    let remote = env.bare_remote("origin");
+    let (_seed, r1_sha) = seed_workspace_repo(&env, &remote, "seed", "0.1.0");
+    env.git(&remote, ["update-ref", "refs/tags/v0.1.0", &r1_sha]);
+
+    let handoff = env.path("stated-handoff");
+    write_handoff(
+        &handoff,
+        &HandoffSpec {
+            tag: "v1.0.0",
+            commit: &r1_sha,
+            decision_mode: "stated",
+            baseline_version: "0.1.0",
+            baseline_commit: &r1_sha,
+            truncated: false,
+        },
+    );
+    let prep_clone = env.clone_repo(&remote, "prep");
+    let prep = env
+        .command(Path::new("/bin/sh"), prep_clone.path())
+        .arg(repo_script("prepare-release-candidate.sh"))
+        .env("RELEASE_VERSION", "1.0.0")
+        .env("RELEASE_TAG", "v1.0.0")
+        .env("RELEASE_COMMIT", &r1_sha)
+        .env("RELEASE_DECISION_MODE", "stated")
+        .env("RELEASE_CLASSIFICATION", "")
+        .env("RELEASE_BASELINE_VERSION", "0.1.0")
+        .env("RELEASE_BASELINE_COMMIT", &r1_sha)
+        .env("RELEASE_HANDOFF_DIR", &handoff)
+        .env("RELEASE_SUMMARY", "Major 1.0.0 release summary.")
+        .output()
+        .unwrap();
+    assert!(prep.status.success());
+    let b_sha = env.git(&remote, ["rev-parse", "refs/heads/release/stable"]);
+    env.git(&remote, ["update-ref", "refs/heads/main", &b_sha]);
+    env.git(&remote, ["update-ref", "-d", "refs/heads/release/stable"]);
+    // Simulate tag pushed at B + complete draft release, then another commit C lands on main.
+    env.git(&remote, ["update-ref", "refs/tags/v1.0.0", &b_sha]);
+
+    let later = env.clone_repo(&remote, "later");
+    later.write("crates/alpha/src/lib.rs", "pub fn ok() { /* next */ }\n");
+    later.commit("feat: next work after tagged draft");
+    later.git(["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+
+    let mut assets: Vec<serde_json::Value> = TARGETS
+        .iter()
+        .map(|t| serde_json::json!({"name": format!("instrukt-v1.0.0-{t}.tar.gz")}))
+        .collect();
+    assets.push(serde_json::json!({"name": "SHA256SUMS"}));
+    assets.push(serde_json::json!({"name": "install.sh"}));
+    std::fs::write(
+        &releases_file,
+        serde_json::json!([
+            {
+                "id": 10,
+                "tag_name": "v0.1.0",
+                "draft": false,
+                "prerelease": false,
+                "published_at": "2026-12-30T00:00:00Z",
+                "assets": []
+            },
+            {
+                "id": 77,
+                "tag_name": "v1.0.0",
+                "draft": true,
+                "prerelease": false,
+                "assets": assets
+            }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let plan_out = env.path("plan-finish-ancestor");
+    let plan = env
+        .command(Path::new("/bin/sh"), later.path())
+        .arg(repo_script("plan-release.sh"))
+        .env("GITHUB_EVENT_NAME", "schedule")
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .env("GITHUB_OUTPUT", &plan_out)
+        .output()
+        .unwrap();
+    assert!(
+        plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let kv = parse_github_output(&plan_out);
+    assert_eq!(kv["action"], "finish-draft");
+    assert_eq!(kv["target_commit"], b_sha);
+    assert_eq!(kv["draft_id"], "77");
+}

@@ -413,7 +413,8 @@ fn standalone_publication_checks_the_tagged_asset_set_before_gh_and_publishes_a_
                 .unwrap(),
             "[SCRIPTS]",
         )
-        .replace(handoff.to_str().unwrap(), "[HANDOFF]");
+        .replace(handoff.to_str().unwrap(), "[HANDOFF]")
+        .replace(version, "[VERSION]");
     insta::assert_snapshot!(rendered);
 }
 
