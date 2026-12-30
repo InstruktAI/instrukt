@@ -11,5 +11,5 @@ reused: runtime project | [TMP]/home/.instrukt/companies/acme | projects: compan
 installed: runtime project | [TMP]/home/.instrukt/platform | projects: platform | created runtime project [PROJECT]
 unmet: wake-up | [TMP]/home/.instrukt-crontab | projects: assistance-docs | file_only: not registered
 unmet: speech-to-text: the local speech-to-text server needs launchd on macOS; cron cannot keep a process running
-unmet: runner service: conversations and todos on several computers need a service manager that keeps `instrukt run` running: launchd on macOS or a systemd user manager on Linux; cron cannot keep a process running
+unmet: runner service: conversations and todos on a runtime need a service manager that keeps `instrukt run` running: launchd on macOS or a systemd user manager on Linux; cron cannot keep a process running
 unmet: wake-up: file_only: cron table is materialized but not registered; configure native scheduling for wake-up

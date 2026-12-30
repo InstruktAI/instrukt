@@ -781,8 +781,9 @@ fn fleet_permissions(request: &Request<'_>, demand: &Demand, report: &mut Report
 }
 
 /// The owned service that keeps `instrukt run` running while a company home
-/// declares a connector or this computer shares todos with others; withdrawn
-/// when that demand ends. Its state is recorded in the report as it was found.
+/// declares a connector or todos demand it on this computer (shared across
+/// computers or running on a configured runtime); withdrawn when that demand
+/// ends. Its state is recorded in the report as it was found.
 fn runner_service(request: &Request<'_>, demand: &Demand, report: &mut Report) {
     let desired = _services::runner(request);
     let demanded = demand.runner_service();
@@ -829,7 +830,7 @@ fn runner_service(request: &Request<'_>, demand: &Demand, report: &mut Report) {
             &demanded,
             "no service manager keeps a process running",
         );
-        let cause = "conversations and todos on several computers need a service manager that keeps `instrukt run` running: launchd on macOS or a systemd user manager on Linux; cron cannot keep a process running";
+        let cause = "conversations and todos on a runtime need a service manager that keeps `instrukt run` running: launchd on macOS or a systemd user manager on Linux; cron cannot keep a process running";
         report.finding(ResourceKind::Runner, cause);
         status(ServiceState::Unmet, Some(cause.into()))
     } else {
