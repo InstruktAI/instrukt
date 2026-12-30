@@ -1,6 +1,6 @@
 ---
 eval: true
-description: Decide whether a todo should exist, audit that decision at preparation entry, and reconcile a live violation without wasting further preparation effort.
+description: Read before filing or choosing a kind. Decide whether a todo is needed, ground a change in the target project and challenge unsupported requirements at entry.
 ---
 
 # Todo Creation Discipline — Policy
@@ -112,6 +112,33 @@ reporting does not authorize widening the active implementation. When main is
 red, the integrator judges whether the failure warrants a bug and files it
 once, deduplicated, while preserving the existing restoration obligation.
 
+### Before filing
+
+1. Can you finish it here? Do authorized documentation work and bounded
+   edits with a known approach directly under `general/policy/commits`.
+   If you need no plan, builder or handoff for that edit, file nothing.
+2. Is the need already covered? Check existing capabilities and live work
+   under `general/procedure/repository-authoring`. Reuse or amend what fits.
+3. Which project owns the missing behavior? Establish that before filing.
+   If you lack evidence, investigate or ask for the missing fact.
+4. What outcome is authorized, for whom and why? What have you added?
+   Trace each requirement to its source. Remove unsupported requirements.
+   Preserve the origin and explicit constraints. Leave proposed solutions
+   out of features and changes. The todo owner investigates and designs.
+5. Which kind fits?
+   - Feature: the goal is agreed but product choices still need the human.
+     Name the open choices.
+   - Change: read the target project's current `AGENTS.md` in full. Identify
+     the relevant contracts and existing behavior that establish the scope.
+     The functional difference must be settled. If you cannot establish
+     that, investigate before filing. Missing context alone is no reason
+     to file a feature.
+   - Defect: use `instrukt bugs report` with the broken contract and evidence.
+   - Task: a prepared external action with no repository edits.
+6. What must happen first? Use prerequisites for other todos, a hold for a
+   concrete outside condition and the icebox for parked ideas. Keep an
+   unsettled goal out of active work.
+
 ### Decide before creating
 
 - **Pending contracts are written ahead of implementation (and before any
@@ -139,16 +166,21 @@ once, deduplicated, while preserving the existing restoration obligation.
 - **A todo enters the lifecycle once its outcome has converged.** Contracts
   still to be written or reviewed are preparation work (above) and never delay
   filing. An outcome still forming does not enter the lifecycle.
-- **Give preparation a starting kind.** For an agreed request that belongs in
-  the lifecycle as a `feature` or `change`, use the conversation and the
-  bounded creation check. Is the outcome already settled? File a `change`
-  for bounded work. If defining the capability still takes product decisions
-  with the human, file a `feature` and name only the genuine unresolved product
-  decisions in `input` (keeping technical investigation leads distinct from
-  product choices).
-  In either case preserve the outcome, constraints and origin
-  (`general/policy/human-contract`). Leave technical investigation to
-  preparation when only the kind is at issue.
+- **Record intent for both kinds.** In `input`, preserve the outcome,
+  affected people, purpose, observable success, constraints and origin
+  (`general/policy/human-contract`). Distinguish binding contracts from
+  human decisions. Leave implementation, architecture and proposed technology
+  to the todo owner's investigation. A provider in use does not make that
+  provider a requirement.
+- **Choose the starting kind using Before filing.** A feature can capture
+  agreed intent and the decisions still open for intake once the project
+  is established. It needs no advance solution investigation. For a change,
+  the complete current project instructions must already be in context
+  verbatim or be read now. Check the relevant rules they point to and the
+  closest existing behavior. Cite the evidence that bounds the requested
+  difference, without prescribing the solution. If the project context is
+  missing, recover it before classifying a change. Technical uncertainty
+  alone neither makes a feature nor authorizes a change.
 - **Place a filing by what it waits on.** Converged work waiting on another
   todo declares that prerequisite at creation (`instrukt todo create`), and
   leaves the wait on its own when the prerequisite delivers. When updating
@@ -210,16 +242,13 @@ once, deduplicated, while preserving the existing restoration obligation.
   facts distinct: an observation that an action failed, a diagnosis that the
   recipient cannot progress, and evidence that the platform lacks a required
   capability.
-- **Route cross-project work through the project that owns the changed files.**
-  Reading another project to establish ownership or gather evidence does not
-  transfer execution ownership to the current session. For doc-only work, create
-  no todo and follow the cross-project handoff in Documentation Discipline. For
-  code or mixed code-and-doc work, create the todo against the owning project
-  (using `--project-root <project-path>` when invoking from elsewhere) and let
-  that project's lifecycle own the change. Do not edit another project's files
-  directly merely because the filesystem permits it. If ownership cannot be
-  established, resolve it before dispatching or filing rather than letting the
-  current working directory decide.
+- **Apply the same decision across projects.** Verify the target project's
+  responsibility and your authority to work there. A different working
+  directory alone neither requires a todo nor grants permission to edit.
+  Follow `general/policy/documentation-discipline` for cross-project
+  documentation. For authorized bounded edits use the target project's
+  ad hoc worktree and review route. If a todo is warranted, run creation in
+  the owning project. Resolve uncertain ownership before filing or dispatch.
 
 
 - **Documentation-only work creates no todo.** It executes in context under
@@ -259,9 +288,10 @@ once, deduplicated, while preserving the existing restoration obligation.
   filing's value. Use `--human-involved true|false` on `instrukt todo create`; the declaration
   is audit-only and supplies no authorization.
 
-- **The creation check belongs to the filing agent.** Face the decisions
-  above before `instrukt todo create <slug> <content> --kind <kind> --approved`.
-  The command writes the record only with `--approved`.
+- **Read the questions before writing.** Start with `instrukt todo create`
+  using the proposed slug, intent and kind. It shows Before filing without
+  writing. Answer against the sources, correct the request or stop, and
+  use the completion instruction it prints only if filing is warranted.
   Creation writes the item and its first `input` version together in the
   local record. The runner dispatches eligible work under module enablement,
   pickup policy and the workflow's current obligation; creation supplies no
@@ -302,10 +332,9 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   it on the way. A bug report states that contract and how the behavior breaks
   it. Where
   no current contract states the expected behavior, it is not a defect,
-  however real the failure: it is a `change`, created with
-  `instrukt todo create --kind change --approved`, only when that behavior is wanted, and
-  otherwise there is nothing to file. Evidence shows the behavior happened; the
-  contract shows it is wrong.
+  however real the failure. If the behavior is wanted, apply Before filing
+  to the request. Otherwise there is nothing to file. Evidence shows what
+  happened. The contract shows why it is wrong.
 - **A filed defect claim carries its evidence.** A todo whose premise is a
   defect, or a defense against one, cites an occurrence or a dangerous path,
   and is filed by its kind: a defect through
@@ -391,8 +420,9 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   work-record fields that external issue tracking or record reflection
   publishes (such as hold reasons, review findings, or `log`), never verbatim
   conversation excerpts or private runtime paths. When the comparison finds a
-  concrete discrepancy — a dropped restriction, a revived rejected direction, a
-  contradiction with what was agreed, or an unresolved human-owned choice —
+  concrete discrepancy — an unsupported addition, a dropped restriction,
+  a revived rejected direction, a contradiction with what was agreed, or
+  a required human decision left open or assumed without authority —
   place a hold on only the affected work with `instrukt todo update`, stated
   as waiting on a person and naming the publishable discrepancy and its release
   condition (a revised `input` from the authorizing settlement when material
@@ -476,9 +506,19 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   without repeating the original entry comparison); revising a derived
   requirement, architecture, or plan leaves the earlier comparison intact.
 
-- **Confirm the route at entry.** The `todo-owner` checks the
-  starting kind against the outcome above using the evidence already in the
-  entry audit, before dispatching even a fast-track build. Observable
+- **Challenge the scope before designing.** The `todo-owner` independently
+  derives the requested behavior from the origin and the governing contracts.
+  Check what authorizes each consequential requirement, including anything
+  the brief adds without contradicting the request. Apply the discrepancy
+  rule above to unsupported scope. Route genuinely open product choices
+  to feature intake. A suggested mechanism is a hypothesis.
+  Trace the existing capability across the relevant systems and identify
+  the gap before choosing an approach. Give a design peer the problem,
+  verified constraints and primary sources (`sdlc/policy/peer-invocation`).
+  Do not frame the challenge as how to implement a proposed solution.
+- **Confirm the route at entry.** The `todo-owner` applies Before filing
+  independently, including the project reads for a change, before dispatching
+  even a fast-track build. Observable
   behavior determines documentation obligations. Complexity and blast radius
   determine engineering depth. Neither alone calls for product decisions.
   Revisit the kind when preparation exposes a mismatch. A routing correction
@@ -698,17 +738,13 @@ unblock conditions keep the workflow tied to an achievable outcome; retained
 records preserve what was learned without turning uncertainty into permanent
 work or speculative infrastructure.
 
-Creation stays intentionally cheap. The starting kind guides pickup without
-making the filer repeat preparation's technical investigation. The bounded
-check catches obvious overlap. The entry audit then reads the actual todo
-and current landscape before derivation. Comparing a human-lineage input against its originating
-conversation once at entry catches dropped restrictions or contradictions
-before execution derives from them, without adding a separate checker role, a
-verification stamp, or downstream intent rewrites; keeping human-attended
-filing in the originating session preserves creator-session ownership and
-escalation routing. Parked intent re-grounds against current code and docs when
-picked up, without repeating the source comparison merely because a derived
-plan changed.
+The evidence for a change bounds the outcome while leaving the engineering
+investigation with the todo owner. The live-work check catches overlap.
+Comparing the record with its origin once at entry catches unsupported
+additions, omissions and contradictions before they shape a design brief.
+The originating session can resolve discrepancies with the human.
+Parked intent is checked against current code and docs at pickup. A revised
+plan alone does not reopen the source comparison.
 
 Documentation-only work stays in its live authoring context because a todo
 would dispatch a fresh worker that never saw the conversation which made the

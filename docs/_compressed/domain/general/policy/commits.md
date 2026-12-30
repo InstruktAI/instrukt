@@ -1,5 +1,5 @@
 ---
-source_sha256: b535156a2f9378070bece27c028d408ae310f88801d94be2e8c053c795beedb2
+source_sha256: c482d7dcb0395cdbd1f8b36427d42cc234f6ade2808b134bf15a693addc74004
 model: gpt-6.3-astra
 ---
 - adopted project with `modules.todos` = `true` (default): integrator only writer of main; all other authoring/commits in exclusive placements below.
@@ -19,7 +19,7 @@ model: gpt-6.3-astra
 - MUST add/update tests when behavior changes; include migration notes for schema/data shape change; squash noisy fixups before merge.
 - MUST integrator merge candidate in integration worktree, push to `integrate`, start configured CI trigger incl. PR where required; only green result fast-forwards main to exact candidate; main branch protection required checks refuse any other push; without CI run documented test command on candidate; if main red revert first then repair in own todo.
 - MUST commit authorized coherent stable work first then route review; dispatched worker/autonomous session never ask routine commit permission -- review not human prompt is safety boundary.
-- MUST fix a found documentation-only change | bounded code change of about five minutes (approach known, edit bounded, no plan/builder/handoff) yourself at once as ad hoc work, file nothing -- finding supplies authority; remaining judgment not importance decides boundary; genuinely contested correctness -> todo; company agent never holds repair authority, reports instead.
+- MUST handle docs-only work and settled bounded code edits directly as ad hoc work, file nothing; approach known, correctness uncontested, no separate plan/builder/handoff; keep worktree/review/integration rules; genuinely contested code correctness -> todo; company agent serving members reports software defects without repair authority -- remaining decisions govern regardless of time/effort, finding supplies authority within remit.
 - NEVER treat repair needing outstanding exposure decision as authorized by discovery (`general/policy/leadership`).
 - NEVER automation checkpoint/stop hook/tool result creates commit authority; attend under governing contract; if human hasn't released tracked change for commit report uncommitted work and offer commit, never commit/revert/suppress automation.
 - MUST commit through `instrukt repo commit`; stages nothing, stage with `git add` first.

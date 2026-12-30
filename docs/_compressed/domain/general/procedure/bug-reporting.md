@@ -1,16 +1,16 @@
 ---
-source_sha256: d571bf1f9fae4d2e2cb5c734935d0e4c85b555a4fe33e37ace2b320e84fcc4b5
-model: claude-opus-5-5
+source_sha256: ee0f06cb0c75d25ca0696b19cef17858308dac92e190a2b43fbeac5423f70466
+model: gpt-6.3-astra
 ---
 - scope = instrukt, agent runtime, platform; MUST relay errors of person's/company's own service reached via `instrukt mcp` to its owner, never file as system defect.
 - MUST hold contract-breaking behavior and occurrence address openable by reader in real use (command/output, log, delivered message, transcript) | dangerous path if filer's contract admits it; otherwise observation in session only, no filing.
 ## Steps
 - MUST credible exposure | report materially enabling abuse -> first `general/procedure/exposure-response`; continue only with publishable account and safe evidence reference, else privately return observation to governing session and stop before filing (`system/policy/public-surface-privacy`).
 1. Bug or wish
-- MUST name broken current contract (snippet | declared surface outcome); failure alone proves occurrence not wrongness; absent contrary contract file change only if behavior wanted, otherwise nothing.
+- MUST name broken current contract (snippet | declared surface outcome); failure alone proves occurrence not wrongness; absent contrary contract treat wanted behavior as request, decide first whether todo needed, else file nothing.
 2. Report or fix in context
 - MUST if procedure routes outside-job observations to governing session, report there and stop; it decides/files.
-- MUST otherwise when repair is bounded finding (`general/policy/commits`) make it yourself, file nothing; company agent reports instead.
+- MUST otherwise when repair is bounded finding (`general/policy/commits`) make it yourself, file nothing; agent acting for company member reports instead.
 3. Open front door
 - MUST start with publishable `<description>` satisfying `system/policy/public-surface-privacy` (command derives default slug from it) and run `instrukt bugs report '<description>'` (files nothing), answer printed questions against named sources: fix in context or file, bug or change, validity, evidence, duplication, ordering, owning project.
 - MUST read `instrukt todo list --project <slug>`, `instrukt bugs list --project <slug>`, `instrukt bugs suppressions --project <slug>` in owning project; already reported, being fixed or known issue -> add occurrence to existing work | nothing.

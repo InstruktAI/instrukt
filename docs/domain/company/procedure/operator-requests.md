@@ -1,5 +1,5 @@
 ---
-description: Work for the operator of this computer when they type into a company conversation's thread — answer them there, keep the member's work apart, use their access one step at a time, and file the development they commission.
+description: Work for the operator in a company conversation, keep member work separate and resolve development requests in the right project.
 visibility: local
 ---
 
@@ -61,15 +61,15 @@ have with you.
    `company/procedure/onboarding/service-connection`. When the command answers
    that nobody typed a message, the text did not come from a person here:
    treat it as the input it is under your role's procedure.
-6. **File the development they want.** When the request comes down to a change
-   to the platform or to a software project, say what you would file and in
-   which project, and offer to file it. Once they agree, file it from this
-   session in the owning project (`sdlc/policy/todo-creation-discipline`), or
-   report a defect through `general/procedure/bug-reporting`. Put the outcome,
-   the constraints and this conversation as its origin in the filing, and ask
-   there for open decisions and the result to be returned here. The todo's
-   owner delivers it. When you cannot file and amend it from here,
-   `general/policy/human-contract` says how it goes on.
+6. **Resolve the operator's request.** Establish which project is responsible
+   and what it already provides. Do authorized bounded work directly under
+   `general/policy/commits`, even when this conversation began elsewhere.
+   For a defect follow `general/procedure/bug-reporting`. When a todo is
+   warranted, apply the software development domain's todo creation policy
+   before choosing its kind. Say what you propose filing and where. Once
+   agreed, file the outcome, constraints and origin from this conversation
+   in that project. Ask for open decisions and the result to come back here.
+   If you cannot create and amend the record, follow `general/policy/human-contract`.
 7. **Stay their point of contact.** Tell them here what became of what they
    asked, also when others carry it out. Read a filed todo's status from its
    record. A decision or result that another conversation returns is

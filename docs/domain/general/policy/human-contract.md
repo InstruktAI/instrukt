@@ -24,6 +24,16 @@ description: How an agent understands what the human wants, what it decides on i
 - Intent advances as the human thinks further. A clear change of direction is
   the current intent. A contradiction that what the human has said does not
   resolve is new intent.
+- **Keep the source of each requirement clear.** Record the outcome and why
+  it matters. Attribute constraints to the human only when their decision
+  establishes them. Cite binding project rules separately. Keep observations,
+  assumptions and proposed solutions out of the requirements. If another
+  sound solution could satisfy the request without a proposed detail, leave
+  that detail for investigation unless the human or a governing rule requires
+  it. Approval of an outcome gives no authority to invent a requirement.
+  Before filing work, consider direct execution under `general/policy/commits`.
+  If a todo is warranted, read the creation policy in the software
+  development domain before choosing the kind.
 - When the human explicitly directs a process or procedure change in a session
   whose role permits authoring — including an orchestrator supervising active
   work — autonomous-agent conflict rules do not block carrying out that
@@ -52,10 +62,13 @@ description: How an agent understands what the human wants, what it decides on i
   non-author receiving session checks the recorded outcome, material
   constraints, and final direction once against the relevant turns of the
   human's actual originating conversation — tracing past any splitting or
-  relaying session. When that check finds a concrete discrepancy — a dropped
-  restriction, a revived rejected direction, a contradiction with what was
-  agreed, or an unresolved human-owned choice — it pauses only the affected
-  work and returns the discrepancy with evidence and a recommended resolution
+  relaying session. Check both directions. What was lost, and what was added?
+  An unsupported requirement is a discrepancy even when it contradicts
+  nothing. When that check finds a concrete discrepancy — an unsupported
+  addition, a dropped restriction, a revived rejected direction, a
+  contradiction with what was agreed, or a required human decision
+  left open or assumed without authority — it pauses only the affected work and
+  returns the discrepancy with evidence and a recommended resolution
   to the originating conversation, or to the platform operator when no origin
   is reachable (`general/principle/origin-routing`). Each work lane's own entry
   contract governs how that check is recorded and how unavailable sources are
@@ -81,7 +94,8 @@ intent puts words in their mouth. Recording human-attended intent directly in
 the originating conversation keeps ownership and future escalations attached
 to the person who commissioned the work; handing filing to a cold thread
 severs that link. One entry comparison against the originating conversation
-catches dropped restrictions or contradictions before execution builds on them,
+catches invented requirements, dropped restrictions and contradictions
+before execution builds on them,
 without inventing authority from a brief acknowledgement or letting a
 downstream agent rewrite the human's intent; returning discrepancies to the
 origin keeps corrections with the conversation that holds the human's context. Treating
