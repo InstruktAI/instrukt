@@ -1,6 +1,5 @@
 ---
 description: Welcome a person to working with the company's agent — one friendly conversation that signs them in, sets up what is theirs to set up, and shows them they can simply ask.
-activation_trigger: A person joins the company's messaging workspace; a workspace administrator says someone joins the company, asks how adding a person works, or asks to welcome one person or everyone; a person writes to the company's agent directly for the first time, or a person answers their welcome.
 visibility: local
 ---
 

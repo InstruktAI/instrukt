@@ -1,6 +1,6 @@
 ---
-source_sha256: f5abd2b95bd9a6dcb84e05babe894376b0a175982f2f8fa0345752010bc1cc45
-model: claude-fable-5-2
+source_sha256: fe1e7ab9a2d461ed45c9a4b4bf33e87de9e7ea0a8a2cc05f2b9f048a98f53ca4
+model: gpt-6.3-astra
 ---
 ## Reality
 - MUST reflect every behavioral delta in owning snippet | explicit `doc_impact_none: <reason>`.
@@ -20,8 +20,8 @@ model: claude-fable-5-2
 - NEVER self-review governed docs; doc-only commit changing what snippet establishes/directs -> independent review by `commit-reviewer` session on worktree head before integration.
 - MUST change to what agents are directed to do (directive text, contracts governing how work is validated and delivered included) carry intent in commit body per `general/policy/commits`, not reviewer brief; reviewer checks against producing conversation.
 - MUST author classification (directive vs other established facts) select reviewer outside brief (`general/concept/agent-characteristics`); reviewer judges diff cost and sizes review, never takes classification from assignment; every check intelligence, never prose scanning.
-- mechanical curation preserving semantics and not expanding ambient set = no independent review: demote `index.yaml` `expanded` to `listed`, remove index entry or `activation_trigger`, reorder, relocate, remove dead/obsolete snippets, wire Required reads outside every `expanded` or `agents` closure, typos/formatting/link repairs; `instrukt docs validate` checks references/schema/closure overlap (`general/policy/commits`).
-- MUST independently review additions/promotions into ambient `expanded`, `listed`, `agents`, procedure `activation_trigger`, transitive Required reads closure of `expanded` or `agents` except demotion expanded to listed.
+- MUST apply `general/policy/commits` to curation and wording. For demotion, removal, relocation or prerequisite change establish what readers receive. Only mechanical curation preserving meaning and effective delivery without expanding ambient set is exempt -- structural validation alone cannot prove delivery.
+- MUST independently review additions/promotions into ambient `expanded` and its prerequisite closure, `listed`, `agents` and its closure, procedure `activation_trigger`.
 - company home knowledge = ordinary project snippets/index rendered into committed `AGENTS.md` and published skills; governed by `general/policy/snippet-value-contract`, `general/policy/agent-facing-text` and `general/principle/agent-boundaries` (business facts, operating policies and documented company-side routes only; no role/surface/platform boundary crossing); MUST separate branch or worktree, serving checkout on reviewed default branch, independent review before default branch (`general/policy/commits`).
 - standalone descriptive prose outside snippet system and company knowledge (README) = not governed; directive text governed everywhere.
 - MUST cross-project design-context author handing mechanical write to owning-project session pass authored content verbatim | write directly in owning repo one-off worktree; receiver applies verbatim, NEVER rewrite/summarize/improve, runs owning project validation/commit/review routing | reports blocker leaving content unchanged.

@@ -80,10 +80,13 @@ Company procedures take one of three shapes depending on how they are invoked:
 - **Plain SOP (`docs/project/procedure/` with no trigger):** A reusable
   operating procedure read on demand or required by other company procedures
   via `## Required reads`.
-- **Triggered procedure (`activation_trigger` frontmatter):** An on-demand
-  procedure carrying a short cue describing when an agent should pull it in
-  during a conversation. Never list a triggered procedure redundantly under
-  `listed` in `docs/project/index.yaml`.
+- **Triggered procedure.** Leave `activation_trigger` out by default. Every
+  reader sees the cue. Use it only for a distinct operation the agent must
+  recognize independently and would otherwise miss. Identify the exact
+  request or situation and why a more specific instruction at the point of
+  need cannot do the job. A caller or schedule already selects its work.
+  Keep a triggered procedure out of `listed`. When changing a cue, check
+  that readers can still reach the instructions they need in the skill.
 - **Company-configured automated procedure (recurring schedule and/or
   company-scoped event subscriptions):** Configured operationally in
   committed `company.yaml` under `procedures.<key>` (never by writing schedules

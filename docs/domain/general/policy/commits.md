@@ -100,13 +100,16 @@ All Committizen types are allowed.
   recorded with `instrukt review exempt`. Review is owed when the change carries a consequence its author cannot
   establish alone: new or changed logic, a state or data shape, a contract
   between components, concurrency, security, or what a governed snippet
-  directs other agents to do. For ad-hoc worktree commits that owe review, the
+  directs other agents to do. Review a change to which readers receive an
+  instruction, when they can act on it, or which operations a skill carries.
+  A trigger removal can drop the procedure from a skill even when its text
+  is unchanged. For ad-hoc worktree commits that owe review, the
   authoring session routes independent review before handoff under
   `general/procedure/repository-authoring`. Every other commit owes no review: the
   author asks no reviewer and records the exemption with its basis instead. That covers removal of dead code, files, or obsolete snippets, a merge of work already reviewed where it was written, a
   validation or mechanical repair, a rename or move (including snippet relocation),
   schema- or hook-validated configuration updates (such as `instrukt.yaml`, `company.yaml`, or third-party tool configs whose validity commit hooks or `instrukt config validate` enforce without changing logic),
-  documentation curation that leaves rule semantics unchanged and does not expand any ambient set (demoting an `index.yaml` entry from `expanded` to `listed`, removing an `index.yaml` entry or `activation_trigger`, reordering index entries, or wiring `Required reads` on snippets outside every `expanded` or `agents` closure, where `instrukt docs validate` checks structural validity),
+  documentation curation that preserves meaning and effective delivery without expanding any ambient set (for example, reordering independent index entries),
   formatting, and wording or
   prompt prose whose effect is presentation. Presentation wording its owner
   judged while it was being written — wording a human shaped with the authoring

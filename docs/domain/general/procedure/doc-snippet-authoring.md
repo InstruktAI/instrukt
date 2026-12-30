@@ -49,6 +49,13 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
     source. Apply `general/policy/snippet-value-contract` rigorously: the default
     is **skip unless justified**, not "produce when applicable."
 
+    Before choosing a file, name the reader and the decision this instruction
+    changes. Follow what that reader receives from the actual entry point up
+    to the decision. Do this for a paragraph added to an existing snippet too.
+    Where knowledge exists but the reader would miss it, fix the route to
+    its owner. A search result or a See Also link alone supplies no required
+    instruction (`general/policy/referencing-doc-snippets`).
+
     **Pre-materialization sparring on high-consequence directive changes.** In a
     human-present authoring session, the author judges whether a directive
     change is consequential enough to be challenged before it is materialized
@@ -87,7 +94,7 @@ For taxonomy snippets, authoring reads and edits the snippet's source file in th
 9.  **Change a published snippet at its source.** What `instrukt docs get` prints is a published copy. Find the source via `instrukt docs index --domain <x>` (which prints the source checkout, published commit, and remote) or `instrukt docs get <id>` (which names the source file), edit that source checkout, and commit there.
 10. **Commit to publish.** Authoring a working tree publishes nothing. Git hooks publish the committed state of `main` after commit, merge, rebase, or checkout, and `instrukt sync` republishes it. This step grants neither authoring nor commit authority.
 11. **Curate `index.yaml` and project extension points on demand.** Leave a new snippet out of `index.yaml` by default so it stays discoverable on demand via `instrukt docs index`, `## See Also`, or a caller's `## Required reads`. Whenever adding or changing an `index.yaml` entry (`expanded`, `listed`, `agents`) or declaring/filling a project extension point, read `general/procedure/index-curation` and `general/spec/snippet-authoring-schema` first.
-12. **Earn `activation_trigger` cues on demand.** Add an `activation_trigger` only when an agent must self-recognize the procedure from user intent or a situation it meets — never for procedures reached only through a workflow, dispatcher, or another procedure. Apply `general/procedure/index-curation` before adding or widening any trigger.
+12. **Leave `activation_trigger` out by default.** Apply `general/procedure/index-curation` to any cue you add, change, remove or rely on, including one already on the procedure. Check what each affected reader receives before and after the change, including compressed instructions and standalone skills. When only frontmatter changes, check the compressed body for an old cue even if its digest is current. In the change description, explain how the reader reaches the work, why any affected cue is needed and what coverage changes.
 13. **Author pending changes or edit live parents with sibling companions safely.** Before editing any live parent `<stem>.md`, glob its stem (`ls docs/.../<stem>.*`) to check for sibling pending companions (`<stem>.<slug>.md`): mirror parent edits into any non-empty companion or coordinate ownership, and never write into a zero-byte retirement companion. Whenever authoring a **brand-new pending snippet** (`delivered_by` in frontmatter) or changing, aligning, ordering, or retiring pending carriers for a tracked repository todo (never overwriting live contracts ahead of delivery), read `general/procedure/pending-snippet-carriers` first.
 14. **Every rule reaches its reason in one hop.** Every normative rule traces to its reason (naming the protected invariant or prevented failure, never restating the rule): `principle` and `policy` carry it in `Rationale` or one inline clause; `concept` in `Why`; `adr` in its decision-record sections; `procedure`, `spec`, and `design` carry no reasoning section and reach their reason solely by citing a `principle`, `policy`, or `adr` (`general/policy/snippet-value-contract`). A new why-less rule is a review finding; existing rules retrofit progressively on touch.
 15. **ADR discipline (decision capture).** Specs, procedures, and principles describe current state with no reasoning logs. Default is no ADR; consult `general/policy/adr-discipline` before writing one.

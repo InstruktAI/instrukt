@@ -209,9 +209,9 @@ one, and never fails the run.
 
 - **Unreferenced snippet** — a delivered snippet of the validated repository
   that no `index.yaml` names (through `expanded`, `listed` or `agents`) and no
-  snippet names as a required read: it is reachable only through
-  `instrukt docs index`. References count from the working tree and from what
-  is published on the computer.
+  snippet names as a required read. References count from the working tree
+  and from what is published on the computer. The notice says nothing about
+  other ways in, such as a trigger, schedule or instruction in a caller.
 - **Domain without `index.yaml`** — as
   `project/instrukt/spec/feature/docs/position-index` states.
 
@@ -250,12 +250,12 @@ Then the redundant required read is reported, naming the read whose closure alre
 And the run reports failure while it remains
 ```
 
-### UC-SV3: A developer sees which snippets nothing brings to an agent
+### UC-SV3: A developer sees which snippets lack an index entry or required read
 
 ```gherkin
 Given a developer's project has a snippet that no index names and no snippet requires
 When they validate the project's documentation
-Then they are told that the snippet is reachable only by listing the documentation
+Then the snippet is reported as unreferenced
 And the run does not fail on that alone
 ```
 
