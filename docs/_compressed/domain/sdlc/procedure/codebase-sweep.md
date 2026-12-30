@@ -1,5 +1,5 @@
 ---
-source_sha256: ed18eeb7f3ca19af2897b262f3740827eddd0f5505401c271084bb5856016a17
+source_sha256: 513276521afb8e61bea2c482d37ead28ad7005f3c33866572070116ce08bd3ae
 model: gpt-6.3-astra
 ---
 - goal = surface cumulative cross-cutting drift across any adopted repo at `HEAD` that diff-scoped reviews exclude, reusing shared review-lane catalog, fixed governing-contract entry points, and optional project focus fill without duplicating judging rules or starting an unbounded rewrite campaign.
@@ -7,7 +7,7 @@ model: gpt-6.3-astra
 - extension point `project/<slug>/spec/codebase-sweep-focus` = optional project-owned fill (listed in `docs/project/index.yaml` per `general/procedure/index-curation`) naming project-specific cross-cutting invariants, low-churn pattern-census targets, Tier 1/Tier 2 partition hints, and known exclusions beyond fixed governing-contract entry points; when absent, report absence and run from fixed governing-contract entry points alone.
 ### 1. Pin snapshot, load prior baseline, walk focus points
 - MUST record exact commit SHA being swept (`git rev-parse --short HEAD`).
-- MUST read `instrukt todo list` and latest prior report under `reports/codebase-sweep/{YYYY-MM-DD}_{short-sha}.md` (if any); treat prior report SHA as high-water mark: skip findings already tracked as active todos or unchanged deferred debt, focus Tier 1 on `git diff <prior_sha>..HEAD` plus new/changed governing contracts, and direct Tier 2 at changed packages/subtrees plus uncovered blind spots from prior sweep.
+- MUST read `instrukt todo list` and latest report under `reports/codebase-sweep/{YYYY-MM-DD}_{short-sha}.md` if any. Use its commit as baseline. Skip findings already tracked as active todos or unchanged deferred debt. Focus Tier 1 on `git diff <prior_sha>..HEAD` plus new/changed governing contracts, Tier 2 on changed packages/subtrees. Revisit prior blind spots in each tier.
 - MUST walk fixed governing-contract entry points per `sdlc/policy/preparation-artifact-quality`: every project policy, project context map and cross-cutting designs, domain specs of bounded contexts and every feature spec/design/ADR they index, and cited published contracts; record any missing entry point as a gap instead of assuming none missing.
 - MUST check for optional `project/<slug>/spec/codebase-sweep-focus` (listed in `docs/project/index.yaml`): if present, incorporate focus points, census targets, and Tier 1/Tier 2 partition hints; if absent, explicitly report absence in report and proceed from fixed governing-contract entry points alone.
 ### 2. Build bird's-eye topology before fanning out
@@ -26,7 +26,7 @@ model: gpt-6.3-astra
 - MUST format each new code-drift cluster as self-contained single-owner brief ready for `instrukt todo create` (under `sdlc/policy/todo-creation-discipline`) or single-module interface redesign via `sdlc/procedure/deepening-discovery`.
 - MUST stop with production code, tests, and tracked documentation untouched.
 ### Outputs and Recovery
-- outputs = one durable baseline report at `reports/codebase-sweep/{YYYY-MM-DD}_{short-sha}.md` plus three handoff lists (Code Drift briefs, Doctrine / Exception Reconciliation decisions, Accepted / Deferred Debt entries, and any uncovered Tier 2 blind spots).
+- outputs = one durable baseline report at `reports/codebase-sweep/{YYYY-MM-DD}_{short-sha}.md` and three handoff lists (single-owner Code Drift briefs, Doctrine / Exception Reconciliation decisions, Accepted / Deferred Debt), plus any blind spots in either tier.
 - MUST if repo exceeds single Tier 2 pass partition Tier 2 by package/module/crate/test subtree across sequential passes on same commit SHA and record uncovered subtrees under Uncovered Blind Spots rather than reporting a clean sweep.
 - MUST route any finding depending on unrecorded human decision or ambiguous policy boundary to Doctrine / Exception Reconciliation instead of fabricating a code-drift brief.
 - MUST if declared `project/<slug>/spec/codebase-sweep-focus` fill is unreadable or stale relative to repo structure record gap in report and continue from fixed governing-contract entry points.

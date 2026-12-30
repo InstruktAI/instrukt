@@ -1,7 +1,7 @@
 ---
 description: Ingest a file, zip archive, or folder of company material into company knowledge snippets with a human walk-through, content-identity source records under `sources/`, and a closing report of public snippets.
 activation_trigger: A person hands over a file, zip archive, or folder of company material to take into a company's knowledge.
-visibility: internal
+visibility: local
 ---
 
 # Company Material Ingestion — Procedure

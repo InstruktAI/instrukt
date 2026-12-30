@@ -31,7 +31,7 @@ Surface cumulative, cross-cutting drift across any adopted repository at `HEAD` 
 
 1. **Pin the snapshot, load the prior baseline, and walk the project's focus points.**
    * Record the exact commit SHA being swept (`git rev-parse --short HEAD`).
-   * **Load prior continuity:** Read `instrukt todo list` and the latest prior report under `reports/codebase-sweep/{YYYY-MM-DD}_{short-sha}.md` (if any). Treat the prior report's commit SHA as the high-water mark: skip findings already tracked as active todos or unchanged deferred debt, focus Tier 1 on `git diff <prior_sha>..HEAD` plus any new or changed governing contracts, and direct Tier 2 at changed packages/subtrees plus any **blind spots** left uncovered by the prior sweep.
+   * **Load prior continuity.** Read `instrukt todo list` and the latest report under `reports/codebase-sweep/{YYYY-MM-DD}_{short-sha}.md`, if any. Use its commit as the baseline. Skip findings already tracked as active todos or unchanged deferred debt. Focus Tier 1 on `git diff <prior_sha>..HEAD` and new or changed governing contracts, and Tier 2 on changed packages and subtrees. In each tier revisit what prior sweeps left unchecked.
    * **Walk fixed governing-contract entry points** per `sdlc/policy/preparation-artifact-quality`: every project policy, the project's context map and cross-cutting designs, the domain specs of bounded contexts and every feature spec/design/ADR they index, and cited published contracts. Record any missing entry point as a gap rather than assuming nothing is missing.
    * **Read the optional project extension point (`project/<slug>/spec/codebase-sweep-focus`):** Check whether the project provides `project/<slug>/spec/codebase-sweep-focus` (listed in `docs/project/index.yaml`). If present, incorporate its project-specific sweep focus points, low-churn census targets, and Tier 1/Tier 2 partition hints. If absent, explicitly report its absence in the sweep report and proceed cleanly using the fixed governing-contract entry points alone.
 2. **Build the bird's-eye topology before fanning out.**
@@ -63,7 +63,7 @@ Surface cumulative, cross-cutting drift across any adopted repository at `HEAD` 
 ## Outputs
 
 * One durable baseline report at `reports/codebase-sweep/{YYYY-MM-DD}_{short-sha}.md` anchoring the next incremental sweep.
-* Three explicit handoff lists: single-owner **Code Drift** briefs, **Doctrine / Exception Reconciliation** decisions, and **Accepted / Deferred Debt** entries (plus any uncovered Tier 2 blind spots).
+* Three handoff lists covering single-owner **Code Drift** briefs, **Doctrine / Exception Reconciliation** decisions and **Accepted / Deferred Debt**, plus any blind spots in either tier.
 
 ## Recovery
 
