@@ -68,8 +68,18 @@ all three supported targets (`aarch64-apple-darwin`,
   `origin/release/stable` for the standing integrator to review and fast-forward
   onto `main`, and the resulting `push` to `main` continues in `stated` mode to
   verify, build, tag, and publish that exact `main` commit (no detached release
-  tag and no `main` ruleset bypass). Publication is refused, and nothing is
-  published, unless the target commit is an ancestor of `origin/main` and
+  tag and no `main` ruleset bypass). If a promoted version on `main` remains
+  unpublished when later commits land: a remote tag for that version pointing to
+  an ancestor of `HEAD` with a complete draft release finishes publication at
+  that tagged commit without moving the tag; an overtaken explicit (`stated`)
+  request is preserved and promoted at `HEAD`, while an explicit request below
+  `main`'s unpublished version is refused; and an overtaken automatic (`judged`)
+  version is re-judged fresh across `baseline..HEAD` so later changes never ship
+  under an older decision or summary — releasing nothing on `none`, stepping
+  forward again when the fresh judgment exceeds `main`'s version, or using
+  `main`'s unpublished version as a monotonic floor with the fresh judged notes
+  when the fresh judgment is equal or lower. Publication is refused, and nothing
+  is published, unless the target commit is an ancestor of `origin/main` and
   `<version>` equals the workspace version and the `metadata.version` of
   `skills/instrukt/SKILL.md` at that commit. A published `stable` release is
   never changed; a fix is a new version.

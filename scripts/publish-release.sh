@@ -45,6 +45,17 @@ git merge-base --is-ancestor "$head_sha" "$main_sha" \
 # Version files at HEAD must already agree with the release tag (no stamping).
 "$script_dir/check-release-version.sh" "$tag"
 
+floor_applied=${RELEASE_FLOOR_APPLIED:-false}
+case "$floor_applied" in
+    true|false) ;;
+    *) fail "invalid RELEASE_FLOOR_APPLIED value: $floor_applied" ;;
+esac
+
+umask 077
+tmp=$(mktemp -d) || fail 'cannot create private temporary directory'
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
 if [ "$finish_draft" != true ]; then
     handoff_dir=${RELEASE_HANDOFF_DIR:?RELEASE_HANDOFF_DIR is required}
     body_file="$handoff_dir/github-release-body.md"
@@ -54,8 +65,15 @@ if [ "$finish_draft" != true ]; then
     [ -s "$notes_file" ] || fail "missing or empty release notes: $notes_file"
     [ -s "$handoff_file" ] || fail "missing or empty release handoff: $handoff_file"
 
-    handoff_out=$(python3 -I "$script_dir/release-handoff.py" --check-handoff "$handoff_file" "$tag" "$commit") \
-        || fail 'release handoff verification failed'
+    if [ "$floor_applied" = true ]; then
+        handoff_out=$(python3 -I "$script_dir/release-handoff.py" --prepare-floor-handoff "$handoff_dir" "$tag" "$commit" "$tmp/floor-handoff") \
+            || fail 'release floor handoff preparation failed'
+        body_file="$tmp/floor-handoff/github-release-body.md"
+        notes_file="$tmp/floor-handoff/release-notes.md"
+    else
+        handoff_out=$(python3 -I "$script_dir/release-handoff.py" --check-handoff "$handoff_file" "$tag" "$commit") \
+            || fail 'release handoff verification failed'
+    fi
     truncated=$(printf '%s\n' "$handoff_out" | sed -n 's/^truncated=//p' | head -n 1)
     case "$truncated" in
         true|false) ;;
@@ -70,11 +88,6 @@ if [ "$finish_draft" != true ]; then
         set -- "$@" "$asset"
     done
 fi
-
-umask 077
-tmp=$(mktemp -d) || fail 'cannot create private temporary directory'
-trap 'rm -rf "$tmp"' EXIT
-trap 'exit 1' HUP INT TERM
 
 # Check remote tag before mutating GitHub Releases. An existing tag is accepted
 # only when it already points to the exact release commit.

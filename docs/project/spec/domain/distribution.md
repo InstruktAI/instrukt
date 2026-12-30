@@ -192,10 +192,16 @@ the `skills` command installs.
     and summary; dry runs publish nothing). Workspace and cockpit skill
     versions must agree on the judged commit, and `<version>` equals the
     workspace version and the cockpit skill's `metadata.version` at the tagged
-    release commit. It becomes visible with its judged release notes (attaching
-    `release-notes.md` when truncated for GitHub's release body limit), and
-    becomes GitHub's latest release, only with all its assets, and is never
-    changed once published.
+    release commit. Workspace versions on `main` never move backwards: when an
+    unpublished automatic (`judged`) version on `main` is overtaken by later
+    commits before publication, the workflow re-judges `baseline..HEAD` fresh
+    and uses `main`'s unpublished version as a monotonic floor if the fresh
+    judgment is lower, whereas an overtaken explicit (`stated`) request is
+    preserved and promoted on `HEAD` and an explicit request below `main`'s
+    unpublished version is refused. It becomes visible with its judged release
+    notes (attaching `release-notes.md` when truncated for GitHub's release
+    body limit), and becomes GitHub's latest release, only with all its assets,
+    and is never changed once published.
 <!-- /planned-change:release-through-shared-workflow -->
   - The `edge` prerelease never becomes GitHub's latest release. A refresh,
     nightly or dispatched on `main`, selects at most one candidate; a
@@ -268,13 +274,17 @@ the `skills` command installs.
 <!-- change:release-through-shared-workflow -->
 - **Lifecycle:** a scheduled or dispatched `stable` release run on `main`
   decides whether a release is warranted; when `main` already carries the
-  decided version (first release or promoted version commit) it verifies,
-  builds, tags that `main` commit, and publishes one immutable `stable`
-  release, and when the version steps forward it prepares a single version-only
-  commit on `origin/release/stable` for standing integrator promotion to `main`
-  so the resulting `main` push completes verification and publication on that
-  exact `main` commit. The first complete `edge` build, nightly or dispatched,
-  creates `edge` and subsequent eligible builds refresh it in place.
+  decided version (first release, promoted version commit, or a lower
+  re-judgment floored at `main`'s unpublished version) it verifies, builds,
+  tags that `main` commit, and publishes one immutable `stable` release; when
+  the version steps forward it prepares a single version-only commit on
+  `origin/release/stable` for standing integrator promotion to `main` so the
+  resulting `main` push completes verification and publication on that exact
+  `main` commit; and if publication was interrupted after pushing the tag with
+  a complete draft release on an ancestor of `HEAD`, a subsequent run completes
+  that draft at the tagged commit without moving the tag. The first complete
+  `edge` build, nightly or dispatched, creates `edge` and subsequent eligible
+  builds refresh it in place.
 <!-- /planned-change:release-through-shared-workflow -->
 
 The release binary carries publication's company-base source and

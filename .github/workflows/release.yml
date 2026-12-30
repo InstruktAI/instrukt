@@ -5,7 +5,7 @@
 # sdlc/policy/ci-pipeline-conventions).
 #
 # Release sequence (no protected-main bypass, no detached release tag):
-# 1. Decide on main via judged-release.yml@v1.
+# 1. Decide on main via a single judged-release.yml@v1 invocation.
 # 2. Route via scripts/route-release.sh using SemVer comparison against main's
 #    workspace version:
 #    - equal: run full Linux and macOS checks on that exact main commit, build
@@ -14,10 +14,10 @@
 #      skills/instrukt/SKILL.md) with structured release metadata onto
 #      origin/release/stable for standing integrator review and promotion to
 #      main; the resulting push to main continues in stated mode.
-#    - lower (unpublished higher version already on main after a judged step):
-#      keep main's version as the floor and emit an official stated handoff
-#      with the fresh validated summary covering baseline..HEAD before
-#      verifying, building, tagging, and publishing HEAD.
+#    - lower in judged mode (unpublished higher version already on main after
+#      an earlier judged step): keep main's version as a monotonic floor and
+#      publish HEAD at main's version with the fresh judged notes (explicit
+#      stated downgrades are refused).
 name: release
 
 on:
@@ -104,23 +104,13 @@ jobs:
       contents: read
     outputs:
       next_action: ${{ steps.route.outputs.next_action }}
-      floor_version: ${{ steps.route.outputs.floor_version }}
-      floor_summary: ${{ steps.route.outputs.floor_summary }}
+      release_tag: ${{ steps.route.outputs.release_tag }}
+      floor_applied: ${{ steps.route.outputs.floor_applied }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           sparse-checkout: scripts
           persist-credentials: false
-      - if: ${{ needs.judge.outputs.released == 'true' && needs.judge.outputs.dry-run != 'true' }}
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ${{ needs.judge.outputs.notes-artifact }}
-          path: ${{ runner.temp }}/release-handoff
-      - if: ${{ needs.judge.outputs.released == 'true' && needs.judge.outputs.dry-run != 'true' && needs.judge.outputs.decision-mode == 'judged' }}
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: judged-release-attempt-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/release-attempt
       - name: route post-judge release action
         id: route
         env:
@@ -131,24 +121,7 @@ jobs:
           WORKSPACE_VERSION: ${{ needs.plan.outputs.workspace_version }}
           PLAN_STALE_CANDIDATE: ${{ needs.plan.outputs.stale_candidate }}
           PLAN_PENDING_BRANCH_SHA: ${{ needs.plan.outputs.pending_branch_sha }}
-          RELEASE_HANDOFF_DIR: ${{ runner.temp }}/release-handoff
-          RELEASE_ATTEMPT_DIR: ${{ runner.temp }}/release-attempt
-          PLAN_SUMMARY: ${{ needs.plan.outputs.summary }}
         run: scripts/route-release.sh
-
-  judge-floor:
-    needs: [plan, route]
-    if: ${{ needs.route.outputs.next_action == 'promote-floor' }}
-    permissions:
-      contents: read
-    uses: InstruktAI/workflows/.github/workflows/judged-release.yml@v1
-    with:
-      operation: release
-      version: ${{ needs.route.outputs.floor_version }}
-      summary: ${{ needs.route.outputs.floor_summary }}
-      initial-version: ${{ needs.plan.outputs.workspace_version }}
-    secrets:
-      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 
   prepare-candidate:
     needs: [plan, judge, route]
@@ -203,8 +176,8 @@ jobs:
   # Full Linux checks on the exact main commit being released, with pull-request
   # proof reuse disabled so every release runs the complete Linux suite.
   checks:
-    needs: [route, judge, judge-floor]
-    if: ${{ !cancelled() && (needs.route.outputs.next_action == 'publish' || (needs.route.outputs.next_action == 'promote-floor' && needs.judge-floor.result == 'success' && needs.judge-floor.outputs.released == 'true')) }}
+    needs: [route, judge]
+    if: ${{ !cancelled() && needs.route.outputs.next_action == 'publish' }}
     permissions:
       contents: read
       actions: read
@@ -215,31 +188,31 @@ jobs:
   # The full macOS suite, which no pull request runs, on the exact release
   # commit: a red run blocks this release (project/instrukt/policy/testing).
   macos:
-    needs: [route, judge, judge-floor]
-    if: ${{ !cancelled() && (needs.route.outputs.next_action == 'publish' || (needs.route.outputs.next_action == 'promote-floor' && needs.judge-floor.result == 'success' && needs.judge-floor.outputs.released == 'true')) }}
+    needs: [route, judge]
+    if: ${{ !cancelled() && needs.route.outputs.next_action == 'publish' }}
     uses: ./.github/workflows/macos.yml
     with:
-      ref: ${{ needs.route.outputs.next_action == 'promote-floor' && needs.judge-floor.outputs.commit || needs.judge.outputs.commit }}
+      ref: ${{ needs.judge.outputs.commit }}
 
   build:
-    needs: [route, judge, judge-floor, checks, macos]
-    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.macos.result == 'success' && (needs.route.outputs.next_action == 'publish' || (needs.route.outputs.next_action == 'promote-floor' && needs.judge-floor.result == 'success' && needs.judge-floor.outputs.released == 'true')) }}
+    needs: [route, judge, checks, macos]
+    if: ${{ !cancelled() && needs.route.outputs.next_action == 'publish' && needs.checks.result == 'success' && needs.macos.result == 'success' }}
     uses: ./.github/workflows/build-release.yml
     with:
-      ref: ${{ needs.route.outputs.next_action == 'promote-floor' && needs.judge-floor.outputs.commit || needs.judge.outputs.commit }}
+      ref: ${{ needs.judge.outputs.commit }}
       targets: all
-      release_label: ${{ needs.route.outputs.next_action == 'promote-floor' && needs.judge-floor.outputs.tag || needs.judge.outputs.tag }}
+      release_label: ${{ needs.route.outputs.release_tag }}
 
   publish:
-    needs: [route, judge, judge-floor, checks, macos, build]
-    if: ${{ !cancelled() && needs.checks.result == 'success' && needs.macos.result == 'success' && needs.build.result == 'success' && (needs.route.outputs.next_action == 'publish' || (needs.route.outputs.next_action == 'promote-floor' && needs.judge-floor.result == 'success' && needs.judge-floor.outputs.released == 'true')) }}
+    needs: [route, judge, checks, macos, build]
+    if: ${{ !cancelled() && needs.route.outputs.next_action == 'publish' && needs.checks.result == 'success' && needs.macos.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ needs.route.outputs.next_action == 'promote-floor' && needs.judge-floor.outputs.commit || needs.judge.outputs.commit }}
+          ref: ${{ needs.judge.outputs.commit }}
           fetch-depth: 0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -247,13 +220,14 @@ jobs:
           merge-multiple: true
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: ${{ needs.route.outputs.next_action == 'promote-floor' && needs.judge-floor.outputs.notes-artifact || needs.judge.outputs.notes-artifact }}
+          name: ${{ needs.judge.outputs.notes-artifact }}
           path: ${{ runner.temp }}/release-handoff
       - name: release
         env:
-          RELEASE_TAG: ${{ needs.route.outputs.next_action == 'promote-floor' && needs.judge-floor.outputs.tag || needs.judge.outputs.tag }}
-          RELEASE_COMMIT: ${{ needs.route.outputs.next_action == 'promote-floor' && needs.judge-floor.outputs.commit || needs.judge.outputs.commit }}
+          RELEASE_TAG: ${{ needs.route.outputs.release_tag }}
+          RELEASE_COMMIT: ${{ needs.judge.outputs.commit }}
           RELEASE_HANDOFF_DIR: ${{ runner.temp }}/release-handoff
+          RELEASE_FLOOR_APPLIED: ${{ needs.route.outputs.floor_applied }}
           GH_TOKEN: ${{ github.token }}
         run: scripts/publish-release.sh
 

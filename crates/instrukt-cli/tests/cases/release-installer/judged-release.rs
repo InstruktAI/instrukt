@@ -1114,24 +1114,9 @@ fn plan_rejudges_unpublished_judged_ancestor_after_main_advances() {
 #[test]
 fn route_release_distinguishes_publish_step_and_floor_promotion() {
     let env = TestEnv::new();
-    let handoff = env.path("handoff");
-    write_handoff(
-        &handoff,
-        &HandoffSpec {
-            tag: "v0.1.1",
-            commit: &"a".repeat(40),
-            decision_mode: "judged",
-            baseline_version: "0.1.0",
-            baseline_commit: &"b".repeat(40),
-            truncated: false,
-        },
-    );
-    let attempt = env.path("attempt");
-    write_attempt(&attempt, "Fresh re-judged summary covering baseline..HEAD.");
-
     let work_dir = env.path("");
 
-    // 1. Equal -> publish
+    // 1. Equal -> publish without floor
     let out_eq = env.path("route-eq");
     let eq = env
         .command(Path::new("/bin/sh"), &work_dir)
@@ -1149,7 +1134,10 @@ fn route_release_distinguishes_publish_step_and_floor_promotion() {
         "{}",
         String::from_utf8_lossy(&eq.stderr)
     );
-    assert_eq!(parse_github_output(&out_eq)["next_action"], "publish");
+    let eq_kv = parse_github_output(&out_eq);
+    assert_eq!(eq_kv["next_action"], "publish");
+    assert_eq!(eq_kv["release_tag"], "v0.2.0");
+    assert_eq!(eq_kv["floor_applied"], "false");
 
     // 2. Greater -> prepare-candidate (including multi-digit SemVer 0.10.0 > 0.2.0)
     let out_gt = env.path("route-gt");
@@ -1169,12 +1157,11 @@ fn route_release_distinguishes_publish_step_and_floor_promotion() {
         "{}",
         String::from_utf8_lossy(&gt.stderr)
     );
-    assert_eq!(
-        parse_github_output(&out_gt)["next_action"],
-        "prepare-candidate"
-    );
+    let gt_kv = parse_github_output(&out_gt);
+    assert_eq!(gt_kv["next_action"], "prepare-candidate");
+    assert_eq!(gt_kv["floor_applied"], "false");
 
-    // 3. Lower than unpublished workspace_version -> promote-floor with fresh summary
+    // 3. Lower in judged mode -> publish at workspace floor with floor_applied=true
     let out_lt = env.path("route-lt");
     let lt = env
         .command(Path::new("/bin/sh"), &work_dir)
@@ -1184,8 +1171,6 @@ fn route_release_distinguishes_publish_step_and_floor_promotion() {
         .env("JUDGE_DECISION_MODE", "judged")
         .env("JUDGE_VERSION", "0.1.1")
         .env("WORKSPACE_VERSION", "0.2.0")
-        .env("RELEASE_HANDOFF_DIR", &handoff)
-        .env("RELEASE_ATTEMPT_DIR", &attempt)
         .env("GITHUB_OUTPUT", &out_lt)
         .output()
         .unwrap();
@@ -1195,10 +1180,150 @@ fn route_release_distinguishes_publish_step_and_floor_promotion() {
         String::from_utf8_lossy(&lt.stderr)
     );
     let lt_kv = parse_github_output(&out_lt);
-    assert_eq!(lt_kv["next_action"], "promote-floor");
-    assert_eq!(lt_kv["floor_version"], "0.2.0");
+    assert_eq!(lt_kv["next_action"], "publish");
+    assert_eq!(lt_kv["release_tag"], "v0.2.0");
+    assert_eq!(lt_kv["floor_applied"], "true");
+
+    // 4. Lower in stated mode -> refused (explicit downgrade never silently floored)
+    let out_stated_lt = env.path("route-stated-lt");
+    let stated_lt = env
+        .command(Path::new("/bin/sh"), &work_dir)
+        .arg(repo_script("route-release.sh"))
+        .env("JUDGE_RELEASED", "true")
+        .env("JUDGE_DRY_RUN", "false")
+        .env("JUDGE_DECISION_MODE", "stated")
+        .env("JUDGE_VERSION", "0.1.1")
+        .env("WORKSPACE_VERSION", "0.2.0")
+        .env("GITHUB_OUTPUT", &out_stated_lt)
+        .output()
+        .unwrap();
+    assert!(
+        !stated_lt.status.success(),
+        "expected stated downgrade below workspace_version to fail"
+    );
+    let stderr = String::from_utf8_lossy(&stated_lt.stderr);
+    assert!(
+        stderr.contains("refusing to downgrade"),
+        "unexpected stderr: {stderr}"
+    );
+}
+
+#[test]
+fn publish_release_applies_judged_version_floor_and_rejects_invalid_floor() {
+    let mut env = TestEnv::new();
+    let calls = env.path("gh-calls");
+    let _releases = install_gh_stub(
+        &mut env,
+        &calls,
+        r#"[{"id": 10, "tag_name": "v0.1.0", "draft": false}]"#,
+    );
+    let remote = env.bare_remote("origin");
+    let (repo, head_sha) = seed_workspace_repo(&env, &remote, "floor-checkout", "0.2.0");
+
+    // Build a judged handoff for v0.1.1 (lower than main's unpublished 0.2.0).
+    let handoff = env.path("judged-floor-handoff");
+    write_handoff(
+        &handoff,
+        &HandoffSpec {
+            tag: "v0.1.1",
+            commit: &head_sha,
+            decision_mode: "judged",
+            baseline_version: "0.1.0",
+            baseline_commit: &"b".repeat(40),
+            truncated: false,
+        },
+    );
+    std::fs::write(
+        handoff.join("github-release-body.md"),
+        "# Release v0.1.1\n\n## Summary\n\nFresh re-judged summary covering baseline..HEAD.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        handoff.join("release-notes.md"),
+        "# Release v0.1.1\n\n## Summary\n\nFresh re-judged summary covering baseline..HEAD.\n\n## Commits\n\n- `abc` fix\n",
+    )
+    .unwrap();
+    write_archives(repo.path(), "v0.2.0");
+
+    // Invalid floor: stated handoff is refused before any gh call.
+    let stated_handoff = env.path("stated-floor-handoff");
+    write_handoff(
+        &stated_handoff,
+        &HandoffSpec {
+            tag: "v0.1.1",
+            commit: &head_sha,
+            decision_mode: "stated",
+            baseline_version: "0.1.0",
+            baseline_commit: &"b".repeat(40),
+            truncated: false,
+        },
+    );
+    let bad_floor = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("publish-release.sh"))
+        .env("RELEASE_TAG", "v0.2.0")
+        .env("RELEASE_COMMIT", &head_sha)
+        .env("RELEASE_HANDOFF_DIR", &stated_handoff)
+        .env("RELEASE_FLOOR_APPLIED", "true")
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .output()
+        .unwrap();
+    assert!(!bad_floor.status.success());
+    assert!(!calls.exists());
+
+    // Valid floor: re-titles notes to v0.2.0, creates draft, pushes tag at HEAD, publishes.
+    let captured_body = env.path("captured-body.md");
+    script(
+        &env.path("bin").join("gh"),
+        &format!(
+            concat!(
+                "#!/bin/sh\n",
+                "set -eu\n",
+                "if [ \"${{1:-}}\" = api ] && [ \"${{2:-}}\" != -X ]; then\n",
+                "  printf '%s\\n' '[{{\"id\": 10, \"tag_name\": \"v0.1.0\", \"draft\": false}}]'\n",
+                "  exit 0\n",
+                "fi\n",
+                "prev=''\n",
+                "for arg in \"$@\"; do\n",
+                "  printf '%s\\n' \"$arg\" >> '{calls}'\n",
+                "  if [ \"$prev\" = --notes-file ]; then\n",
+                "    cp \"$arg\" '{captured}'\n",
+                "  fi\n",
+                "  prev=$arg\n",
+                "done\n",
+                "printf '%s\\n' '---' >> '{calls}'\n",
+            ),
+            calls = calls.display(),
+            captured = captured_body.display(),
+        ),
+    );
+
+    let publish = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("publish-release.sh"))
+        .env("RELEASE_TAG", "v0.2.0")
+        .env("RELEASE_COMMIT", &head_sha)
+        .env("RELEASE_HANDOFF_DIR", &handoff)
+        .env("RELEASE_FLOOR_APPLIED", "true")
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .output()
+        .unwrap();
+    assert!(
+        publish.status.success(),
+        "{}",
+        String::from_utf8_lossy(&publish.stderr)
+    );
     assert_eq!(
-        lt_kv["floor_summary"],
-        "Fresh re-judged summary covering baseline..HEAD."
+        env.git(&remote, ["rev-parse", "refs/tags/v0.2.0"]),
+        head_sha
+    );
+    let body_text = std::fs::read_to_string(&captured_body).unwrap();
+    assert!(
+        body_text.starts_with("# Release v0.2.0\n"),
+        "expected re-titled heading, got:\n{body_text}"
+    );
+    assert!(
+        body_text.contains("Fresh re-judged summary covering baseline..HEAD."),
+        "expected preserved fresh summary, got:\n{body_text}"
     );
 }

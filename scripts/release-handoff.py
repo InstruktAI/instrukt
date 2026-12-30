@@ -17,6 +17,7 @@ from pathlib import Path
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+GITHUB_RELEASE_BODY_UTF16_LIMIT = 125_000
 TRAILER_KEYS = (
     "Release-Version",
     "Release-Tag",
@@ -91,6 +92,119 @@ def _check_handoff(path: Path, expected_tag: str, expected_commit: str) -> int:
             file=sys.stderr,
         )
         return 1
+    print(f"truncated={'true' if truncated else 'false'}")
+    return 0
+
+
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _truncate_utf16(text: str, max_units: int) -> str:
+    if _utf16_len(text) <= max_units:
+        return text
+    raw = text.encode("utf-16-le")
+    cut = max_units * 2
+    if cut >= 2 and 0xD800 <= int.from_bytes(raw[cut - 2 : cut], "little") <= 0xDBFF:
+        cut -= 2
+    return raw[:cut].decode("utf-16-le")
+
+
+def _retitle_release_markdown(text: str, old_tag: str, new_tag: str, label: str) -> str:
+    old_heading = f"# Release {old_tag}\n"
+    if not text.startswith(old_heading):
+        raise ValueError(f"{label} does not start with expected heading {old_heading.strip()!r}")
+    return f"# Release {new_tag}\n" + text[len(old_heading) :]
+
+
+def _prepare_floor_handoff(
+    handoff_dir: Path,
+    expected_tag: str,
+    expected_commit: str,
+    out_dir: Path,
+) -> int:
+    if not SHA_RE.fullmatch(expected_commit):
+        print(f"invalid expected commit SHA: {expected_commit!r}", file=sys.stderr)
+        return 1
+    expected_ver = _match_v_tag(expected_tag)
+    if expected_ver is None:
+        print(f"invalid expected release tag: {expected_tag!r}", file=sys.stderr)
+        return 1
+
+    data = _load_json(handoff_dir / "release-handoff.json")
+    if not isinstance(data, dict):
+        print("release handoff must be a JSON object", file=sys.stderr)
+        return 1
+
+    handoff_tag = data.get("tag")
+    commit = data.get("commit")
+    dry_run = data.get("dry_run")
+    decision_mode = data.get("decision_mode")
+    baseline_version = data.get("baseline_version")
+    truncated = data.get("notes_truncated_for_github_release")
+
+    if not isinstance(handoff_tag, str):
+        print("handoff tag must be a string", file=sys.stderr)
+        return 1
+    handoff_ver = _match_v_tag(handoff_tag)
+    if handoff_ver is None:
+        print(f"invalid handoff tag: {handoff_tag!r}", file=sys.stderr)
+        return 1
+    if not isinstance(commit, str) or commit != expected_commit:
+        print(
+            f"handoff commit {commit!r} does not match expected {expected_commit!r}",
+            file=sys.stderr,
+        )
+        return 1
+    if type(dry_run) is not bool or dry_run:
+        print("refusing to apply version floor to dry-run or malformed handoff", file=sys.stderr)
+        return 1
+    if decision_mode != "judged":
+        print(
+            f"version floor applies only to judged handoffs, got {decision_mode!r}",
+            file=sys.stderr,
+        )
+        return 1
+    if not isinstance(baseline_version, str) or not baseline_version:
+        print("version floor requires a published baseline_version in handoff", file=sys.stderr)
+        return 1
+    baseline_ver = _parse_semver(baseline_version)
+    if expected_ver <= baseline_ver:
+        print(
+            f"floor tag {expected_tag!r} must exceed baseline {baseline_version!r}",
+            file=sys.stderr,
+        )
+        return 1
+    if expected_ver <= handoff_ver:
+        print(
+            f"floor tag {expected_tag!r} must exceed judged handoff tag {handoff_tag!r}",
+            file=sys.stderr,
+        )
+        return 1
+    if type(truncated) is not bool:
+        print(
+            "handoff notes_truncated_for_github_release must be a boolean",
+            file=sys.stderr,
+        )
+        return 1
+
+    notes_raw = (handoff_dir / "release-notes.md").read_text(encoding="utf-8")
+    body_raw = (handoff_dir / "github-release-body.md").read_text(encoding="utf-8")
+    notes_out = _retitle_release_markdown(notes_raw, handoff_tag, expected_tag, "release-notes.md")
+    body_out = _retitle_release_markdown(
+        body_raw, handoff_tag, expected_tag, "github-release-body.md"
+    )
+    if _utf16_len(body_out) > GITHUB_RELEASE_BODY_UTF16_LIMIT:
+        footer = (
+            "\n\n---\nComplete release notes are attached as `release-notes.md`.\n"
+        )
+        budget = GITHUB_RELEASE_BODY_UTF16_LIMIT - _utf16_len(footer)
+        body_out = _truncate_utf16(body_out, max(budget, 0)).rstrip() + footer
+        truncated = True
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "release-notes.md").write_text(notes_out, encoding="utf-8")
+    (out_dir / "github-release-body.md").write_text(body_out, encoding="utf-8")
     print(f"truncated={'true' if truncated else 'false'}")
     return 0
 
@@ -480,6 +594,8 @@ def main(argv: list[str]) -> int:
     try:
         if len(argv) == 4 and argv[0] == "--check-handoff":
             return _check_handoff(Path(argv[1]), argv[2], argv[3])
+        if len(argv) == 5 and argv[0] == "--prepare-floor-handoff":
+            return _prepare_floor_handoff(Path(argv[1]), argv[2], argv[3], Path(argv[4]))
         if len(argv) == 4 and argv[0] == "--parse-releases":
             return _parse_releases(Path(argv[1]), argv[2], Path(argv[3]))
         if len(argv) == 3 and argv[0] == "--collect-releases":
