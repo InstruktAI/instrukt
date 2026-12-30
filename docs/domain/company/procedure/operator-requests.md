@@ -65,11 +65,11 @@ have with you.
    and what it already provides. Do authorized bounded work directly under
    `general/policy/commits`, even when this conversation began elsewhere.
    For a defect follow `general/procedure/bug-reporting`. When a todo is
-   warranted, apply `sdlc/policy/todo-creation-discipline` before choosing
-   its kind. Say what you propose filing and where. Once agreed, record the
-   outcome, constraints and origin here against that project. Ask for open
-   decisions and the result to come back here. If you cannot create and amend
-   the record, follow `general/policy/human-contract`.
+   warranted, apply the software development domain's todo creation policy
+   before choosing its kind. Say what you propose filing and where. Once
+   agreed, file the outcome, constraints and origin from this conversation
+   in that project. Ask for open decisions and the result to come back here.
+   If you cannot create and amend the record, follow `general/policy/human-contract`.
 7. **Stay their point of contact.** Tell them here what became of what they
    asked, also when others carry it out. Read a filed todo's status from its
    record. A decision or result that another conversation returns is

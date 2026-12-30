@@ -422,7 +422,7 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   conversation excerpts or private runtime paths. When the comparison finds a
   concrete discrepancy — an unsupported addition, a dropped restriction,
   a revived rejected direction, a contradiction with what was agreed, or
-  a human-owned choice treated as settled without a decision —
+  a required human decision left open or assumed without authority —
   place a hold on only the affected work with `instrukt todo update`, stated
   as waiting on a person and naming the publishable discrepancy and its release
   condition (a revised `input` from the authorizing settlement when material

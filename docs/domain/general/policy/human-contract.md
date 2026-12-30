@@ -66,8 +66,8 @@ description: How an agent understands what the human wants, what it decides on i
   An unsupported requirement is a discrepancy even when it contradicts
   nothing. When that check finds a concrete discrepancy — an unsupported
   addition, a dropped restriction, a revived rejected direction, a
-  contradiction with what was agreed, or a human-owned choice left open
-  where a decision is required — it pauses only the affected work and
+  contradiction with what was agreed, or a required human decision
+  left open or assumed without authority — it pauses only the affected work and
   returns the discrepancy with evidence and a recommended resolution
   to the originating conversation, or to the platform operator when no origin
   is reachable (`general/principle/origin-routing`). Each work lane's own entry
