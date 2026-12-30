@@ -22,7 +22,7 @@ use instrukt_todos::work::{RemoteOperation, RemoteReply, RemoteRequest, TodoAddr
 
 use crate::common::TestEnv;
 use crate::common::nats::NatsServer;
-use crate::common::t3_readiness::{_links, _room};
+use crate::common::t3_readiness::{self, _clone, _links, _room};
 use crate::common::wait_until;
 use crate::fixtures::documented::sync;
 use crate::fixtures::flavor::{Tracked, change};
@@ -214,6 +214,7 @@ fn offer_of(cluster: &NatsServer, id: &str) -> anyhow::Result<Option<Offer>> {
     let question = serde_json::to_vec(&PeerMessage::Offer {
         project: ProjectSlug::parse("demo")?,
         role: RoleName::parse("todo-owner")?,
+        repository: None,
         chosen: false,
     })?;
     let answer = Peers::new(cluster.client_of(ASKER), asker).ask(
@@ -1092,20 +1093,6 @@ fn a_build_computer_takes_a_project_it_has_the_code_of_without_a_check() -> anyh
     ");
     _links::link(&home.env, &laptop.env);
     _room::load(&laptop.env, 32, 0.0);
-    let _runner = answering(&cluster, &laptop, LAPTOP)?;
-    let running = || (home.rt.started_count(), laptop.rt.started_count());
-    let published = Home::at_user_home(laptop.env.home().to_path_buf()).publication_state_dir();
-    let aside = laptop.env.path("published-aside");
-
-    // Without the project's code it takes nothing, and nobody waits for it.
-    std::fs::rename(&published, &aside)?;
-    change(&home, "first");
-    home.tick();
-    assert_eq!(running(), (1, 0));
-    change(&home, "chosen");
-    insta::assert_snapshot!(refusal(assign(&home, "chosen", "test computer"))?, @"instrukt: `test computer` cannot take the todo: it does not have the project's code");
-    home.todo(["freeze", "chosen"]);
-    std::fs::rename(&aside, &published)?;
 
     // The project's documentation is ahead of a todo only its home knows of.
     let planned = "---\ndescription: Lists.\n---\n\n# Lists — Spec\n\n\
@@ -1119,20 +1106,150 @@ fn a_build_computer_takes_a_project_it_has_the_code_of_without_a_check() -> anyh
         );
     home.repo.commit("docs: write ahead");
     home.repo.git(["push", "--quiet", "origin", "main"]);
-    laptop.repo.git(["pull", "-q", "origin", "main"]);
-    laptop
-        .env
-        .instrukt(laptop.repo.path())
-        .arg("sync")
-        .assert()
-        .success();
 
+    let laptop_home = Home::at_user_home(laptop.env.home().to_path_buf());
+    let published = laptop_home.publication_state_dir();
+    std::fs::remove_dir_all(&published)?;
+    t3_readiness::withdraw_project(laptop.env.home(), laptop.repo.path());
+    _clone::hold(&laptop.env);
+
+    let _runner = answering(&cluster, &laptop, LAPTOP)?;
+    let running = || (home.rt.started_count(), laptop.rt.started_count());
+
+    // Without the project's code it starts fetching through its runtime and
+    // declines meanwhile, so the first todo starts at home without waiting.
+    change(&home, "first");
+    home.tick();
+    assert_eq!(running(), (1, 0));
+    change(&home, "chosen");
+    insta::assert_snapshot!(
+        refusal(assign(&home, "chosen", "test computer"))?,
+        @"instrukt: `test computer` cannot take the todo: it is fetching `demo`"
+    );
+    insta::assert_snapshot!(
+        computers(&home, ["computers"])?.trim_end(),
+        @r"
+        Test computer · build computer
+          demo · fetching
+        "
+    );
+
+    // Once the clone finishes in T3, the build computer publishes it through
+    // the existing publication path into T3's own projects folder.
+    _clone::release(&laptop.env);
+    let readiness_dir = laptop.env.path("t3-readiness");
+    wait_until("clone finishes in T3", Duration::from_secs(30), || {
+        _clone::snapshots(&readiness_dir)
+            .iter()
+            .any(|clone| clone["phase"] == "done")
+    });
+    let demo = ProjectSlug::parse("demo")?;
+    // Trigger the offer check that observes the finished clone and publishes it.
+    let _ = assign(&home, "chosen", "test computer");
+    wait_until(
+        "build computer publishes fetched project",
+        Duration::from_secs(30),
+        || {
+            instrukt_core::publication::PublishedRecord::load(&laptop_home, &demo)
+                .ok()
+                .flatten()
+                .is_some()
+        },
+    );
+    let record = instrukt_core::publication::PublishedRecord::load(&laptop_home, &demo)?
+        .context("published record for fetched project")?;
+    let t3_projects =
+        std::path::Path::new(laptop.env.injected("T3CODE_HOME").context("T3CODE_HOME")?)
+            .join("projects");
+    assert!(
+        record.checkout.starts_with(&t3_projects),
+        "fetched checkout {} must live inside T3's projects folder {}",
+        record.checkout.display(),
+        t3_projects.display()
+    );
+    home.todo(["freeze", "chosen"]);
+
+    // Now the later todo starts on the build computer without any check first.
     change(&home, "second");
     home.tick();
     assert_eq!(running(), (1, 1), "{:?}", laptop.rt.calls());
     laptop.tick();
     assert_eq!(laptop.rt.fake().threads().len(), 1, "only the todo's own");
     insta::assert_snapshot!(computers(&home, ["computers"])?.trim_end(), @"Test computer · build computer");
+    Ok(())
+}
+
+#[test]
+fn a_failed_project_fetch_is_reported_without_credentials_and_waits_before_retrying()
+-> anyhow::Result<()> {
+    let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
+    let (home, laptop) = home_and_laptop(&cluster)?;
+    set_runner(&laptop.env, "build_computer", true.into())?;
+    _links::link(&home.env, &laptop.env);
+    _room::load(&laptop.env, 32, 0.0);
+
+    // Point home's origin at a broken address carrying credentials; neither
+    // the offer nor any reported failure may carry them.
+    home.repo.git([
+        "remote",
+        "set-url",
+        "origin",
+        "http://alice:ghp_topsecret@127.0.0.1:1/acme/broken.git?token=secretquery",
+    ]);
+    let laptop_home = Home::at_user_home(laptop.env.home().to_path_buf());
+    std::fs::remove_dir_all(laptop_home.publication_state_dir())?;
+    t3_readiness::withdraw_project(laptop.env.home(), laptop.repo.path());
+
+    let _runner = answering(&cluster, &laptop, LAPTOP)?;
+    change(&home, "first");
+    home.tick();
+    let readiness_dir = laptop.env.path("t3-readiness");
+    wait_until("clone fails in T3", Duration::from_secs(30), || {
+        _clone::snapshots(&readiness_dir)
+            .iter()
+            .any(|clone| clone["phase"] == "failed")
+    });
+
+    change(&home, "chosen");
+    let denied = refusal(assign(&home, "chosen", "test computer"))?;
+    assert!(
+        denied.contains("it could not fetch `demo`: "),
+        "unexpected refusal: {denied}"
+    );
+    let listed = computers(&home, ["computers"])?;
+    assert!(
+        listed.contains("demo · could not fetch: "),
+        "unexpected fleet computers output: {listed}"
+    );
+    for surfaced in [&denied, &listed] {
+        for secret in ["ghp_topsecret", "alice", "secretquery"] {
+            assert!(
+                !surfaced.contains(secret),
+                "surfaced output leaked `{secret}`: {surfaced}"
+            );
+        }
+    }
+
+    // A later round within the cooldown must not start or retry the clone again.
+    let write_tokens_before = laptop
+        .rt
+        .calls()
+        .iter()
+        .filter(|call| call.contains("source-control:write"))
+        .count();
+    assert_eq!(write_tokens_before, 1);
+    change(&home, "second");
+    home.tick();
+    let write_tokens_after = laptop
+        .rt
+        .calls()
+        .iter()
+        .filter(|call| call.contains("source-control:write"))
+        .count();
+    assert_eq!(
+        write_tokens_after, 1,
+        "a failed clone must not be retried every round"
+    );
     Ok(())
 }
 

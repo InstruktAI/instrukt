@@ -22,13 +22,13 @@ pub(crate) struct LiveProject {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum ProjectsFetchError {
+pub(crate) enum ProjectsFetchError {
     Unauthorized,
     Cause(ExecutionRootCause),
 }
 
 impl ProjectsFetchError {
-    fn into_cause(self) -> ExecutionRootCause {
+    pub(crate) fn into_cause(self) -> ExecutionRootCause {
         match self {
             Self::Unauthorized => ExecutionRootCause::Unreachable,
             Self::Cause(cause) => cause,
@@ -56,12 +56,12 @@ fn root_unavailable(checkout: &Path, cause: ExecutionRootCause) -> RuntimeError 
     }
 }
 
-fn canonical_root(path: &Path) -> Option<PathBuf> {
+pub(crate) fn canonical_root(path: &Path) -> Option<PathBuf> {
     let absolute = std::path::absolute(path).ok()?;
     Some(absolute.canonicalize().unwrap_or(absolute))
 }
 
-fn fetch_live_projects(
+pub(crate) fn fetch_live_projects(
     endpoint: &url::Url,
     token: &str,
 ) -> Result<Vec<LiveProject>, ProjectsFetchError> {

@@ -16,8 +16,8 @@ use instrukt_core::{
 use instrukt_runner::process;
 use instrukt_runtime::{
     Capability, CapacityReport, DispatchError, ExecutionRootMode, InputState, NativeLaunch,
-    RuntimeAdapter, RuntimeError, RuntimeStart, SessionState, TurnFile, WorktreeActivity,
-    cold_text::Role,
+    ProjectFetch, RuntimeAdapter, RuntimeError, RuntimeStart, SessionState, TurnFile,
+    WorktreeActivity, cold_text::Role,
 };
 use instrukt_runtime_t3::T3;
 use serde_json::{Value, json};
@@ -2533,6 +2533,7 @@ pub fn real(root: &Path) -> Result<()> {
     let project = find_project()?.context("registered temporary project")?;
     let native_launch = native_launch_contract(root, &project)?;
     let projects = project_boundary(&adapter, root, &root.join("project"))?;
+    let project_clone = project_clone_contract(&adapter, root, &root.join("project"))?;
     let id = "contract-thread";
     rpc(
         &token.secret,
@@ -2739,10 +2740,140 @@ pub fn real(root: &Path) -> Result<()> {
     );
     fs::write(
         root.join("real.json"),
-        json!({"authenticated_environment":advertised,"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"selection_change":selection_change,"exhausted_run":exhausted_run,"behavioral_activity":behavioral_activity})
+        json!({"authenticated_environment":advertised,"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"project_clone":project_clone,"worktree_activity":worktree_activity,"selection_change":selection_change,"exhausted_run":exhausted_run,"behavioral_activity":behavioral_activity})
             .to_string(),
     )?;
     Ok(())
+}
+
+pub fn project_clone_contract(adapter: &T3, root: &Path, project: &Path) -> Result<Value> {
+    ensure!(
+        adapter.supports(Capability::ProjectClone),
+        "T3 adapter must advertise ProjectClone"
+    );
+    let home = Home::from_env()?;
+    let t3_projects = Path::new(&std::env::var("T3CODE_HOME")?).join("projects");
+    let source = root.join("clone-source.git");
+    instrukt_core::git::run(
+        project,
+        ["clone", "--quiet", "--bare", ".", source.to_str().unwrap()],
+    )?;
+    let now = jiff::Timestamp::now();
+    let started = adapter.ensure_project(&home, source.to_str().unwrap(), now)?;
+    let started_id = match started {
+        ProjectFetch::Fetching { project_id } => project_id,
+        other => bail!("expected Fetching when starting clone, got {other:?}"),
+    };
+    let mut ready_pair = None;
+    common::wait_until("project clone completes", BOUND, || {
+        match adapter.ensure_project(&home, source.to_str().unwrap(), jiff::Timestamp::now()) {
+            Ok(ProjectFetch::Ready { project_id, root }) => {
+                ready_pair = Some((project_id, root));
+                true
+            }
+            Ok(ProjectFetch::Fetching { .. }) => false,
+            other => panic!("unexpected clone poll result: {other:?}"),
+        }
+    });
+    let (ready_id, cloned_root) = ready_pair.context("completed clone")?;
+    let repeated =
+        adapter.ensure_project(&home, source.to_str().unwrap(), jiff::Timestamp::now())?;
+    let repeated_same = matches!(
+        repeated,
+        ProjectFetch::Ready { ref project_id, ref root }
+            if project_id == &ready_id && root == &cloned_root
+    );
+
+    // Pre-existing empty project at the destination: T3 reuses its projectId.
+    let reused_source = root.join("clone-reused.git");
+    instrukt_core::git::run(
+        project,
+        [
+            "clone",
+            "--quiet",
+            "--bare",
+            ".",
+            reused_source.to_str().unwrap(),
+        ],
+    )?;
+    let reused_dest = t3_projects.join("clone-reused");
+    fs::create_dir_all(&reused_dest)?;
+    let existing_id = adapter
+        .execution_root(&reused_dest, ExecutionRootMode::Ensure)?
+        .project_id
+        .context("pre-registered empty project id")?;
+    let reused_started = adapter.ensure_project(&home, reused_source.to_str().unwrap(), now)?;
+    let reused_id_matches = matches!(
+        reused_started,
+        ProjectFetch::Fetching { ref project_id } if project_id == &existing_id
+    );
+    let mut reused_ready_id = None;
+    common::wait_until("reused project clone completes", BOUND, || {
+        match adapter.ensure_project(
+            &home,
+            reused_source.to_str().unwrap(),
+            jiff::Timestamp::now(),
+        ) {
+            Ok(ProjectFetch::Ready { project_id, .. }) => {
+                reused_ready_id = Some(project_id);
+                true
+            }
+            Ok(ProjectFetch::Fetching { .. }) => false,
+            other => panic!("unexpected reused clone poll result: {other:?}"),
+        }
+    });
+
+    // Failing clone: stays Failed within cooldown, retries after cooldown.
+    let bad = root.join("missing-clone-source.git");
+    let bad_started = adapter.ensure_project(&home, bad.to_str().unwrap(), now)?;
+    ensure!(
+        matches!(bad_started, ProjectFetch::Fetching { .. }),
+        "expected Fetching for missing source, got {bad_started:?}"
+    );
+    let mut failed_at = None;
+    let mut has_reason = false;
+    common::wait_until("missing clone fails", BOUND, || {
+        match adapter.ensure_project(&home, bad.to_str().unwrap(), jiff::Timestamp::now()) {
+            Ok(ProjectFetch::Failed { reason, ended_at }) => {
+                has_reason = !reason.trim().is_empty();
+                failed_at = ended_at;
+                true
+            }
+            Ok(ProjectFetch::Fetching { .. }) => false,
+            other => panic!("unexpected failing clone poll result: {other:?}"),
+        }
+    });
+    let ended = failed_at.context("T3 must record endedAt on failed clone")?;
+    let within_cooldown = adapter.ensure_project(
+        &home,
+        bad.to_str().unwrap(),
+        ended + jiff::SignedDuration::from_mins(5),
+    )?;
+    let stayed_failed = matches!(within_cooldown, ProjectFetch::Failed { .. });
+    let after_cooldown = adapter.ensure_project(
+        &home,
+        bad.to_str().unwrap(),
+        ended + jiff::SignedDuration::from_mins(20),
+    )?;
+    let retried_after_cooldown = matches!(after_cooldown, ProjectFetch::Fetching { .. });
+    // Wait for the retried failure to settle before teardown.
+    common::wait_until("retried missing clone settles", BOUND, || {
+        matches!(
+            adapter.ensure_project(&home, bad.to_str().unwrap(), jiff::Timestamp::now(),),
+            Ok(ProjectFetch::Failed { .. })
+        )
+    });
+
+    Ok(json!({
+        "supports": true,
+        "id_matches_start": ready_id == started_id,
+        "under_new_projects_root": cloned_root.starts_with(&t3_projects),
+        "repeated_same": repeated_same,
+        "reused_existing_project_id": reused_id_matches && reused_ready_id.as_deref() == Some(existing_id.as_str()),
+        "failed_has_reason": has_reason,
+        "stayed_failed_within_cooldown": stayed_failed,
+        "retried_after_cooldown": retried_after_cooldown,
+    }))
 }
 
 pub fn behavioral_activity(adapter: &T3, project: &Path, expected_thread: &str) -> Result<Value> {

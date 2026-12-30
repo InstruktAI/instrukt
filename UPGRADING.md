@@ -18,14 +18,12 @@ They stay in its record.
 ### A build computer takes a todo without a check first
 
 A computer with `runner.build_computer: true` now takes todos of every project
-whose code it has. Nothing finds out first whether it can do the work. A result
-of not ready no longer keeps todos away from it, and a project is no longer
-cloned there by itself. `instrukt fleet readiness`, `check`, `ready` and
-`not-ready` are gone.
+whose code it has, and fetches a missing project through its runtime and
+publishes it automatically before taking todos for it. Nothing finds out first
+whether it can do the work. A result of not ready no longer keeps todos away
+from it. `instrukt fleet readiness`, `check`, `ready` and `not-ready` are gone.
 
-1. **Give a build computer the projects it should work on.** Clone each one
-   there, add it to the runtime and run `instrukt sync` in it.
-2. **Remove an override of `roles.build-preparer`** from `agents.yaml` if you
+1. **Remove an override of `roles.build-preparer`** from `agents.yaml` if you
    have one. It stays valid, but the role is no longer shipped and no procedure
    uses it. The thread of that agent can be archived.
 

@@ -1216,6 +1216,10 @@ pub enum PeerMessage {
     Offer {
         project: ProjectSlug,
         role: RoleName,
+        /// The project's repository address, for a build computer that does
+        /// not have the code yet. Never carries credentials.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<String>,
         /// A person chose that computer: only what makes the work impossible
         /// there is a reason to decline.
         chosen: bool,
@@ -1255,6 +1259,21 @@ pub enum ListPresence {
     Todos,
 }
 
+/// A project a build computer is currently fetching or could not fetch.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectFetchStatus {
+    pub project: ProjectSlug,
+    #[serde(flatten)]
+    pub state: ProjectFetchState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ProjectFetchState {
+    Fetching,
+    Failed { reason: String },
+}
+
 /// The answer to [`PeerMessage::Introduce`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Introduction {
@@ -1265,6 +1284,9 @@ pub struct Introduction {
     /// answer without this list for none.
     #[serde(default, skip_deserializing)]
     pub projects: [(); 0],
+    /// Projects this build computer is fetching or could not fetch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fetches: Vec<ProjectFetchStatus>,
 }
 
 /// A todo that runs on a computer which does not hold its record.
@@ -1551,6 +1573,8 @@ pub struct RunnerWiring {
     pub peer_commands: Option<Arc<dyn PeerCommands>>,
     /// Stateless untrusted-text screening port supplied by the CLI composition root.
     pub screening: Option<Arc<dyn TextScreening>>,
+    /// Core module wiring for publishing a newly fetched project checkout.
+    pub publication: instrukt_core::interfaces::CoreWiring,
 }
 
 /// Outcome returned across the runner/screening port.
@@ -2257,8 +2281,58 @@ mod tests {
 
         assert_eq!(read.name.as_deref(), Some("Laptop"));
         assert!(read.build_computer);
+        assert!(read.fetches.is_empty());
         let sent = serde_json::to_value(&read).unwrap();
         assert_eq!(sent["projects"], serde_json::json!([]));
+        assert!(sent.get("fetches").is_none());
+
+        let with_fetch = Introduction {
+            name: Some("Laptop".into()),
+            build_computer: true,
+            projects: [],
+            fetches: vec![ProjectFetchStatus {
+                project: ProjectSlug::parse("demo").unwrap(),
+                state: ProjectFetchState::Failed {
+                    reason: "permission denied".into(),
+                },
+            }],
+        };
+        let encoded = serde_json::to_value(&with_fetch).unwrap();
+        assert_eq!(encoded["projects"], serde_json::json!([]));
+        let decoded: Introduction = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, with_fetch);
+    }
+
+    #[test]
+    fn an_offer_accepts_both_absent_and_present_repository() {
+        let without = serde_json::json!({
+            "offer": { "project": "demo", "role": "todo-owner", "chosen": false }
+        });
+        let read: PeerMessage = serde_json::from_value(without).unwrap();
+        assert!(matches!(
+            read,
+            PeerMessage::Offer {
+                repository: None,
+                ..
+            }
+        ));
+        let with = serde_json::json!({
+            "offer": {
+                "project": "demo",
+                "role": "todo-owner",
+                "repository": "git@github.com:acme/demo.git",
+                "chosen": true
+            }
+        });
+        let read: PeerMessage = serde_json::from_value(with).unwrap();
+        assert!(matches!(
+            read,
+            PeerMessage::Offer {
+                repository: Some(ref repo),
+                chosen: true,
+                ..
+            } if repo == "git@github.com:acme/demo.git"
+        ));
     }
 
     #[test]

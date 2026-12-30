@@ -9,9 +9,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_core::config::{Configuration, HomeOwner, home_owner};
+use instrukt_core::git;
+use instrukt_core::github;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName, TodoSlug};
 use instrukt_core::machine::{self, MachineId};
+use instrukt_core::publication::PublishedRecord;
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use sha2::{Digest as _, Sha256};
@@ -109,6 +112,34 @@ fn keeps_its_own(home: &Home) -> bool {
         tracing::warn!(event = "build_computer_unread", %error);
         true
     })
+}
+
+/// The repository address of `project` on this home computer, stripped of any
+/// embedded credentials so no secret ever crosses to a build computer.
+fn project_repository(home: &Home, project: &ProjectSlug) -> Option<String> {
+    let record = PublishedRecord::load(home, project).ok().flatten()?;
+    let checkout = &record.checkout;
+    if let Some(url) = tracked_remote_url(checkout) {
+        return Some(git::sanitize_remote_url(&url));
+    }
+    let config = Configuration::load(home, Some(checkout)).ok()?;
+    let repo = config.github_repository().ok().flatten()?;
+    let api_url = config
+        .github_api_url()
+        .ok()
+        .unwrap_or("https://api.github.com");
+    let host = github::api_host(api_url);
+    Some(format!("git@{host}:{repo}.git"))
+}
+
+fn tracked_remote_url(root: &std::path::Path) -> Option<String> {
+    let remote = github::default_branch(root)
+        .ok()
+        .and_then(|branch| github::tracked_remote(root, &branch).ok().flatten())
+        .unwrap_or_else(|| "origin".to_owned());
+    let url = git::run(root, ["remote", "get-url", &remote]).ok()?;
+    let trimmed = url.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 /// What a computer answers to show that `sign_in` was made at its own
@@ -356,6 +387,7 @@ impl<'a> BuildComputers<'a> {
         let message = PeerMessage::Offer {
             project: project.clone(),
             role: role.clone(),
+            repository: project_repository(self.home, project),
             chosen,
         };
         self.ask(computer, &message, OFFER_WAIT)

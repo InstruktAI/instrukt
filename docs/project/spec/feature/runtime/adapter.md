@@ -82,6 +82,20 @@ processor, memory and disk are under pressure, as the runtime grades it over
 time, and how much processor capacity is idle. The runtime is the only judge.
 Without a reading the adapter reports an error, never room.
 
+<!-- planned:agents-get-their-surroundings-in-shape -->
+
+### Project cloning
+
+An adapter can make sure a repository is a project in its runtime's own folder
+for projects (`ensure_project`, declared as `Capability::ProjectClone`),
+returning whether the repository is ready (with the runtime's project identity
+and folder), being fetched (with the runtime's project identity), or failed
+(with a credential-free cause and when the attempt ended, when reported).
+Repeating the call never makes a second clone or project; an adapter without
+this ability reports the missing capability.
+
+<!-- /planned:agents-get-their-surroundings-in-shape -->
+
 
 ### Neutral state, presence, delivery, and activity vocabulary
 

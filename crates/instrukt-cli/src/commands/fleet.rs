@@ -17,6 +17,7 @@ use instrukt_runner::build_computers;
 use instrukt_runner::computer_fleet::{
     self, Blocking, Capability, Compatibility, LastSeen, MembersUnread, RemovalView, Unopened,
 };
+use instrukt_runner::interfaces::ProjectFetchState;
 use serde_json::json;
 
 use crate::context::Ctx;
@@ -129,6 +130,13 @@ fn computers(ctx: &mut Ctx, json: bool) -> anyhow::Result<ExitCode> {
             "no build computer"
         };
         ctx.out.line(&format!("{name} · {part}"))?;
+        for fetch in &said.fetches {
+            let state = match &fetch.state {
+                ProjectFetchState::Fetching => "fetching".to_owned(),
+                ProjectFetchState::Failed { reason } => format!("could not fetch: {reason}"),
+            };
+            ctx.out.line(&format!("  {} · {state}", fetch.project))?;
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

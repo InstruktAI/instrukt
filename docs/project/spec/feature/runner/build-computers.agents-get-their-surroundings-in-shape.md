@@ -35,7 +35,16 @@ wherever it runs.
   computer, todos run on the home computer.
 - Projects carry no setting of their own. A build computer takes any project
   whose code it has: a checkout there that is published on that computer
-  (`project/instrukt/spec/domain/publication`).
+  (`project/instrukt/spec/domain/publication`). When a build computer lacks a
+  project's published code, it makes sure of the repository through its runtime
+  into the runtime's own folder for projects, publishes a finished clone through
+  the existing publication path, and declines offers meanwhile — also when a
+  person chose that computer — without holding up the home computer's offer
+  window. Where projects are kept on a build computer is its runtime's: the home
+  computer only names the credential-free repository address, and instrukt
+  neither chooses nor stores a folder and has no setting for it. A failed fetch
+  waits before retrying so a refused sign-in is not tried every minute, while
+  recovering once the cooldown passes or the runtime restarts.
 - Nothing is run first to find out whether a computer can do a project's work.
   The agent that takes up a todo there repairs what turns out to be missing
   (`sdlc/procedure/lifecycle/overview`).
@@ -123,8 +132,10 @@ continues the conversation that prepared them
   (`project/instrukt/spec/feature/workflow/integration-gate`). Integration runs
   on the home computer.
 - The home computer names the computer each active todo runs on. With
-  `instrukt fleet computers` it lists the build computers. Computers go by the
-  name they have in the runtime.
+  `instrukt fleet computers` it lists the build computers, naming any project a
+  build computer is fetching or could not fetch, with the cause and without
+  secrets or addresses that hold any. Computers go by the name they have in the
+  runtime.
 
 - After a finalize-ready handoff the build computer's runner treats the todo's
   checkout there as a submitted worktree
@@ -155,8 +166,10 @@ continues the conversation that prepared them
 A person can name the computer a todo runs on: its home computer or a build
 computer. Their choice stands above the active todo limit and the room
 available. It is refused, with the reason, when that computer does not take
-part, is away, or lacks the project's code. The refused todo stays as it was and
-waits for no computer. An assigned todo follows the same rules once its computer goes away.
+part, is away, or lacks the project's code — naming when the project is being
+fetched or could not be, with the cause and without secrets or addresses that
+hold any. The refused todo stays as it was and waits for no computer. An
+assigned todo follows the same rules once its computer goes away.
 
 ## Use cases
 
@@ -175,11 +188,13 @@ Then no todo waits for it
 ### UC-BC2: Put a computer to work without setting up each project
 
 ```gherkin
-Given a developer has designated a build computer that has their project's code and never worked on it
+Given a developer has designated a build computer that does not have their project's code yet
 When a todo of that project comes up for pickup while that computer has the most room
-Then the todo starts there, and nothing was run first to find out whether it can
-But when that computer does not have the project's code
-Then the todo starts on another computer that has room, without waiting
+Then the build computer starts fetching the project through its runtime and declines the todo meanwhile
+And the todo starts on another computer that has room, without waiting
+When the fetch finishes and the build computer publishes the project
+And another todo of that project comes up for pickup while that computer has the most room
+Then that todo starts there, and nothing was run first to find out whether it can
 ```
 
 ### UC-BC4: Take a computer away while it works on a todo
