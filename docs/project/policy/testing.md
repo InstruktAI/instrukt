@@ -92,6 +92,7 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   completion evidence. Linux runs platform-independent checks once and builds
   the selected test binaries once for parallel shards. Every selected partition
   must pass.
+<!-- planned-change:adopt-shared-codeql -->
 - A todo's own pull request, from `<slug>/work` in this repository, runs the
   fast checks: commit checks, clippy, doctests and unit tests of the selected
   packages, coverage, configuration, documents and the dependency audit. The
@@ -99,6 +100,16 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   integration candidate, once for the commit they protect. The checks that did
   less or did not run carry names that are not required, so GitHub refuses that
   commit on `main` until a pull request from another branch has checked it.
+<!-- change:adopt-shared-codeql -->
+- A todo's own pull request, from `<slug>/work` in this repository, runs the
+  fast checks: commit checks, clippy, doctests and unit tests of the selected
+  packages, coverage, configuration, documents and the dependency audit. The
+  test shards, the pinned Graphify and T3 contracts and CodeQL run on the
+  integration candidate, once for the commit they protect. The required checks
+  that did less or did not run carry names that are not required, so GitHub
+  refuses that commit on `main` until a pull request from another branch has
+  checked it.
+<!-- /planned-change:adopt-shared-codeql -->
 - A push to `main` still produces a `ci` result for that commit. It reuses
   successful pull-request verification only for the same commit, repository,
   integration base and check scope. Without that evidence it runs the checks
@@ -140,6 +151,14 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   hand when macOS should catch up sooner.
   Pull requests and individual pushes to `main` stay independent of hosted
   macOS capacity.
+<!-- planned:adopt-shared-codeql -->
+- CodeQL analyses integration pull requests and pushes to `main` that change
+  what its languages read, and all of `main` weekly, through
+  `.github/workflows/codeql.yml`, composing
+  `InstruktAI/workflows/.github/workflows/codeql.yml@v1`. GitHub's default
+  CodeQL setup stays off: while it is on, GitHub refuses that workflow's
+  results.
+<!-- /planned:adopt-shared-codeql -->
 - Local edge self-update builds the exact canonical `main` revision after
   Linux CI succeeds. It runs no workspace tests or doctests. Hosted CI
   owns full macOS verification. Installation still checks the executable
@@ -276,6 +295,14 @@ The integration candidate can reach main unchanged. Running Linux checks
 again would answer the same question twice. Reusing verification and selecting packages
 by their readers keeps unrelated edits off the test runners. A document
 compiled into a test matters as much as the test source.
+
+<!-- planned:adopt-shared-codeql -->
+GitHub's default CodeQL setup analyses every push to `main` regardless of what
+changed, repeating a full Rust analysis even for documentation-only merges.
+Path-filtered runs through the shared workflow analyse changes that reach an
+analysed language while the weekly schedule catches newly published queries
+against unchanged code.
+<!-- /planned:adopt-shared-codeql -->
 
 Hosted macOS capacity limits publication of the macOS target only. It can be
 missing for longer than a night, and a Linux host has nothing to gain from
