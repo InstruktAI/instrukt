@@ -82,8 +82,10 @@ same branch:
   status) and no check run is still running, skipping commits whose matching
   open repository pull request is a draft. Works both with and without an open
   pull request (including PR-less `upstream/` branches). Includes the sorted
-  list of failed check runs and commit statuses (`kind`, `name`, `conclusion`)
-  and the matching pull request number when present.
+  list of failed check runs and commit statuses (`kind`, `id`, `name`,
+  `conclusion`) and the matching pull request number when present. Repeated
+  observation of the same head and failed run/status set is idempotent; a new
+  head or a failed rerun on the unchanged head is fresh evidence.
 - **`held`:** an open, non-draft pull request in the project's repository
   matching `(branch, head)` carries the `needs-agent` label (case-insensitive)
   and its commit CI is green (including release-age statuses such as
@@ -291,8 +293,9 @@ But unrelated branches and successful or unfinished checks do not produce this f
 Given a developer has selected dependency-update branches for observation
 And their integrator subscribes to waiting dependency updates
 When a check run or commit status fails on a current selected branch head and no check runs are still running
-Then their integrator receives one state event for that branch naming the commit, optional pull request, reason `failing`, and every failed check run or status
-And repeated observation of that same head and failure set creates no duplicate delivery
+Then their integrator receives one state event for that branch naming the commit, optional pull request, reason `failing`, and every failed check run or status with its run identity
+And repeated observation of that same failed run set creates no duplicate delivery
+And a failed rerun on the unchanged head reaches the integrator as fresh evidence
 And a newer failing head on the same branch supersedes an undelivered older activation
 But unrelated branches, draft pull requests, and heads with checks still running do not produce a `failing` delivery
 ```

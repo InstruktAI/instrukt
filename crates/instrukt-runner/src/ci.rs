@@ -183,6 +183,8 @@ pub struct CombinedStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct StatusEntry {
+    #[serde(default)]
+    pub id: Option<u64>,
     pub state: String,
     #[serde(default)]
     pub context: Option<String>,
@@ -1040,6 +1042,7 @@ mod tests {
             statuses: entries
                 .iter()
                 .map(|s| StatusEntry {
+                    id: None,
                     state: (*s).into(),
                     context: None,
                     creator: None,
@@ -1258,6 +1261,7 @@ mod tests {
 
     fn listed(context: &str, state: &str, creator: (u64, &str)) -> StatusEntry {
         StatusEntry {
+            id: None,
             state: state.into(),
             context: Some(context.into()),
             creator: Some(serde_json::json!({"id": creator.0, "node_id": creator.1})),

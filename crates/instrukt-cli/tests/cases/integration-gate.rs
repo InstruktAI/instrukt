@@ -689,7 +689,7 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
         sweep_clock += jiff::SignedDuration::from_mins(31);
         project.tick_at(&sweep_clock.to_string()).success();
     };
-    let assert_evidence = |message: &str, target_head: &str| {
+    let assert_evidence = |message: &str, target_head: &str, run_id: u64| {
         let events: Vec<serde_json::Value> = message
             .lines()
             .filter(|line| line.starts_with('{'))
@@ -701,20 +701,26 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
             events[0]["subject"],
             format!("repository_ref:demo/refs/heads/{branch}")
         );
+        assert_eq!(events[0]["data"]["project"], "demo");
+        assert_eq!(events[0]["data"]["branch"], branch);
+        assert_eq!(events[0]["data"]["head"], target_head);
+        assert_eq!(events[0]["data"]["pull_request"], serde_json::Value::Null);
+        assert_eq!(events[0]["data"]["reason"], "failing");
+        let failed = events[0]["data"]["failed"].as_array().unwrap();
+        assert_eq!(failed.len(), 2);
         assert_eq!(
-            events[0]["data"],
+            failed[0],
             serde_json::json!({
-                "project": "demo",
-                "branch": branch,
-                "head": target_head,
-                "pull_request": null,
-                "reason": "failing",
-                "failed": [
-                    {"kind": "check_run", "name": "required test", "conclusion": "failure"},
-                    {"kind": "status", "name": "renovate/artifacts", "conclusion": "failure"},
-                ],
+                "kind": "check_run",
+                "id": run_id,
+                "name": "required test",
+                "conclusion": "failure",
             })
         );
+        assert_eq!(failed[1]["kind"], "status");
+        assert!(failed[1]["id"].as_u64().is_some());
+        assert_eq!(failed[1]["name"], "renovate/artifacts");
+        assert_eq!(failed[1]["conclusion"], "failure");
     };
     report_failure(&mut project, &head, 901);
     assert_eq!(project.rt.started_count(), 1);
@@ -730,14 +736,19 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
     Role: integrator
     Home: project:demo
     ");
-    assert_evidence(&opening, &head);
+    assert_evidence(&opening, &head, 901);
 
-    // Repeating the same failure set on the same head (even with a different
-    // run id) produces no duplicate delivery.
+    // Repeating the same failed run on the same head produces no duplicate delivery.
     project.rt.set_status("s1", "ended ok");
-    report_failure(&mut project, &head, 902);
+    report_failure(&mut project, &head, 901);
     assert_eq!(project.rt.started_count(), 1);
     assert_eq!(project.rt.sent_count("s1"), 0);
+
+    // A failed rerun on the unchanged head (new run id) is fresh evidence.
+    report_failure(&mut project, &head, 902);
+    assert_eq!(project.rt.started_count(), 1);
+    assert_eq!(project.rt.sent_count("s1"), 1);
+    assert_evidence(&project.rt.sent("s1", 1), &head, 902);
 
     // While the integrator is busy (only-at-entry), two successive failing heads
     // on the same branch coalesce via State supersession so only the newest
@@ -762,7 +773,7 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
         )
         .unwrap();
     report_failure(&mut project, &head2, 903);
-    assert_eq!(project.rt.sent_count("s1"), 0);
+    assert_eq!(project.rt.sent_count("s1"), 1);
 
     updater.write("dependency.txt", "rebased dependency update 2\n");
     let head3 = updater.commit("build: rebase pinned dependency 2");
@@ -783,13 +794,13 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
         )
         .unwrap();
     report_failure(&mut project, &head3, 904);
-    assert_eq!(project.rt.sent_count("s1"), 0);
+    assert_eq!(project.rt.sent_count("s1"), 1);
 
     project.rt.set_status("s1", "ended ok");
     sweep_clock += jiff::SignedDuration::from_mins(1);
     project.tick_at(&sweep_clock.to_string()).success();
-    assert_eq!(project.rt.sent_count("s1"), 1);
-    assert_evidence(&project.rt.sent("s1", 1), &head3);
+    assert_eq!(project.rt.sent_count("s1"), 2);
+    assert_evidence(&project.rt.sent("s1", 2), &head3, 904);
 }
 
 // spec: project/instrukt/spec/feature/runner/event-activation UC-EA8
@@ -1098,19 +1109,20 @@ fn held_and_stalled_dependency_pull_requests_wake_integrator_without_disturbing_
     assert_eq!(project.rt.sent_count("s1"), 3);
     let delta_events = parse_events(&project.rt.sent("s1", 3));
     assert_eq!(delta_events.len(), 1);
+    assert_eq!(delta_events[0]["data"]["project"], "demo");
+    assert_eq!(delta_events[0]["data"]["branch"], "renovate/delta-4.x");
+    assert_eq!(delta_events[0]["data"]["head"], delta_head);
     assert_eq!(
-        delta_events[0]["data"],
-        serde_json::json!({
-            "project": "demo",
-            "branch": "renovate/delta-4.x",
-            "head": delta_head,
-            "pull_request": null,
-            "reason": "failing",
-            "failed": [
-                {"kind": "check_run", "name": "ci", "conclusion": "failure"},
-            ],
-        })
+        delta_events[0]["data"]["pull_request"],
+        serde_json::Value::Null
     );
+    assert_eq!(delta_events[0]["data"]["reason"], "failing");
+    let delta_failed = delta_events[0]["data"]["failed"].as_array().unwrap();
+    assert_eq!(delta_failed.len(), 1);
+    assert_eq!(delta_failed[0]["kind"], "check_run");
+    assert!(delta_failed[0]["id"].as_u64().is_some());
+    assert_eq!(delta_failed[0]["name"], "ci");
+    assert_eq!(delta_failed[0]["conclusion"], "failure");
 }
 
 /// How many `name` events the log holds whose envelope names `commit`.

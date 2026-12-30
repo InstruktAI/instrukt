@@ -255,8 +255,9 @@ impl Event {
                         .iter()
                         .map(|f| {
                             format!(
-                                "{}:{}:{}",
+                                "{}:{}:{}:{}",
                                 f.kind.as_str(),
+                                f.id.map(|id| id.to_string()).unwrap_or_default(),
                                 f.name,
                                 f.conclusion.as_deref().unwrap_or("")
                             )
@@ -508,6 +509,8 @@ impl DependencyCheckKind {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct DependencyFailure {
     pub kind: DependencyCheckKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conclusion: Option<String>,

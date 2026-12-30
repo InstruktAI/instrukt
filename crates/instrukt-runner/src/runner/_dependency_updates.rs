@@ -112,6 +112,7 @@ pub(crate) fn classify_dependency_update(
         for run in &checks.failed_checks {
             failed.push(DependencyFailure {
                 kind: DependencyCheckKind::CheckRun,
+                id: Some(run.id),
                 name: run.name.clone(),
                 conclusion: run.conclusion.clone(),
             });
@@ -119,6 +120,7 @@ pub(crate) fn classify_dependency_update(
         for status in &checks.failed_statuses {
             failed.push(DependencyFailure {
                 kind: DependencyCheckKind::Status,
+                id: status.id,
                 name: status
                     .context
                     .clone()
@@ -425,6 +427,7 @@ mod tests {
         let mut red_done = red_running;
         red_done.has_running_checks = false;
         red_done.failed_statuses.push(StatusEntry {
+            id: Some(42),
             state: "failure".into(),
             context: Some("renovate/artifacts".into()),
             creator: None,
@@ -444,23 +447,41 @@ mod tests {
             Event::DependencyUpdateWaiting {
                 project: project(),
                 branch: "renovate/foo-2.x".into(),
-                head,
+                head: head.clone(),
                 pull_request: None,
                 reason: DependencyUpdateReason::Failing,
                 failed: vec![
                     DependencyFailure {
                         kind: DependencyCheckKind::CheckRun,
+                        id: Some(1),
                         name: "audit".into(),
                         conclusion: Some("failure".into()),
                     },
                     DependencyFailure {
                         kind: DependencyCheckKind::Status,
+                        id: Some(42),
                         name: "renovate/artifacts".into(),
                         conclusion: Some("failure".into()),
                     },
                 ],
             }
         );
+
+        // Repeating the same run keeps the same occurrence_id, while a failed
+        // rerun (new run id) produces a distinct occurrence_id as fresh evidence.
+        let mut red_rerun = red_done.clone();
+        red_rerun.failed_checks[0].id = 2;
+        let rerun_event = classify_dependency_update(
+            &project(),
+            "renovate/foo-2.x",
+            &head,
+            Some(&red_rerun),
+            None,
+            false,
+            now(),
+        )
+        .unwrap();
+        assert_ne!(event.occurrence_id(), rerun_event.occurrence_id());
     }
 
     #[test]

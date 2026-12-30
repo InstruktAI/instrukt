@@ -799,6 +799,7 @@ mod tests {
         kind: &str,
     ) -> super::super::StatusEntry {
         super::super::StatusEntry {
+            id: None,
             state: state.into(),
             context: Some(context.into()),
             creator: Some(
