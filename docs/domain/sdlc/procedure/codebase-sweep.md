@@ -39,7 +39,8 @@ Surface cumulative, cross-cutting drift across any adopted repository at `HEAD` 
    * Run a low-churn pattern census across the repository for repetition spread thinly across untouched files (stale schema/version literals, duplicated test or CLI glue, cross-package private path imports, legacy migration branches eligible for baseline pruning, plus any project-specific targets named in `codebase-sweep-focus`).
 3. **Configure sweep-mode lanes from the shared catalog.**
    * Start from `sdlc/policy/definition-of-done-lanes` plus the project's governing contracts and optional `codebase-sweep-focus` fill from Step 1.
-   * Drop diff-only lanes (`scope`, `doc-hygiene`, `simplify`) and suspend `sdlc/procedure/lifecycle/review`'s unchanged-behavior exclusion so pre-existing drift is admissible.
+   * Drop diff-only checks (`scope`, `simplify` and the diff-specific parts of `doc-hygiene`). Suspend the unchanged-behavior exclusion in `sdlc/procedure/lifecycle/review` so pre-existing drift is admissible.
+   * In Tier 1 apply the shared documentation check on how instructions reach readers. Walk existing activation cues and their callers, starting with overlapping cues, work already assigned by another route and rules needed outside the procedure. Check for missing routes too. Record any positions or entry points left unchecked as blind spots.
    * Partition execution into two tiers instead of a single diff-level fan-out:
      * **Tier 1 — Global cross-cutting lanes** (evaluated once against the whole-repo skeleton and manifests): `ownership`, `paradigm` (including `sdlc/policy/state-storage` persistence gates and `sdlc/policy/backward-compatibility-hygiene`), `intelligence-boundaries`, and project-specific architecture/freedom invariants.
      * **Tier 2 — Partitioned subtree lanes** (delegated per package, module, crate, or test subtree where the surface exceeds one reviewer's attention, prioritizing subtrees changed since `<prior_sha>` and prior blind spots): `principles`, `errors` and `logging`, `security`, and `tests` (delegated to `sdlc/procedure/test-suite-audit`).
@@ -47,7 +48,7 @@ Surface cumulative, cross-cutting drift across any adopted repository at `HEAD` 
    * Hold every finding to the four validity conditions in `sdlc/procedure/lifecycle/review` (cited clause, applicability, substrate-observed contradiction, non-prescriptive closure) and separate **verified findings** from **investigation leads**.
    * Classify every verified finding into one of three buckets:
      * **Code drift** — concrete violation of an unambiguous governing contract; group into single-owner refactoring briefs scoped to one bounded context.
-     * **Doctrine or exception reconciliation** — tension where the codebase and doctrine disagree and a human or spec owner must decide whether to record an exception, update a known-divergences map, or change code.
+     * **Doctrine or exception reconciliation** — a gap in how guidance reaches a reader, competing instructions, or a disagreement between the codebase and doctrine. Name the responsible source and the evidence needed to resolve it.
      * **Accepted or deferred debt** — known, bounded debt already documented or explicitly deferred (e.g., waiting on fleet compatibility before pruning a legacy migration), recorded so subsequent sweeps do not re-file it.
 5. **Write the baseline report, emit actionable handoffs, and stop.**
    * Apply `system/policy/public-surface-privacy` before recording findings,
@@ -55,7 +56,7 @@ Surface cumulative, cross-cutting drift across any adopted repository at `HEAD` 
      `general/procedure/exposure-response`. Retain a safe reference or mark
      the affected scope unresolved when a reference would expose it. Exclude
      unresolved scope from verified-clean claims.
-   * Write the durable sweep report to `reports/codebase-sweep/{YYYY-MM-DD}_{short-sha}.md` recording: Snapshot & Prior Baseline, Project Focus Fill Used (or Absence), Verified-Clean Invariants, Findings (Code Drift / Doctrine Reconciliation / Deferred Debt), Investigation Leads, and Uncovered Tier 2 Blind Spots.
+   * Write the durable sweep report to `reports/codebase-sweep/{YYYY-MM-DD}_{short-sha}.md` recording Snapshot & Prior Baseline, Project Focus Fill Used (or Absence), Verified-Clean Invariants, Findings (Code Drift / Doctrine Reconciliation / Deferred Debt), Investigation Leads and Uncovered Blind Spots in both tiers. Carry unchecked entry points into the next sweep, including positions an earlier baseline never examined.
    * Format each new code-drift cluster as a self-contained, single-owner brief ready for `instrukt todo create` (under `sdlc/policy/todo-creation-discipline`) or single-module interface redesign via `sdlc/procedure/deepening-discovery`.
    * Stop with production code, tests, and tracked documentation untouched.
 

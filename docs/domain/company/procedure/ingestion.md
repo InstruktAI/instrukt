@@ -95,7 +95,9 @@ human a short informational closing report of what became `public`.
    - Author the accepted and revised snippets under `docs/project/` and update
      `docs/project/index.yaml` as warranted, following
      `general/spec/snippet-authoring-schema` and
-     `general/policy/snippet-value-contract`. Cite in each produced snippet
+     `general/policy/snippet-value-contract`. For a change to how readers
+     find a procedure, apply `general/procedure/index-curation`.
+     Cite in each produced snippet
      where its source lives in the company's own storage, or state that the
      original was not retained.
    - Set and curate each snippet's `visibility` (`local`, `internal` default,

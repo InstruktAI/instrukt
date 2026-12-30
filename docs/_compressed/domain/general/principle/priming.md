@@ -1,8 +1,8 @@
 ---
-source_sha256: 3382ceaf69a16f55d86afc43fa4e6c086312d9ea60f11d5c8eaa0fad1fdcfc19
-model: gpt-6.2-sol
+source_sha256: be4670a1c6ea8d1822d380b456b9cf7f0e6e174f38361c64cb02c2ded12d9358
+model: gpt-6.3-astra
 ---
-- MUST prime with precise activating language expanding capability and aligning focus toward shared horizon.
+- MUST give reader what changes their decision when they make it. Precise language helps recognize and act on work -- other invitations compete for attention.
 - named action = enters option set; stated limit = question investigated regardless phrasing.
 - MUST emphasize empowerment, clarity, intent in docs/artifacts; orient toward desired destination rather than fear/restriction.
 - PREFER positive reinforcement/constructive framing over prohibitions.

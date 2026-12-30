@@ -1,10 +1,10 @@
 ---
-source_sha256: 02a8a4e710188de3dd7a4e20f89ed3cd3b22d43eddfcccd1ec42b23526564677
-model: antigravity
+source_sha256: 34dad23a149a7389fd8317e4e998b701ffe856c913b7cdaa727c5e52faaee5bb
+model: gpt-6.3-astra
 ---
 - goal = keep launch-root procedures (`role`, `subscriptions`) uniquely owned per role, free of unintended duplicate handlers, and lean on activation via on-demand sub-procedures (`general/principle/priming`).
 - preconditions = creating/changing `role` or `subscriptions`, or factoring large route out of entry procedure; read `general/spec/snippet-authoring-schema` for exact frontmatter fields.
-1. launch-root frontmatter (`role`, `subscriptions`) marks dispatched/connected/subscribed sessions (`general/spec/snippet-authoring-schema`); on-demand activatable procedure carries `activation_trigger` without `role`, adding `role` only when also dispatched/connected as launch root.
+1. `role` and `subscriptions` identify session entry (`general/spec/snippet-authoring-schema`). MUST apply `general/procedure/index-curation` before giving any procedure an `activation_trigger`. With cue, `role` only if dispatcher or connector also launches sessions into procedure.
 2. MUST route by owning role: name responsible standing/dispatched role first; existing role -> add event/trigger as route in that role's sole entry procedure (declares all events its role answers and is the only procedure declaring that `role`); no role -> new launch-root procedure declares unique `role`.
 3. MUST before declaring `subscriptions` check published responsibilities/events for overlap in same home kind; every subscribing procedure starts its own agent, so overlap valid only when separate agents intended.
 4. MUST factor large handling into sub-procedure in entry procedure's group folder with no root frontmatter (`role`, `subscriptions`, `activation_trigger`):

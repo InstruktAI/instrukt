@@ -1,6 +1,6 @@
 ---
-source_sha256: 2a88fd45a5dfd8d174962889b10b4b19eb0083829984c656df79223a715f07ba
-model: gemini-4-neon
+source_sha256: ae6dedd2b9840a6a272f477feaf3de7531c8b7200b0075a1e2ee1c60d70cde8e
+model: gpt-6.3-astra
 ---
 - invoking procedure = exact target resolution, intent basis for scope review, result destination; shared review = shared review execution flow, consequence-based evidence standard, citation rules, severity schema, verdict arithmetic, separation; `sdlc/policy/definition-of-done-lanes` defines the five organizing review lenses and surface-triggered specialist checks.
 - preconditions = exact target resolved, applicable intent/contract named, complete changed-file surface available.
@@ -44,7 +44,7 @@ model: gemini-4-neon
 - MUST all four validity conditions:
 1. Cite specific violated policy, DoD line, principle or spec; principle citeable clause.
 2. Establish applicability from current authoritative sources and target; no more specific governing contract deciding otherwise (project policy settling general spec: `general/policy/conflict-resolution`; bug scope: `sdlc/policy/definition-of-done-lanes`); work artifacts (`input`, `prd`, `architecture`, `implementation-plan`) outside precedence ladder, never shield standing principle/ownership/storage/grounding violation (`general/policy/conflict-resolution`).
-3. Causal contradiction: what target introduces, why violates clause; every factual premise observed in current substrate (file/command output), never asserted (`general/principle/grounding`); unchanged or restored previously delivered behavior not introduced.
+3. Causal contradiction: what target introduces, why violates clause; every factual premise observed in current substrate (file/command output), never asserted (`general/principle/grounding`); unchanged or restored previously delivered behavior not introduced. New direction behind existing cue or reference introduces dependency on that route. MUST judge delivery under documentation hygiene (`sdlc/policy/definition-of-done-lanes`).
 4. Closure = compliant target state within frozen scope, not prescribed implementation; even upstream artifact prescribing standing-principle violation/unreachable premise, closure remains compliant reviewed target state; orchestrator owns upstream revision routing (`sdlc/procedure/orchestration`); waiting on decision/authorization names no target state; closure having target refuse an agent operating inside the platform because of its role, session or assignment = within frozen scope only where applicable intent or a governing contract calls for that refusal; otherwise changes intended behavioral outcome, the human's to change (`general/policy/human-contract`).
 - MUST defect claim establish reachable triggering condition from current sources (`sdlc/concept/defect-evidence`), incl substrate-grounded design derivation for unbuilt preparation target subject to tail-risk/external-substrate exclusions and convergence/re-derivation bounds; failing defect-evidence = lead not finding.
 - investigation lead = observation missing any validity condition; own heading, CANNOT block, NEVER enters remediation, requires NO producer response, CANNOT enlarge current work; dispatcher decides next; never silently become remediation.

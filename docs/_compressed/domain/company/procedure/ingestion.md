@@ -1,6 +1,6 @@
 ---
-source_sha256: 431fa9dd7cea1ca03ee0c63d84cd78747766315cb613fa4248803a9c652ff9ef
-model: gemini-4-neon
+source_sha256: dad6bbb34aa0bf9614b2a761632e897e2779799c6bae12c516d8773bded0c1f7
+model: gpt-6.3-astra
 ---
 - goal = turn handed company material (file, zip archive, or folder; operator session, onboarding, or company chat) into reviewed company knowledge snippets and `sources/<64-hex>.yaml` entries after validity-and-currency walk-through with session human, committing no raw material, with informational closing report of what became `public`.
 - preconditions = company repository checkout available (serving home in chat, company repo in operator session); human in session handed material and is available for walk-through.
@@ -21,7 +21,9 @@ model: gemini-4-neon
 - updated/corrected content -> written to human's account.
 - NEVER write any snippet or `sources/` entry until walk-through finishes.
 3. MUST in company chat session with non-admin speaker (`admin=false`) stop before creating worktree, branch, or commit: remove temporary scratch directory and route post-walk-through proposed snippets and source-record metadata (`identity`, `names`, `size`, `disposition`, `location`, `left_out`) to company's feedback channel (or workspace admins) under `company/procedure/assistance` Step 3 so verified admin approves before anything is committed; in operator session or verified admin chat turn (`admin=true`), author snippets, citations, visibility, and source records in separate git worktree on new branch from default branch so serving home stays clean (`general/policy/commits`):
-- MUST author accepted/revised snippets under `docs/project/` and update `docs/project/index.yaml` as warranted (`general/spec/snippet-authoring-schema`, `general/policy/snippet-value-contract`); cite in each produced snippet where source lives in company's own storage or state original not retained.
+- MUST author accepted/revised snippets under `docs/project/` and update `docs/project/index.yaml` as warranted (`general/spec/snippet-authoring-schema`, `general/policy/snippet-value-contract`).
+- MUST apply `general/procedure/index-curation` when changing how readers find a procedure.
+- MUST cite in each produced snippet where source lives in company's own storage or state original not retained.
 - MUST set and curate each snippet's `visibility` (`local`, `internal` default, `public`) per `general/policy/artifact-scope` without involving human; while company's public line not yet established in company knowledge, keep every snippet from ingestion non-public.
 - MUST write each `sources/<64-hex>.yaml` entry (`general/spec/source-records`: `identity`, `names`, `size`, `handled_at`, `disposition`, `reason`, optional `left_out`, `produced`, `location`, optional `supersedes`) reflecting post-walk-through outcome incl. rejected and part-ignored; NEVER copy/stage handed raw material or unpacked archive files in repo; remove temporary scratch directory once done.
 - MUST run `instrukt docs render` in authoring worktree, stage updated `docs/`, rendered `AGENTS.md`, and `sources/*.yaml`, commit with clear message, verify with `instrukt docs render --check`, push branch; retain authoring worktree through review/integration, clean up once integrated or closed.

@@ -558,7 +558,7 @@ changes — audit the changed regions and frontmatter under the full
 `general/policy/snippet-value-contract` (including Narration),
 `general/policy/agent-facing-text`, and `general/principle/agent-boundaries`
 checks. Do NOT
-re-audit unchanged regions of a snippet the diff merely touched elsewhere —
+re-audit unrelated regions of a snippet the diff merely touched elsewhere —
 pre-existing narration outside the change is not this change's finding. A
 delivered planned, planned-change, or companion body is fully in scope, because
 delivery touches it.
@@ -661,6 +661,21 @@ the corrected behavior. A statement still steering the old behavior, including
 one the diff left beside its new text, is **Important** unless the change names
 it as code carried by the todo that delivers it. Checking the diff against its
 own description does not satisfy this check.
+
+**How the instruction reaches the reader.** Trace the changed instruction
+from each affected entry to the decision it governs. Check what the reader
+actually receives, including callers, required reads, compressed instructions
+and affected skills. A reference helps only if the reader reaches it in time.
+For a route removed or narrowed, establish what still delivers the work.
+
+Apply `general/procedure/index-curation` to every activation cue the change
+adds, changes or relies on, even if its frontmatter stayed the same.
+Independently identify a concrete occasion that calls for the operation,
+a nearby one that does not and what existing routes would miss. A needless
+or overbroad cue, or a required instruction that fails to reach its reader,
+is **Important** unless the consequence warrants a higher severity. State
+the affected reader and consequence. For a clean result, briefly show how
+the reader gets there and why any such cue is necessary.
 
 **Procedure composition check.** When a changed procedure carries root
 frontmatter, or its subscriptions or Required reads changed, the reviewer reads

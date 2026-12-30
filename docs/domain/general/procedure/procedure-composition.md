@@ -16,7 +16,7 @@ Keep every launch-root procedure (`role` and `subscriptions`) unambiguously owne
 
 ## Steps
 
-1. **Distinguish launch-root frontmatter from on-demand activation.** Launch-root frontmatter — `role` and `subscriptions` — marks a procedure a session is dispatched, connected, or subscribed into (`general/spec/snippet-authoring-schema`). An on-demand activatable procedure carries `activation_trigger` without `role`, adding `role` only when a dispatcher or connector also launches sessions into it.
+1. **Distinguish launch from discovery.** `role` and `subscriptions` identify a procedure a session starts in (`general/spec/snippet-authoring-schema`). Apply `general/procedure/index-curation` before giving any procedure an `activation_trigger`. A procedure with that cue carries a `role` only if a dispatcher or connector also launches sessions into it.
 
 2. **Route by owning role.** Before authoring a launch-root procedure, name the standing or dispatched role whose responsibility the new work is:
    - When a role already carries that responsibility, add the new event or trigger as a route in that role's entry procedure. The entry procedure declares every event its role answers, routes each one to the step that handles it, and is the **only** procedure in the corpus declaring that `role`.

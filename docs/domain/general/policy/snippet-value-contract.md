@@ -94,11 +94,11 @@ The default is **skip unless justified**, not "produce when applicable."
   role-specific mechanics, lookup tables. The always-on set carries
   dispositions and the rules every session acts on; the rest lives in on-demand
   snippets that an always-on rule names at the moment it applies. A `listed`
-  line and a procedure's `activation_trigger` are ambient too: each is one line
-  in the context of every session its position reaches, earned only by knowledge
-  those agents need to know exists before a task names it — never by ADRs,
-  feature specs, subsystem designs, or a catalog of every snippet in a position
-  (all of which `instrukt docs index` already discovers on demand). Each ambient
+  line earns its place only when readers need to know a reference exists
+  before the task names it. A procedure's `activation_trigger` asks them to
+  recognize an operation for themselves and must pass the stricter test in
+  `general/procedure/index-curation`. Neither is a place for ADRs, feature
+  specs, subsystem designs or a catalog of the position. Each ambient
   character is paid by every session that loads its position — for
   `docs/system/`, every session on every computer that adopts it; for a domain
   (including `docs/domain/general/`), every session that loads that domain; for
@@ -193,7 +193,8 @@ placed.
 | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | A guarantee of our surface                                              | The domain's spec for that surface, verified by its feature spec                                                                    |
 | Behavior of a third party                                               | The vendor's source or documentation, cited by the procedure that depends on it                                                     |
-| An operating safeguard                                                  | A procedure: an atom when several scenarios share it, a step when one does                                                          |
+| A rule governing decisions across activities | The policy that owns the decision, available wherever the decision is made |
+| An operation within a task | A step of that procedure, or a shared procedure named by its callers |
 | A deployment fact                                                       | The project that owns the deployment; a procedure names the capability it needs, not the version that has it                        |
 | An outcome another context decides, seen through this context's surface | The deciding context's spec; this context's spec carries at most one sentence naming what it alone contributes, with the owner's id |
 

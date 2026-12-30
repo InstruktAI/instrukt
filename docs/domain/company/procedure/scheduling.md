@@ -1,6 +1,5 @@
 ---
 description: Set up, carry out, list, and stop reminders, follow-ups, and scheduled actions in company conversations — a timer on the conversation for anything people ask for, and the published company routines an administrator turns on.
-activation_trigger: A person asks to set, list, change, pause, or cancel a reminder, follow-up, or scheduled action in a company conversation, or an unattended scheduled task fires in that conversation.
 visibility: local
 ---
 
