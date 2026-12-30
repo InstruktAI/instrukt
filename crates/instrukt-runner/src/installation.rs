@@ -417,12 +417,22 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
         admission_findings(request, &mut report);
         _backup::converge(request, &mut report);
     }
-    if matches!(
-        request.scope,
-        InstallScope::All | InstallScope::Conversations
-    ) || (request.scope == InstallScope::Todos
-        && (!demand.watched_todos.is_empty() || !demand.shared_todos.is_empty()))
-        || (request.migrated && _services::registered(request, ResourceKind::Runner))
+    let runner_in_scope = match request.scope {
+        InstallScope::All => true,
+        InstallScope::Conversations => {
+            !demand.conversations.is_empty()
+                || !demand.conversation_blockers.is_empty()
+                || !demand.unreadable_homes.is_empty()
+                || _services::registered(request, ResourceKind::Runner)
+        }
+        InstallScope::Todos => {
+            !demand.watched_todos.is_empty()
+                || !demand.shared_todos.is_empty()
+                || _services::registered(request, ResourceKind::Runner)
+        }
+        InstallScope::History | InstallScope::Events => false,
+    };
+    if runner_in_scope || (request.migrated && _services::registered(request, ResourceKind::Runner))
     {
         runner_service(request, &demand, &mut report);
     }

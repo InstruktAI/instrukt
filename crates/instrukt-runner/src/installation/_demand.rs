@@ -174,7 +174,7 @@ impl Demand {
             super::InstallScope::Todos => {
                 wake_up || !self.watched_todos.is_empty() || !self.shared_todos.is_empty()
             }
-            super::InstallScope::Conversations => service,
+            super::InstallScope::Conversations => !self.conversations.is_empty(),
         })
     }
 

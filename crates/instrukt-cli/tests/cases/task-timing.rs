@@ -26,12 +26,27 @@ use flavor::Tracked;
 /// Recording stand-ins for the schedulers' commands, in `<test>/registrar`.
 fn registrar_stubs(env: &mut TestEnv) -> PathBuf {
     env.remove_env("INSTRUKT_CRONTAB_FILE");
+    env.set_env("SERVICE_PID", &std::process::id().to_string());
     let dir = env.path("registrar");
     std::fs::create_dir_all(&dir).unwrap();
     let log = dir.join("calls");
     for name in ["launchctl", "systemctl", "crontab"] {
         let script = format!(
-            "#!/bin/sh\nif [ \"$*\" = \"--user show --property=UnitPath --value\" ]; then printf 'systemctl --user show --property=UnitPath --value\\n' >> '{log}'; printf '\"%s\"\\n' \"$SYSTEMD_UNIT_PATH\"; exit 0; fi\nif [ \"{name}\" = systemctl ] && [ \"${{2:-}}\" = list-units ]; then exit 0; fi\nif [ \"{name}\" = launchctl ] && [ \"$*\" = list ]; then printf 'PID\\tStatus\\tLabel\\n'; exit 0; fi\nif [ \"{name}\" = launchctl ] && [ \"${{1:-}}\" = list ]; then [ -f '{dir}/loaded' ]; exit $?; fi\nif [ \"{name}\" = launchctl ] && [ \"${{1:-}}\" = load ]; then touch '{dir}/loaded'; fi\nif [ \"{name}\" = systemctl ] && [ \"${{2:-}}\" = is-active ]; then [ -f '{dir}/loaded' ]; exit $?; fi\nif [ \"{name}\" = systemctl ] && [ \"${{2:-}}\" = enable ]; then touch '{dir}/loaded'; fi\nprintf '%s' \"{name}\" >> '{log}'\nfor a in \"$@\"; do printf ' %s' \"$a\" >> '{log}'; done\necho >> '{log}'\n\
+            "#!/bin/sh\n\
+             if [ \"$*\" = \"--user show --property=UnitPath --value\" ]; then printf 'systemctl --user show --property=UnitPath --value\\n' >> '{log}'; printf '\"%s\"\\n' \"$SYSTEMD_UNIT_PATH\"; exit 0; fi\n\
+             if [ \"{name}\" = systemctl ] && [ \"${{2:-}}\" = list-units ]; then for p in '{dir}'/unit-*; do [ -f \"$p\" ] || continue; printf '%s loaded active running\\n' \"${{p##*/unit-}}\"; done; exit 0; fi\n\
+             if [ \"{name}\" = systemctl ] && [ \"${{2:-}}\" = show ] && [ \"${{4:-}}\" = --property=LoadState ]; then if [ -f '{dir}/unit-'\"$3\" ]; then echo loaded; else echo not-found; fi; exit 0; fi\n\
+             if [ \"{name}\" = systemctl ] && [ \"${{2:-}}\" = show ] && [ \"${{4:-}}\" = --property=MainPID ]; then if [ -f '{dir}/unit-'\"$3\" ]; then echo \"$SERVICE_PID\"; else echo 0; fi; exit 0; fi\n\
+             if [ \"{name}\" = launchctl ] && [ \"$*\" = list ]; then printf 'PID\\tStatus\\tLabel\\n'; for p in '{dir}'/unit-*; do [ -f \"$p\" ] || continue; printf '%s\\t0\\t%s\\n' \"$SERVICE_PID\" \"${{p##*/unit-}}\"; done; exit 0; fi\n\
+             if [ \"{name}\" = launchctl ] && [ \"${{1:-}}\" = list ]; then [ -f '{dir}/unit-'\"$2\" ]; exit $?; fi\n\
+             if [ \"{name}\" = launchctl ] && [ \"${{1:-}}\" = load ]; then u=\"${{3:-$2}}\"; u=\"${{u##*/}}\"; u=\"${{u%.plist}}\"; touch '{dir}/unit-'\"$u\"; fi\n\
+             if [ \"{name}\" = launchctl ] && [ \"${{1:-}}\" = unload ]; then u=\"$2\"; u=\"${{u##*/}}\"; u=\"${{u%.plist}}\"; rm -f '{dir}/unit-'\"$u\"; fi\n\
+             if [ \"{name}\" = systemctl ] && [ \"${{2:-}}\" = is-active ]; then [ -f '{dir}/unit-'\"$3\" ]; exit $?; fi\n\
+             if [ \"{name}\" = systemctl ] && [ \"${{2:-}}\" = enable ]; then for a in \"$@\"; do u=\"$a\"; done; touch '{dir}/unit-'\"$u\"; fi\n\
+             if [ \"{name}\" = systemctl ] && [ \"${{2:-}}\" = disable ]; then for a in \"$@\"; do u=\"$a\"; done; rm -f '{dir}/unit-'\"$u\"; fi\n\
+             printf '%s' \"{name}\" >> '{log}'\n\
+             for a in \"$@\"; do printf ' %s' \"$a\" >> '{log}'; done\n\
+             echo >> '{log}'\n\
              if [ \"{name}\" = crontab ] && [ \"${{1:-}}\" = - ]; then cat > '{dir}/crontab'; fi\n\
              if [ \"{name}\" = crontab ] && [ \"${{1:-}}\" = -l ]; then cat '{dir}/crontab' 2>/dev/null || exit 1; fi\n",
             log = log.display(),
@@ -100,13 +115,20 @@ fn registered(env: &TestEnv, calls: &str) -> Registered {
         .home()
         .join("Library/LaunchAgents")
         .join(env.service_name("ai.instrukt.tick.plist"));
+    let runner_plist_path = env
+        .home()
+        .join("Library/LaunchAgents")
+        .join(env.service_name("ai.instrukt.runner.plist"));
     let plist = std::fs::read_to_string(&plist_path).unwrap();
     insta::assert_snapshot!(
-        calls.replace(plist_path.to_str().unwrap(), "<plist>"),
+        calls
+            .replace(plist_path.to_str().unwrap(), "<plist>")
+            .replace(runner_plist_path.to_str().unwrap(), "<runner-plist>"),
         @r"
     crontab -l
     crontab -l
     crontab -l
+    launchctl load -w <runner-plist>
     crontab -l
     launchctl unload <plist>
     launchctl load -w <plist>
@@ -154,6 +176,8 @@ fn registered(env: &TestEnv, calls: &str) -> Registered {
         .join("\n");
     insta::assert_snapshot!(registration, @r"
     systemctl --user show --property=UnitPath --value
+    systemctl --user daemon-reload
+    systemctl --user enable --now instrukt-runner-[HOME].service
     systemctl --user daemon-reload
     systemctl --user enable --now instrukt-tick-[HOME].timer
     ");
