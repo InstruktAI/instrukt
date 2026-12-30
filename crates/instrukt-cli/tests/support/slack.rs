@@ -1542,6 +1542,32 @@ impl FakeSlack {
         ts
     }
 
+    /// A person writes a channel message that tags nobody, of which Slack tells
+    /// an app that receives the messages of its channels.
+    pub fn speak(&self, channel: &str, user: &str, text: &str, thread: Option<&str>) -> String {
+        let ts = self.say(channel, user, text, thread);
+        let mut event = json!({"type": "message", "channel_type": "channel", "channel": channel, "user": user, "text": text, "ts": ts, "event_ts": ts});
+        if let Some(thread) = thread {
+            event["thread_ts"] = json!(thread);
+        }
+        self.deliver(&format!("envelope-message-{ts}"), event);
+        ts
+    }
+
+    /// A person edits the message `ts`, of which Slack tells nobody.
+    pub fn edit_silently(&self, ts: &str, text: &str) {
+        self.rewrite(ts, text);
+    }
+
+    /// A person removes the message `ts`, of which Slack tells nobody.
+    pub fn remove_silently(&self, channel: &str, ts: &str) {
+        self.workspace
+            .lock()
+            .unwrap()
+            .messages
+            .retain(|m| m["channel"] != channel || m["ts"] != ts);
+    }
+
     fn deliver(&self, envelope: &str, event: Value) {
         self.workspace.lock().unwrap().outgoing.push_back(
             json!({"envelope_id": envelope, "type": "events_api", "accepts_response_payload": false, "payload": {"type": "event_callback", "event": event}})

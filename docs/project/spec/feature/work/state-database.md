@@ -1279,6 +1279,45 @@ kept when its connector is removed). Key: `(company, customer)`; also unique:
 | `channel` | The provider's id of the channel. |
 | `confirmed_at` | When the association was recorded. |
 
+
+**`channel_agents`** — what the one agent of a channel was given of it, by
+message id and time of last edit, without any text (added by schema migration
+79; nature: authoritative; loss cost: the agent is given the channel as one that
+was never called there; scope: per-home, one row per channel that has one agent;
+bound: single messages of the last thirty days and the thousand threads given
+most recently; removed once the channel is no longer listed or its connector or
+company is removed, and no turn of it is unsettled). Key: `(company, connector, channel)`. Its contract is
+`project/instrukt/spec/feature/company/channel-agent`.
+
+| Column | Meaning |
+| --- | --- |
+| `session` | The session that was given it. Another session's record counts as none. |
+| `given` | What it was given, as one JSON document: when the channel was read for it, how far each place was given and the messages given there. |
+| `offered`, `offered_by` | What the message `offered_by` gives it. It replaces `given` in the transaction that records that message's answer or settles it. |
+
+**`channel_thread_notes`** — the threads of such a channel in which something
+happened that no listing of the top level shows (added by schema migration 79;
+nature: authoritative; loss cost: an edited or removed reply, or a reply in an
+old thread, goes unmentioned; scope: per-home, at most one row per thread and one
+per removed message, kept until the agent was given a reading made after it, and
+removed with the channel's `channel_agents` row). Key: `(company, connector,
+channel, thread, message)`, with an empty `message` for a change that is no
+removal.
+
+| Column | Meaning |
+| --- | --- |
+| `author`, `written_us` | Who wrote a removed message and when, which the provider tells only as it reports the removal. |
+| `noted_us` | When it was noted. |
+
+**A channel's binding and turns.** The one agent of a channel is bound in
+`connected_conversations` with the channel as its `conversation` and
+`session_scope = 'channel'`. `conversation_turns.channel` (added by schema
+migration 79) names the channel whose agent a turn was dispatched to, and is
+`NULL` for every turn of a conversation's or connector's own session. A turn with
+a channel belongs to that channel's binding alone, for speaker lookup, retention
+and history alike.
+
+
 **Live connector diagnostics (`state/runner-hosts.json`):** Cross-process
 connector connection status (`connecting`, `connected`, `failed`, or `stopped`)
 and live failure cause are published atomically by the running runner into

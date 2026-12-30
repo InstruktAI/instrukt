@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde_yaml_ng::Value;
 
-use instrukt_connector::{Declaration, Rule};
+use instrukt_connector::{CHANNEL_AGENTS, Declaration, Rule};
 
 use super::_agents::COMPANY_AGENT_ROLE;
 use super::_connectors::{ConnectorAdmit, DeclaredConnector, SessionScope};
@@ -447,6 +447,20 @@ pub(super) fn check_members(value: &Value, path: &str, out: &mut Vec<KeyFinding>
     }
 }
 
+/// Why a connector's `channel_agents` cannot stand beside its other settings.
+fn agents_of_channels_conflict(fields: &serde_yaml_ng::Mapping) -> Option<&'static str> {
+    fields.get(CHANNEL_AGENTS)?;
+    let text = |name: &str| fields.get(name).and_then(Value::as_str);
+    if text("session_scope").and_then(SessionScope::parse) == Some(SessionScope::Company) {
+        return Some(
+            "`channel_agents` cannot be set with `session_scope: company`, whose one agent serves every channel already",
+        );
+    }
+    (text("admit").and_then(ConnectorAdmit::parse) == Some(ConnectorAdmit::PublicVisitors)).then_some(
+        "`channel_agents` cannot be set with `admit: public_visitors`, whose visitors reach no such agent",
+    )
+}
+
 fn check_credentials(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
     let Some(credentials) = value.as_mapping() else {
         out.push(finding(
@@ -551,6 +565,13 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
                 &join(&at, "handle"),
                 FindingKind::Missing,
                 "missing; the channel handle people address for this connector (for example `@office`)",
+            ));
+        }
+        if let Some(cause) = agents_of_channels_conflict(fields) {
+            out.push(finding(
+                &join(&at, CHANNEL_AGENTS),
+                FindingKind::InvalidValue,
+                cause,
             ));
         }
         for field in kind.fields {
@@ -1324,6 +1345,24 @@ mod tests {
         let sam = members.by_email("SAM@example.com").unwrap();
         assert_eq!(ProjectSlug::parse(&sam.name).as_ref(), Ok(&sam.key));
         assert_eq!(members.by_email("other@example.com"), None);
+    }
+
+    /// Whether `channel_agents` is refused beside `setting`.
+    fn channel_agents_conflict_with(setting: &str) -> bool {
+        let fields = yaml(&format!("{{channel_agents: [C1], {setting}}}"));
+        agents_of_channels_conflict(fields.as_mapping().unwrap()).is_some()
+    }
+
+    #[test]
+    fn a_connector_with_one_agent_for_everything_takes_no_agents_of_channels() {
+        assert!(channel_agents_conflict_with("session_scope: company"));
+        assert!(!channel_agents_conflict_with("session_scope: conversation"));
+    }
+
+    #[test]
+    fn a_connector_for_public_visitors_takes_no_agents_of_channels() {
+        assert!(channel_agents_conflict_with("admit: public_visitors"));
+        assert!(!channel_agents_conflict_with("admit: admins_only"));
     }
 
     #[test]

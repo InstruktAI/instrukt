@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use instrukt_connector::{ConversationDisplay, Incoming, Sender};
-use instrukt_core::config::{Admitted, AgentSelection, Agents, COMPANY_AGENT_ROLE, SessionScope};
+use instrukt_core::config::{Admitted, AgentSelection, Agents, COMPANY_AGENT_ROLE};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName, RunId, SessionRef, SnippetId};
 use instrukt_core::index::{GlobalIndex, IndexEntry, RoleProcedure};
@@ -19,14 +19,17 @@ use jiff::{SignedDuration, Timestamp};
 
 use super::_attachments::PreparedAttachment;
 use super::_binding::provider_conversation;
+use super::_channel::ChannelContext;
+use super::_channel_store::{Offer, given};
 use super::_cold_history::packet_for;
 use super::_context::{Captured, effective_attachments};
 use super::_delivery_identity::addressed_input_id;
 use super::_envelopes::{FramedInput, framed};
 use super::_intake::{conversation_title, default_binding_title};
+use super::_scope::BindingScope;
 use super::_store::{
     Conversation, DispatchedTurn, TurnKey, clear_rejected_dispatch, lock, record_dispatched,
-    reread, set_binding_display_title, set_binding_failure, set_binding_request,
+    record_offer, reread, set_binding_display_title, set_binding_failure, set_binding_request,
     set_binding_session, set_dispatch_command_id, set_turn_failure,
 };
 use super::{ConversationError, LOG_TARGET, envelopes};
@@ -101,19 +104,26 @@ pub(super) fn assignment(
     let role = c.role.as_str();
     let capabilities = admitted.agents().capabilities(role)?.describe();
     let scope_line = match c.session_scope {
-        SessionScope::Conversation => {
+        BindingScope::Conversation => {
             format!("Conversation: {}", provider_conversation(&c.conversation))
         }
-        SessionScope::Company => {
+        BindingScope::Channel => format!(
+            "Session scope: channel (the one agent of channel {}, for all its threads)",
+            provider_conversation(&c.conversation)
+        ),
+        BindingScope::Company => {
             "Session scope: company (shared across admitted conversations on this connector)"
                 .to_owned()
         }
     };
     let reply_line = match c.session_scope {
-        SessionScope::Conversation => {
+        BindingScope::Channel => {
+            "\nReply mode: explicit (raw turn output is not posted; `instrukt company reply --text <text>` answers under the message that calls you, or at the top level of the channel when none does; `--conversation <id>` answers in another thread of the channel; optionally publish short active-turn progress with `instrukt company status --text <text>`)"
+        }
+        BindingScope::Conversation => {
             "\nReply mode: explicit (raw turn output is not posted; send replies to members with `instrukt company reply --text <text>`, and optionally publish short active-turn progress with `instrukt company status --text <text>`)"
         }
-        SessionScope::Company => {
+        BindingScope::Company => {
             "\nReply mode: explicit (raw turn output is not posted; send replies to members with `instrukt company reply --conversation <id> --text <text>`, and optionally publish short active-turn progress with `instrukt company status --conversation <id> --text <text>`)"
         }
     };
@@ -129,6 +139,15 @@ pub(super) struct FramedDelivery {
     pub content: String,
     pub packet_ref: Option<String>,
     pub command_id: String,
+    /// What changed for the agent of its channel, when it has one.
+    pub channel: Option<ChannelContext>,
+}
+
+impl FramedDelivery {
+    /// What the message gives the agent of its channel.
+    fn gives(&self) -> Option<&str> {
+        self.channel.as_ref().map(|context| context.given.as_str())
+    }
 }
 
 /// Frame an addressed message with its freshly captured context, update the
@@ -155,6 +174,7 @@ pub(super) fn frame_delivery(
         text: &captured.text,
         attachments,
         accompanying: &captured.accompanying,
+        channel: captured.channel.as_ref(),
     })?;
     let display_label = captured.display.as_ref().map(|display| match display {
         ConversationDisplay::Channel(channel) => format!("#{channel}"),
@@ -162,18 +182,21 @@ pub(super) fn frame_delivery(
     });
     let fallback = captured.fallback_label.as_deref();
     let effective = effective_attachments(captured, incoming);
-    let title = conversation_title(
-        captured.display.as_ref(),
-        fallback,
-        &captured.text,
-        effective,
-    );
+    let title = match (c.session_scope, &display_label) {
+        (BindingScope::Channel, Some(channel)) => channel.clone(),
+        _ => conversation_title(
+            captured.display.as_ref(),
+            fallback,
+            &captured.text,
+            effective,
+        ),
+    };
     let default_title = conversation_title(None, fallback, "", &[]);
     set_binding_display_title(state, c, &title, captured.display.is_some(), &default_title)?;
 
     let content = match c.session_scope {
-        SessionScope::Conversation => base_content,
-        SessionScope::Company => {
+        BindingScope::Conversation | BindingScope::Channel => base_content,
+        BindingScope::Company => {
             let safe_conversation = envelopes::control_field(display_conversation);
             let mut body = format!(
                 "Company conversation turn\nConnector: {}\nConversation: {safe_conversation}\nDirect: {}\n",
@@ -232,6 +255,7 @@ pub(super) fn frame_delivery(
         content,
         packet_ref,
         command_id,
+        channel: captured.channel.clone(),
     })
 }
 
@@ -385,6 +409,8 @@ pub(super) fn start_conversation_session(
     let state = RunnerState::new(home);
     let invocation = RuntimeInvocation::acquire(home, LOCK_WAIT)?;
     let choices = role_choices(admitted, &c.company, &c.role)?;
+    // A session that is started again opens with what it was first asked.
+    let gives = framed.gives().filter(|_| c.request.is_none());
     let mut request = match &c.request {
         Some(raw) => serde_json::from_str::<RuntimeStart>(raw)?,
         None => {
@@ -453,6 +479,8 @@ pub(super) fn start_conversation_session(
             boundary: &framed.boundary,
             packet_ref: packet_ref.as_deref(),
             reply_reference: incoming.reply_reference.as_deref(),
+            channel: c.channel(),
+            gives,
             now,
         },
     )?;
@@ -552,6 +580,8 @@ pub(super) fn send_to_bound_session(
                     boundary: &framed.boundary,
                     packet_ref: framed.packet_ref.as_deref(),
                     reply_reference: incoming.reply_reference.as_deref(),
+                    channel: c.channel(),
+                    gives: framed.gives(),
                     now,
                 },
             )
@@ -585,6 +615,10 @@ pub(super) struct ReplaySend<'a> {
     pub binding: &'a Conversation,
     pub session: &'a SessionRef,
     pub command_id: &'a str,
+    /// The message that is sent again, and what it gives the agent of its
+    /// channel now.
+    pub message: TurnKey<'a>,
+    pub gives: Option<&'a str>,
     pub content: &'a str,
     pub turn_files: &'a [TurnFile],
     pub now: Timestamp,
@@ -599,6 +633,8 @@ pub(super) fn replay_dispatched_send(replay: &ReplaySend<'_>) -> Result<(), Conv
         binding: c,
         session,
         command_id,
+        ref message,
+        gives,
         content,
         turn_files,
         now,
@@ -614,7 +650,13 @@ pub(super) fn replay_dispatched_send(replay: &ReplaySend<'_>) -> Result<(), Conv
         &thread,
         Some(&c.semantic_key),
     )?;
-    match adapter.dispatch_send(session, command_id, content, turn_files, &mut || Ok(())) {
+    let state = RunnerState::new(home);
+    let mut offer = || match c.channel().zip(gives) {
+        Some((channel, given)) => record_offer(&state, message, Offer { channel, given })
+            .map_err(|err| RuntimeError::Refused(err.to_string())),
+        None => Ok(()),
+    };
+    match adapter.dispatch_send(session, command_id, content, turn_files, &mut offer) {
         Ok(()) => Ok(()),
         Err(
             DispatchError::BeforeWrite(error)
@@ -710,11 +752,25 @@ pub(super) enum DispatchStep {
         session: SessionRef,
         command_id: Option<String>,
     },
-    /// The effective receiving session changed under the binding lock after
-    /// framing; return to the outer loop to recapture and reframe before sending.
+    /// The effective receiving session, or what it was given of its channel,
+    /// changed under the binding lock after framing; return to the outer loop to recapture and reframe before sending.
     ReceiverChanged,
     WaitHealthy(Option<HealthyWait>),
     Failed(String),
+}
+
+/// Whether an earlier message gave the agent of the channel something after
+/// `framed` was compared with what it had.
+fn given_since(
+    state: &RunnerState,
+    c: &Conversation,
+    framed: &FramedDelivery,
+) -> Result<bool, ConversationError> {
+    let Some((channel, context)) = c.channel().zip(framed.channel.as_ref()) else {
+        return Ok(false);
+    };
+    let now = given(state, &c.company, &c.connector, channel, c.session.as_ref())?;
+    Ok(now.map(|given| given.read_us()) != context.compared_with_us)
 }
 
 /// Acquire the binding lock, adopt replacements / succeed / roll over if
@@ -844,6 +900,11 @@ pub(super) fn dispatch_once_blocking(ctx: &DeliveryContext<'_>) -> DispatchStep 
                 state: thread.state(),
                 native_status: thread.native_status,
             }));
+        }
+        match given_since(&state, &current, framed) {
+            Ok(false) => {}
+            Ok(true) => return DispatchStep::ReceiverChanged,
+            Err(error) => return DispatchStep::Failed(error.to_string()),
         }
         match send_to_bound_session(&current_ctx, &session) {
             Ok(()) => {

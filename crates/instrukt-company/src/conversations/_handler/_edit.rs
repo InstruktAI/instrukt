@@ -145,7 +145,7 @@ impl ConversationHandler {
         shutdown: &mut watch::Receiver<bool>,
     ) -> Result<bool, KeyedOutcome> {
         let state = RunnerState::new(&self.home);
-        match turn_may_be_pruned(&state, k, incoming.written_at) {
+        match turn_may_be_pruned(&state, k, incoming.channel.as_deref(), incoming.written_at) {
             Ok(false) => {}
             Ok(true) => return Ok(false),
             Err(error) => {
@@ -221,6 +221,7 @@ mod tests {
             replied_at: None,
             edited_at: Some(edit.at),
             edit_feedback_at: None,
+            channel: None,
             updated_at: edit.at,
         }
     }

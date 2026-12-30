@@ -153,8 +153,8 @@ pub(crate) fn install_fixture() {
             Field {
                 name: "context_messages",
                 rule: Rule::PositiveCount {
-                    default: 30,
-                    meaning: "the largest number of earlier messages that accompany an addressed message: a positive whole number; 30 when omitted",
+                    default: instrukt_connector::DEFAULT_CONTEXT_MESSAGES,
+                    meaning: "the largest number of earlier messages that accompany an addressed message: a positive whole number; 10 when omitted",
                 },
             },
         ],
@@ -215,8 +215,8 @@ pub(crate) fn install_fixture() {
             Field {
                 name: "context_messages",
                 rule: Rule::PositiveCount {
-                    default: 30,
-                    meaning: "the largest number of earlier messages that accompany an addressed message: a positive whole number; 30 when omitted",
+                    default: instrukt_connector::DEFAULT_CONTEXT_MESSAGES,
+                    meaning: "the largest number of earlier messages that accompany an addressed message: a positive whole number; 10 when omitted",
                 },
             },
         ],

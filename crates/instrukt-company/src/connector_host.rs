@@ -19,8 +19,8 @@ use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use instrukt_connector::{
-    Clock, Connector, ConnectorError, Declared, Inbox, Incoming, Kind, PermissionCheck,
-    SecretResolver,
+    ChannelNote, Clock, Connector, ConnectorError, Declared, Inbox, Incoming, Kind,
+    PermissionCheck, SecretResolver,
 };
 use instrukt_core::config::{
     Admitted, AdmittedConversationRoute, AdmittedSecrets, COMPANY_AGENT_ROLE, Current, Env,
@@ -30,6 +30,7 @@ use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_outside::Wait;
 use instrukt_runner::interfaces::{CompanyPorts, ConversationPublisher};
+use instrukt_runner::state::RunnerState;
 use jiff::Timestamp;
 use serde_yaml_ng::Value;
 
@@ -697,6 +698,24 @@ impl Inbox for HostInbox {
         }
         conversations::record_member_joined(home, company, key, member, connectors.now())
             .map_err(|error| ConnectorError::new(error.to_string()))
+    }
+
+    fn channel_changed(&self, note: ChannelNote) -> Result<(), ConnectorError> {
+        let Connection {
+            home,
+            connectors,
+            company,
+            key,
+            ..
+        } = self.connection.as_ref();
+        conversations::note_channel_change(
+            &RunnerState::new(home),
+            company,
+            key,
+            &note,
+            connectors.now(),
+        )
+        .map_err(|error| ConnectorError::new(error.to_string()))
     }
 
     fn connected(&self) {

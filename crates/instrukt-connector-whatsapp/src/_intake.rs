@@ -477,6 +477,7 @@ fn translate_message(
         registration: Some(route.canonical_registration.to_owned()),
         reply_reference: Some(reply_reference),
         edit: None,
+        channel: None,
     }))
 }
 

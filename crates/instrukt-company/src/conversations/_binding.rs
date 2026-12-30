@@ -21,6 +21,7 @@ use instrukt_runner::keyed;
 use instrukt_runner::state::{self, StateError};
 use sha2::{Digest, Sha256};
 
+use super::_scope::BindingScope;
 use super::_store::{COMPANY_SCOPE_CONVERSATION, company_key};
 use super::ConversationError;
 
@@ -221,12 +222,13 @@ pub(super) fn company_binding_matches_turn_sql(
 /// Centralized SQL predicate matching a `session_scope = 'company'` binding's
 /// sentinel (`binding_conv_expr`) to the `conversation_turns` rows (`turn_alias`)
 /// it owns: strictly partitioned by registration namespace AND excluding turns
-/// owned by a `session_scope = 'conversation'` binding.
+/// owned by a `session_scope = 'conversation'` binding or by a channel's agent.
 pub(super) fn company_owned_turns_sql(turn_alias: &str, binding_conv_expr: &str) -> String {
     let matches_namespace =
         company_binding_matches_turn_sql(binding_conv_expr, &format!("{turn_alias}.conversation"));
     format!(
         "({matches_namespace} \
+          AND {turn_alias}.channel IS NULL \
           AND NOT EXISTS ( \
               SELECT 1 FROM connected_conversations cc \
               WHERE cc.company = {turn_alias}.company \
@@ -235,6 +237,23 @@ pub(super) fn company_owned_turns_sql(turn_alias: &str, binding_conv_expr: &str)
                 AND cc.session_scope = 'conversation' \
           ))"
     )
+}
+
+/// Centralized SQL predicate matching a binding's conversation column
+/// (`binding_conv_expr`) to the `conversation_turns` rows (`turn_alias`) that
+/// the session bound under `scope` was given.
+pub(super) fn owned_turns_sql(
+    scope: BindingScope,
+    turn_alias: &str,
+    binding_conv_expr: &str,
+) -> String {
+    match scope {
+        BindingScope::Conversation => format!(
+            "({turn_alias}.conversation = {binding_conv_expr} AND {turn_alias}.channel IS NULL)"
+        ),
+        BindingScope::Company => company_owned_turns_sql(turn_alias, binding_conv_expr),
+        BindingScope::Channel => format!("({turn_alias}.channel = {binding_conv_expr})"),
+    }
 }
 
 /// Validate a serialized credential-free [`ReplyReferenceEnvelope`] against
@@ -714,6 +733,7 @@ mod tests {
             registration: None,
             reply_reference: None,
             edit: None,
+            channel: None,
         };
         assert!(validate_incoming_context(&file_only, Some(reg)).is_err());
 

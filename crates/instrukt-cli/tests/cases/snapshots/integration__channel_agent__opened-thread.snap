@@ -1,0 +1,12 @@
+---
+source: crates/instrukt-cli/tests/cases/channel-agent.rs
+expression: "String::from_utf8(opened.get_output().stdout.clone()).unwrap()"
+---
+--- Anna <anna@example.com> · message=1700000001.000100 · 2023-11-14 22:13 UTC
+Roof on the Mill
+--- UBRAM <bram@example.com> · message=1700000007.000100 · 2023-11-14 22:13 UTC
+The roof is measured.
+--- UBRAM <bram@example.com> · message=1700000008.000100 · 2023-11-14 22:13 UTC
+The roof is ordered.
+--- UBRAM <bram@example.com> · message=1700000009.000100 · 2023-11-14 22:13 UTC
+The roof is delivered.

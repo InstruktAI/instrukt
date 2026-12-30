@@ -310,6 +310,7 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
             registration: None,
             reply_reference: None,
             edit: None,
+            channel: None,
         },
         visitor_trigger: None,
     };

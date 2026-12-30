@@ -1,10 +1,11 @@
 //! Slack history traversal for reconnect watermark read-back
 //! (`project/instrukt/spec/feature/company/slack-connector`).
+use super::_history::mark;
 use super::{
     AddressEvidence, Incoming, Me, Slack, SlackError, addressed_sender, ts_micros, ts_time,
 };
-use instrukt_connector::{ReadBackError, ReadBackPage};
-use jiff::Timestamp;
+use instrukt_connector::{PostMark, ReadBackError, ReadBackPage, ThreadListing};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -17,6 +18,10 @@ use serde_json::Value;
 /// so all recovered items from those pages and all other channels still
 /// complete and advance the reconnect watermark.
 pub const MAX_HISTORY_PAGES_PER_CHANNEL: usize = 50;
+
+/// How far back a reconnect reads the threads of a channel with one agent to
+/// their end: an edited or removed reply shows in no other listing.
+const THREADS_COMPARED: SignedDuration = SignedDuration::from_hours(30 * 24);
 
 #[derive(Serialize, Deserialize)]
 enum Listing {
@@ -31,6 +36,10 @@ enum Listing {
         channel: String,
         direct: bool,
         parent: String,
+        /// The posts listed so far, of a thread that is read to its end for the
+        /// agent of its channel; `None` for every other thread.
+        #[serde(default)]
+        marks: Option<Vec<PostMark>>,
     },
 }
 
@@ -69,7 +78,7 @@ impl Slack {
             Some(position) => serde_json::from_str(&position).map_err(failed)?,
             None => vec![Request::new(Listing::Channels)],
         };
-        let request = pending
+        let mut request = pending
             .pop()
             .ok_or_else(|| failed("empty Slack read-back position"))?;
         if let Listing::History {
@@ -87,6 +96,7 @@ impl Slack {
                 max_history_pages,
             );
             return Ok(ReadBackPage {
+                threads: Vec::new(),
                 items: Vec::new(),
                 next: continuation(&pending)?,
             });
@@ -108,17 +118,19 @@ impl Slack {
                 vec![("channel", channel.as_str())],
             ),
             Listing::Replies {
-                channel, parent, ..
-            } => (
-                "conversations.replies",
-                "messages",
-                vec![
-                    ("channel", channel.as_str()),
-                    ("ts", parent.as_str()),
-                    ("oldest", oldest.as_str()),
-                    ("inclusive", "true"),
-                ],
-            ),
+                channel,
+                parent,
+                marks,
+                ..
+            } => {
+                let mut form = vec![("channel", channel.as_str()), ("ts", parent.as_str())];
+                match marks {
+                    // Metadata tells the app's own notices apart.
+                    Some(_) => form.push(("include_all_metadata", "true")),
+                    None => form.extend([("oldest", oldest.as_str()), ("inclusive", "true")]),
+                }
+                ("conversations.replies", "messages", form)
+            }
         };
         form.push(("limit", "200"));
         if !request.cursor.is_empty() {
@@ -145,6 +157,7 @@ impl Slack {
                         max_history_pages,
                     );
                     return Ok(ReadBackPage {
+                        threads: Vec::new(),
                         items: Vec::new(),
                         next: continuation(&pending)?,
                     });
@@ -160,6 +173,7 @@ impl Slack {
                 if method == "conversations.replies" && cause == "thread_not_found" =>
             {
                 return Ok(ReadBackPage {
+                    threads: Vec::new(),
                     items: Vec::new(),
                     next: continuation(&pending)?,
                 });
@@ -183,6 +197,11 @@ impl Slack {
         }
         let mut items = Vec::new();
         let mut children = Vec::new();
+        let mut listed = Vec::new();
+        let mut threads = Vec::new();
+        // How far back a channel with one agent is compared with what that
+        // agent was given.
+        let recent = self.api.endpoint.gate.now() - THREADS_COMPARED;
         for item in page {
             match &request.listing {
                 Listing::Channels => {
@@ -211,15 +230,18 @@ impl Slack {
                         continue;
                     }
                     let has_replies = item["reply_count"].as_u64().unwrap_or(0) > 0;
+                    let whole = self.channel_agents.contains(channel);
+                    let since = if whole { from.min(recent) } else { from };
                     if item["latest_reply"]
                         .as_str()
                         .and_then(ts_time)
-                        .map_or(has_replies, |latest| latest >= from)
+                        .map_or(has_replies, |latest| latest >= since)
                     {
                         children.push(Listing::Replies {
                             channel: channel.clone(),
                             direct: *direct,
                             parent: ts.to_owned(),
+                            marks: whole.then(Vec::new),
                         });
                     }
                 }
@@ -227,7 +249,11 @@ impl Slack {
                     channel,
                     parent,
                     direct,
+                    marks,
                 } => {
+                    if marks.is_some() {
+                        listed.extend(mark(item, &me));
+                    }
                     if item["ts"].as_str() != Some(parent)
                         && let Some(message) = recover(
                             &self.api.connector,
@@ -242,6 +268,22 @@ impl Slack {
                         items.push(message);
                     }
                 }
+            }
+        }
+        if let Listing::Replies {
+            channel,
+            parent,
+            marks: Some(marks),
+            ..
+        } = &mut request.listing
+        {
+            marks.append(&mut listed);
+            if next.is_empty() {
+                threads.push(ThreadListing {
+                    channel: channel.clone(),
+                    thread: parent.clone(),
+                    posts: std::mem::take(marks),
+                });
             }
         }
         if !next.is_empty() {
@@ -281,6 +323,7 @@ impl Slack {
         }
         pending.extend(children.into_iter().rev().map(Request::new));
         Ok(ReadBackPage {
+            threads,
             items,
             next: continuation(&pending)?,
         })
@@ -372,6 +415,7 @@ fn recover(
             registration: None,
             reply_reference: None,
             edit,
+            channel: (!direct).then(|| channel.to_owned()),
         },
         format!("https://app.slack.com/archives/{channel}/p{timestamp}"),
     )))
@@ -566,10 +610,98 @@ mod tests {
             api,
             context_messages: 20,
             customer_channels: false,
+            channel_agents: Default::default(),
             identities: Arc::new(Mutex::new(HashMap::new())),
             names: Arc::new(Mutex::new(HashMap::new())),
         };
         (slack, server)
+    }
+
+    #[tokio::test]
+    async fn a_page_of_a_channel_counts_messages_and_not_slacks_own_notices() {
+        use instrukt_connector::{ChannelHistory as _, TopLevel};
+        let (slack, server) = mock_slack(|method, payload| match method {
+            "auth.test" => json!({"ok": true, "user_id": "UAGENT", "bot_id": "BAGENT", "team_id": "T1"}),
+            "conversations.history" if payload.contains("cursor=p2") => json!({
+                "ok": true,
+                "messages": [{"ts": "1700000001.000100", "user": "U1", "text": "roof"}],
+                "response_metadata": {"next_cursor": ""}
+            }),
+            "conversations.history" => json!({
+                "ok": true,
+                "messages": [
+                    {"ts": "1700000003.000100", "user": "U1", "subtype": "channel_join", "text": "joined"},
+                    {"ts": "1700000002.000100", "user": "U2", "subtype": "channel_join", "text": "joined"}
+                ],
+                "response_metadata": {"next_cursor": "p2"}
+            }),
+            other => panic!("unexpected Slack method {other}"),
+        })
+        .await;
+        let page = TopLevel::Page {
+            before: None,
+            limit: 2,
+        };
+        let posts = slack.top_level("C1", page).await.unwrap();
+        server.abort();
+        let ids: Vec<_> = posts.into_iter().map(|post| post.id).collect();
+        assert_eq!(ids, ["1700000001.000100"]);
+    }
+
+    #[tokio::test]
+    async fn a_thread_of_a_channel_with_one_agent_is_listed_once_and_to_its_end() {
+        let now = jiff::Timestamp::now().as_second();
+        let id = |seconds_ago: i64| format!("{}.000100", now - seconds_ago);
+        let (root, reply, last) = (id(9_000), id(8_000), id(7_000));
+        let replies = (root.clone(), reply.clone(), last.clone());
+        let listed = root.clone();
+        let (mut slack, server) = mock_slack(move |method, payload| match method {
+            "auth.test" => json!({"ok": true, "user_id": "UAGENT", "bot_id": "BAGENT", "team_id": "T1"}),
+            "users.conversations" => json!({"ok": true, "channels": [{"id": "C1", "is_im": false}], "response_metadata": {"next_cursor": ""}}),
+            "conversations.history" => json!({
+                "ok": true,
+                "messages": [{"ts": listed, "user": "U1", "text": "roof", "reply_count": 2, "latest_reply": replies.2}],
+                "response_metadata": {"next_cursor": ""}
+            }),
+            "conversations.replies" if payload.contains("cursor=p2") => json!({
+                "ok": true,
+                "messages": [{"ts": replies.2, "thread_ts": replies.0, "user": "U1", "text": "delivered"}],
+                "response_metadata": {"next_cursor": ""}
+            }),
+            "conversations.replies" => json!({
+                "ok": true,
+                "messages": [
+                    {"ts": replies.0, "thread_ts": replies.0, "user": "U1", "text": "roof"},
+                    {"ts": replies.1, "thread_ts": replies.0, "user": "U1", "text": "ordered"}
+                ],
+                "response_metadata": {"next_cursor": "p2"}
+            }),
+            other => panic!("unexpected Slack method {other}"),
+        })
+        .await;
+        slack.channel_agents = ["C1".to_owned()].into();
+
+        // Everything in the thread was written before the reconnect's window.
+        let from = ts_time(&id(60)).unwrap();
+        let mut position = None;
+        let mut threads = Vec::new();
+        loop {
+            let page = slack
+                .history_page_with_cap(from, position, 2)
+                .await
+                .unwrap();
+            threads.extend(page.threads);
+            position = page.next;
+            if position.is_none() {
+                break;
+            }
+        }
+        server.abort();
+        let listed: Vec<(String, Vec<String>)> = threads
+            .into_iter()
+            .map(|t| (t.thread, t.posts.into_iter().map(|post| post.id).collect()))
+            .collect();
+        assert_eq!(listed, [(root.clone(), vec![root, reply, last])]);
     }
 
     #[tokio::test]

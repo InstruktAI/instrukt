@@ -15,6 +15,7 @@ use instrukt_runner::state::{self, RunnerState};
 use serde::Serialize;
 
 use super::_delivery_identity::addressed_input_id;
+use super::_scope::BindingScope;
 use super::ConversationError;
 use super::envelopes::{self, Span};
 
@@ -288,12 +289,21 @@ pub(super) fn membership(home: &Home) -> Result<Arc<dyn ColdMembership>, Convers
         ).map_err(state::sql(path))?;
         let bindings = query.query_map([], |row| Ok((row.get::<_,Option<String>>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,Option<String>>(3)?,row.get::<_,bool>(4)?,row.get::<_,i32>(5)? != 0))).map_err(state::sql(path))?
             .collect::<Result<Vec<_>,_>>().map_err(state::sql(path))?;
-        let company_owned = super::_binding::company_owned_turns_sql("t", "c.conversation");
+        let owned = [
+            BindingScope::Conversation,
+            BindingScope::Company,
+            BindingScope::Channel,
+        ]
+        .map(|scope| {
+            let turns = super::_binding::owned_turns_sql(scope, "t", "c.conversation");
+            format!("(c.session_scope='{}' AND {turns})", scope.as_str())
+        })
+        .join(" OR ");
         let mut query = conn.prepare(&format!(
             "SELECT c.semantic_key,t.conversation,t.message,t.boundary,t.dispatch_command_id,t.observed_run_id,t.retry_count,t.packet_ref
              FROM connected_conversations c JOIN conversation_turns t ON t.company=c.company AND t.connector=c.connector
              WHERE c.company=?1 AND (t.dispatch_command_id IS NOT NULL OR t.observed_run_id IS NOT NULL OR t.retry_count > 0) AND
-             ((c.session_scope='conversation' AND c.conversation=t.conversation) OR (c.session_scope='company' AND {company_owned}))
+             ({owned})
              ORDER BY c.semantic_key,t.conversation,t.message"
         )).map_err(state::sql(path))?;
         let requests = query.query_map([company.as_str()], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,Option<String>>(3)?,row.get::<_,Option<String>>(4)?,row.get::<_,Option<String>>(5)?,row.get::<_,u32>(6)?,row.get::<_,Option<String>>(7)?))).map_err(state::sql(path))?

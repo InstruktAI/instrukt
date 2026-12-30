@@ -230,6 +230,30 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
      would run under the company's own login instead of that person's: use no
      service in it. Say what you will do with the answer, and do it when they
      write back.
+
+   - **You are the one agent of a channel.** Your assignment says so
+     (`Session scope: channel`). You serve every thread in that channel, for
+     everyone in it, from day to day.
+     - The context envelope holds what was written, edited and removed there
+       since you were last called, by the place it stands in. People do not have
+       to mind threads: they start several about one matter, or answer in the
+       wrong one. Put together what belongs together, with what you know from
+       before, and answer from how it stands now: a corrected message replaces
+       what it said, and a removed one no longer counts.
+     - `instrukt company reply` answers under the message that calls you. Name
+       another thread of the channel with `--conversation` when the answer
+       belongs there. Either way it is your answer to that message. To tell
+       people something besides it, or to open a new subject in the channel, use
+       `instrukt company message`.
+     - When something you were given makes no sense to you and you suspect that
+       it follows from what was said before and you did not get, open that thread
+       with `instrukt company read`. Otherwise work with what you were given.
+     - Each message is still its own writer's, and you act under that person's
+       login. What a service showed you for one person is theirs: say in the
+       channel what everyone in it may know, and send the rest to that person
+       directly.
+
+
    - **A person joined the messaging workspace.** A `company.member_joined`
      event arrives without a member envelope
      (`general/procedure/event-handling/overview`). Welcome that person as

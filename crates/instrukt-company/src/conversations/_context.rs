@@ -13,6 +13,7 @@ use instrukt_connector::{
 use instrukt_core::ids::{ProjectSlug, SessionRef};
 
 use super::_binding::provider_conversation;
+use super::_channel::ChannelContext;
 use super::_delivery_identity::{answer_address, matches_post_origin, validate_post_origin};
 use super::LOG_TARGET;
 
@@ -28,6 +29,9 @@ pub(super) struct Captured {
     /// Optional authoritative ordered attachment references from the addressed
     /// record (`None` preserves `Incoming.attachments`; `Some(list)` replaces it).
     pub attachments: Option<Vec<Attachment>>,
+    /// What changed in the channel, for the one agent that serves it; it then
+    /// takes the place of `accompanying`.
+    pub channel: Option<ChannelContext>,
 }
 
 /// Effective ordered attachments for an addressed turn: `captured.attachments`
@@ -248,6 +252,7 @@ pub(super) async fn capture(
             left_out: selector.left_out(),
         },
         attachments: source.attachments,
+        channel: None,
     })
 }
 
@@ -985,6 +990,7 @@ mod tests {
             registration: None,
             reply_reference: None,
             edit: None,
+            channel: None,
         };
         // Opening file-only message where notification omitted attachments: Some(vec![graph_att]) supplies it.
         let captured_with_graph = Captured {
@@ -993,6 +999,7 @@ mod tests {
             text: String::new(),
             accompanying: Default::default(),
             attachments: Some(vec![graph_att.clone()]),
+            channel: None,
         };
         assert_eq!(
             effective_attachments(&captured_with_graph, &incoming),
@@ -1006,6 +1013,7 @@ mod tests {
             text: String::new(),
             accompanying: Default::default(),
             attachments: None,
+            channel: None,
         };
         assert_eq!(
             effective_attachments(&captured_none, &incoming),
@@ -1018,6 +1026,7 @@ mod tests {
             text: String::new(),
             accompanying: Default::default(),
             attachments: Some(vec![]),
+            channel: None,
         };
         assert!(effective_attachments(&captured_empty, &incoming).is_empty());
     }

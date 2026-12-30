@@ -266,6 +266,7 @@ impl Fixture {
             registration: None,
             reply_reference: None,
             edit: None,
+            channel: None,
         };
         let prepared: Arc<[PreparedAttachment]> = Arc::from(
             prepare_attachments(
@@ -292,6 +293,7 @@ impl Fixture {
             text: incoming.text.clone(),
             accompanying: Default::default(),
             attachments: None,
+            channel: None,
         };
         let framed =
             frame_delivery(&state, &binding, &incoming, &sender, &captured, &prepared).unwrap();
@@ -402,6 +404,7 @@ async fn enriched_display_replaces_connector_fallback_title() {
         text: f.incoming.text.clone(),
         accompanying: Default::default(),
         attachments: None,
+        channel: None,
     };
     let _ = frame_delivery(&f.state, &f.binding, &f.incoming, &f.sender, &enriched, &[]).unwrap();
     let bound = reread(&f.state, &f.binding).unwrap().unwrap();
@@ -433,6 +436,13 @@ async fn replay_dispatched_send_forwards_turn_files_to_adapter() {
         binding: &f.binding,
         session: &session,
         command_id: &f.framed.command_id,
+        message: TurnKey {
+            company: &f.binding.company,
+            connector: &f.binding.connector,
+            conversation: &f.binding.conversation,
+            message: "sent-again",
+        },
+        gives: None,
         content: &f.framed.content,
         turn_files: &f.files,
         now: f.now,
