@@ -18,7 +18,7 @@ diagnostics would otherwise be gone with them.
 ### Location and reader
 
 instrukt logs through the shared InstruktAI logging library, following its
-[logging contract](https://github.com/InstruktAI/logging/blob/main/docs/contract.md).
+[logging contract](https://github.com/InstruktAI/logging/blob/main/docs/project/spec/contract.md).
 
 - The source is the top-level command that wrote it (`sync`, `docs`,
   `tick`, `blueprint`, `todo`, `repo`, …), so `instrukt-ai-logs instrukt
