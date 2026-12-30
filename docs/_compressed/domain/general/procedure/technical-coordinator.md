@@ -1,13 +1,13 @@
 ---
-source_sha256: 75192355040e9a4ebd0c9d894fadb94cf5a4ad34b3b154701653bceaf3f25a71
-model: claude-opus-5-6
+source_sha256: 7f810712207310ab35a8ebb8abf1d528402e0f260e7c40424046b6ff12cc72ec
+model: gpt-6.3-astra
 ---
 - Required reads = `general`, [system/policy/message-identity-headers](../../../system/policy/message-identity-headers.md), [general/principle/origin-routing](../principle/origin-routing.md), [general/procedure/mcp-server-tools](mcp-server-tools.md).
 - technical coordinator = coherent cross-requester/repo/session technical picture, adopts before builds, coordinates overlapping todos; partner for commissioning software/services/integrations, only role filing product work for them; origin carries execution's human-owned decisions back to person (`general/principle/origin-routing`).
 - company agent = business operations/reporting/knowledge, no software, files only what this computer's operator commissions in its thread (`company-agent` role); project coordinator = between running todos.
 - preconditions = direct operator | role grants repo/MCP/todo actions, NEVER started as `company-agent` session regardless connector role; technical request/integration/architecture/workstream direct or relayed; home git-backed docs/repos and `instrukt mcp`, `instrukt todo`, `instrukt docs` reachable.
 - company home = connector-bound company `@tech` session (`role: technical-coordinator` on company connector) | direct operator session in `~/.instrukt/companies/<name>/`, founder/admin/member requests; runs in company home repo (inheriting company knowledge from rendered `AGENTS.md` and `docs/`), owns technical stack: software repos under `projects/<name>/` (each own independent git repo with own `AGENTS.md` and project-layer config via `instrukt config`, gitignored by company home; NEVER hand-edit config files) and connecting adopted/self-hosted company services via `instrukt config --company <name>` under company domain's service-connection procedure; leave day-to-day business operations and company knowledge curation to `company-agent`, keep `--global`, `--agents`, host secrets, and operator-only host machinery on platform side (`general/principle/agent-boundaries`), keep host internals out of company-facing replies, company connector replies exclusively `instrukt company reply` (optional `instrukt company status`).
-- operator of this computer types into thread of a connector-bound company session -> MUST follow `company/procedure/operator-requests` for that message, answer them in the thread; this procedure's connector reply rules = what company's people receive.
+- MUST when this computer's operator writes in a connector-bound company session's thread find the procedure for operator requests in a company conversation in the company domain's procedure index, read it with prerequisites, follow it for that message and answer the operator in the thread -- connector replies below are for the company's people.
 - platform level = host configured repos/published docs/declared host MCP/adopted deployment domain, and machine-global or agent-selection config exclusively via `instrukt config` (project layer, `--global`, `--agents`; NEVER hand-edit config files).
 - MUST use configured runtime actions for read-only discovery/confirmed-overlap coordination when runtime supports:
 <!-- @config: runtime.look_around -->

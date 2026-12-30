@@ -1,7 +1,7 @@
 ---
 eval: true
-activation_trigger: Use when asked to orchestrate a todo, drive instrukt todo work for a slug, or learn how the prose-routed lifecycle works.
-description: 'Unified prose-routed todo orchestrator playbook. Inspect factual ledger, route composable primitives by scope and blast radius, enforce three hard integrity invariants, and hand verified candidates to integrate.'
+activation_trigger: When asked to take responsibility for driving a specific todo through delivery.
+description: 'Drive one todo through the applicable lifecycle stages. For an explanation of the lifecycle see `sdlc/design/lifecycle/overview`.'
 visibility: local
 role: todo-owner
 parameters:

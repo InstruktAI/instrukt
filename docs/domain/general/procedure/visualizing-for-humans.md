@@ -1,6 +1,6 @@
 ---
 description: 'Pick cheapest rendered visual (table/Mermaid; canvas rarely), inline for one-offs or served scratchpad for changing material.'
-activation_trigger: 'Human asks to see/draw/sketch/map/diagram/visualize, a picture beats prose, or before starting any canvas/whiteboard/drawing server.'
+activation_trigger: When preparing an explanatory visual of structure, sequence, decisions or responsibilities, including before starting a canvas, whiteboard or drawing server.
 ---
 
 # Visualizing for Humans — Procedure
