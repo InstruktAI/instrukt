@@ -86,13 +86,13 @@ Without a reading the adapter reports an error, never room.
 
 ### Project cloning
 
-An adapter can make sure a repository is a project in its runtime's own folder
-for projects (`ensure_project`, declared as `Capability::ProjectClone`),
-returning whether the repository is ready (with the runtime's project identity
-and folder), being fetched (with the runtime's project identity), or failed
-(with a credential-free cause and when the attempt ended, when reported).
-Repeating the call never makes a second clone or project; an adapter without
-this ability reports the missing capability.
+An adapter can make sure a repository (`owner/name`) is a project in its
+runtime's own folder for projects (`ensure_project`, declared as
+`Capability::ProjectClone`), returning whether the repository is ready (with
+the runtime's project identity and folder), being fetched (with the runtime's
+project identity), or failed (with the cause). Repeating the call never makes a
+second clone or project; an adapter without this ability reports the missing
+capability.
 
 <!-- /planned:agents-get-their-surroundings-in-shape -->
 

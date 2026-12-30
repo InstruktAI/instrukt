@@ -1107,6 +1107,12 @@ fn a_build_computer_takes_a_project_it_has_the_code_of_without_a_check() -> anyh
     home.repo.commit("docs: write ahead");
     home.repo.git(["push", "--quiet", "origin", "main"]);
 
+    let remotes = laptop.env.path("remotes");
+    std::fs::create_dir_all(remotes.join("acme"))?;
+    let origin = home.repo.git(["remote", "get-url", "origin"]);
+    std::os::unix::fs::symlink(origin.trim(), remotes.join("acme/demo.git"))?;
+    redirect_github(&laptop.env, &remotes)?;
+
     let laptop_home = Home::at_user_home(laptop.env.home().to_path_buf());
     let published = laptop_home.publication_state_dir();
     std::fs::remove_dir_all(&published)?;
@@ -1179,28 +1185,59 @@ fn a_build_computer_takes_a_project_it_has_the_code_of_without_a_check() -> anyh
     Ok(())
 }
 
+/// Rewrites GitHub URLs in `env`'s isolated `.gitconfig` to `remotes/` so
+/// clones stay offline and local.
+fn redirect_github(env: &TestEnv, remotes: &std::path::Path) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    let mut cfg = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(env.home().join(".gitconfig"))?;
+    writeln!(
+        cfg,
+        "\n[url \"{}/\"]\n\tinsteadOf = git@github.com:\n\tinsteadOf = https://github.com/",
+        remotes.display()
+    )?;
+    Ok(())
+}
+
 #[test]
-fn a_failed_project_fetch_is_reported_without_credentials_and_waits_before_retrying()
--> anyhow::Result<()> {
+fn a_failed_project_fetch_is_reported_and_waits_before_retrying() -> anyhow::Result<()> {
     let cluster = NatsServer::shared_by(&[HOME, LAPTOP, ASKER]);
     let (home, laptop) = home_and_laptop(&cluster)?;
     set_runner(&laptop.env, "build_computer", true.into())?;
     _links::link(&home.env, &laptop.env);
     _room::load(&laptop.env, 32, 0.0);
 
-    // Point home's origin at a broken address carrying credentials; neither
-    // the offer nor any reported failure may carry them.
-    home.repo.git([
-        "remote",
-        "set-url",
-        "origin",
-        "http://alice:ghp_topsecret@127.0.0.1:1/acme/broken.git?token=secretquery",
-    ]);
+    let remotes = laptop.env.path("remotes");
+    std::fs::create_dir_all(&remotes)?;
+    redirect_github(&laptop.env, &remotes)?;
     let laptop_home = Home::at_user_home(laptop.env.home().to_path_buf());
     std::fs::remove_dir_all(laptop_home.publication_state_dir())?;
     t3_readiness::withdraw_project(laptop.env.home(), laptop.repo.path());
 
     let _runner = answering(&cluster, &laptop, LAPTOP)?;
+    let write_tokens = || {
+        laptop
+            .rt
+            .calls()
+            .iter()
+            .filter(|call| call.contains("source-control:write"))
+            .count()
+    };
+
+    // Without a named repository, the build computer declines for lacking the
+    // code and starts no fetch.
+    assert_eq!(
+        offer_of(&cluster, LAPTOP)?,
+        Some(Offer::Closed {
+            reason: "it does not have the project's code".into(),
+        })
+    );
+    assert_eq!(write_tokens(), 0);
+
+    // With a repository that cannot be cloned, the failure cause is shown and
+    // not retried every round within the cooldown.
     change(&home, "first");
     home.tick();
     let readiness_dir = laptop.env.path("t3-readiness");
@@ -1221,33 +1258,14 @@ fn a_failed_project_fetch_is_reported_without_credentials_and_waits_before_retry
         listed.contains("demo · could not fetch: "),
         "unexpected fleet computers output: {listed}"
     );
-    for surfaced in [&denied, &listed] {
-        for secret in ["ghp_topsecret", "alice", "secretquery"] {
-            assert!(
-                !surfaced.contains(secret),
-                "surfaced output leaked `{secret}`: {surfaced}"
-            );
-        }
-    }
 
     // A later round within the cooldown must not start or retry the clone again.
-    let write_tokens_before = laptop
-        .rt
-        .calls()
-        .iter()
-        .filter(|call| call.contains("source-control:write"))
-        .count();
-    assert_eq!(write_tokens_before, 1);
+    assert_eq!(write_tokens(), 1);
     change(&home, "second");
     home.tick();
-    let write_tokens_after = laptop
-        .rt
-        .calls()
-        .iter()
-        .filter(|call| call.contains("source-control:write"))
-        .count();
     assert_eq!(
-        write_tokens_after, 1,
+        write_tokens(),
+        1,
         "a failed clone must not be retried every round"
     );
     Ok(())

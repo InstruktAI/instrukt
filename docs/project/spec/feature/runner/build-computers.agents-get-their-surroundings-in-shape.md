@@ -36,14 +36,16 @@ wherever it runs.
 - Projects carry no setting of their own. A build computer takes any project
   whose code it has: a checkout there that is published on that computer
   (`project/instrukt/spec/domain/publication`). When a build computer lacks a
-  project's published code, it makes sure of the repository through its runtime
-  into the runtime's own folder for projects, publishes a finished clone through
-  the existing publication path, and declines offers meanwhile — also when a
-  person chose that computer — without holding up the home computer's offer
-  window. Where projects are kept on a build computer is its runtime's: the home
-  computer only names the credential-free repository address, and instrukt
-  neither chooses nor stores a folder and has no setting for it. A failed fetch
-  waits before retrying so a refused sign-in is not tried every minute, while
+  project's published code and the project names a repository (`github.repository`),
+  the build computer makes sure of the repository through its runtime into the
+  runtime's own folder for projects, publishes a finished clone through the
+  existing publication path, and declines offers meanwhile — also when a person
+  chose that computer — without holding up the home computer's offer window. A
+  project without a named repository is not fetched and is declined for lacking
+  the code. Where projects are kept on a build computer is its runtime's: the
+  home computer only names the repository (`owner/name`), and instrukt neither
+  chooses nor stores a folder and has no setting for it. A failed fetch waits
+  before retrying so a refused sign-in is not tried every minute, while
   recovering once the cooldown passes or the runtime restarts.
 - Nothing is run first to find out whether a computer can do a project's work.
   The agent that takes up a todo there repairs what turns out to be missing

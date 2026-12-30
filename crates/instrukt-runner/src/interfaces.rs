@@ -2320,7 +2320,7 @@ mod tests {
             "offer": {
                 "project": "demo",
                 "role": "todo-owner",
-                "repository": "git@github.com:acme/demo.git",
+                "repository": "acme/demo",
                 "chosen": true
             }
         });
@@ -2331,7 +2331,7 @@ mod tests {
                 repository: Some(ref repo),
                 chosen: true,
                 ..
-            } if repo == "git@github.com:acme/demo.git"
+            } if repo == "acme/demo"
         ));
     }
 

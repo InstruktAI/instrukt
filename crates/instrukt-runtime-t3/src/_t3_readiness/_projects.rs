@@ -22,13 +22,13 @@ pub(crate) struct LiveProject {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ProjectsFetchError {
+enum ProjectsFetchError {
     Unauthorized,
     Cause(ExecutionRootCause),
 }
 
 impl ProjectsFetchError {
-    pub(crate) fn into_cause(self) -> ExecutionRootCause {
+    fn into_cause(self) -> ExecutionRootCause {
         match self {
             Self::Unauthorized => ExecutionRootCause::Unreachable,
             Self::Cause(cause) => cause,
@@ -57,11 +57,22 @@ fn root_unavailable(checkout: &Path, cause: ExecutionRootCause) -> RuntimeError 
 }
 
 pub(crate) fn canonical_root(path: &Path) -> Option<PathBuf> {
-    let absolute = std::path::absolute(path).ok()?;
-    Some(absolute.canonicalize().unwrap_or(absolute))
+    let mut cur = std::path::absolute(path).ok()?;
+    let mut tail = Vec::new();
+    while !cur.exists() {
+        tail.push(cur.file_name()?.to_os_string());
+        if !cur.pop() {
+            break;
+        }
+    }
+    let mut base = cur.canonicalize().unwrap_or(cur);
+    for part in tail.into_iter().rev() {
+        base.push(part);
+    }
+    Some(base)
 }
 
-pub(crate) fn fetch_live_projects(
+fn fetch_live_projects(
     endpoint: &url::Url,
     token: &str,
 ) -> Result<Vec<LiveProject>, ProjectsFetchError> {
@@ -134,7 +145,7 @@ fn live_projects(text: &str) -> Result<Vec<LiveProject>, ExecutionRootCause> {
     Ok(live)
 }
 
-pub(crate) fn exact_project_id_in(
+fn exact_project_id_in(
     projects: &[LiveProject],
     checkout: &Path,
 ) -> Result<Option<String>, RuntimeError> {

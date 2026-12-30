@@ -435,10 +435,7 @@ pub enum ProjectFetch {
     /// The runtime is cloning the repository now.
     Fetching { project_id: String },
     /// The last attempt to clone the repository failed or was cancelled.
-    Failed {
-        reason: String,
-        ended_at: Option<Timestamp>,
-    },
+    Failed { reason: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

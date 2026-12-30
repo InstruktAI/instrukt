@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread::JoinHandle;
 
 use instrukt_core::config::{Configuration, Current, Env};
 use instrukt_core::git;
@@ -14,7 +13,7 @@ use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName};
 use instrukt_core::machine::{self, MachineId};
 use instrukt_core::publication::{self, PublishedRecord, SyncOutcome, SyncRequest};
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 
 use crate::active_todos;
 use crate::build_computers::proof;
@@ -27,15 +26,9 @@ use crate::runtime::{ExecutionRootMode, HostRoom, ProjectFetch, SessionPlace};
 use crate::sessions::Sessions;
 use crate::state::RunnerState;
 
-/// Cooldown for failures T3 does not track (synchronous refusals or sync errors).
-const LOCAL_RETRY_AFTER: SignedDuration = SignedDuration::from_mins(15);
-const MAX_REASON_CHARS: usize = 240;
-
-struct FetchTrack {
-    repository: String,
+struct Pending {
     state: ProjectFetchState,
     publishing: bool,
-    local_failed_at: Option<Timestamp>,
 }
 
 /// What this computer needs to answer for itself.
@@ -44,26 +37,13 @@ pub(super) struct Hosting {
     env: Env,
     current: Current,
     wiring: RunnerWiring,
-    fetches: Arc<Mutex<BTreeMap<ProjectSlug, FetchTrack>>>,
-    workers: Mutex<Vec<JoinHandle<()>>>,
-}
-
-impl Drop for Hosting {
-    fn drop(&mut self) {
-        let handles = std::mem::take(&mut *lock(&self.workers));
-        for handle in handles {
-            if let Err(error) = handle.join() {
-                tracing::warn!(event = "project_publish_worker_panicked", ?error);
-            }
-        }
-    }
+    fetches: Arc<Mutex<BTreeMap<ProjectSlug, Pending>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    match mutex.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Why a question cannot be answered with yes.
@@ -92,7 +72,6 @@ impl Hosting {
             current: current.clone(),
             wiring: wiring.clone(),
             fetches: Arc::default(),
-            workers: Mutex::default(),
         }
     }
 
@@ -144,7 +123,19 @@ impl Hosting {
         let admitted = self.current.get();
         let build_computer = admitted.global().runner_build_computer().unwrap_or(false);
         let fetches = if build_computer {
-            self.fetch_standings()
+            let mut map = lock(&self.fetches);
+            map.retain(|slug, _| {
+                PublishedRecord::load(&self.home, slug)
+                    .ok()
+                    .flatten()
+                    .is_none()
+            });
+            map.iter()
+                .map(|(project, pending)| ProjectFetchStatus {
+                    project: project.clone(),
+                    state: pending.state.clone(),
+                })
+                .collect()
         } else {
             Vec::new()
         };
@@ -154,35 +145,6 @@ impl Hosting {
             projects: [],
             fetches,
         }
-    }
-
-    fn fetch_standings(&self) -> Vec<ProjectFetchStatus> {
-        let tracked: Vec<_> = lock(&self.fetches)
-            .iter()
-            .map(|(slug, entry)| {
-                let refresh =
-                    matches!(entry.state, ProjectFetchState::Fetching) && !entry.publishing;
-                (slug.clone(), entry.repository.clone(), refresh)
-            })
-            .collect();
-        for (project, repo, refresh) in tracked {
-            if PublishedRecord::load(&self.home, &project)
-                .ok()
-                .flatten()
-                .is_some()
-            {
-                lock(&self.fetches).remove(&project);
-            } else if refresh {
-                let _ = self.ensure_fetched(&project, &repo);
-            }
-        }
-        lock(&self.fetches)
-            .iter()
-            .map(|(project, entry)| ProjectFetchStatus {
-                project: project.clone(),
-                state: entry.state.clone(),
-            })
-            .collect()
     }
 
     /// This computer's name in the runtime.
@@ -220,9 +182,7 @@ impl Hosting {
     ) -> Result<OpenOffer, Declined> {
         self.designated()?;
         let Some(record) = PublishedRecord::load(&self.home, project)? else {
-            let Some(repo) = repository else {
-                return Err(because(NO_CODE));
-            };
+            let repo = repository.ok_or(because(NO_CODE))?;
             return Err(Declined::For(self.ensure_fetched(project, repo)));
         };
         lock(&self.fetches).remove(project);
@@ -274,20 +234,12 @@ impl Hosting {
     }
 
     fn ensure_fetched(&self, project: &ProjectSlug, repository: &str) -> String {
-        let now = Timestamp::now();
-        if let Some(entry) = lock(&self.fetches).get(project) {
-            if entry.publishing {
-                return format!("it is fetching `{project}`");
-            }
-            if let ProjectFetchState::Failed { reason } = &entry.state
-                && entry
-                    .local_failed_at
-                    .is_some_and(|at| now.duration_since(at) < LOCAL_RETRY_AFTER)
-            {
-                return format!("it could not fetch `{project}`: {reason}");
-            }
+        if lock(&self.fetches)
+            .get(project)
+            .is_some_and(|pending| pending.publishing)
+        {
+            return format!("it is fetching `{project}`");
         }
-
         let admitted = self.current.get();
         let sessions = Sessions::new(
             &self.home,
@@ -300,72 +252,42 @@ impl Hosting {
             .map_err(|e| e.to_string())
             .and_then(|adapter| {
                 adapter
-                    .ensure_project(&self.home, repository, now)
+                    .ensure_project(&self.home, repository, Timestamp::now())
                     .map_err(|e| e.to_string())
             });
+        let record = |state, publishing| {
+            lock(&self.fetches).insert(project.clone(), Pending { state, publishing });
+        };
         match checked {
             Ok(ProjectFetch::Fetching { .. }) => {
-                self.record_fetch(
-                    project,
-                    repository,
-                    ProjectFetchState::Fetching,
-                    false,
-                    None,
-                );
+                record(ProjectFetchState::Fetching, false);
                 format!("it is fetching `{project}`")
             }
-            Ok(ProjectFetch::Failed { reason, ended_at }) => {
-                let reason = git::redact_url_credentials(&reason, MAX_REASON_CHARS);
-                self.record_fetch(
-                    project,
-                    repository,
-                    ProjectFetchState::Failed {
-                        reason: reason.clone(),
-                    },
-                    false,
-                    ended_at.is_none().then_some(now),
-                );
-                format!("it could not fetch `{project}`: {reason}")
-            }
             Ok(ProjectFetch::Ready { root, .. }) => {
-                self.record_fetch(project, repository, ProjectFetchState::Fetching, true, None);
+                record(ProjectFetchState::Fetching, true);
                 self.spawn_publish(project.clone(), root);
                 format!("it is fetching `{project}`")
             }
-            Err(error) => {
-                tracing::warn!(event = "build_project_fetch_failed", %project, %error);
-                let reason = git::redact_url_credentials(&error, MAX_REASON_CHARS);
-                self.record_fetch(
-                    project,
-                    repository,
+            Ok(ProjectFetch::Failed { reason }) => {
+                record(
                     ProjectFetchState::Failed {
                         reason: reason.clone(),
                     },
                     false,
-                    Some(now),
                 );
                 format!("it could not fetch `{project}`: {reason}")
             }
+            Err(error) => {
+                tracing::warn!(event = "build_project_fetch_failed", %project, %error);
+                record(
+                    ProjectFetchState::Failed {
+                        reason: error.clone(),
+                    },
+                    false,
+                );
+                format!("it could not fetch `{project}`: {error}")
+            }
         }
-    }
-
-    fn record_fetch(
-        &self,
-        project: &ProjectSlug,
-        repository: &str,
-        state: ProjectFetchState,
-        publishing: bool,
-        local_failed_at: Option<Timestamp>,
-    ) {
-        lock(&self.fetches).insert(
-            project.clone(),
-            FetchTrack {
-                repository: repository.to_owned(),
-                state,
-                publishing,
-                local_failed_at,
-            },
-        );
     }
 
     fn spawn_publish(&self, project: ProjectSlug, root: PathBuf) {
@@ -373,7 +295,7 @@ impl Hosting {
         let wiring = self.wiring.publication.clone();
         let fetches = Arc::clone(&self.fetches);
         let target = project.clone();
-        match std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name(format!("project-publish-{project}"))
             .spawn(move || {
                 let failed = match publication::sync(&SyncRequest {
@@ -395,31 +317,20 @@ impl Hosting {
                         | SyncOutcome::Unchanged { project: slug, .. } => {
                             format!("the cloned repository is project `{slug}`, not `{target}`")
                         }
-                        SyncOutcome::Refused { refusal, .. } => {
-                            git::redact_url_credentials(&refusal.to_string(), MAX_REASON_CHARS)
-                        }
+                        SyncOutcome::Refused { refusal, .. } => refusal.to_string(),
                     },
-                    Err(error) => {
-                        git::redact_url_credentials(&error.error.to_string(), MAX_REASON_CHARS)
-                    }
+                    Err(error) => error.error.to_string(),
                 };
                 tracing::warn!(event = "build_project_publish_failed", project = %target, reason = %failed);
-                if let Some(entry) = lock(&fetches).get_mut(&target) {
-                    entry.state = ProjectFetchState::Failed { reason: failed };
-                    entry.publishing = false;
-                    entry.local_failed_at = Some(Timestamp::now());
+                if let Some(pending) = lock(&fetches).get_mut(&target) {
+                    pending.state = ProjectFetchState::Failed { reason: failed };
+                    pending.publishing = false;
                 }
-            }) {
-            Ok(handle) => {
-                let mut workers = lock(&self.workers);
-                workers.retain(|worker| !worker.is_finished());
-                workers.push(handle);
-            }
-            Err(error) => {
-                tracing::warn!(event = "project_publish_spawn_failed", %project, %error);
-                if let Some(entry) = lock(&self.fetches).get_mut(&project) {
-                    entry.publishing = false;
-                }
+            })
+        {
+            tracing::warn!(event = "project_publish_spawn_failed", %project, %error);
+            if let Some(pending) = lock(&self.fetches).get_mut(&project) {
+                pending.publishing = false;
             }
         }
     }

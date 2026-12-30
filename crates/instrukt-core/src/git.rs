@@ -578,101 +578,10 @@ where
     stdout_text(dir, args_text, output)
 }
 
-fn strip_url_creds(scheme: &str, body: &str, keep_ssh_user: bool) -> String {
-    let body = body.split(['?', '#']).next().unwrap_or(body);
-    let (auth, tail) = body.split_at(body.find('/').unwrap_or(body.len()));
-    let host = match auth.rfind('@') {
-        Some(at) if keep_ssh_user && scheme.eq_ignore_ascii_case("ssh") => {
-            match auth[..at].split(':').next().filter(|u| !u.is_empty()) {
-                Some(user) => format!("{user}@{}", &auth[at + 1..]),
-                None => auth[at + 1..].to_owned(),
-            }
-        }
-        Some(at) => auth[at + 1..].to_owned(),
-        None => auth.to_owned(),
-    };
-    format!("{scheme}://{host}{tail}")
-}
-
-/// Drops credentials from a remote URL (`userinfo@` and `?query`/`#fragment` on
-/// HTTP(S) and other `scheme://` URLs; password and query on `ssh://` URLs).
-pub fn sanitize_remote_url(url: &str) -> String {
-    match url.split_once("://") {
-        Some((scheme, rest)) if !scheme.eq_ignore_ascii_case("file") => {
-            strip_url_creds(scheme, rest, true)
-        }
-        _ => url.to_owned(),
-    }
-}
-
-/// Redacts embedded URL credentials (`scheme://userinfo@` and `?query`) inside
-/// free-text diagnostics, normalizes whitespace, and caps length to `max_chars`.
-pub fn redact_url_credentials(text: &str, max_chars: usize) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(sep) = rest.find("://") {
-        let start = rest[..sep]
-            .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
-            .map_or(0, |i| i + 1);
-        if start == sep || !rest.as_bytes()[start].is_ascii_alphabetic() {
-            out.push_str(&rest[..sep + 3]);
-            rest = &rest[sep + 3..];
-            continue;
-        }
-        out.push_str(&rest[..start]);
-        let after = &rest[sep + 3..];
-        let end = after
-            .find(|c: char| c.is_whitespace() || "'\"])>,;".contains(c))
-            .unwrap_or(after.len());
-        out.push_str(&strip_url_creds(&rest[start..sep], &after[..end], false));
-        rest = &after[end..];
-    }
-    out.push_str(rest);
-    let normalized = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.chars().count() <= max_chars {
-        normalized
-    } else {
-        format!(
-            "{}…",
-            normalized
-                .chars()
-                .take(max_chars.saturating_sub(1))
-                .collect::<String>()
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{listed_worktree, next_batch_blob, redact_url_credentials, sanitize_remote_url};
+    use super::{listed_worktree, next_batch_blob};
     use std::path::Path;
-
-    #[test]
-    fn sanitizes_remote_urls_and_redacts_diagnostic_credentials() {
-        assert_eq!(
-            sanitize_remote_url("https://alice:ghp_secret@github.com/acme/demo.git?token=1"),
-            "https://github.com/acme/demo.git"
-        );
-        assert_eq!(
-            sanitize_remote_url("ssh://git:pass@github.com/acme/demo.git?x=1"),
-            "ssh://git@github.com/acme/demo.git"
-        );
-        assert_eq!(
-            sanitize_remote_url("git@github.com:acme/demo.git"),
-            "git@github.com:acme/demo.git"
-        );
-        let redacted = redact_url_credentials(
-            "fatal: failed for 'https://alice:ghp_topsecret@github.com/acme/demo.git?token=xyz'\nretry",
-            240,
-        );
-        assert!(
-            !redacted.contains("ghp_topsecret")
-                && !redacted.contains("alice")
-                && !redacted.contains("token=xyz")
-                && redacted.contains("https://github.com/acme/demo.git")
-                && !redacted.contains('\n')
-        );
-    }
 
     #[test]
     fn batch_output_splits_into_blobs() {
