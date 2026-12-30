@@ -69,7 +69,8 @@ is_pipeline_override() {
         scripts/package-release.sh | scripts/verify-linux-arm64-gnu-archive.sh | \
         scripts/release-targets.sh | scripts/workspace-version.sh | \
         scripts/prepare-edge-release.sh | scripts/publish-edge-release.sh | \
-        scripts/edge-release-state.sh | scripts/publish-release.sh | \
+        scripts/edge-release-state.sh | scripts/checkout-edge-commit.sh | \
+        scripts/publish-release.sh | \
         scripts/check-release-version.sh | scripts/release-commit.sh | \
         scripts/plan-release.sh | scripts/route-release.sh | \
         scripts/prepare-release-candidate.sh | \

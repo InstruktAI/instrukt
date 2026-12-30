@@ -138,7 +138,8 @@ the `skills` command installs.
   `scripts/package-release.sh`,
   `scripts/publish-release.sh`, `scripts/prepare-edge-release.sh`,
   `scripts/publish-edge-release.sh`, `scripts/edge-release-state.sh`,
-  `scripts/release-targets.sh`, `scripts/workspace-version.sh`,
+  `scripts/checkout-edge-commit.sh`, `scripts/release-targets.sh`,
+  `scripts/workspace-version.sh`,
   `scripts/install.sh`, `skills/instrukt/`, `hosting/`.
 <!-- /planned-change:release-through-shared-workflow -->
 

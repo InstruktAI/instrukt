@@ -200,7 +200,6 @@ jobs:
     if: ${{ !cancelled() && needs.route.outputs.next_action == 'publish' && needs.checks.result == 'success' && needs.macos.result == 'success' }}
     uses: ./.github/workflows/build-release.yml
     with:
-      ref: ${{ github.sha }}
       targets: all
       release_label: ${{ needs.route.outputs.release_tag }}
 

@@ -79,7 +79,6 @@ jobs:
     if: ${{ needs.prepare.outputs.linux == 'true' }}
     uses: ./.github/workflows/build-release.yml
     with:
-      ref: ${{ needs.prepare.outputs.head_sha }}
       targets: linux
       release_label: ${{ needs.prepare.outputs.release_label }}
       edge_sha: ${{ needs.prepare.outputs.head_sha }}
@@ -155,7 +154,6 @@ jobs:
     if: ${{ !cancelled() && needs.confirm.result == 'success' && needs.confirm.outputs.macos == 'true' }}
     uses: ./.github/workflows/build-release.yml
     with:
-      ref: ${{ needs.confirm.outputs.head_sha }}
       targets: macos
       release_label: ${{ needs.confirm.outputs.release_label }}
       edge_sha: ${{ needs.confirm.outputs.head_sha }}

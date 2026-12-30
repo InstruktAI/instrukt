@@ -12,10 +12,6 @@ name: build-release
 on:
   workflow_call:
     inputs:
-      ref:
-        description: The revision to build.
-        required: true
-        type: string
       targets:
         description: The targets to build, all, linux or macos.
         required: true
@@ -25,7 +21,7 @@ on:
         required: true
         type: string
       edge_sha:
-        description: The 40-character commit of an edge build; empty builds stable.
+        description: The 40-character commit of an edge build on main; empty builds stable at github.sha.
         required: false
         type: string
         default: ""
@@ -61,7 +57,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ inputs.ref }}
+          fetch-depth: ${{ inputs.edge_sha != '' && 0 || 1 }}
+      - name: Check out verified edge commit on main
+        if: inputs.edge_sha != ''
+        env:
+          EDGE_SHA: ${{ inputs.edge_sha }}
+        run: scripts/checkout-edge-commit.sh "$EDGE_SHA"
       - name: Verify release version
         if: inputs.edge_sha == ''
         env:

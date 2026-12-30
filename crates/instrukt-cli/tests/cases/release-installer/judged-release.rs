@@ -1377,3 +1377,55 @@ fn publish_release_applies_judged_version_floor_and_rejects_invalid_floor() {
         "expected preserved fresh summary, got:\n{body_text}"
     );
 }
+
+#[test]
+fn checkout_edge_commit_requires_origin_main_ancestry_and_hex_sha() {
+    let env = TestEnv::new();
+    let remote = env.bare_remote("origin");
+    let (repo, first_sha) = seed_workspace_repo(&env, &remote, "edge-checkout", "0.1.0");
+
+    // Advance main so first_sha is a strict ancestor of origin/main.
+    repo.write("crates/alpha/src/lib.rs", "pub fn ok() { /* v2 */ }\n");
+    let tip_sha = repo.commit("feat: advance main");
+    repo.git(["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+
+    // Create a side-branch commit that is NOT on origin/main.
+    repo.git(["checkout", "-q", "-b", "side-branch", &first_sha]);
+    repo.write("crates/alpha/src/lib.rs", "pub fn side() {}\n");
+    let unmerged_sha = repo.commit("feat: unmerged side commit");
+    repo.git(["checkout", "-q", "main"]);
+
+    // 1. Non-40-hex ref is refused without moving HEAD.
+    let bad_ref = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("checkout-edge-commit.sh"))
+        .arg("side-branch")
+        .output()
+        .unwrap();
+    assert!(!bad_ref.status.success());
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), tip_sha);
+
+    // 2. Unmerged commit SHA is refused without moving HEAD.
+    let unmerged = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("checkout-edge-commit.sh"))
+        .arg(&unmerged_sha)
+        .output()
+        .unwrap();
+    assert!(!unmerged.status.success());
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), tip_sha);
+
+    // 3. Verified ancestor on origin/main checks out detached cleanly.
+    let ok = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("checkout-edge-commit.sh"))
+        .arg(&first_sha)
+        .output()
+        .unwrap();
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert_eq!(repo.git(["rev-parse", "HEAD"]), first_sha);
+}

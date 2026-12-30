@@ -132,6 +132,7 @@ CI_OUTSIDE_INPUTS: dict[PurePath, tuple[str, ...]] = {
     PurePath("scripts/release-targets.sh"): ("instrukt-cli",),
     PurePath("scripts/publish-edge-release.sh"): ("instrukt-cli",),
     PurePath("scripts/edge-release-state.sh"): ("instrukt-cli",),
+    PurePath("scripts/checkout-edge-commit.sh"): ("instrukt-cli",),
 }
 
 # Verified #[cfg(test)] modules and test-only files inside crate directories.
