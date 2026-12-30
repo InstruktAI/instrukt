@@ -49,9 +49,7 @@ jobs:
           persist-credentials: false
       - name: verify workspace and skill version agreement
         id: version
-        run: |
-          scripts/check-release-version.sh
-          echo "version=$(scripts/workspace-version.sh)" >> "$GITHUB_OUTPUT"
+        run: scripts/check-release-version.sh --github-output
 
   judge:
     needs: [validate]

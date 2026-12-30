@@ -180,11 +180,12 @@ fn release_commit_stamps_version_deterministically_and_resolves_locked_metadata(
     let repo_b = env.clone_repo(&remote, "clone-b");
     assert_eq!(repo_b.git(["rev-parse", "HEAD"]), base_sha);
 
-    for repo in [&repo_a, &repo_b] {
+    for (repo, tz) in [(&repo_a, "UTC"), (&repo_b, "America/New_York")] {
         let out = env
             .command(Path::new("/bin/sh"), repo.path())
             .arg(repo_script("release-commit.sh"))
             .arg("v0.2.0")
+            .env("TZ", tz)
             .output()
             .unwrap();
         assert!(
@@ -259,6 +260,17 @@ fn release_commit_refuses_workspace_and_skill_version_disagreement() {
         .unwrap();
     assert!(!no_tag_check.status.success());
 
+    let github_output = env.path("mismatch-output");
+    let emit_mismatch = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("check-release-version.sh"))
+        .arg("--github-output")
+        .env("GITHUB_OUTPUT", &github_output)
+        .output()
+        .unwrap();
+    assert!(!emit_mismatch.status.success());
+    assert!(!github_output.exists());
+
     let stamp = env
         .command(Path::new("/bin/sh"), repo.path())
         .arg(repo_script("release-commit.sh"))
@@ -267,6 +279,31 @@ fn release_commit_refuses_workspace_and_skill_version_disagreement() {
         .unwrap();
     assert!(!stamp.status.success());
     assert_eq!(repo.git(["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn check_release_version_emits_workspace_version_to_github_output() {
+    let env = TestEnv::new();
+    let remote = env.bare_remote("origin");
+    let (repo, _) = seed_workspace_repo(&env, &remote, "checkout", "0.1.0");
+    let github_output = env.path("github-output");
+
+    let out = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("check-release-version.sh"))
+        .arg("--github-output")
+        .env("GITHUB_OUTPUT", &github_output)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&github_output).unwrap(),
+        "version=0.1.0\n"
+    );
 }
 
 #[test]

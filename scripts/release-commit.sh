@@ -176,7 +176,7 @@ staged=$(git diff --cached --name-only | LC_ALL=C sort)
 expected_staged=$(printf 'Cargo.lock\nCargo.toml\nskills/instrukt/SKILL.md')
 [ "$staged" = "$expected_staged" ] || fail "unexpected staged files for release commit: $staged"
 
-commit_date=$(git show -s --format='%ct %cz' HEAD) || fail 'cannot read HEAD committer timestamp'
+commit_date=$(git show -s --format=%cI HEAD) || fail 'cannot read HEAD committer timestamp'
 GIT_AUTHOR_NAME='github-actions[bot]' \
 GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
 GIT_AUTHOR_DATE="$commit_date" \
