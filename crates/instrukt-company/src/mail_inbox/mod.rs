@@ -28,7 +28,7 @@ use instrukt_runner::interfaces::{
     CompanyInboxSyncRequest, ScreeningOutcome, ScreeningRequest, TextScreening,
 };
 use instrukt_runner::mcp::inbox::{
-    self as inbox_oauth, InboxAccessTokenError, InboxLoginState, InboxSignInCompletion,
+    self as inbox_oauth, InboxAccessTokenError, InboxSignInCompletion,
 };
 use instrukt_runner::standing::BindingHome;
 use jiff::{SignedDuration, Timestamp};
@@ -39,7 +39,7 @@ pub use _gmail::{GMAIL_API_URL_ENV, MessagePartMeta};
 pub use _pdf::{MAX_EVIDENCE_TEXT_BYTES, MAX_PDF_BYTES, PdfError};
 use _store::{AlertColumn, InboxCursorRecord};
 pub use instrukt_runner::mcp::inbox::{
-    GOOGLE_OAUTH_URL_ENV, InboxClientRegistration, InboxSignInStart,
+    GOOGLE_OAUTH_URL_ENV, InboxClientRegistration, InboxLoginState, InboxSignInStart,
     complete_pending_inbox_sign_in, ensure_inbox_registration, inbox_login_state, sign_out_inbox,
     start_inbox_sign_in,
 };
@@ -1221,7 +1221,34 @@ fn emit_permission_alert(
                 now.as_second() / 3600
             ),
             summary: format!(
-                "Company `{company}` inbox `{inbox}` Gmail API denied permission ({detail}); check Gmail API enablement and `gmail.readonly` grant."
+                "Company `{company}` inbox `{inbox}` Gmail API denied permission ({detail}); check Pub/Sub topic publish permission (`gmail-api-push@system.gserviceaccount.com`), Gmail API enablement, and `gmail.readonly` grant."
+            ),
+        },
+        now,
+    );
+}
+
+fn emit_watch_renewal_alert(
+    home: &Home,
+    computer: &str,
+    company: &ProjectSlug,
+    inbox: &ProjectSlug,
+    detail: &str,
+    now: Timestamp,
+) {
+    emit_inbox_alert(
+        home,
+        computer,
+        company,
+        inbox,
+        InboxAlert::Single {
+            kind: "watch_renewal",
+            episode: format!(
+                "mail-inbox-watch:{company}:{inbox}:{}",
+                now.as_second() / 3600
+            ),
+            summary: format!(
+                "Company `{company}` inbox `{inbox}` Gmail watch renewal failed ({detail}); existing watch and delta reads continue while renewal retries."
             ),
         },
         now,
@@ -1302,6 +1329,10 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
 
     // 2. Daily watch renewal (~2 idle calls/inbox/day including Google's
     //    immediate post-watch notification + delta). Gated through outside_gate.
+    //    When a stored cursor already exists, a non-revocation renewal failure
+    //    raises a redacted operator alert and backs off on `watch_key` without
+    //    blocking pushed, owed, or manual `sync` delta reads.
+    let mut watch_failure: Option<String> = None;
     if watch_renewal_due(rec.as_ref(), now) {
         let watch_key = gmail_key.item("watch");
         match gate.attempt(&watch_key, &settings, || {
@@ -1309,6 +1340,16 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
                 _gmail::watch(tok, &inbox.topic, &inbox.label_ids, meter)
             }) {
                 Ok(val) => Tried::Done(val),
+                Err(InboxCallError::NotFound) => Tried::Unavailable(
+                    Unavailable {
+                        reason: Reason::Unavailable { status: Some(404) },
+                        extent: Extent::Key,
+                        named: None,
+                    },
+                    InboxCallError::Transient(
+                        "Gmail watch endpoint returned HTTP 404 (check topic)".into(),
+                    ),
+                ),
                 Err(err) => err.into_tried(),
             }
         }) {
@@ -1332,8 +1373,21 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
                     .map_err(|e| format!("failed reloading inbox cursor: {e}"))?;
             }
             Attempted::Wait { wait, error } => {
-                if let Some(InboxCallError::PermissionDenied(ref detail)) = error {
-                    emit_permission_alert(home, computer, company, &inbox.key, detail, now);
+                match error.as_ref() {
+                    Some(InboxCallError::PermissionDenied(detail)) => {
+                        emit_permission_alert(home, computer, company, &inbox.key, detail, now);
+                    }
+                    Some(other) => {
+                        emit_watch_renewal_alert(
+                            home,
+                            computer,
+                            company,
+                            &inbox.key,
+                            describe_call_error(other),
+                            now,
+                        );
+                    }
+                    None => {}
                 }
                 tracing::warn!(
                     event = "company_inbox_watch_waiting",
@@ -1345,11 +1399,11 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
                     .as_ref()
                     .map(|e| describe_call_error(e).to_owned())
                     .unwrap_or_else(|| format!("outside gate backoff active ({wait})"));
-                return Ok(idle_outcome(
-                    false,
-                    run_delta,
-                    Some(format!("Gmail watch renewal deferred: {reason}")),
-                ));
+                let msg = format!("Gmail watch renewal deferred: {reason}");
+                if rec.as_ref().and_then(|r| r.cursor.as_deref()).is_none() {
+                    return Ok(idle_outcome(false, run_delta, Some(msg)));
+                }
+                watch_failure = Some(msg);
             }
             Attempted::Defect(InboxCallError::Revoked(detail)) => {
                 emit_auth_alert(home, computer, company, &inbox.key, now);
@@ -1361,17 +1415,18 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
             }
             Attempted::Defect(other) => {
                 let detail = describe_call_error(&other).to_owned();
+                emit_watch_renewal_alert(home, computer, company, &inbox.key, &detail, now);
                 tracing::warn!(
                     event = "company_inbox_watch_failed",
                     company = %company,
                     inbox = %inbox.key,
                     error = %detail,
                 );
-                return Ok(idle_outcome(
-                    false,
-                    false,
-                    Some(format!("Gmail watch renewal failed: {detail}")),
-                ));
+                let msg = format!("Gmail watch renewal failed: {detail}");
+                if rec.as_ref().and_then(|r| r.cursor.as_deref()).is_none() {
+                    return Ok(idle_outcome(false, run_delta, Some(msg)));
+                }
+                watch_failure = Some(msg);
             }
         }
     }
@@ -1380,10 +1435,10 @@ fn sync_inbox_inner(ctx: InboxSyncCtx<'_>) -> Result<InboxSyncOutcome, String> {
     //    sign-in/recovery completed, runner started, or daily watch revealed a
     //    higher historyId (never periodic mailbox scan).
     if !run_delta {
-        return Ok(idle_outcome(watch_renewed, false, None));
+        return Ok(idle_outcome(watch_renewed, false, watch_failure));
     }
     let Some(stored_cursor) = rec.as_ref().and_then(|r| r.cursor.as_deref()) else {
-        return Ok(idle_outcome(watch_renewed, false, None));
+        return Ok(idle_outcome(watch_renewed, false, watch_failure));
     };
 
     let delta_key = gmail_key.item("delta");

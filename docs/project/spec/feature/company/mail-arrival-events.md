@@ -81,7 +81,11 @@ Each company home declares shared inboxes under `inboxes.<key>`
   unreachability) retain the owed inbox delta in-process and retry with
   exponential backoff (`Retry-After` honored) without needing another push,
   restart, or daily renewal. Non-quota HTTP 403 permission failures surface
-  their own operator alert without misclassifying the login as revoked. If the
+  their own operator alert without misclassifying the login as revoked. When a
+  stored cursor already exists, a non-revocation watch renewal failure (such as
+  HTTP 400/403/404/429/5xx) raises a redacted operator alert and retries
+  independently through `outside_gate` without blocking pushed, owed, or `sync`
+  delta reads while the existing watch remains valid. If the
   watch response `historyId` exceeds the stored cursor, one catch-up delta runs
   immediately. If no push arrives within 15 minutes after renewal, one redacted
   operator alert is raised per episode. On expired `historyId` (HTTP 404), one

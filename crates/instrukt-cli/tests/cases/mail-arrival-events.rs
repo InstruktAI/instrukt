@@ -263,6 +263,7 @@ struct FakeGoogleState {
     revoked: bool,
     current_history_id: u64,
     expired_before_history_id: Option<u64>,
+    watch_always_fail: Option<(u16, String)>,
     watch_fail_once: Option<(u16, String)>,
     history_fail_once: Option<(u16, String)>,
     messages_page_size: Option<usize>,
@@ -305,6 +306,7 @@ impl FakeGoogleServer {
             revoked: false,
             current_history_id: 100,
             expired_before_history_id: None,
+            watch_always_fail: None,
             watch_fail_once: None,
             history_fail_once: None,
             messages_page_size: None,
@@ -397,7 +399,10 @@ impl FakeGoogleServer {
                         if st.revoked || auth_header.as_deref() != Some(expected_auth.as_str()) {
                             (401, json!({"error": {"code": 401}}).to_string())
                         } else if method == "POST" && path == "/users/me/watch" {
-                            if let Some((fail_status, fail_body)) = st.watch_fail_once.take() {
+                            if let Some((fail_status, ref fail_body)) = st.watch_always_fail {
+                                (fail_status, fail_body.clone())
+                            } else if let Some((fail_status, fail_body)) = st.watch_fail_once.take()
+                            {
                                 (fail_status, fail_body)
                             } else {
                                 let exp_ms = (jiff::Timestamp::now()
@@ -1826,9 +1831,48 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
         Ok(serde_json::from_str(&out)?)
     };
 
-    // 0a. Runner's shared OAuth lifecycle rejects sign-in callbacks missing
+    let read_plain_inbox_status = |ts: jiff::Timestamp| -> String {
+        common::lossy_stdout(
+            &computer
+                .env
+                .instrukt(&computer.env.path(""))
+                .env("INSTRUKT_NOW", ts.to_string())
+                .args(["company", "mail", "status", "--company", "acme"])
+                .assert()
+                .success(),
+        )
+    };
+
+    // 0a. Plain `instrukt company mail status` (documented without `--json`)
+    //     clearly distinguishes `needed`, `pending`, and `signed_in`; and
+    //     runner's shared OAuth lifecycle rejects sign-in callbacks missing
     //     RFC 9207 `iss` AND refuses expiring tokens without a `refresh_token`.
     let t_onboard = t0 - jiff::SignedDuration::from_mins(5);
+    let plain_needed = read_plain_inbox_status(t_onboard);
+    assert!(
+        plain_needed.contains("login=needed"),
+        "plain status must show login=needed before sign-in: {plain_needed}"
+    );
+    computer
+        .env
+        .instrukt(&computer.env.path(""))
+        .env("INSTRUKT_NOW", t_onboard.to_string())
+        .env(GOOGLE_OAUTH_URL_ENV, &google.base_url)
+        .args([
+            "company",
+            "mail",
+            "sign-in",
+            "--company",
+            "acme",
+            "invoices",
+        ])
+        .assert()
+        .success();
+    let plain_pending = read_plain_inbox_status(t_onboard);
+    assert!(
+        plain_pending.contains("login=pending("),
+        "plain status must show login=pending while sign-in is open: {plain_pending}"
+    );
     complete_inbox_sign_in_with_opts(
         &computer,
         &receiver,
@@ -1863,7 +1907,8 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
     );
 
     // 0b. Onboarding while `enabled: false`: valid sign-in completes on runner
-    //     wake with ZERO watch/history calls, and `sync` refuses disabled inboxes.
+    //     wake with ZERO watch/history calls, plain status shows `signed_in`,
+    //     and `sync` refuses disabled inboxes.
     complete_inbox_sign_in_with_opts(
         &computer,
         &receiver,
@@ -1875,6 +1920,11 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
     )?;
     validate_company(&computer, "acme")?;
     tick_at(t_onboard);
+    let plain_signed_in = read_plain_inbox_status(t_onboard);
+    assert!(
+        plain_signed_in.contains(&format!("login=signed_in({INBOX_ADDR})")),
+        "plain status must show login=signed_in(...) after sign-in: {plain_signed_in}"
+    );
     let disabled_status = read_inbox_status(t_onboard)?;
     assert_eq!(disabled_status[0]["enabled"], false);
     assert_eq!(disabled_status[0]["login"]["state"], "signed_in");
@@ -2025,14 +2075,14 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
         .assert()
         .failure();
 
-    // Re-authorize, inject a transient 503 on the VERY FIRST Gmail call after
+    // Re-authorize, inject a transient 503 on the VERY FIRST history delta after
     // re-sign-in, and confirm the inbox does NOT stay permanently stuck: the
     // subsequent wake (even across a fresh runner process) automatically catches
     // up `msg-revoked-1` without manual `sync`.
     {
         let mut st = lock_unpoisoned(&google.state);
         st.revoked = false;
-        st.watch_fail_once = Some((503, json!({"error": {"code": 503}}).to_string()));
+        st.history_fail_once = Some((503, json!({"error": {"code": 503}}).to_string()));
     }
     let t_resign1 = t0 + jiff::SignedDuration::from_hours(52);
     complete_inbox_sign_in_with_opts(
@@ -2049,7 +2099,7 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
         !read_event_types()?
             .iter()
             .any(|(_, env)| env.contains("msg-revoked-1")),
-        "injected 503 on first post-re-sign-in watch must defer catch-up without losing it"
+        "injected 503 on first post-re-sign-in history delta must defer catch-up without losing it"
     );
     tick_at(t0 + jiff::SignedDuration::from_hours(53));
     let rows_resumed = read_event_types()?;
@@ -2318,7 +2368,107 @@ fn inbox_recovers_dropped_push_expired_cursor_revoked_grant_and_keeps_canaries_o
         auth_alerts_after, auth_alerts_before,
         "HTTP 403 rateLimitExceeded must NOT emit a revoked-auth alert"
     );
+
+    // 4c. Persistent watch renewal failure (503/404) when a stored cursor exists:
+    //     raises a redacted `mail-inbox-watch` operator alert before the watch
+    //     expires, NEVER blocks pushed mail in `instrukt run`, and NEVER blocks
+    //     manual `instrukt company mail sync`.
+    lock_unpoisoned(&google.state).watch_always_fail =
+        Some((503, json!({"error": {"code": 503}}).to_string()));
+    // Advance clock > 25h so watch renewal is due and failing while pushes keep arriving.
+    let run_t_watch_due = run_t0 + jiff::SignedDuration::from_hours(26);
+    std::fs::write(&clock_file, run_t_watch_due.to_string())?;
+    google.add_message(
+        270,
+        FakeMessage {
+            id: "msg-watch-fail-push".to_owned(),
+            sender: CANARY_SENDER.to_owned(),
+            subject: CANARY_SUBJECT.to_owned(),
+            plain_body: Some("Arrived while watch renewal fails".to_owned()),
+            attachments: Vec::new(),
+        },
+        false,
+    );
+    let push_wf_body = pubsub_push_body(INBOX_ADDR, 270, "pubsub-watch-fail-1", Some(1))?;
+    let (wf_status, wf_resp) = receiver.request(
+        "POST",
+        "/hooks/inbound/company/acme/mail",
+        &push_wf_body,
+        &[("Authorization", &format!("Bearer {token}"))],
+    );
+    assert_eq!(
+        wf_status, 202,
+        "push during watch failure failed: {wf_resp}"
+    );
+    let wf_deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut got_wf_push = false;
+    while std::time::Instant::now() < wf_deadline {
+        if read_event_types()?
+            .iter()
+            .any(|(t, env)| t == "company.mail.received" && env.contains("msg-watch-fail-push"))
+        {
+            got_wf_push = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        got_wf_push,
+        "failing watch renewal must NOT block pushed delta reads; calls={:?}; logs={}",
+        google.calls(),
+        collect_logs(&computer.env)
+    );
+    assert!(
+        read_event_types()?.iter().any(|(t, env)| {
+            t == "instrukt.operator.attention_requested" && env.contains("mail-inbox-watch")
+        }),
+        "failing watch renewal must emit a redacted `mail-inbox-watch` operator alert"
+    );
     drop(_runner);
+
+    // Manual `sync` must also read history while watch renewal fails (e.g., 404).
+    lock_unpoisoned(&google.state).watch_always_fail =
+        Some((404, json!({"error": {"code": 404}}).to_string()));
+    google.add_message(
+        271,
+        FakeMessage {
+            id: "msg-watch-fail-sync".to_owned(),
+            sender: CANARY_SENDER.to_owned(),
+            subject: CANARY_SUBJECT.to_owned(),
+            plain_body: Some("Synced while watch renewal returns 404".to_owned()),
+            attachments: Vec::new(),
+        },
+        false,
+    );
+    let sync_wf_out = common::lossy_stdout(
+        &computer
+            .env
+            .instrukt(&computer.env.path(""))
+            .env("INSTRUKT_NOW", run_t_watch_due.to_string())
+            .env(GOOGLE_OAUTH_URL_ENV, &google.base_url)
+            .env(GMAIL_API_URL_ENV, &google.base_url)
+            .args([
+                "company",
+                "mail",
+                "sync",
+                "--company",
+                "acme",
+                "invoices",
+                "--json",
+            ])
+            .assert()
+            .success(),
+    );
+    let sync_wf_json: Value = serde_json::from_str(&sync_wf_out)?;
+    assert_eq!(sync_wf_json["watch_renewed"], false);
+    assert_eq!(sync_wf_json["events_appended"], 1);
+    assert!(
+        read_event_types()?
+            .iter()
+            .any(|(t, env)| t == "company.mail.received" && env.contains("msg-watch-fail-sync")),
+        "manual sync must still commit delta when watch renewal fails"
+    );
+    lock_unpoisoned(&google.state).watch_always_fail = None;
 
     // 5. `retry` emits a new occurrence on the same subject referencing original event via `causationid`.
     let retry_out = common::lossy_stdout(

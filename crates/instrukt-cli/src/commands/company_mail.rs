@@ -7,9 +7,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use instrukt_company::mail_inbox::{
-    EvidenceTarget, MailOutcomeError, ensure_inbox_registration, fetch_pdf, list_inbox_status,
-    outcome_label, read_evidence, retry_event, show_message, sign_out_inbox, start_inbox_sign_in,
-    sync_one_inbox,
+    EvidenceTarget, InboxLoginState, MailOutcomeError, ensure_inbox_registration, fetch_pdf,
+    list_inbox_status, outcome_label, read_evidence, retry_event, show_message, sign_out_inbox,
+    start_inbox_sign_in, sync_one_inbox,
 };
 use instrukt_core::config::Configuration;
 use instrukt_core::ids::ProjectSlug;
@@ -366,11 +366,22 @@ pub fn run(
                     .line(&format!("No company inboxes declared for `{company}`."))?;
             } else {
                 for entry in &entries {
+                    let login_str = match &entry.login {
+                        InboxLoginState::SignedIn { account, .. } if !account.is_empty() => {
+                            format!("signed_in({account})")
+                        }
+                        InboxLoginState::SignedIn { .. } => "signed_in".to_owned(),
+                        InboxLoginState::Pending { expires_at } => {
+                            format!("pending(expires={expires_at})")
+                        }
+                        InboxLoginState::Needed => "needed".to_owned(),
+                    };
                     ctx.out.line(&format!(
-                        "{}: provider={} enabled={} cursor_present={} watch_expiration={} last_push={} auth_alerted={} delivery_alerted={}",
+                        "{}: provider={} enabled={} login={} cursor_present={} watch_expiration={} last_push={} auth_alerted={} delivery_alerted={}",
                         entry.inbox,
                         entry.provider,
                         entry.enabled,
+                        login_str,
                         entry.cursor_present,
                         entry.watch_expiration.as_deref().unwrap_or("none"),
                         entry.last_push_at.as_deref().unwrap_or("none"),
