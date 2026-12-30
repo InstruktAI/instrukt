@@ -857,6 +857,42 @@ fn sustained_host_pressure_wakes_inspector_once_and_recovers_once()
     use crate::common::t3_readiness::_room;
     use crate::common::wait_until;
 
+    /// Sequential happens-before barrier against `pressure-watch`:
+    /// `stream_while_polling` sends `Ack` before invoking `on_event`, then
+    /// reads the next chunk only after `on_event` finishes. Sending a follow-up
+    /// `io` toggle (ignored by compute/disk pressure) and waiting for its `Ack`
+    /// proves the preceding reading was fully observed and evaluated.
+    struct PressureSync {
+        io_high: bool,
+    }
+
+    impl PressureSync {
+        fn barrier(&mut self, env: &crate::common::TestEnv, label: &str) {
+            let before = _room::acked_count(env);
+            self.io_high = !self.io_high;
+            _room::grade(env, "io", if self.io_high { "elevated" } else { "none" });
+            wait_until(label, Duration::from_secs(20), || {
+                _room::acked_count(env) > before
+            });
+        }
+
+        fn apply(&mut self, env: &crate::common::TestEnv, updates: &[(&str, &str)], label: &str) {
+            let before = _room::acked_count(env);
+            _room::grades(env, updates);
+            wait_until(label, Duration::from_secs(20), || {
+                _room::acked_count(env) > before
+            });
+            self.barrier(env, label);
+        }
+
+        fn evaluate_current_clock(&mut self, env: &crate::common::TestEnv, label: &str) {
+            // First toggle triggers `evaluate_reading` at the new clock value;
+            // second toggle's `Ack` proves that evaluation finished.
+            self.barrier(env, label);
+            self.barrier(env, label);
+        }
+    }
+
     let mut project = Tracked::new(false);
     let mut clock = OperatorClock::on(&mut project.env, "2030-05-01T10:00:00Z");
     project.env.place_platform_project();
@@ -877,35 +913,48 @@ fn sustained_host_pressure_wakes_inspector_once_and_recovers_once()
     project.repo.git(["push", "--quiet", "origin", "main"]);
     sync(&project.env, &project.repo);
 
+    // Before `instrukt run` creates `state/instrukt.db`, `events status` must
+    // report healthy host-pressure standing without creating the state store.
+    let state_dir = project.env.instrukt_home().join("state");
+    std::fs::create_dir_all(&state_dir)?;
+    std::fs::write(state_dir.join("machine-id"), "0011223344556677\n")?;
+    let db_path = state_dir.join("instrukt.db");
+    assert!(!db_path.exists());
+    let initial_status = events_status_json(&project)?;
+    assert_eq!(initial_status["host_pressure"]["standing"], "healthy");
+    assert!(initial_status["host_pressure"]["latest_stall"].is_null());
+    assert!(
+        !db_path.exists(),
+        "events status must not create state/instrukt.db when absent"
+    );
+
     // Ensure the fake T3 readiness server is listening and starts calm before `run`.
     _room::grade(&project.env, "cpu", "none");
     let runner = RunnerGuard::spawn(&project.env)?;
 
-    // Wait for `instrukt run` to finish its opening wake and initialize state.
-    wait_until("runner initial state", Duration::from_secs(20), || {
-        project
-            .env
-            .instrukt_home()
-            .join("state/instrukt.db")
-            .exists()
-    });
-    std::thread::sleep(Duration::from_millis(300));
+    // Wait for `instrukt run` to initialize its state store AND for its
+    // standing `pressure-watch` to open and acknowledge its initial reading.
+    wait_until(
+        "runner initial state and pressure watch stream open",
+        Duration::from_secs(20),
+        || db_path.exists() && _room::stream_count(&project.env) >= 1,
+    );
+    let mut sync_watch = PressureSync { io_high: false };
+    sync_watch.barrier(&project.env, "initial calm reading processed");
 
     // 1. Brief `severe` below the 3-minute sustained threshold followed by calm
     //    must emit zero events and wake nobody.
-    _room::grade(&project.env, "cpu", "severe");
-    std::thread::sleep(Duration::from_millis(150));
+    sync_watch.apply(&project.env, &[("cpu", "severe")], "step 1 cpu severe");
     clock.advance_seconds(120);
-    std::thread::sleep(Duration::from_millis(700));
+    sync_watch.evaluate_current_clock(&project.env, "step 1 evaluate at +120s");
     assert!(
         host_pressure_events(&project)?.is_empty(),
         "severe below 3 minutes must not open an episode"
     );
     assert_eq!(project.rt.started_count(), 0);
-    _room::grade(&project.env, "cpu", "none");
-    std::thread::sleep(Duration::from_millis(150));
+    sync_watch.apply(&project.env, &[("cpu", "none")], "step 1 cpu calm");
     clock.advance_seconds(120);
-    std::thread::sleep(Duration::from_millis(700));
+    sync_watch.evaluate_current_clock(&project.env, "step 1 evaluate calm at +240s");
     assert!(
         host_pressure_events(&project)?.is_empty(),
         "returning to calm before 3 minutes must reset the streak"
@@ -913,21 +962,19 @@ fn sustained_host_pressure_wakes_inspector_once_and_recovers_once()
 
     // 2. Sustained `disk` severe is excluded from `HostPressure` (disk keeps
     //    its own `disk_headroom` route).
-    _room::grade(&project.env, "disk", "severe");
-    std::thread::sleep(Duration::from_millis(150));
+    sync_watch.apply(&project.env, &[("disk", "severe")], "step 2 disk severe");
     clock.advance_seconds(240);
-    std::thread::sleep(Duration::from_millis(700));
+    sync_watch.evaluate_current_clock(&project.env, "step 2 evaluate disk severe at +240s");
     assert!(
         host_pressure_events(&project)?.is_empty(),
         "disk pressure must never open a host_pressure episode"
     );
-    _room::grade(&project.env, "disk", "none");
-    std::thread::sleep(Duration::from_millis(150));
+    sync_watch.apply(&project.env, &[("disk", "none")], "step 2 disk calm");
 
-    // 3. Sustained `cpu` severe past 3 minutes opens one `stalled` episode and
-    //    wakes `installation-inspector` once without alerting the operator.
-    _room::grade(&project.env, "cpu", "severe");
-    std::thread::sleep(Duration::from_millis(150));
+    // 3. Sustained `cpu` severe past 3 minutes opens one `stalled` episode via
+    //    the idle stream poll (no further grade change needed) and wakes
+    //    `installation-inspector` once without alerting the operator.
+    sync_watch.apply(&project.env, &[("cpu", "severe")], "step 3 cpu severe");
     clock.advance_seconds(185);
     wait_until(
         "host_pressure.stalled recorded and delivered to inspector",
@@ -972,21 +1019,26 @@ fn sustained_host_pressure_wakes_inspector_once_and_recovers_once()
         stalled_events[0].id.as_str()
     );
 
-    // 4. Strain shift (`cpu` -> `memory`), drop to `elevated`, re-escalation to
-    //    `severe`, a broken stream, and a runner restart must neither emit a
-    //    second `stalled` nor spuriously close the episode.
-    _room::grade(&project.env, "cpu", "none");
-    _room::grade(&project.env, "memory", "severe");
-    std::thread::sleep(Duration::from_millis(150));
+    // 4. Atomic strain shift (`cpu` -> `memory`), drop to `elevated`,
+    //    re-escalation to `severe`, a broken stream, and a runner restart must
+    //    neither emit a second `stalled` nor spuriously close the episode.
+    sync_watch.apply(
+        &project.env,
+        &[("cpu", "none"), ("memory", "severe")],
+        "step 4 atomic cpu->memory shift",
+    );
     clock.advance_seconds(200);
-    std::thread::sleep(Duration::from_millis(700));
+    sync_watch.evaluate_current_clock(&project.env, "step 4 evaluate memory severe");
     assert_eq!(host_pressure_events(&project)?.len(), 1);
     assert_eq!(project.rt.message_count(&inspector), 1);
 
-    _room::grade(&project.env, "memory", "elevated");
-    std::thread::sleep(Duration::from_millis(150));
+    sync_watch.apply(
+        &project.env,
+        &[("memory", "elevated")],
+        "step 4 memory elevated",
+    );
     clock.advance_seconds(200);
-    std::thread::sleep(Duration::from_millis(700));
+    sync_watch.evaluate_current_clock(&project.env, "step 4 evaluate memory elevated");
     assert_eq!(
         host_pressure_events(&project)?.len(),
         1,
@@ -997,16 +1049,32 @@ fn sustained_host_pressure_wakes_inspector_once_and_recovers_once()
         "stalled"
     );
 
-    _room::grade(&project.env, "memory", "severe");
-    std::thread::sleep(Duration::from_millis(150));
+    sync_watch.apply(
+        &project.env,
+        &[("memory", "severe")],
+        "step 4 memory re-escalated severe",
+    );
     clock.advance_seconds(200);
-    std::thread::sleep(Duration::from_millis(700));
+    sync_watch.evaluate_current_clock(&project.env, "step 4 evaluate re-escalated severe");
     assert_eq!(host_pressure_events(&project)?.len(), 1);
     assert_eq!(project.rt.message_count(&inspector), 1);
 
-    // Stream break during an open episode must leave standing unchanged.
+    // Stream break during an open episode must leave standing unchanged and
+    // surface the broken worker in `events status`.
+    let drops_before = _room::dropped_count(&project.env);
     _room::stream_off(&project.env, true);
-    std::thread::sleep(Duration::from_millis(400));
+    wait_until(
+        "pressure-watch observes broken stream",
+        Duration::from_secs(20),
+        || {
+            _room::dropped_count(&project.env) > drops_before
+                && events_status_json(&project).is_ok_and(|status| {
+                    status["workers"].as_array().is_some_and(|workers| {
+                        workers.iter().any(|w| w["worker"] == "pressure-watch")
+                    })
+                })
+        },
+    );
     assert_eq!(
         host_pressure_events(&project)?.len(),
         1,
@@ -1014,18 +1082,25 @@ fn sustained_host_pressure_wakes_inspector_once_and_recovers_once()
     );
     _room::stream_off(&project.env, false);
 
-    // Restart `instrukt run` while still overloaded: zero duplicate events.
+    // Restart `instrukt run` while still overloaded: wait for the new process's
+    // pressure watch to connect, evaluate past 3m, and assert zero duplicates.
+    let streams_before_restart = _room::stream_count(&project.env);
     runner.stop();
     let _restarted = RunnerGuard::spawn(&project.env)?;
-    std::thread::sleep(Duration::from_millis(300));
+    wait_until(
+        "restarted runner pressure watch stream open",
+        Duration::from_secs(20),
+        || _room::stream_count(&project.env) > streams_before_restart,
+    );
+    sync_watch.barrier(&project.env, "step 4 restarted initial severe processed");
     clock.advance_seconds(200);
-    std::thread::sleep(Duration::from_millis(700));
+    sync_watch.evaluate_current_clock(&project.env, "step 4 evaluate restarted severe at +200s");
     assert_eq!(host_pressure_events(&project)?.len(), 1);
     assert_eq!(project.rt.message_count(&inspector), 1);
 
     // 5. Return to `none` on both processor and memory emits one `recovered`
     //    and wakes the inspector once more.
-    _room::grade(&project.env, "memory", "none");
+    _room::grades(&project.env, &[("memory", "none")]);
     wait_until(
         "host_pressure.recovered recorded and delivered to inspector",
         Duration::from_secs(20),
