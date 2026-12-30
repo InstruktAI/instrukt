@@ -288,6 +288,8 @@ pub struct SlackApi {
     app_token: SlackApiToken,
     bot_token: SlackApiToken,
     client: Arc<Client>,
+    /// How the Socket Mode handshake checks Slack's certificate: as `client` does.
+    socket_tls: Arc<rustls::ClientConfig>,
     admission_client: reqwest::Client,
     download_client: reqwest::Client,
 }
