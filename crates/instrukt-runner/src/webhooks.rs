@@ -964,10 +964,10 @@ fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -
     let Ok(protocol) = source.protocol() else {
         return fail_config();
     };
-    let Ok(ingress) = declaring.transport.ingress() else {
-        return fail_config();
-    };
-    let secrets = match source.resolve_on_ingress(home, &ingress, &declaring.secrets) {
+    let ingress = (protocol == WebhookProtocol::Bearer)
+        .then(|| declaring.transport.ingress().ok())
+        .flatten();
+    let secrets = match source.resolve_on_ingress(home, ingress.as_ref(), &declaring.secrets) {
         Ok(secrets) => secrets,
         Err(error) => return (500, format!("{label}: {error}\n")),
     };

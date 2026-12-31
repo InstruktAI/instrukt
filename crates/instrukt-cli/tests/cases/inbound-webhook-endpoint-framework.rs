@@ -1050,6 +1050,30 @@ fn bearer_webhook_requires_https_ingress_url_without_affecting_signed_sources() 
         .env
         .run(computer.project.path(), ["config", "validate"])
         .failure();
+
+    // An invalid ingress.url edit under a running receiver fails closed for bearer
+    // without breaking signed deliveries or unsigned 401 rejections.
+    let global = computer.env.instrukt_home().join("instrukt.yaml");
+    let invalid_global = std::fs::read_to_string(&global).unwrap().replace(
+        &format!("http://127.0.0.1:{}", receiver.port()),
+        "https://hooks.example.test?bad=1",
+    );
+    std::fs::write(&global, invalid_global).unwrap();
+    assert_eq!(
+        receiver
+            .request(
+                "POST",
+                "/hooks/inbound/project/fork/studio",
+                b"{}",
+                &[("Authorization", "Bearer studio-only-token")]
+            )
+            .0,
+        500
+    );
+    assert_eq!(receiver.request("POST", NATIVE, BODY, &[]).0, 401);
+    let second_body = br#"{"name":"paid","payload":{"invoice":2}}"#;
+    assert_eq!(receiver.signed(NATIVE, second_body, SECRET, &[]).0, 202);
+    assert_eq!(events(&nats).len(), 2);
 }
 
 #[test]

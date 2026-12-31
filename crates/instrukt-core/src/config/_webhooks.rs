@@ -458,15 +458,16 @@ impl WebhookSource {
 
     /// Ingress admission step 1: enforce protocol-level ingress prerequisites
     /// (strict `https` `ingress.url` for `verify: bearer`) and resolve secrets.
+    /// Signed protocols do not inspect `ingress`.
     pub fn resolve_on_ingress(
         &self,
         home: &Home,
-        ingress: &Ingress,
+        ingress: Option<&Ingress>,
         secrets: &super::SecretSource,
     ) -> Result<SigningSecrets, WebhookAdmissionError> {
         let protocol = self.protocol()?;
         if protocol == WebhookProtocol::Bearer {
-            match ingress.url.as_deref() {
+            match ingress.and_then(|ingress| ingress.url.as_deref()) {
                 None => return Err(WebhookAdmissionError::MissingHttpsIngressUrl),
                 Some(url) if !super::https_ingress_url_admitted(url) => {
                     return Err(WebhookAdmissionError::InvalidHttpsIngressUrl);
@@ -507,7 +508,7 @@ impl WebhookSource {
         secrets: &super::SecretSource,
         current_home_sources: Option<(&WebhookSources, &super::SecretSource)>,
     ) -> Result<SigningSecrets, WebhookAdmissionError> {
-        let resolved = self.resolve_on_ingress(home, ingress, secrets)?;
+        let resolved = self.resolve_on_ingress(home, Some(ingress), secrets)?;
         self.check_bearer_uniqueness(home, target_home, domain, &resolved, current_home_sources)?;
         Ok(resolved)
     }
