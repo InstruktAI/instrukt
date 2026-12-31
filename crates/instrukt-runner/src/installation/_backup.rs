@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use instrukt_core::config::BackupTime;
 
+use super::_registrations::Registrations;
 use super::_services::Definition;
 use super::{Request, ResourceKind};
 use crate::install::{
@@ -20,7 +21,10 @@ use crate::install::{
 /// environment variables before rendering scheduler files/lines.
 pub(super) fn definition(request: &Request<'_>, time: BackupTime) -> anyhow::Result<Definition> {
     super::_environment::as_registered(request, |request| {
-        definition_for(request.home, request.scheduler, &request.wake, time)
+        Ok(Definition {
+            registrations: request.registrations.clone(),
+            ..definition_for(request.home, request.scheduler, &request.wake, time)?
+        })
     })
 }
 
@@ -68,6 +72,7 @@ fn definition_for(
         files,
         kept: BTreeMap::new(),
         probe: None,
+        registrations: Registrations::default(),
     })
 }
 
@@ -106,6 +111,7 @@ pub(super) fn identity(request: &Request<'_>) -> Definition {
         files,
         kept: BTreeMap::new(),
         probe: None,
+        registrations: request.registrations.clone(),
     }
 }
 

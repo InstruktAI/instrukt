@@ -12,6 +12,7 @@ mod _nats;
 mod _package;
 mod _participants;
 mod _proposals;
+mod _registrations;
 mod _release_docs;
 pub(crate) mod _rotation;
 mod _services;
@@ -27,6 +28,7 @@ pub use _participants::{
     BackupStep, BackupTargets, MigrationError, MigrationFindings, MigrationParticipant,
     MigrationSources, UnsafePath,
 };
+pub use _registrations::Registrations;
 pub use _upgrade::Upgraded;
 use instrukt_blueprint::{Graphify, GraphifyState, graphify_version};
 use instrukt_core::{
@@ -280,6 +282,9 @@ pub struct Request<'a> {
     pub meter: &'a instrukt_outside::CallMeter,
     /// Release-carried platform documentation port wired by the CLI binary.
     pub release_docs: Option<&'a dyn instrukt_core::interfaces::ReleaseDocs>,
+    /// What the computer's service managers report registered, shared by
+    /// everything this request looks up.
+    pub registrations: Registrations,
 }
 
 /// Upgrade and convergence acquire independent locks. Rebuild the request

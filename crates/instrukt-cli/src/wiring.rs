@@ -392,6 +392,7 @@ where
         defer_runner_restart: false,
         meter: &ctx.meter,
         release_docs: Some(&release_docs),
+        registrations: installation::Registrations::default(),
     })
     .map_err(Into::into)
 }

@@ -101,6 +101,7 @@ fn missing_index_after_publication_is_not_an_empty_subscription_set() -> anyhow:
         defer_runner_restart: false,
         meter: &meter,
         release_docs: None,
+        registrations: Default::default(),
     };
     let status = events_status(&request)?;
     assert_eq!(
