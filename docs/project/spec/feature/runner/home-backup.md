@@ -122,10 +122,6 @@ symlink entries (`sdlc/policy/security-awareness`).
   outage leaves existing remote generations intact, cleans staging on a
   best-effort basis, and records the failed run locally.
 
-<!-- planned:upgrade-age-to-0-13 -->
-Client-side encryption accepts both hybrid post-quantum `age` recipients (`age1pq1...`, preferred for new keys) and classic X25519 recipients (`age1...`, retained for existing backup configurations) (`sdlc/policy/security-awareness`, `sdlc/policy/backward-compatibility-hygiene`).
-<!-- /planned:upgrade-age-to-0-13 -->
-
 ### Offsite publication, verification and retention
 
 - **Per-machine namespace:** Generations live under
@@ -246,7 +242,7 @@ Client-side encryption accepts both hybrid post-quantum `age` recipients (`age1p
   without `--yes` fail closed.
 
 <!-- planned:upgrade-age-to-0-13 -->
-Restore decryption accepts either a single hybrid post-quantum `age` private identity (`AGE-SECRET-KEY-PQ-...`) or a single classic X25519 `age` private identity (`AGE-SECRET-KEY-...`) so both new post-quantum archives and existing classic X25519 archives remain restorable; raw private keys of either form are refused as command-line arguments without echoing key material (`sdlc/policy/security-awareness`, `sdlc/policy/backward-compatibility-hygiene`).
+Restore decryption accepts either a single hybrid post-quantum `age` private identity (`AGE-SECRET-KEY-PQ-...`) or a single classic X25519 `age` private identity (`AGE-SECRET-KEY-...`) so both new post-quantum archives and existing classic X25519 archives remain restorable (`sdlc/policy/security-awareness`, `sdlc/policy/backward-compatibility-hygiene`).
 <!-- /planned:upgrade-age-to-0-13 -->
 
 ### Local bookkeeping, standing query, scheduling and alerting
