@@ -214,6 +214,26 @@ mod tests {
     }
 
     #[test]
+    fn a_company_schedule_looks_back_to_an_earlier_wake_up_only() {
+        let nightly = "0 3 * * *";
+        let due = |previous: Option<&str>, now: &str, catch_up| {
+            company_procedure_due(nightly, catch_up, previous.map(ts), ts(now), &utc())
+        };
+        // Without an earlier wake-up only the current minute counts.
+        assert_eq!(due(None, "2030-01-06T03:01:00Z", CatchUp::Once), None);
+        assert_eq!(
+            due(None, "2030-01-06T03:00:59Z", CatchUp::Once),
+            Some((ts("2030-01-06T03:00:00Z"), false))
+        );
+        let earlier = Some("2030-01-04T12:00:00Z");
+        assert_eq!(
+            due(earlier, "2030-01-06T12:00:00Z", CatchUp::Once),
+            Some((ts("2030-01-06T03:00:00Z"), true))
+        );
+        assert_eq!(due(earlier, "2030-01-06T12:00:00Z", CatchUp::Skip), None);
+    }
+
+    #[test]
     fn a_step_past_the_field_selects_its_start_only() {
         let spec = CronSpec::parse("1/4294967295 * * * *").unwrap();
         assert!(spec.matches(ts("2026-01-05T09:01:00Z"), &utc()));
