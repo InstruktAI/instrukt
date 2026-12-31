@@ -29,7 +29,7 @@ license = "FSL-1.1-ALv2"
 repository = "https://github.com/InstruktAI/instrukt"
 
 [workspace.dependencies]
-darwin-libproc = "=0.1.2"
+darwin-libproc = "=0.2.0"
 jsonwebtoken = { version = "=10.4.0", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 pem = "=3.0.6"
 ring = "=0.17.14"
