@@ -11,18 +11,124 @@
 //! - Best-effort runtime deep-link lookups log failures explicitly with full
 //!   session identity rather than swallowing errors silently.
 
-use instrukt_core::config::{Configuration, Env, Notify};
+use instrukt_core::config::{Configuration, Env, HomeOwner, Notify, home_owner};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{RoleName, SessionRef};
 use jiff::Timestamp;
 
+use crate::events::{EmissionContext, EventHomeOwner, OperatorAnomalyReported};
 use crate::interfaces::CompanyPorts;
 use crate::runtime::RuntimeAdapter;
 use crate::sessions::RUNTIME_COMMAND_TIMEOUT;
 use crate::standing::BindingHome;
+use crate::state::RunnerState;
+use crate::transport::EventScope;
 
 /// Maximum length in Unicode scalar values for a connector alert summary line.
 pub const MAX_SUMMARY_CHARS: usize = 240;
+
+/// Maximum length in Unicode scalar values for a sanitized originating runtime
+/// computer name rendered in connector alerts.
+pub const MAX_COMPUTER_NAME_CHARS: usize = 64;
+
+/// Maximum length in Unicode scalar values for an unattended anomaly reference
+/// carried over cluster alert routing.
+pub const MAX_ANOMALY_REFERENCE_CHARS: usize = 512;
+
+/// Originating computer attribution for an alert routed across the cluster.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OriginComputer {
+    pub id: String,
+    pub name: Option<String>,
+}
+
+impl OriginComputer {
+    pub fn new(id: impl Into<String>, name: Option<&str>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.and_then(sanitize_computer_name),
+        }
+    }
+}
+
+/// Sanitize a runtime-supplied computer display name for connector attribution:
+/// collapse control characters, trim, and bound length.
+pub(crate) fn sanitize_computer_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(MAX_COMPUTER_NAME_CHARS).collect())
+}
+
+/// Validate a bounded, single-line unattended anomaly reference.
+pub(crate) fn validate_anomaly_reference(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("anomaly reference must not be empty");
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("anomaly reference must be a single line without control characters");
+    }
+    if trimmed.chars().count() > MAX_ANOMALY_REFERENCE_CHARS {
+        return Err("anomaly reference exceeds maximum length");
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Whether this computer should publish its operator alerts to the shared
+/// cluster stream (`INSTRUKT_EVENTS`) for home-computer delivery: true only on
+/// an operator non-guest designated build computer (`runner.build_computer:
+/// true`) with a configured cluster NATS endpoint and `runner.notify` left at
+/// its unset default (neither `'off'` nor a local command/connector route).
+pub(crate) fn should_route_alerts_to_cluster(home: &Home, config: &Configuration) -> bool {
+    let is_build = config.runner_build_computer().unwrap_or(false);
+    let unset_notify = matches!(config.runner_notify(), Ok(Notify::RuntimeDefault));
+    let has_cluster = config
+        .nats_declaration()
+        .ok()
+        .flatten()
+        .and_then(|decl| decl.cluster_url)
+        .is_some();
+    let is_operator_non_guest = !config.installation_guest().unwrap_or(true)
+        && matches!(home_owner(home), Ok(HomeOwner::Operator));
+    is_build && unset_notify && has_cluster && is_operator_non_guest
+}
+
+/// Publication scope for operator alerts emitted on this computer.
+pub(crate) fn alert_publication_scope(home: &Home, config: &Configuration) -> EventScope {
+    if should_route_alerts_to_cluster(home, config) {
+        EventScope::Cluster
+    } else {
+        EventScope::Local
+    }
+}
+
+/// Whether this computer may deliver foreign operator alerts received from the
+/// cluster stream: true only on an operator non-guest, non-build,
+/// non-receive-only home computer with a configured cluster NATS endpoint and
+/// an explicit `runner.notify` route.
+pub(crate) fn can_deliver_remote_alerts(home: &Home, config: &Configuration) -> bool {
+    let not_build = !config.runner_build_computer().unwrap_or(true);
+    let not_receive_only = !config.receives_only(home);
+    let is_operator_non_guest = !config.installation_guest().unwrap_or(true)
+        && matches!(home_owner(home), Ok(HomeOwner::Operator));
+    let has_cluster = config
+        .nats_declaration()
+        .ok()
+        .flatten()
+        .and_then(|decl| decl.cluster_url)
+        .is_some();
+    let has_explicit_notify = matches!(
+        config.runner_notify(),
+        Ok(Notify::Command(_) | Notify::Connector(_))
+    );
+    not_build && not_receive_only && is_operator_non_guest && has_cluster && has_explicit_notify
+}
 
 /// Structured operator alert payload shared by runner anomalies and the
 /// retained `operator-alert` NATS consumer.
@@ -113,8 +219,11 @@ pub(crate) fn validated_http_link(raw: &str) -> Option<String> {
 
 /// Format a concise, bounded provider-neutral plain-text operator-alert
 /// message for company connector delivery.
-pub(crate) fn format_connector_message(alert: &OperatorAlert) -> String {
-    let mut lines = Vec::with_capacity(4);
+pub(crate) fn format_connector_message(
+    alert: &OperatorAlert,
+    origin: Option<&OriginComputer>,
+) -> String {
+    let mut lines = Vec::with_capacity(5);
 
     let (reference, link) = reference_and_link(alert);
     let attention = match alert {
@@ -146,6 +255,12 @@ pub(crate) fn format_connector_message(alert: &OperatorAlert) -> String {
         }
     } else {
         lines.push("Instrukt anomaly alert".to_owned());
+    }
+    if let Some(origin) = origin {
+        match &origin.name {
+            Some(name) => lines.push(format!("Computer: {name} ({})", origin.id)),
+            None => lines.push(format!("Computer: {}", origin.id)),
+        }
     }
     lines.push(format!("Ref: {reference}"));
     if let Some(link) = link {
@@ -198,6 +313,20 @@ pub fn deliver(
     alert: &OperatorAlert,
     now: Timestamp,
 ) -> Result<DeliveryOutcome, NotifyError> {
+    deliver_with_origin(home, config, env, company, alert, None, now)
+}
+
+/// Deliver `alert` via global `runner.notify`, attributing `origin` in
+/// connector messages when the alert originated on another computer.
+pub(crate) fn deliver_with_origin(
+    home: &Home,
+    config: &Configuration,
+    env: &Env,
+    company: Option<&dyn CompanyPorts>,
+    alert: &OperatorAlert,
+    origin: Option<&OriginComputer>,
+    now: Timestamp,
+) -> Result<DeliveryOutcome, NotifyError> {
     match config
         .runner_notify()
         .map_err(|err| NotifyError(err.to_string()))?
@@ -222,7 +351,7 @@ pub fn deliver(
             let company = company.ok_or_else(|| {
                 NotifyError("company connector ports are unavailable for runner.notify".into())
             })?;
-            let text = format_connector_message(alert);
+            let text = format_connector_message(alert, origin);
             company
                 .send_operator_alert(home, env, &target, &text, now)
                 .map_err(|err| NotifyError(err.0))?;
@@ -232,6 +361,11 @@ pub fn deliver(
 }
 
 /// Fire-and-log runner anomaly notification for unattended failures.
+///
+/// On a designated build computer without its own `runner.notify` route and
+/// with a configured cluster NATS endpoint, records a cluster-scoped
+/// `runner.operator_anomaly_reported` occurrence and announces it so the home
+/// computer's retained `operator-alert` consumer delivers it.
 pub fn notify(
     home: &Home,
     config: &Configuration,
@@ -250,14 +384,82 @@ pub fn notify(
             tracing::info!(event = "anomaly_notified", reference);
         }
         Ok(DeliveryOutcome::Unconfigured) => {
-            tracing::info!(
-                event = "anomaly_not_notified",
-                reference,
-                "runtime notification is unsupported; configure runner.notify"
-            );
+            if should_route_alerts_to_cluster(home, config) {
+                route_anomaly_to_cluster(home, reference, deep_link, now);
+            } else {
+                tracing::info!(
+                    event = "anomaly_not_notified",
+                    reference,
+                    "runtime notification is unsupported; configure runner.notify"
+                );
+            }
         }
         Err(error) => {
             tracing::warn!(event = "anomaly_notification_failed", reference, error = %error);
+        }
+    }
+}
+
+fn route_anomaly_to_cluster(home: &Home, reference: &str, deep_link: Option<&str>, now: Timestamp) {
+    let sanitized_reference = match validate_anomaly_reference(reference) {
+        Ok(valid) => valid,
+        Err(reason) => {
+            tracing::warn!(
+                event = "anomaly_cluster_route_rejected",
+                reason,
+                "unattended anomaly reference did not meet bounded single-line contract"
+            );
+            return;
+        }
+    };
+    let source = match instrukt_core::machine::machine_id(home) {
+        Ok(id) => id.to_string(),
+        Err(error) => {
+            tracing::warn!(
+                event = "anomaly_cluster_route_failed",
+                reference = %sanitized_reference,
+                %error,
+                "cannot read machine identity to route anomaly to cluster"
+            );
+            return;
+        }
+    };
+    let fact = OperatorAnomalyReported {
+        reference: sanitized_reference.clone(),
+        deep_link: deep_link.and_then(validated_http_link),
+        computer_name: None,
+    };
+    let context = EmissionContext {
+        source,
+        time: now,
+        project_owner: EventHomeOwner::None,
+        caller_session: None,
+    };
+    let envelope = match fact.envelope(&context) {
+        Ok(envelope) => envelope,
+        Err(error) => {
+            tracing::warn!(
+                event = "anomaly_cluster_route_failed",
+                reference = %sanitized_reference,
+                %error,
+                "cannot build cluster anomaly envelope"
+            );
+            return;
+        }
+    };
+    let state = RunnerState::new(home);
+    match crate::event_log::record(&state, &envelope, EventScope::Cluster, now) {
+        Ok(()) => {
+            crate::transport::announce(home, now);
+            tracing::info!(event = "anomaly_routed_to_cluster", reference = %sanitized_reference);
+        }
+        Err(error) => {
+            tracing::warn!(
+                event = "anomaly_cluster_route_failed",
+                reference = %sanitized_reference,
+                %error,
+                "cannot record cluster anomaly occurrence"
+            );
         }
     }
 }
@@ -427,7 +629,7 @@ mod tests {
             summary: "Check status & review\nline2".into(),
             deep_link: Some("https://example.test/threads/s1".into()),
         };
-        insta::assert_snapshot!(format_connector_message(&alert), @"
+        insta::assert_snapshot!(format_connector_message(&alert, None), @"
         Instrukt operator attention needed (sdlc-coordinator · project:demo)
         Check status & review line2
         Ref: t3:s1
@@ -441,7 +643,7 @@ mod tests {
             reference: "t3:s2".into(),
             deep_link: Some("javascript:alert(1)".into()),
         };
-        insta::assert_snapshot!(format_connector_message(&unsafe_link), @"
+        insta::assert_snapshot!(format_connector_message(&unsafe_link, None), @"
         Instrukt anomaly alert
         Ref: t3:s2
         ");
@@ -581,5 +783,62 @@ mod tests {
             }),
         };
         assert_eq!(best_effort_thread_link(&adapter, &session), None);
+    }
+
+    #[test]
+    fn cluster_alert_routing_predicate_requires_build_computer_unset_notify_cluster_and_operator_home()
+     {
+        let cluster = "nats:\n  local:\n    url: nats://127.0.0.1:4222\n  cluster:\n    url: nats://127.0.0.1:4223\n  seed: ${INSTRUKT_NATS_SEED}\n";
+        let (_d1, h1, c1) = config_with(&format!("{cluster}runner:\n  build_computer: true\n"));
+        assert!(super::should_route_alerts_to_cluster(&h1, &c1));
+        assert!(!super::can_deliver_remote_alerts(&h1, &c1));
+
+        let (_d2, h2, c2) = config_with(&format!(
+            "{cluster}runner:\n  build_computer: true\n  notify: 'off'\n"
+        ));
+        assert!(!super::should_route_alerts_to_cluster(&h2, &c2));
+
+        let (_d3, h3, c3) = config_with(&format!(
+            "{cluster}runner:\n  build_computer: true\n  notify: 'echo'\n"
+        ));
+        assert!(!super::should_route_alerts_to_cluster(&h3, &c3));
+
+        let (_d4, h4, c4) = config_with("runner:\n  build_computer: true\n");
+        assert!(!super::should_route_alerts_to_cluster(&h4, &c4));
+
+        let (_d5, h5, c5) = config_with(&format!(
+            "{cluster}runner:\n  build_computer: false\n  notify: 'echo'\n"
+        ));
+        assert!(!super::should_route_alerts_to_cluster(&h5, &c5));
+        assert!(super::can_deliver_remote_alerts(&h5, &c5));
+    }
+
+    #[test]
+    fn notify_on_build_computer_records_cluster_anomaly_event() {
+        let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let (_dir, home, cfg) = config_with(
+            "nats:\n  local:\n    url: nats://127.0.0.1:4222\n  cluster:\n    url: nats://127.0.0.1:4223\n  seed: ${INSTRUKT_NATS_SEED}\nrunner:\n  build_computer: true\n",
+        );
+        super::notify(
+            &home,
+            &cfg,
+            &Env::default(),
+            None,
+            "self-update:failed:install:0.2.0",
+            None,
+            now,
+        );
+        let log = crate::event_log::DbEventLog::new(crate::state::RunnerState::new(&home), now);
+        let pending = log.unconfirmed().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].scope, crate::transport::EventScope::Cluster);
+        assert_eq!(
+            pending[0].envelope.event_type,
+            crate::events::OperatorAnomalyReported::EVENT_TYPE
+        );
+        assert_eq!(
+            pending[0].envelope.data["reference"],
+            "self-update:failed:install:0.2.0"
+        );
     }
 }

@@ -341,6 +341,7 @@ impl EventCatalog {
         declarations.extend(crate::maintenance::declarations());
         declarations.push(super::OperatorAttentionNeeded::declaration());
         declarations.push(super::OperatorAttentionRequested::declaration());
+        declarations.push(super::OperatorAnomalyReported::declaration());
         declarations.push(super::CompanyProcedureDue::declaration());
         declarations.push(super::WebsiteChatReplyPosted::declaration());
         declarations.push(super::WebsiteChatVisitorVerified::declaration());

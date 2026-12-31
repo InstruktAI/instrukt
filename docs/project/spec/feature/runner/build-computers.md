@@ -53,6 +53,13 @@ wherever it runs.
   The agent that takes up a todo there repairs what turns out to be missing
   (`sdlc/procedure/lifecycle/overview`).
 - The home computer sends no secret to a build computer.
+<!-- planned:cluster-operator-alert-routing -->
+- Operator alerts raised on a build computer without its own `runner.notify`
+  route travel over the shared cluster messaging endpoint for delivery through
+  the home computer's configured notification route, keeping company homes and
+  notification credentials off build computers
+  (`project/instrukt/spec/feature/runner/anomaly-notification`).
+<!-- /planned:cluster-operator-alert-routing -->
 - A build computer runs its own runner, which announces the computer. On both
   sides installation keeps that runner running
   (`project/instrukt/spec/feature/runner/module-installation`). It never hands out another home computer's todos; todos in its own work record

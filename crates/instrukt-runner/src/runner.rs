@@ -1724,18 +1724,9 @@ fn wake(
     if sweep {
         ticks::record_sweep(state, now)?;
     }
-    // What was recorded beside the event sources, and so not published with
-    // them, reaches its consumers before this wake delivers.
     let log = DbEventLog::new(state.clone(), now);
-    if let Some(platform) = platform
-        && !log.unconfirmed().map_err(TransportError::Log)?.is_empty()
-    {
-        if platform.runtime.prepare_scope(EventScope::Local) {
-            platform.transport.publish_pending(&log)?;
-        }
-        if drain {
-            platform.runtime.drain_scope(EventScope::Local, now);
-        }
+    if let Some(platform) = platform {
+        publish_pending_scopes(platform, &log, false, drain, now)?;
     }
     deliver(cx, state, clock(), invocation)?;
     tracing::debug!(event = "runner_wakeup_done", at = %now, sweep, feedback_due);
@@ -1929,10 +1920,43 @@ struct EventWake<'a, 'cx> {
     owed: &'a OwedSources,
 }
 
+fn publish_pending_scopes(
+    platform: &EventPlatform,
+    log: &DbEventLog,
+    local_prepared: bool,
+    drain: bool,
+    now: Timestamp,
+) -> Result<(), RunnerError> {
+    let pending = log.unconfirmed().map_err(TransportError::Log)?;
+    let has_local = pending.iter().any(|entry| entry.scope == EventScope::Local);
+    let has_cluster = pending
+        .iter()
+        .any(|entry| entry.scope == EventScope::Cluster);
+    let mut ready = Vec::with_capacity(2);
+    if local_prepared || (has_local && platform.runtime.prepare_scope(EventScope::Local)) {
+        ready.push(EventScope::Local);
+    }
+    if has_cluster && platform.runtime.prepare_scope(EventScope::Cluster) {
+        ready.push(EventScope::Cluster);
+    }
+    if !pending.is_empty() && !ready.is_empty() {
+        platform.transport.publish_pending_for(log, &ready)?;
+    }
+    if drain {
+        if local_prepared || has_local {
+            platform.runtime.drain_scope(EventScope::Local, now);
+        }
+        if has_cluster && ready.contains(&EventScope::Cluster) {
+            platform.runtime.drain_scope(EventScope::Cluster, now);
+        }
+    }
+    Ok(())
+}
+
 impl EventWake<'_, '_> {
     fn run(self) -> Result<(), RunnerError> {
         let log = DbEventLog::new(self.state.clone(), self.now);
-        let ready = self
+        let ready_local = self
             .platform
             .is_none_or(|platform| platform.runtime.prepare_scope(EventScope::Local));
         for project in self.considered.iter().filter(|project| project.events) {
@@ -1948,12 +1972,7 @@ impl EventWake<'_, '_> {
             tracing::warn!(event = "standing_wait_observation_failed", error = %error);
         }
         if let Some(platform) = self.platform {
-            if ready {
-                platform.transport.publish_pending(&log)?;
-            }
-            if self.drain {
-                platform.runtime.drain_scope(EventScope::Local, self.now);
-            }
+            publish_pending_scopes(platform, &log, ready_local, self.drain, self.now)?;
         }
         Ok(())
     }

@@ -284,9 +284,19 @@ impl EventTransport {
     /// independently; a failing endpoint gets one opportunity per round. No
     /// network operation is inside a local write section.
     pub fn publish_pending(&self, log: &DbEventLog) -> Result<(), TransportError> {
+        self.publish_pending_for(log, &[EventScope::Local, EventScope::Cluster])
+    }
+
+    /// Publishes the oldest pending facts for the selected `scopes`, each in
+    /// its own independent thread.
+    pub fn publish_pending_for(
+        &self,
+        log: &DbEventLog,
+        scopes: &[EventScope],
+    ) -> Result<(), TransportError> {
         let pending = log.unconfirmed()?;
         std::thread::scope(|threads| {
-            for scope in [EventScope::Local, EventScope::Cluster] {
+            for &scope in scopes {
                 let pending = &pending;
                 threads.spawn(move || {
                     for publication in pending.iter().filter(|entry| entry.scope == scope) {

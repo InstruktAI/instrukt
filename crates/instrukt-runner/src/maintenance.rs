@@ -316,17 +316,26 @@ impl LocalStanding {
             },
             caller_session: None,
         };
+        let scope = if matches!(*fact, UpkeepFact::DiskHeadroomStalled(_)) {
+            let served = instrukt_core::config::served(home);
+            match served.as_deref() {
+                Some(admitted) => crate::anomaly::alert_publication_scope(home, admitted.global()),
+                None => instrukt_core::config::Configuration::load_global(home)
+                    .map(|config| crate::anomaly::alert_publication_scope(home, &config))
+                    .unwrap_or(EventScope::Local),
+            }
+        } else {
+            EventScope::Local
+        };
         let envelope = fact
             .envelope(&context, occurrence_id.clone())
             .map_err(|source| ObserveError::Envelope {
                 subject: self.subject.clone(),
                 source,
             })?;
-        event_log::record(state, &envelope, EventScope::Local, now).map_err(|source| {
-            ObserveError::Record {
-                subject: self.subject.clone(),
-                source: Box::new(source),
-            }
+        event_log::record(state, &envelope, scope, now).map_err(|source| ObserveError::Record {
+            subject: self.subject.clone(),
+            source: Box::new(source),
         })?;
         if announce == AnnouncePolicy::AnnounceNow {
             crate::transport::announce(home, now);

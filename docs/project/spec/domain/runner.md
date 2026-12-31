@@ -2386,6 +2386,7 @@ todo subject, or the project's canonical main ref for
 | `runner.attention.main_advanced` | The runner fast-forwards the project's canonical main branch to a newer remote commit while the project has at least one active manual dispatch hold | Project, previous local main commit, and new canonical main commit | Project, new canonical main commit | The procedure subscribed to fleet attention in the project |
 | `runner.attention.raised` | An agent raises a condition about active todos of the project it works in | Project, the todos named, the obligation at stake; the raising session as the caller reference | One identity per raise | The procedure subscribed to fleet attention in the project |
 
+<!-- planned-change:cluster-operator-alert-routing -->
 Operator attention travels as a local occurrence through the retained
 `operator-alert` consumer. Delivery and episode identity follow
 `project/instrukt/spec/feature/runner/anomaly-notification`.
@@ -2394,6 +2395,19 @@ Operator attention travels as a local occurrence through the retained
 | --- | --- | --- |
 | `runner.operator_attention_needed` | A bound standing procedure signals a wait or the runner observes one. The subject is the session. | The standing home supplies the origin. The fact carries the session, role, home, episode, summary and available procedure, run and link. |
 | `instrukt.operator.attention_requested` | An explicit alert outside a bound standing procedure concerns the calling session, or the emitting computer when there is no session. | The recorded home supplies the origin when available. Otherwise the origin is none. The fact carries the episode and summary, with session, role, home, run and link only as available. |
+<!-- change:cluster-operator-alert-routing -->
+Operator attention travels through the retained `operator-alert` consumer on
+the local stream by default, and on the cluster stream (`INSTRUKT_EVENTS`) when
+emitted on a build computer without its own `runner.notify` route so the home
+computer delivers it. Delivery, computer attribution, and episode identity
+follow `project/instrukt/spec/feature/runner/anomaly-notification`.
+
+| Event | Producer and subject | Origin and facts |
+| --- | --- | --- |
+| `runner.operator_attention_needed` | A bound standing procedure signals a wait or the runner observes one. The subject is the session. | The standing home supplies the origin. The fact carries the session, role, home, episode, summary and available procedure, run, link and optional emitting runtime computer name. |
+| `instrukt.operator.attention_requested` | An explicit alert outside a bound standing procedure concerns the calling session, or the emitting computer when there is no session. | The recorded home supplies the origin when available. Otherwise the origin is none. The fact carries the episode and summary, with session, role, home, run, link and optional emitting runtime computer name only as available. |
+| `runner.operator_anomaly_reported` | A build computer without its own `runner.notify` route reports an unattended runner anomaly for home-computer delivery. The subject is the emitting computer. | The origin is none. The fact carries the bounded anomaly reference, optional validated deep link and optional emitting runtime computer name without free-text summaries. |
+<!-- /planned-change:cluster-operator-alert-routing -->
 
 The two declarations share the standing alert's occurrence key for a session.
 A change of binding during an episode cannot turn a repeat into a new alert.
@@ -2476,10 +2490,19 @@ contents, secrets or raw errors (`system/policy/information-boundaries`,
 those references on the emitting computer
 (`project/instrukt/spec/feature/runner/module-installation`).
 
+<!-- planned-change:cluster-operator-alert-routing -->
 Only the emitting computer's retained `operator-alert` consumer delivers
 the open stall (`project/instrukt/spec/feature/runner/anomaly-notification`);
 recovery is silent. Both types are excluded from procedure activation
 (`project/instrukt/spec/feature/runner/procedure-subscription-routing`).
+<!-- change:cluster-operator-alert-routing -->
+The retained `operator-alert` consumer delivers the open stall — locally on the
+emitting computer, or on the home computer when emitted on a build computer
+without its own `runner.notify` route
+(`project/instrukt/spec/feature/runner/anomaly-notification`); recovery is
+silent. Both types are excluded from procedure activation
+(`project/instrukt/spec/feature/runner/procedure-subscription-routing`).
+<!-- /planned-change:cluster-operator-alert-routing -->
 
 The installation upkeep families of Maintenance attention,
 `instrukt.upkeep.backup.*`, `instrukt.upkeep.self_update.*`, and

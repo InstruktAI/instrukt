@@ -1,19 +1,21 @@
-//! One retained local consumer delivers operator attention occurrences and
-//! local installation disk-pressure stalls (`project/instrukt/spec/feature/runner/anomaly-notification`).
+//! One retained consumer delivers local operator attention occurrences and
+//! disk-pressure stalls, plus cluster-routed operator alerts originating on
+//! designated build computers (`project/instrukt/spec/feature/runner/anomaly-notification`).
 
 use std::sync::Arc;
 
 use instrukt_core::config::{Configuration, Env};
 use instrukt_core::home::Home;
+use instrukt_core::machine::MachineId;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::{Consumer, Interest, ReactionError};
-use crate::anomaly::{DeliveryOutcome, OperatorAlert};
+use crate::anomaly::{DeliveryOutcome, OperatorAlert, OriginComputer};
 use crate::event_log::{self, LastStanding};
 use crate::events::{
-    EventEnvelope, EventHome, EventRef, OperatorAttentionNeeded, OperatorAttentionRequested,
-    ReferenceKind, TypePattern,
+    EventEnvelope, EventHome, EventRef, OperatorAnomalyReported, OperatorAttentionNeeded,
+    OperatorAttentionRequested, ReferenceKind, TypePattern,
 };
 use crate::interfaces::CompanyPorts;
 use crate::maintenance::{UpkeepArea, validate_disk_headroom_stalled};
@@ -39,9 +41,10 @@ pub(crate) fn consumer(
             patterns: vec![
                 TypePattern::parse(OperatorAttentionNeeded::EVENT_TYPE)?,
                 TypePattern::parse(OperatorAttentionRequested::EVENT_TYPE)?,
+                TypePattern::parse(OperatorAnomalyReported::EVENT_TYPE)?,
                 TypePattern::parse(UpkeepArea::DiskHeadroom.stalled_type())?,
             ],
-            own_computer_only: true,
+            own_computer_only: false,
             external_on_reacting: false,
             subject_kinds: vec![
                 ReferenceKind::Session,
@@ -50,7 +53,7 @@ pub(crate) fn consumer(
             ],
             home_kinds: Vec::new(),
         },
-        scopes: vec![EventScope::Local],
+        scopes: vec![EventScope::Local, EventScope::Cluster],
         reaction: Arc::new(move |event, now| react(&home, delivery.as_ref(), event, now)),
     })
 }
@@ -65,21 +68,52 @@ fn react(
         stage: OPERATOR_ALERT_CONSUMER.into(),
         detail: format!("invalid {} payload: {error}", event.event_type),
     };
+    let served = instrukt_core::config::served(home);
+    let loaded;
+    let config = match served.as_deref() {
+        Some(admitted) => admitted.global(),
+        None => {
+            loaded = Configuration::load_global(home).map_err(|error| ReactionError {
+                stage: OPERATOR_ALERT_CONSUMER.into(),
+                detail: error.to_string(),
+            })?;
+            &loaded
+        }
+    };
+    let local_id =
+        instrukt_core::machine::existing_machine_id(home).map_err(|error| ReactionError {
+            stage: OPERATOR_ALERT_CONSUMER.into(),
+            detail: format!("cannot read local machine identity: {error}"),
+        })?;
+    let is_local = local_id
+        .as_ref()
+        .is_some_and(|id| id.as_str() == event.source);
+    if !is_local
+        && (MachineId::parse(&event.source).is_none()
+            || !crate::anomaly::can_deliver_remote_alerts(home, config))
+    {
+        return Ok(json!({ "ignored": event.event_type }));
+    }
     let mut outside_pr_target: Option<(String, u64, String)> = None;
-    let alert = match event.event_type.as_str() {
+    let (alert, origin) = match event.event_type.as_str() {
         OperatorAttentionNeeded::EVENT_TYPE => {
             if event.subject.kind() != ReferenceKind::Session.as_str() {
                 return Ok(json!({ "ignored": event.event_type }));
             }
             let data = Value::Object(event.data.clone());
             let fact: OperatorAttentionNeeded = serde_json::from_value(data).map_err(invalid)?;
-            OperatorAlert::StandingWait {
-                session: fact.session,
-                role: fact.role,
-                home: fact.home,
-                summary: fact.summary,
-                deep_link: fact.deep_link,
-            }
+            let origin = (!is_local)
+                .then(|| OriginComputer::new(&event.source, fact.computer_name.as_deref()));
+            (
+                OperatorAlert::StandingWait {
+                    session: fact.session,
+                    role: fact.role,
+                    home: fact.home,
+                    summary: fact.summary,
+                    deep_link: fact.deep_link,
+                },
+                origin,
+            )
         }
         OperatorAttentionRequested::EVENT_TYPE => {
             if event.subject.kind() != ReferenceKind::Session.as_str()
@@ -94,6 +128,9 @@ fn react(
             } else {
                 None
             };
+            if parsed_outside.is_some() && !is_local {
+                return Ok(json!({ "ignored": event.event_type }));
+            }
             if let Some((ref project, pr_number, ref head_sha)) = parsed_outside
                 && !outside_pr_still_pending_notification(home, project, pr_number, head_sha)
             {
@@ -108,17 +145,65 @@ fn react(
                 ),
             };
             outside_pr_target = parsed_outside;
-            OperatorAlert::Explicit {
-                reference,
-                role: fact.role,
-                home: fact.home,
-                summary: fact.summary,
-                deep_link,
+            let origin = (!is_local)
+                .then(|| OriginComputer::new(&event.source, fact.computer_name.as_deref()));
+            (
+                OperatorAlert::Explicit {
+                    reference,
+                    role: fact.role,
+                    home: fact.home,
+                    summary: fact.summary,
+                    deep_link,
+                },
+                origin,
+            )
+        }
+        OperatorAnomalyReported::EVENT_TYPE => {
+            let expected_subject =
+                EventRef::new(ReferenceKind::Computer, &event.source).map_err(|_| {
+                    ReactionError {
+                        stage: OPERATOR_ALERT_CONSUMER.into(),
+                        detail: "cannot form anomaly computer subject".into(),
+                    }
+                })?;
+            if event.home != EventHome::None || event.subject != expected_subject {
+                return Ok(json!({ "ignored": event.event_type }));
             }
+            let data = Value::Object(event.data.clone());
+            let fact: OperatorAnomalyReported = serde_json::from_value(data).map_err(invalid)?;
+            let valid_ref =
+                crate::anomaly::validate_anomaly_reference(&fact.reference).map_err(|reason| {
+                    ReactionError {
+                        stage: OPERATOR_ALERT_CONSUMER.into(),
+                        detail: reason.into(),
+                    }
+                })?;
+            let reference = if !is_local && !valid_ref.contains(&event.source) {
+                format!("computer:{} {valid_ref}", event.source)
+            } else {
+                valid_ref
+            };
+            let origin = (!is_local)
+                .then(|| OriginComputer::new(&event.source, fact.computer_name.as_deref()));
+            (
+                OperatorAlert::Anomaly {
+                    reference,
+                    deep_link: fact.deep_link,
+                },
+                origin,
+            )
         }
         event_type if event_type == UpkeepArea::DiskHeadroom.stalled_type() => {
-            match prepare_disk_headroom_alert(home, event)? {
-                DiskAlertDecision::Deliver(alert) => alert,
+            let decision = if is_local {
+                prepare_disk_headroom_alert(home, event)?
+            } else {
+                prepare_remote_disk_headroom_alert(event)?
+            };
+            match decision {
+                DiskAlertDecision::Deliver(alert) => {
+                    let origin = (!is_local).then(|| OriginComputer::new(&event.source, None));
+                    (alert, origin)
+                }
                 DiskAlertDecision::Ignored => return Ok(json!({ "ignored": event.event_type })),
                 DiskAlertDecision::Stale => {
                     return Ok(json!({ "delivered": false, "stale": true }));
@@ -131,24 +216,13 @@ fn react(
         stage: OPERATOR_ALERT_CONSUMER.into(),
         detail: "operator-alert delivery context is unavailable".into(),
     })?;
-    let served = instrukt_core::config::served(home);
-    let loaded;
-    let config = match served.as_deref() {
-        Some(admitted) => admitted.global(),
-        None => {
-            loaded = Configuration::load_global(home).map_err(|error| ReactionError {
-                stage: OPERATOR_ALERT_CONSUMER.into(),
-                detail: error.to_string(),
-            })?;
-            &loaded
-        }
-    };
-    match crate::anomaly::deliver(
+    match crate::anomaly::deliver_with_origin(
         home,
         config,
         &delivery.env,
         delivery.company.as_deref(),
         &alert,
+        origin.as_ref(),
         now,
     ) {
         Ok(DeliveryOutcome::Delivered) => {
@@ -327,6 +401,36 @@ fn prepare_disk_headroom_alert(
     }))
 }
 
+fn prepare_remote_disk_headroom_alert(
+    event: &EventEnvelope,
+) -> Result<DiskAlertDecision, ReactionError> {
+    let expected_subject = EventRef::new(
+        ReferenceKind::Install,
+        &format!("{}/instrukt", event.source),
+    )
+    .map_err(|_| ReactionError {
+        stage: OPERATOR_ALERT_CONSUMER.into(),
+        detail: "cannot form remote install subject".into(),
+    })?;
+    if event.home != EventHome::None || event.subject != expected_subject {
+        return Ok(DiskAlertDecision::Ignored);
+    }
+    let payload = validate_disk_headroom_stalled(&event.data).map_err(|reason| ReactionError {
+        stage: OPERATOR_ALERT_CONSUMER.into(),
+        detail: reason.into(),
+    })?;
+    let reference =
+        crate::host_resources::format_remote_alert_reference(&event.id, &event.source, &payload)
+            .map_err(|reason| ReactionError {
+                stage: OPERATOR_ALERT_CONSUMER.into(),
+                detail: reason.into(),
+            })?;
+    Ok(DiskAlertDecision::Deliver(OperatorAlert::Anomaly {
+        reference,
+        deep_link: None,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -342,7 +446,18 @@ mod tests {
     use crate::events::{EmissionContext, EventEnvelope, EventHomeOwner, OperatorAttentionNeeded};
     use crate::test_doubles::FakeCompanyPorts;
 
+    const LOCAL_COMPUTER: &str = "11111111111111111111111111111111";
+    const BUILD_COMPUTER: &str = "22222222222222222222222222222222";
+
     fn sample_envelope(now: Timestamp) -> EventEnvelope {
+        sample_envelope_from(LOCAL_COMPUTER, None, now)
+    }
+
+    fn sample_envelope_from(
+        source: &str,
+        computer_name: Option<&str>,
+        now: Timestamp,
+    ) -> EventEnvelope {
         let fact = OperatorAttentionNeeded {
             session: SessionRef::parse("t3:s1").unwrap(),
             role: RoleName::parse("installation-inspector").unwrap(),
@@ -352,9 +467,10 @@ mod tests {
             summary: "Host binary upgrade required".into(),
             run_id: Some("run-1".into()),
             deep_link: Some("https://example.test/threads/s1".into()),
+            computer_name: computer_name.map(str::to_owned),
         };
         fact.envelope(&EmissionContext {
-            source: "computer-1".into(),
+            source: source.into(),
             time: now,
             project_owner: EventHomeOwner::Unresolved,
             caller_session: Some("t3:s1".into()),
@@ -370,31 +486,181 @@ mod tests {
             format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n{body}").as_bytes(),
         )
         .unwrap();
+        fsx::atomic_write(
+            &home.machine_id_file(),
+            format!("{LOCAL_COMPUTER}\n").as_bytes(),
+        )
+        .unwrap();
         (dir, home)
     }
 
     #[test]
-    fn interest_matches_own_computer_operator_attention_event() {
+    fn interest_matches_local_and_remote_operator_attention_events() {
         let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
         let (_dir, home) = home_with_config("runner:\n  notify: 'off'\n");
         let built = consumer(&home, None).unwrap();
         assert!(
             built
                 .interest
-                .matches(&sample_envelope(now), "computer-1", None)
+                .matches(&sample_envelope(now), LOCAL_COMPUTER, None)
         );
+        assert!(built.interest.matches(
+            &sample_envelope_from(BUILD_COMPUTER, None, now),
+            LOCAL_COMPUTER,
+            None
+        ));
     }
 
     #[test]
-    fn interest_ignores_other_computer_operator_attention_event() {
+    fn remote_operator_attention_delivers_on_cluster_home_with_computer_attribution() {
         let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
-        let (_dir, home) = home_with_config("runner:\n  notify: 'off'\n");
-        let built = consumer(&home, None).unwrap();
-        assert!(
-            !built
-                .interest
-                .matches(&sample_envelope(now), "other-computer", None)
+        let (_dir, home) = home_with_config(
+            "nats:\n  local:\n    url: nats://127.0.0.1:4222\n  cluster:\n    url: nats://127.0.0.1:4223\n  seed: ${INSTRUKT_NATS_SEED}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n",
         );
+        let company = Arc::new(FakeCompanyPorts::new());
+        let built = consumer(
+            &home,
+            Some(OperatorAlertDelivery {
+                env: Env::default(),
+                company: Some(company.clone()),
+            }),
+        )
+        .unwrap();
+        let remote = sample_envelope_from(BUILD_COMPUTER, Some("BuilderOne"), now);
+        assert_eq!(
+            (built.reaction)(&remote, now).unwrap(),
+            json!({ "delivered": true })
+        );
+        let messages = company.sent_alerts();
+        assert_eq!(messages.len(), 1);
+        insta::assert_snapshot!(messages[0].1, @"
+        Instrukt operator attention needed (installation-inspector · platform)
+        Host binary upgrade required
+        Computer: BuilderOne (22222222222222222222222222222222)
+        Ref: t3:s1
+        Link: https://example.test/threads/s1
+        ");
+    }
+
+    #[test]
+    fn remote_operator_attention_is_ignored_on_build_computer_or_guest_or_without_cluster() {
+        let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let remote = sample_envelope_from(BUILD_COMPUTER, Some("BuilderOne"), now);
+        for yaml in [
+            // Build computer never delivers remote alerts even if notify is set.
+            "nats:\n  local:\n    url: nats://127.0.0.1:4222\n  cluster:\n    url: nats://127.0.0.1:4223\n  seed: ${INSTRUKT_NATS_SEED}\nrunner:\n  build_computer: true\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n",
+            // Guest environment never delivers remote alerts.
+            "installation:\n  guest: true\nnats:\n  local:\n    url: nats://127.0.0.1:4222\n  cluster:\n    url: nats://127.0.0.1:4223\n  seed: ${INSTRUKT_NATS_SEED}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n",
+            // Without nats.cluster.url configured, foreign events are ignored.
+            "runner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n",
+        ] {
+            let (_dir, home) = home_with_config(yaml);
+            let company = Arc::new(FakeCompanyPorts::new());
+            let built = consumer(
+                &home,
+                Some(OperatorAlertDelivery {
+                    env: Env::default(),
+                    company: Some(company.clone()),
+                }),
+            )
+            .unwrap();
+            assert_eq!(
+                (built.reaction)(&remote, now).unwrap(),
+                json!({ "ignored": crate::events::OperatorAttentionNeeded::EVENT_TYPE })
+            );
+            assert!(company.sent_alerts().is_empty());
+        }
+    }
+
+    #[test]
+    fn remote_outside_pr_episode_is_ignored_so_home_db_is_untouched() {
+        let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let (_dir, home) = home_with_config(
+            "nats:\n  local:\n    url: nats://127.0.0.1:4222\n  cluster:\n    url: nats://127.0.0.1:4223\n  seed: ${INSTRUKT_NATS_SEED}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n",
+        );
+        let company = Arc::new(FakeCompanyPorts::new());
+        let built = consumer(
+            &home,
+            Some(OperatorAlertDelivery {
+                env: Env::default(),
+                company: Some(company.clone()),
+            }),
+        )
+        .unwrap();
+        let envelope = crate::events::OperatorAttentionRequested {
+            session: None,
+            role: None,
+            home: Some(crate::standing::BindingHome::Project(
+                instrukt_core::ids::ProjectSlug::parse("demo").unwrap(),
+            )),
+            episode: format!("outside-pr:demo/42:{}:12345678", "a".repeat(40)),
+            summary: "Outside PR ready".into(),
+            run_id: None,
+            deep_link: Some("https://github.com/example/demo/pull/42".into()),
+            computer_name: None,
+        }
+        .envelope(&EmissionContext {
+            source: BUILD_COMPUTER.into(),
+            time: now,
+            project_owner: EventHomeOwner::Unresolved,
+            caller_session: None,
+        })
+        .unwrap();
+        assert_eq!(
+            (built.reaction)(&envelope, now).unwrap(),
+            json!({ "ignored": crate::events::OperatorAttentionRequested::EVENT_TYPE })
+        );
+        assert!(company.sent_alerts().is_empty());
+    }
+
+    #[test]
+    fn remote_anomaly_and_disk_headroom_deliver_with_origin_computer_attribution() {
+        let now: Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
+        let (_dir, home) = home_with_config(
+            "nats:\n  local:\n    url: nats://127.0.0.1:4222\n  cluster:\n    url: nats://127.0.0.1:4223\n  seed: ${INSTRUKT_NATS_SEED}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n",
+        );
+        let company = Arc::new(FakeCompanyPorts::new());
+        let built = consumer(
+            &home,
+            Some(OperatorAlertDelivery {
+                env: Env::default(),
+                company: Some(company.clone()),
+            }),
+        )
+        .unwrap();
+        let anomaly_env = crate::events::OperatorAnomalyReported {
+            reference: "self-update:failed:install:0.2.0".into(),
+            deep_link: None,
+            computer_name: Some("BuilderOne".into()),
+        }
+        .envelope(&EmissionContext {
+            source: BUILD_COMPUTER.into(),
+            time: now,
+            project_owner: EventHomeOwner::None,
+            caller_session: None,
+        })
+        .unwrap();
+        assert_eq!(
+            (built.reaction)(&anomaly_env, now).unwrap(),
+            json!({ "delivered": true })
+        );
+        let disk_env = disk_stall_envelope(BUILD_COMPUTER, &"1".repeat(64), now).unwrap();
+        assert_eq!(
+            (built.reaction)(&disk_env, now).unwrap(),
+            json!({ "delivered": true })
+        );
+        let messages = company.sent_alerts();
+        assert_eq!(messages.len(), 2);
+        insta::assert_snapshot!(messages[0].1, @"
+        Instrukt anomaly alert
+        Computer: BuilderOne (22222222222222222222222222222222)
+        Ref: computer:22222222222222222222222222222222 self-update:failed:install:0.2.0
+        ");
+        insta::assert_snapshot!(messages[1].1.replace(&"1".repeat(64), "[OCCURRENCE_ID]"), @"
+        Instrukt anomaly alert
+        Computer: 22222222222222222222222222222222
+        Ref: disk-headroom computer=22222222222222222222222222222222 occ=[OCCURRENCE_ID] dev=16777234 root=home avail=12.0GiB floor=30.0GiB top=home:state:5.0GiB,project:0123456789abcdef:3.0GiB partial=false inspect=instrukt events status
+        ");
     }
 
     #[test]
@@ -498,14 +764,14 @@ mod tests {
     }
 
     #[test]
-    fn disk_headroom_interest_matches_local_stalled_only_and_rejects_recovered_or_foreign()
+    fn disk_headroom_interest_matches_stalled_only_and_rejects_recovered()
     -> Result<(), Box<dyn std::error::Error>> {
         let now: Timestamp = "2030-01-06T09:00:00Z".parse()?;
         let (_dir, home) = home_with_config("runner:\n  notify: 'off'\n");
         let built = consumer(&home, None)?;
-        let stalled = disk_stall_envelope("computer-1", &"1".repeat(64), now)?;
-        assert!(built.interest.matches(&stalled, "computer-1", None));
-        assert!(!built.interest.matches(&stalled, "other-computer", None));
+        let stalled = disk_stall_envelope(LOCAL_COMPUTER, &"1".repeat(64), now)?;
+        assert!(built.interest.matches(&stalled, LOCAL_COMPUTER, None));
+        assert!(built.interest.matches(&stalled, BUILD_COMPUTER, None));
 
         let recovered = crate::maintenance::UpkeepFact::InstallRecovered {
             area: crate::maintenance::UpkeepArea::DiskHeadroom,
@@ -515,14 +781,14 @@ mod tests {
         }
         .envelope(
             &EmissionContext {
-                source: "computer-1".into(),
+                source: LOCAL_COMPUTER.into(),
                 time: now,
                 project_owner: EventHomeOwner::None,
                 caller_session: None,
             },
             "2".repeat(64),
         )?;
-        assert!(!built.interest.matches(&recovered, "computer-1", None));
+        assert!(!built.interest.matches(&recovered, LOCAL_COMPUTER, None));
         Ok(())
     }
 

@@ -31,6 +31,7 @@ thread, where the runtime shows that input is needed.
 
 ### Disk pressure
 
+<!-- planned-change:cluster-operator-alert-routing -->
 The emitting computer's retained operator alert consumer checks that the
 stall is still the open occurrence before sending it through `runner.notify`.
 It skips closed and superseded occurrences. A failed standing read or failed
@@ -44,6 +45,26 @@ estimates. It directs the operator to match the occurrence in local
 `instrukt events status` (`project/instrukt/spec/feature/runner/module-installation`).
 Project names, paths, raw errors and file contents stay out of the alert
 (`system/policy/information-boundaries`).
+<!-- change:cluster-operator-alert-routing -->
+For a local stall, the emitting computer's retained operator alert consumer
+checks that the stall is still the open occurrence before sending it through
+`runner.notify`, skipping closed and superseded occurrences. For a stall routed
+from a build computer over the cluster stream, the home computer's retained
+operator alert consumer validates the emitting computer's install subject and
+bounded payload before sending it through `runner.notify` once per episode. A
+failed standing read or failed delivery follows
+`project/instrukt/spec/feature/runner/event-consumers`. Recovery is silent.
+Neither transition requires an agent turn.
+
+Both command and connector receive the same bounded reference without a
+session link. It gives the occurrence, originating computer when routed from a
+build computer, affected device and root reference, available space, floor and
+ranked estimates in GiB, and flags incomplete estimates. It directs the
+operator to match the occurrence in local `instrukt events status`
+(`project/instrukt/spec/feature/runner/module-installation`). Project names,
+paths, raw errors and file contents stay out of the alert
+(`system/policy/information-boundaries`).
+<!-- /planned-change:cluster-operator-alert-routing -->
 
 ### Explicit operator attention
 
@@ -211,6 +232,48 @@ and the repair or manual upgrade door, and lists the active condition in
 (`project/instrukt/spec/feature/runner/self-update`,
 `sdlc/policy/security-awareness`).
 
+<!-- planned:cluster-operator-alert-routing -->
+### Build-computer alert routing
+
+On a designated build computer (`runner.build_computer: true`, operator
+non-guest home) with a cluster messaging endpoint configured and no local
+`runner.notify` override (`runner.notify` unset, neither `'off'` nor a local
+command or connector route), operator alerts route over the cluster event
+stream (`INSTRUKT_EVENTS`) instead of staying local
+(`project/instrukt/spec/feature/runner/build-computers`,
+`project/instrukt/spec/feature/runner/event-transport`). This covers explicit
+operator attention requests (`instrukt.operator.attention_requested`), standing
+session waits (`runner.operator_attention_needed`), disk-pressure stalls
+(`instrukt.upkeep.disk_headroom.stalled`), and unattended direct runner
+anomalies (`runner.operator_anomaly_reported`, keeping shell-safe references
+structurally separate from free-text summaries under
+`sdlc/policy/security-awareness`).
+
+Local episode deduplication and same-run suppression remain on the emitting
+build computer's event log, and cluster stream deduplication preserves
+at-most-once delivery within retention while buffering alerts across home
+computer downtime. When a build computer configures its own `runner.notify`
+command or connector, or explicitly sets `runner.notify: 'off'`, its alerts
+stay on its local stream and are not forwarded to the cluster.
+
+The retained `operator-alert` consumer reads both `INSTRUKT_LOCAL` and
+`INSTRUKT_EVENTS`. Own-computer occurrences keep their existing local handling
+(including local `outside-pr:` tracking and local disk-headroom standing
+checks). Foreign occurrences received from the cluster stream are delivered
+only by an operator non-guest, non-build, non-receive-only home computer that
+has a cluster endpoint and an explicit `runner.notify` route configured; build
+computers, receive-only ingress hosts, company environments, and hosts without
+an explicit `runner.notify` route ignore or decline foreign occurrences.
+Foreign `outside-pr:` episodes are ignored so remote events cannot mutate a
+home computer's pull-request tracking state.
+
+Connector deliveries for remote build-computer alerts include the originating
+computer identity (and optional sanitized runtime display name when supplied),
+while shell-command mode keeps its strict `[reference, optional_link]` operand
+contract without passing free text (`sdlc/policy/security-awareness`). Local
+alert formatting stays unchanged.
+<!-- /planned:cluster-operator-alert-routing -->
+
 ## Use cases
 
 ### UC-AN1: Notice a failed task that is not waiting in a conversation
@@ -255,6 +318,20 @@ and the repair or manual upgrade door, and lists the active condition in
   But when that run has already alerted the operator for the wait
   Then no duplicate alert is sent
 ```
+
+<!-- planned:cluster-operator-alert-routing -->
+### UC-AN5: Receive operator alerts raised on a build computer through the home computer's notification route
+
+```gherkin
+  Given an operator has a build computer without its own notification route sharing a cluster messaging endpoint with a home computer whose notification route is configured
+  And both computers have prepared their retained notification readers
+  When an explicit operator attention request, standing-session wait, disk-pressure stall, or unattended runner anomaly occurs on the build computer
+  Then the operator receives one alert through the home computer's notification route identifying the originating build computer
+  And repeating the same episode on the build computer sends no duplicate alert
+  But when the build computer configures its own notification route or disables notifications
+  Then the alert stays local to the build computer and is not delivered through the home computer
+```
+<!-- /planned:cluster-operator-alert-routing -->
 
 ## Known caveats
 
