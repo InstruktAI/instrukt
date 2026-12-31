@@ -1633,8 +1633,11 @@ fn a_sign_in_return_is_taken_from_the_ingress_page_alone_and_the_first_one_stays
     harness.stop()?;
     let logged = logged.0.lock().map_err(|error| error.to_string())?;
     assert!(logged.contains("sign_in_return_post_refused"));
-    for secret in ["foreign-", "one-state", "first-", "second-"] {
-        assert!(!logged.contains(secret), "{secret} is in the log");
+    for marker in ["foreign-", "one-state", "first-", "second-"] {
+        assert!(
+            !logged.contains(marker),
+            "sign-in return marker {marker} appeared in captured log"
+        );
     }
     Ok(())
 }
