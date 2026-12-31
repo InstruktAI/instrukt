@@ -22,7 +22,7 @@ use serde::Deserialize;
 
 use crate::_projection::{self, ThreadStatus};
 use crate::_t3_readiness::{
-    Access, Issuing, Linked, Links, LiveProject, ReadTokenLease, SharedSnapshot,
+    Access, Issuing, Linked, Links, Listing, ReadTokenLease, SharedSnapshot, execution_roots,
     new_shared_snapshot, read_shared_snapshot,
 };
 
@@ -174,8 +174,8 @@ impl T3 {
         Ok(Home::at_user_home(user_home.into()))
     }
 
-    fn live_projects(&self, home: &Home) -> Result<Vec<LiveProject>, ExecutionRootCause> {
-        crate::_t3_readiness::live_projects(home, &self.env, self.read_lease())
+    fn projects(&self, home: &Home) -> Listing {
+        Listing::read(home, &self.env, self.read_lease())
     }
 
     /// Asks T3 for a project rooted at `root`; whether it took the request.
@@ -652,12 +652,12 @@ impl RuntimeAdapter for T3 {
         mode: ExecutionRootMode,
     ) -> Result<ExecutionRootStatus, RuntimeError> {
         let home = self.operation_home()?;
-        let found = listed_root(&self.live_projects(&home), root)?;
+        let found = self.projects(&home).status(root)?;
         if found.project_id.is_some() || mode == ExecutionRootMode::Check {
             return Ok(found);
         }
         let created = self.add_project(root)?;
-        added_root(&self.live_projects(&home), root, created)
+        self.projects(&home).added(root, created)
     }
 
     fn execution_roots(
@@ -672,27 +672,12 @@ impl RuntimeAdapter for T3 {
                 .map(|root| self.execution_root(root, mode))
                 .collect();
         };
-        let projects = self.live_projects(&home);
-        let mut answers: Vec<_> = roots
-            .iter()
-            .map(|root| listed_root(&projects, root))
-            .collect();
-        if mode == ExecutionRootMode::Check {
-            return answers;
-        }
-        let added: Vec<_> = roots
-            .iter()
-            .zip(&mut answers)
-            .filter(|(_, answer)| matches!(answer, Ok(found) if found.project_id.is_none()))
-            .map(|(root, answer)| (root, answer, self.add_project(root)))
-            .collect();
-        if !added.is_empty() {
-            let projects = self.live_projects(&home);
-            for (root, answer, created) in added {
-                *answer = created.and_then(|created| added_root(&projects, root, created));
-            }
-        }
-        answers
+        execution_roots(
+            roots,
+            mode,
+            || self.projects(&home),
+            |root| self.add_project(root),
+        )
     }
 
     fn delivery_realization(&self) -> DeliveryRealization {
@@ -1234,33 +1219,6 @@ impl NativeThread {
 #[derive(Deserialize)]
 struct Shown {
     thread: NativeThread,
-}
-
-/// What a listing of T3's live projects says of `root`.
-fn listed_root(
-    projects: &Result<Vec<LiveProject>, ExecutionRootCause>,
-    root: &Path,
-) -> Result<ExecutionRootStatus, RuntimeError> {
-    Ok(ExecutionRootStatus {
-        project_id: crate::_t3_readiness::project_id_at(projects, root)?,
-        created: false,
-    })
-}
-
-/// The answer for a `root` T3 was asked to add, from its listing afterwards.
-fn added_root(
-    projects: &Result<Vec<LiveProject>, ExecutionRootCause>,
-    root: &Path,
-    created: bool,
-) -> Result<ExecutionRootStatus, RuntimeError> {
-    let found = listed_root(projects, root)?;
-    if found.project_id.is_none() {
-        return Err(RuntimeError::ExecutionRootUnavailable {
-            checkout: root.to_path_buf(),
-            cause: ExecutionRootCause::AdditionRefused,
-        });
-    }
-    Ok(ExecutionRootStatus { created, ..found })
 }
 
 fn project_title(root: &Path, home: &Home) -> Option<String> {
