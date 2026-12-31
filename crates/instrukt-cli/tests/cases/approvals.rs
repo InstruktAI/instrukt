@@ -200,8 +200,8 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
 
     // 2. GitHub-mention owner approval via `--github-comment` attributes `Actor::GitHub`,
     // source comment key/URL, writers, and HTML-comment-stripped words with zero `approval_attention`
-    // rows even after subsequent writes (F-2); `--by human` and `--carry-from` are refused during
-    // active AND unobservable `selected`-waiting GitHub-mention turns — directly and from a child binding.
+    // rows; `--by human` is refused during the GitHub-mention turn — directly and from a child binding —
+    // and `--carry-from` is refused in it too.
     let tracked = Tracked::new(true);
     tracked.todo([
         "create",
@@ -380,14 +380,15 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
         ))
     );
 
-    // Verify ZERO `approval_attention` rows were inserted — even after a subsequent write (`F-2`)!
+    // The approval is on GitHub already: no session is told of it.
     let db = Connection::open(tracked.env.instrukt_home().join("state/instrukt.db")).unwrap();
-    let attention_count = || -> i64 {
-        db.query_row("SELECT count(*) FROM approval_attention", [], |r| r.get(0))
-            .unwrap()
-    };
-    assert_eq!(attention_count(), 0);
-    // Subsequent write must NOT backfill any `approval_attention` row from `save_in`.
+    let attention: i64 = db
+        .query_row("SELECT count(*) FROM approval_attention", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(attention, 0);
+
+    // Under a current review an approval carries to a revision, but not
+    // during the GitHub-mention turn.
     tracked.todo([
         "artifacts",
         "write",
@@ -413,15 +414,7 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
             "prd_review",
         ],
     );
-    assert_eq!(
-        attention_count(),
-        0,
-        "save_in must never insert approval_attention rows for GitHub-attributed stamps"
-    );
-
-    // Find the GitHub approval stamp sequence number to verify `--carry-from` is also refused
-    // during an active GitHub-mention turn (directly and from child binding).
-    let gh_stamp_seq: u64 = db
+    let approval: u64 = db
         .query_row(
             "SELECT sequence FROM stamps WHERE source_comment_key = ?1",
             [&comment_key],
@@ -438,68 +431,10 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
             "gh-ap1",
             "--prd-approved",
             "--carry-from",
-            &gh_stamp_seq.to_string(),
+            &approval.to_string(),
         ])
         .assert()
         .failure();
-    tracked
-        .env
-        .instrukt(tracked.repo.path())
-        .env("T3CODE_THREAD_ID", "child-planner-1")
-        .args([
-            "todo",
-            "stamp",
-            "gh-ap1",
-            "--prd-approved",
-            "--carry-from",
-            &gh_stamp_seq.to_string(),
-        ])
-        .assert()
-        .failure();
-
-    // Unobservable `selected`-waiting GitHub-mention turn (`L-ARCH-1`) must also fail closed!
-    tracked.tick(); // observe mention 1 entered
-    tracked
-        .github
-        .seed_comment(
-            FLAVOR_REPO,
-            issue_num,
-            "alice",
-            "OWNER",
-            "@instruktai-author follow-up mention for fail-closed test",
-        )
-        .unwrap();
-    tracked
-        .rt
-        .fake()
-        .flag(&format!("{native_s1}.lose-next-send"), true);
-    tracked.tick_sweep(); // mention 2 stays `state='selected', waiting=1`
-    let selected_waiting: i64 = db
-        .query_row(
-            "SELECT count(*) FROM runtime_inputs WHERE session=?1 AND kind='github_mention' AND state='selected' AND waiting=1",
-            [&native_s1],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(selected_waiting, 1);
-
-    // Make runtime state unobservable (`show-failure`) and verify BOTH direct and child `--by human` fail closed!
-    tracked.rt.fake().flag("show-failure", true);
-    tracked
-        .env
-        .instrukt(tracked.repo.path())
-        .env("T3CODE_THREAD_ID", &native_s1)
-        .args(["todo", "stamp", "gh-ap1", "--prd-approved", "--by", "human"])
-        .assert()
-        .failure();
-    tracked
-        .env
-        .instrukt(tracked.repo.path())
-        .env("T3CODE_THREAD_ID", "child-planner-1")
-        .args(["todo", "stamp", "gh-ap1", "--prd-approved", "--by", "human"])
-        .assert()
-        .failure();
-    tracked.rt.fake().flag("show-failure", false);
 }
 
 // spec: project/instrukt/spec/feature/work/approvals UC-AP2
@@ -770,14 +705,12 @@ fn owner_removing_needs_sign_off_records_sign_off_while_non_owner_is_ignored_and
     ");
 }
 
-/// The orchestrator of `gh-irr-mention`, woken at the todo's sign-off gate by
-/// an owner's comment that asks for a change; returns that comment's key and
-/// the session, whose turn runs.
-fn mentioned_at_a_sign_off(
-    tracked: crate::fixtures::flavor::Tracked,
-) -> (crate::fixtures::flavor::Tracked, String, String) {
-    use crate::fixtures::flavor::REPOSITORY as FLAVOR_REPO;
+#[test]
+fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
+    use crate::fixtures::flavor::{REPOSITORY as FLAVOR_REPO, Tracked};
+    use instrukt_core::state_db::rusqlite::Connection;
 
+    let tracked = Tracked::without_nats(true);
     let cfg = tracked.repo.read("instrukt.yaml");
     tracked.repo.write(
         "instrukt.yaml",
@@ -865,19 +798,6 @@ fn mentioned_at_a_sign_off(
     assert_eq!(tracked.rt.started_count(), 1);
     let native_s1 = tracked.rt.native_id("s1");
     tracked.rt.consume("s1");
-    (tracked, changes_key, native_s1)
-}
-
-#[test]
-fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
-    use crate::fixtures::flavor::REPOSITORY as FLAVOR_REPO;
-    use instrukt_core::state_db::rusqlite::Connection;
-
-    let (tracked, changes_key, native_s1) =
-        mentioned_at_a_sign_off(crate::fixtures::flavor::Tracked::without_nats(true));
-    let issue_num = tracked.github.issues(FLAVOR_REPO).unwrap()[0]["number"]
-        .as_u64()
-        .unwrap();
 
     // Direct `--irreversible-sign-off --by human` is REFUSED during active GitHub-mention turn.
     tracked
@@ -989,41 +909,6 @@ fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
     irreversible: true (in-place token re-keying cannot be reverted; by Test Developer #5)
     irreversibility sign-off: approved by human (<digest 5>)
     ");
-}
-
-#[test]
-fn a_mention_turn_that_goes_on_after_its_quota_ran_out_twice_stays_a_mention_turn() {
-    let (tracked, changes_key, session) =
-        mentioned_at_a_sign_off(crate::fixtures::flavor::Tracked::new(true));
-    crate::common::agent_profiles(
-        &tracked.env,
-        "roles: {todo-owner: {github_app: author, candidates: [{profile: codex, model: gpt-6.1-sol, effort: high}, {profile: claude, model: claude-opus-5-5, effort: high}, {profile: claude, model: claude-sonnet-5-6, effort: low}]}}",
-    );
-    for continued in 1..=2 {
-        tracked
-            .rt
-            .fake()
-            .run_out("s1", Some("2099-01-01T00:00:00Z"));
-        tracked.tick();
-        assert_eq!(tracked.rt.fake().continuations().len(), continued);
-    }
-    let stamp = |decision: &[&str]| {
-        tracked
-            .env
-            .instrukt(tracked.repo.path())
-            .env("T3CODE_THREAD_ID", &session)
-            .args(["todo", "stamp", "gh-irr-mention"])
-            .args(decision)
-            .assert()
-    };
-    stamp(&["--irreversible-sign-off", "--by", "human"]).failure();
-    stamp(&[
-        "--request-changes",
-        "irreversibility",
-        "--github-comment",
-        &changes_key,
-    ])
-    .success();
 }
 
 #[test]

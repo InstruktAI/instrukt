@@ -19,12 +19,22 @@ use instrukt_core::config::{
 use instrukt_core::docs::{ValidationRequest, validate};
 use instrukt_core::interfaces::CoreWiring;
 use instrukt_core::state_db::StateDb;
-use instrukt_core::{fsx, home::Home, ids::SessionRef};
+use instrukt_core::{
+    fsx,
+    home::Home,
+    ids::{InputId, RunId, SessionRef},
+};
+use instrukt_runner::github_mention::{
+    MentionPayload, TurnProvenance, active_turn_provenance, input_id,
+};
 use instrukt_runner::inputs::{Entry, InputKind, InputOutcome, Intent, enqueue};
 use instrukt_runner::interfaces::RunnerWiring;
 use instrukt_runner::keyed::RuntimeInvocation;
 use instrukt_runner::runner::{RunnerContext, TickOutcome, tick};
-use instrukt_runtime::{DeliveryRealization, InputState, RuntimeAdapter, SessionState};
+use instrukt_runner::state::RunnerState;
+use instrukt_runtime::{
+    ActiveTurn, DeliveryRealization, InputState, OpeningInput, RuntimeAdapter, SessionState,
+};
 use instrukt_runtime::{RuntimeFactory, RuntimeRegistry};
 use jiff::tz::TimeZone;
 
@@ -298,5 +308,87 @@ fn entries_set_aside_are_listed_briefly_and_retired_after_their_retention() -> a
         |row| row.get(0),
     )?;
     assert_eq!(approvals, 0);
+    Ok(())
+}
+
+/// A session that took a GitHub mention, handed over under the command
+/// `mention-1`.
+fn session_with_a_mention(home: &Home) -> anyhow::Result<SessionRef> {
+    let mention = MentionPayload {
+        project: "demo".into(),
+        todo_id: "todo-1".into(),
+        todo_slug: "demo-todo".into(),
+        target_label: "issue #7".into(),
+        comment_key: "issue-comment:1".into(),
+        comment_url: "https://github.test/acme/demo/issues/7#issuecomment-1".into(),
+        author_login: "alice".into(),
+        writers: vec!["alice".into()],
+        owners_only: true,
+        comment_created_at: "2030-01-01T09:00:00Z".into(),
+        stripped_body: "@instruktai-author looks good".into(),
+        context: None,
+    };
+    StateDb::open(home)?.conn().execute(
+        "INSERT INTO runtime_inputs(runtime,session,input_id,kind,assignment,intent,content,state,
+                                    arrived_at,accepted_at,dispatch_command_id)
+         VALUES('t3','working',?1,'github_mention',?2,'asap',?3,'accepted',
+                '2030-01-01T09:00:00Z','2030-01-01T09:00:00Z','mention-1')",
+        [
+            input_id(&mention.todo_id, &mention.comment_key),
+            serde_json::to_string(&mention.assignment())?,
+            serde_json::to_string(&mention)?,
+        ],
+    )?;
+    Ok(SessionRef::parse("t3:working")?)
+}
+
+/// What a person may approve in a turn depends on who began its work, also
+/// after that work went on in a turn the runtime opened itself.
+#[test]
+fn a_turn_that_continues_the_work_of_a_mention_is_a_mention_turn() -> anyhow::Result<()> {
+    let root = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(root.path().to_path_buf());
+    let session = session_with_a_mention(&home)?;
+    let adapter = StubAdapter::new(SessionState::Running, Ok(InputState::Accepted));
+    let provenance_of = |continues: Option<&str>| -> anyhow::Result<TurnProvenance> {
+        *adapter.active.lock().map_err(|e| anyhow::anyhow!("{e}"))? = Some(ActiveTurn {
+            run_id: RunId::parse("run-2")?,
+            input_id: Some(InputId::parse("opened-by-the-runtime")?),
+            continues: continues.map(InputId::parse).transpose()?,
+            started_at: "2030-01-01T09:05:00Z".parse()?,
+            opening_input: OpeningInput::Unavailable,
+            typed: Vec::new(),
+        });
+        Ok(active_turn_provenance(
+            &RunnerState::new(&home),
+            &adapter,
+            &session,
+        )?)
+    };
+    let TurnProvenance::ActiveGitHubMention(mention) = provenance_of(Some("mention-1"))? else {
+        anyhow::bail!("the continued turn is no mention turn");
+    };
+    assert_eq!(mention.comment_key, "issue-comment:1");
+    assert_eq!(provenance_of(None)?, TurnProvenance::NotGitHubMention);
+    Ok(())
+}
+
+/// While the runtime cannot say what a session is doing, a mention it took may
+/// be what it works on: no approval is recorded as a person's then.
+#[test]
+fn a_session_that_cannot_be_read_may_still_be_in_its_mentions_turn() -> anyhow::Result<()> {
+    let root = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(root.path().to_path_buf());
+    let session = session_with_a_mention(&home)?;
+    let adapter = StubAdapter::new(SessionState::Running, Ok(InputState::Accepted));
+    adapter
+        .presences
+        .lock()
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .insert(session.clone(), None);
+    assert!(matches!(
+        active_turn_provenance(&RunnerState::new(&home), &adapter, &session)?,
+        TurnProvenance::UnobservableGitHubMention { .. }
+    ));
     Ok(())
 }
