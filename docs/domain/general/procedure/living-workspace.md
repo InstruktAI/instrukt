@@ -22,6 +22,14 @@ provenance (`general/principle/intent-first-documentation`).
 - The material belongs in a living workspace under
   `general/spec/living-workspaces`.
 - The assignment admits the project's scope or global scope being used.
+<!-- planned:standing-procedure-workspaces -->
+- Procedures opting into reusable on-demand working scripts (primarily company
+  procedures handling recurring external formats) use
+  `general/procedure/working-tools` in their home's `tools` workspace instead
+  of this research-and-extraction procedure; in software projects, durable
+  project automation belongs in the project's Git repository rather than a
+  local workspace.
+<!-- /planned:standing-procedure-workspaces -->
 
 ## Steps
 
@@ -114,3 +122,9 @@ Apply these configured action values to the identified assignment and session.
 Join the subject's existing workspace before creating another. Keep its map
 useful to the next reader, change the envelope through the CLI, and carry
 the settled intent unchanged (`general/spec/living-workspaces`).
+
+<!-- planned:standing-procedure-workspaces -->
+## See Also
+
+- [general/procedure/working-tools](working-tools.md)
+<!-- /planned:standing-procedure-workspaces -->

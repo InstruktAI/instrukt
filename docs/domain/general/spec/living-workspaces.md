@@ -6,10 +6,22 @@ description: Route durable evolving work to scoped living workspaces, native wor
 
 ## What it is
 
+<!-- planned-change:standing-procedure-workspaces -->
 A living workspace holds evolving research, brainstorms, designs, comparisons
 and handoffs across sessions and checkouts. Its material is non-authoritative;
 canonical documentation carries the agreed contract
 (`general/principle/documentation-first-development`).
+<!-- change:standing-procedure-workspaces -->
+A living workspace holds evolving research, brainstorms, designs, comparisons,
+and handoffs across sessions and checkouts, and — for procedures that opt in
+via `## Required reads` (primarily company procedures handling recurring
+external formats) — reusable on-demand working tools in a home's shared `tools`
+workspace (`general/procedure/working-tools`). In software projects, durable
+project automation belongs in the project's Git repository rather than a local
+workspace. Workspace material is non-authoritative; canonical documentation
+carries the agreed contract
+(`general/principle/documentation-first-development`).
+<!-- /planned-change:standing-procedure-workspaces -->
 
 ## Canonical fields
 
@@ -59,3 +71,6 @@ extraction, rather than a workspace path as current truth
 ## See Also
 
 - [general/procedure/living-workspace](../procedure/living-workspace.md)
+<!-- planned:standing-procedure-workspaces -->
+- [general/procedure/working-tools](../procedure/working-tools.md)
+<!-- /planned:standing-procedure-workspaces -->

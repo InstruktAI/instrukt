@@ -1,9 +1,9 @@
 ---
-source_sha256: 98cc63bd34cff4f0d2ce2b2bb40ec5c7d79437f28bd3b3a6af0aa161f2cb58a0
+source_sha256: 361a1b3dc1fde2c9fc2cf13d90c3779aaa91781afe81d5f136790922ce9b9cdb
 model: gemini-4-neon
 ---
 - goal = current understanding findable and continuable via one entry document and linked topical files with source and contributor provenance (`general/principle/intent-first-documentation`).
-- preconditions = material belongs in workspace under [general/spec/living-workspaces](../spec/living-workspaces.md); assignment admits project or global scope used.
+- preconditions = material belongs in workspace under [general/spec/living-workspaces](../spec/living-workspaces.md); assignment admits project or global scope used; procedures opting into reusable on-demand working scripts (primarily company procedures handling recurring external formats) use `general/procedure/working-tools` in their home's `tools` workspace instead of this research-and-extraction procedure, and in software projects durable project automation belongs in the project's Git repository rather than a local workspace.
 
 ## Steps
 

@@ -1,6 +1,6 @@
 ---
-source_sha256: 34dad23a149a7389fd8317e4e998b701ffe856c913b7cdaa727c5e52faaee5bb
-model: gpt-6.3-astra
+source_sha256: 0ffc6b7501f93748253e9c4870a60a6779a4ec8420ab85951a43ae0cc9602eec
+model: gemini-4-neon
 ---
 - goal = keep launch-root procedures (`role`, `subscriptions`) uniquely owned per role, free of unintended duplicate handlers, and lean on activation via on-demand sub-procedures (`general/principle/priming`).
 - preconditions = creating/changing `role` or `subscriptions`, or factoring large route out of entry procedure; read `general/spec/snippet-authoring-schema` for exact frontmatter fields.
@@ -10,5 +10,5 @@ model: gpt-6.3-astra
 4. MUST factor large handling into sub-procedure in entry procedure's group folder with no root frontmatter (`role`, `subscriptions`, `activation_trigger`):
    - entry route instructs agent to read sub-procedure by ID only when route taken.
    - NEVER list sub-procedure in entry's `## Required reads` (inlined every activation; rejected by validation).
-   - shared handling used by other procedures stays Required read -- one role focus, event-specific handling loads only on arrival (`general/principle/priming`).
+   - shared handling that specific procedures opt into (such as `general/procedure/working-tools` or shared domain policies) stays a `Required read`, while standing activation delivers applicable shared event-handling instructions automatically (`general/spec/snippet-authoring-schema`) -- one role focus, event-specific handling loads only on arrival (`general/principle/priming`).
 - recovery = on duplicate `role` or entry requiring own sub-procedure, consolidate routes under role's sole entry and replace Required read with on-demand ID instruction.
