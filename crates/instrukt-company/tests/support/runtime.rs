@@ -43,6 +43,11 @@ impl Default for FakeRuntimeConfig {
     }
 }
 
+/// What a test makes of one read or send of a session; `None` leaves it to
+/// the double.
+type OnRead = dyn Fn(&SessionRef) -> Option<Result<Thread, RuntimeError>> + Send + Sync;
+type OnSend = dyn Fn(&SessionRef) -> Option<DispatchError> + Send + Sync;
+
 pub struct FakeRuntimeAdapter {
     pub config: FakeRuntimeConfig,
     next_id: AtomicUsize,
@@ -52,6 +57,10 @@ pub struct FakeRuntimeAdapter {
     pub sent: Mutex<Vec<(SessionRef, String)>>,
     pub override_thread: Mutex<Option<Thread>>,
     pub on_dispatched: Mutex<Option<watch::Sender<bool>>>,
+    /// Every start T3 was asked for, as it was asked.
+    pub started: Mutex<Vec<RuntimeStart>>,
+    pub on_read: Mutex<Option<Arc<OnRead>>>,
+    pub on_send: Mutex<Option<Arc<OnSend>>>,
 }
 
 impl FakeRuntimeAdapter {
@@ -65,6 +74,9 @@ impl FakeRuntimeAdapter {
             sent: Mutex::new(Vec::new()),
             override_thread: Mutex::new(None),
             on_dispatched: Mutex::new(None),
+            started: Mutex::new(Vec::new()),
+            on_read: Mutex::new(None),
+            on_send: Mutex::new(None),
         }
     }
 
@@ -133,6 +145,9 @@ impl RuntimeAdapter for FakeRuntimeAdapter {
     ) -> Result<SessionRef, RuntimeError> {
         if self.config.refuse_create {
             return Err(RuntimeError::Refused("stub".into()));
+        }
+        if let Ok(mut list) = self.started.lock() {
+            list.push(request.clone());
         }
         if let Ok(mut list) = self.captured.lock() {
             list.push((request.brief.clone(), files.to_vec()));
@@ -221,6 +236,10 @@ impl RuntimeAdapter for FakeRuntimeAdapter {
         before_frame: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
     ) -> Result<(), DispatchError> {
         before_frame().map_err(DispatchError::BeforeFrame)?;
+        let on_send = self.on_send.lock().ok().and_then(|hook| hook.clone());
+        if let Some(error) = on_send.and_then(|hook| hook(session)) {
+            return Err(error);
+        }
         if let Ok(mut list) = self.sent.lock() {
             list.push((session.clone(), message.to_owned()));
         }
@@ -233,6 +252,11 @@ impl RuntimeAdapter for FakeRuntimeAdapter {
     }
 
     fn read_state(&self, session: &SessionRef) -> Result<Thread, RuntimeError> {
+        // Taken out of its lock first: one read may be held while others go on.
+        let on_read = self.on_read.lock().ok().and_then(|hook| hook.clone());
+        if let Some(answer) = on_read.and_then(|hook| hook(session)) {
+            return answer;
+        }
         if let Ok(guard) = self.override_thread.lock()
             && let Some(thread) = guard.as_ref()
         {

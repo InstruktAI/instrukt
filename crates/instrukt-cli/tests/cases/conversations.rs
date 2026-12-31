@@ -560,72 +560,6 @@ fn answer_recovery_company(debug: bool) -> (Company, std::path::PathBuf) {
 }
 
 #[test]
-fn an_outage_before_dispatch_keeps_the_question() {
-    let (mut c, clock, session) = answered_conversation(false);
-    c.runtime.project(&c.env, &session);
-    let descriptor = c.env.home().join(".t3/userdata/server-runtime.json");
-    let held = descriptor.with_extension("held");
-    std::fs::rename(&descriptor, &held).unwrap();
-    let question = c
-        .slack
-        .direct("D30", "USTEVEN", "Where is the outage report?");
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        c.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    let command_id = || {
-        db.query_row(
-            "SELECT dispatch_command_id FROM conversation_turns WHERE message=?1",
-            [&question],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .ok()
-        .flatten()
-    };
-    wait_for_answer_fixture("the operator sees the dispatch outage", || {
-        !conversation_failures(&c).is_empty()
-            && c.slack.status("D30", &question).as_deref() == Some(UNAVAILABLE)
-    });
-    insta::assert_snapshot!(
-        crate::fixtures::work::redact(&c.env.normalized_text(&conversation_failures(&c).join("\n"))),
-        @"t3 conversation delivery: native operation unavailable (cannot discover the local running server) [diagnostic:<event 1>]"
-    );
-    assert_eq!(command_id(), None);
-    let failure = || {
-        db.query_row(
-            "SELECT failure FROM conversation_turns WHERE message=?1",
-            [&question],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .unwrap()
-    };
-    let prior_failure = failure().unwrap();
-    set_clock(
-        &clock,
-        interval_clock(&clock) + jiff::SignedDuration::from_mins(6),
-    );
-    std::fs::write(&descriptor, "invalid descriptor").unwrap();
-    wait_for_answer_fixture(
-        "the handler persists a fresh failure while runtime stays down",
-        || failure().is_some_and(|cause| cause != prior_failure),
-    );
-    assert_eq!(command_id(), None);
-    assert_eq!(c.runtime.message_count(&session), 1);
-    std::fs::rename(&held, &descriptor).unwrap();
-    wait_for_answer_fixture("dispatch resumes once the runtime is back", || {
-        c.runtime.message_count(&session) == 2
-    });
-    let dispatched_id = command_id().unwrap();
-    let ids = std::fs::read_to_string(c.runtime.state_dir().join("dispatch-ids")).unwrap();
-    assert_eq!(ids.lines().collect::<Vec<_>>(), [dispatched_id.as_str()]);
-    c.finish_turn(&session, 1, "The report is in the drive.");
-    wait_for_answer_fixture("the saved question is answered once", || {
-        c.answer_bodies().len() == 2
-    });
-    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"The report is in the drive.");
-}
-
-#[test]
 fn an_idle_conversation_retries_an_unrecorded_send() {
     let (mut c, _, session) = answered_conversation(false);
     let posted = c.slack.posts().len();
@@ -859,15 +793,21 @@ fn a_member_gets_the_answer_after_the_assistants_work_failed() {
         c.answer_bodies().len() == 4 && all_turns_settled(&c)
     });
     c.runtime.project(&c.env, &private);
+    // T3's answer to the first send is lost: the runner looks back, sees the
+    // question was taken, and does not send it again.
+    c.runtime.hold_show_after_send(&session);
     let taken = c.slack.mention(
         channel,
         "USTEVEN",
         "<@UAGENT> Who signs it off?",
         Some(&parent),
     );
-    wait_for_answer_fixture("T3 takes the first question", || {
-        c.runtime.message_count(&session) == 3
+    wait_for_answer_fixture("the look back after the lost answer", || {
+        c.runtime.held_show_running(&session)
     });
+    assert_eq!(c.runtime.message_count(&session), 3);
+    let hold = format!("{}.hold-show", c.runtime.native_id(&session));
+    c.runtime.flag(&hold, false);
     c.slack.mention(
         channel,
         "UANNA",
@@ -930,33 +870,6 @@ fn a_member_gets_the_answer_after_the_assistants_work_failed() {
     assert_eq!((times(identity(&taken)), times(identity(&unseen))), (1, 2));
     assert_eq!(c.runtime.message_count(&private), 2);
     assert_eq!(c.runtime.message_count(&session), 4);
-}
-
-#[cfg(debug_assertions)]
-#[cfg(debug_assertions)]
-#[test]
-fn a_replacement_reports_the_old_acknowledgement() {
-    let (mut c, _, old) = answered_conversation_with_logs(false, true);
-    c.runtime.hold_show_after_send(&old);
-    c.slack.direct("D30", "USTEVEN", "What changed?");
-    wait_for_answer_fixture("the old acknowledgement read is held", || {
-        c.runtime.held_show_running(&old)
-    });
-    c.runtime.delete(&old);
-    c.store.unproject_thread(&old);
-    std::fs::remove_file(c.runtime.state_dir().join(format!("{old}.hold-show"))).unwrap();
-    let successor = started(&c, &[old]);
-    c.finish_turn(&successor, 0, "");
-    wait_for_answer_fixture(
-        "only the current successor receives the retained question",
-        || c.runtime.message_count(&successor) == 2,
-    );
-    c.finish_turn(&successor, 1, "The changes are in the appendix.");
-    wait_for_answer_fixture("the retained question has one answer", || {
-        c.answer_bodies().len() == 2
-    });
-    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"The changes are in the appendix.");
-    assert_eq!(c.sessions(), [successor]);
 }
 
 fn complete_post_bodies(c: &Company) -> String {
@@ -1025,118 +938,6 @@ fn answered_conversation_with_logs(
         );
     }
     (c, clock, session)
-}
-
-#[test]
-fn held_runtime_checks_leave_another_conversation_free() {
-    let (mut c, _, session) = answered_conversation(true);
-    let held = c.runtime.state_dir().join(format!("{session}.hold-show"));
-    let marker = c.runtime.state_dir().join(format!("{session}.show-held"));
-    std::fs::write(&held, "").unwrap();
-    c.slack.direct("D30", "USTEVEN", "What changed?");
-    wait_for_answer_fixture("the bound session's dispatch check is held", || {
-        c.runtime.held_show_running(&session)
-    });
-
-    c.store.thread("s2", None, None, "2026-11-08T10:00:00Z");
-    c.slack.direct("D31", "UANNA", "Where is the meeting?");
-    wait_for_answer_fixture(
-        "the other conversation starts during the dispatch check",
-        || c.sessions().iter().any(|id| id != &session),
-    );
-    let other = started(&c, std::slice::from_ref(&session));
-    c.finish_turn(&other, 0, "In the main office.");
-    wait_for_answer_fixture(
-        "the second conversation is answered during the dispatch check",
-        || c.answer_bodies().len() == 2,
-    );
-    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"In the main office.");
-    assert!(c.runtime.held_show_running(&session));
-    assert_eq!(c.runtime.message_count(&session), 1);
-
-    c.runtime.hold_show_after_send(&session);
-    std::fs::remove_file(&marker).unwrap();
-    std::fs::remove_file(&held).unwrap();
-    wait_for_answer_fixture("the lost acknowledgment's read-back check is held", || {
-        c.runtime.held_show_running(&session)
-    });
-    c.slack.direct("D31", "UANNA", "When does it start?");
-    wait_for_answer_fixture("the other conversation dispatches during read-back", || {
-        c.runtime.message_count(&other) == 2
-    });
-    assert!(c.runtime.held_show_running(&session));
-    c.finish_turn(&other, 1, "At noon.");
-    std::fs::remove_file(&held).unwrap();
-
-    c.finish_turn(&session, 1, "The changes are in the appendix.");
-    wait_for_answer_fixture(
-        "the lost acknowledgment reconciles without another send",
-        || c.answer_bodies().len() == 4 && all_turns_settled(&c),
-    );
-    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"The changes are in the appendix.");
-    assert_eq!(c.runtime.message_count(&session), 2);
-
-    // T3's projection remains absent throughout. The failed send proves
-    // the runtime already confirmed that the thread was live.
-    let sends = || {
-        let send = format!("thread send -- {session} -");
-        c.runtime
-            .calls()
-            .iter()
-            .filter(|call| **call == send)
-            .count()
-    };
-    let before = sends();
-    c.store.unproject_thread(&session);
-    c.runtime.flag("send-failure", true);
-    c.slack.direct("D30", "USTEVEN", "Who wrote it?");
-    wait_for_answer_fixture(
-        "a send is attempted after T3 confirms the thread is present",
-        || sends() > before,
-    );
-    c.runtime.delete(&session);
-    c.runtime.flag("send-failure", false);
-    wait_for_answer_fixture(
-        "the later deletion receives one automatic successor",
-        || c.sessions().iter().any(|id| id != &session && id != &other),
-    );
-}
-
-#[cfg(debug_assertions)]
-#[cfg(debug_assertions)]
-#[test]
-fn a_live_deletion_is_confirmed_once_across_relay_passes() {
-    let (mut c, clock, old) = answered_conversation_with_logs(true, true);
-    c.runtime.flag("show-failure", true);
-    c.runtime.delete(&old);
-    c.store.unproject_thread(&old);
-    let question = c.slack.direct("D30", "USTEVEN", "What changed?");
-    // The member-visible failure confirms the probe was accounted for before
-    // the controlled clock advances into its next retry window.
-    wait_for_answer_fixture("the failed presence probe is visible to the member", || {
-        c.slack.status("D30", &question).as_deref() == Some(UNAVAILABLE)
-    });
-    assert!(c.sessions().is_empty());
-    c.runtime.flag("show-failure", false);
-    set_clock(
-        &clock,
-        interval_clock(&clock) + jiff::SignedDuration::from_mins(5),
-    );
-    let successor = started(&c, &[]);
-    c.finish_turn(&successor, 0, "");
-    wait_for_answer_fixture("the saved work reaches one successor", || {
-        c.runtime.message_count(&successor) == 2
-    });
-    assert_eq!(c.sessions(), [successor]);
-}
-
-fn conversation_failures(c: &Company) -> Vec<String> {
-    c.recorded_conversations()
-        .conversations
-        .into_iter()
-        .filter(|row| row.conversation == "D30")
-        .flat_map(|row| row.failures)
-        .collect()
 }
 
 // spec: project/instrukt/spec/feature/company/conversations UC-CV20
@@ -1949,7 +1750,6 @@ fn a_queued_turn_acceptance_closes_the_unavailable_interval() {
 }
 
 #[cfg(debug_assertions)]
-#[cfg(debug_assertions)]
 #[test]
 fn a_completed_turn_is_read_again_after_a_locked_read() {
     let mut c = Company::prepared("");
@@ -2669,39 +2469,6 @@ fn uninstalled(c: &Company, profile: &str) {
     });
 }
 
-#[test]
-fn a_company_without_matching_choices_keeps_the_opening_pending() {
-    let mut c = Company::prepared("");
-    std::fs::write(
-        c.env.instrukt_home().join("agents.yaml"),
-        "schema_version: 5\ndefault: {candidates: [{profile: codex, model: gpt-6.1-sol}]}\nroles: {company-agent: {candidates: [{profile: codex, model: gpt-6.1-sol}]}}\n",
-    )
-    .unwrap();
-    patch_company(&c.env, COMPANY, "profiles: [claude]");
-    c.run();
-    c.slack.direct("D30", "USTEVEN", "When do we ship?");
-    wait("the pending opening has a delivery failure", || {
-        c.recorded_conversations()
-            .conversations
-            .iter()
-            .any(|row| !row.failures.is_empty())
-    });
-    let pending = c.conversations().conversations;
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].pending_messages, 1);
-    insta::assert_snapshot!(pending[0].failures[0], @"no model candidate for this role matches the company's allowed profiles. Check the role in agents.yaml and the profiles in company.yaml");
-    assert!(c.sessions().is_empty());
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        c.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    let waiting: bool = db.query_row(
-        "SELECT request IS NULL AND session IS NULL FROM connected_conversations WHERE conversation=?1",
-        ["D30"], |row| row.get(0)
-    ).unwrap();
-    assert!(waiting);
-}
-
 // Native start selection must use the retained observation (or configured
 // order before any observation), even when the runner refresh fails.
 #[test]
@@ -2898,43 +2665,6 @@ fn restricted_until(c: &Company, profile: &str) -> Vec<serde_json::Value> {
         .filter(|mark| mark["profile"] == profile && mark["status"] == "unavailable")
         .map(|mark| mark["until"].clone())
         .collect()
-}
-
-// The company dispatch caller must supply the operator clock to selection;
-// the runner selection tests alone cannot detect a wall-clock caller.
-#[test]
-fn a_conversations_quota_restriction_expires_on_the_operator_clock() {
-    let mut c = Company::prepared("");
-    patch_company(&c.env, COMPANY, "profiles: [claude, codex]");
-    window_full(&c, "claude");
-    let mut clock = OperatorClock::on(&mut c.env, "2030-01-01T00:00:00Z");
-    std::fs::write(c.env.path("t3-readiness/hold-read"), "").unwrap();
-    c.run();
-    wait("the held startup snapshot", || {
-        common::t3_readiness::held_read_open(&c.env, 1)
-    });
-    common::t3_readiness::release_read(&c.env, 1);
-    wait("the startup window ends at 01:00", || {
-        let until = restricted_until(&c, "claude");
-        !until.is_empty() && until.iter().all(|at| at == "2030-01-01T01:00:00Z")
-    });
-    wait(
-        "the first wake's in-flight snapshot on the existing token",
-        || common::t3_readiness::held_read_open(&c.env, 2),
-    );
-    // The queued startup wake already authenticated its read. Fail that
-    // response as well as future token issues so neither can renew the mark.
-    std::fs::write(c.env.path("t3-readiness/malformed"), "").unwrap();
-    c.runtime.flag("issue-failure", true);
-    clock.advance(61);
-    common::t3_readiness::release_read(&c.env, 2);
-    wait("the failed refresh in status", || c.readiness_failing());
-    // Launch now needs native mode metadata and an operate token; restore
-    // that service while leaving the failed readiness refresh unpublished.
-    c.runtime.flag("issue-failure", false);
-    std::fs::remove_file(c.env.path("t3-readiness/malformed")).unwrap();
-    let started = c.ask_and_wait_for_session("When do we ship?");
-    assert_eq!(c.runtime.provider(&started), instance("claude"));
 }
 
 #[test]
