@@ -17,17 +17,29 @@ fn failed_install_does_not_persist_candidate_etag_so_next_due_poll_retries() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let addr = listener.local_addr().unwrap();
     let base = format!("http://{addr}");
+    let target = host_target_triple().unwrap();
+    let archive_name = format!("instrukt-v0.1.1-{target}.tar.gz");
     let releases_json = serde_json::json!([{
         "tag_name": "v0.1.1",
         "draft": false,
         "prerelease": false,
         "html_url": "https://github.com/InstruktAI/instrukt/releases/tag/v0.1.1",
-        "assets": [{
-            "name": "SHA256SUMS",
-            "browser_download_url": format!("{base}/downloads/SHA256SUMS"),
-            "updated_at": "2030-01-01T11:00:00Z",
-            "size": 12
-        }]
+        "assets": [
+            {
+                "name": "SHA256SUMS",
+                "state": "uploaded",
+                "browser_download_url": format!("{base}/downloads/SHA256SUMS"),
+                "updated_at": "2030-01-01T11:00:00Z",
+                "size": 12
+            },
+            {
+                "name": archive_name,
+                "state": "uploaded",
+                "browser_download_url": format!("{base}/downloads/{archive_name}"),
+                "updated_at": "2030-01-01T11:00:00Z",
+                "size": 100
+            }
+        ]
     }])
     .to_string();
 

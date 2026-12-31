@@ -166,13 +166,17 @@ fn main() {
     // BUILD_BARRIER
     println!("cargo::rerun-if-env-changed=INSTRUKT_LOCAL_SHA");
     println!("cargo::rerun-if-env-changed=INSTRUKT_RELEASE_BUILD");
+    println!("cargo::rerun-if-env-changed=INSTRUKT_RELEASE_VERSION");
     if env::var("INSTRUKT_RELEASE_BUILD").is_ok_and(|v| !v.is_empty()) {
         panic!("isolated destination must never request release authority");
     }
-    let version = env!("CARGO_PKG_VERSION");
+    let version = env::var("INSTRUKT_RELEASE_VERSION")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
     let reported = match env::var("INSTRUKT_LOCAL_SHA") {
         Ok(sha) if !sha.is_empty() => format!("{version}+local.{sha}"),
-        _ => version.to_owned(),
+        _ => version,
     };
     println!("cargo::rustc-env=INSTRUKT_BUILD_VERSION={reported}");
 }

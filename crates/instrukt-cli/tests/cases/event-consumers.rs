@@ -408,33 +408,47 @@ fn a_failed_park_blocks_later_work_then_parks_and_announces_the_original_failure
     assert!(logged(&computer, "instrukt.system.event.dead_lettered").is_empty());
 
     // Parking can now succeed, but the announcement endpoint is unavailable.
-    // Both cluster consumers (`procedure-activation` and `change-notices`)
-    // independently park the malformed cluster entry.
+    // All three cluster consumers (`procedure-activation`, `operator-alert`,
+    // and `change-notices`) independently park the malformed cluster entry at
+    // the next wake, however soon it comes, and only then take up later work.
+    // That wake does not stand still until the server would have offered the
+    // entry again by itself.
     gate.set(Rule::Pass);
     local.stop();
-    {
-        let _running = support::Running::start(&computer);
-        common::wait_until(
-            "the same entry is parked and later work settles",
-            STALE_PENDING + std::time::Duration::from_secs(30),
-            || {
-                computer.accepted() == 1
-                    && computer.reader(&cluster, EventScope::Cluster).in_flight == 0
-                    && logged(&computer, "instrukt.system.event.dead_lettered")
-                        == [Some("pending".to_owned()), Some("pending".to_owned())]
-            },
-        );
-    }
+    let mut wake = crate::fixtures::conversing::Running::spawn(
+        computer
+            .env
+            .instrukt_process(&computer.env.path(""))
+            .arg("tick"),
+    );
+    common::wait_until("the next wake's end", STALE_PENDING / 2, || {
+        wake.exited().is_some()
+    });
+    assert!(wake.exited().unwrap().success());
+    assert_eq!(computer.accepted(), 1);
+    assert_eq!(computer.reader(&cluster, EventScope::Cluster).in_flight, 0);
+    assert_eq!(
+        logged(&computer, "instrukt.system.event.dead_lettered"),
+        [
+            Some("pending".to_owned()),
+            Some("pending".to_owned()),
+            Some("pending".to_owned()),
+        ]
+    );
     local.restart();
     computer.tick();
     computer.tick();
     assert_eq!(
         logged(&computer, "instrukt.system.event.dead_lettered"),
-        [Some("confirmed".to_owned()), Some("confirmed".to_owned())]
+        [
+            Some("confirmed".to_owned()),
+            Some("confirmed".to_owned()),
+            Some("confirmed".to_owned()),
+        ]
     );
     let records =
         inspect_malformed_dead_letters(&computer, &cluster, EventScope::Cluster, &gate.url);
-    assert_eq!(records.len(), 2);
+    assert_eq!(records.len(), 3);
     let activation_record = records
         .iter()
         .find(|record| record["consumer_id"] == json!(computer.group()))
@@ -449,7 +463,7 @@ fn a_failed_park_blocks_later_work_then_parks_and_announces_the_original_failure
         .filter_map(|message| serde_json::from_slice::<EventEnvelope>(message).ok())
         .filter(|event| event.event_type == "instrukt.system.event.dead_lettered")
         .collect();
-    assert_eq!(announcements.len(), 2);
+    assert_eq!(announcements.len(), 3);
     let announcement = announcements
         .iter()
         .find(|event| event.data["consumer_id"] == activation_record["consumer_id"])

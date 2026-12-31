@@ -1,0 +1,18 @@
+---
+source: crates/instrukt-cli/tests/cases/hook-sections.rs
+expression: "hooks_status(&env, &repo)"
+---
+hooks directory: [TMP]/demo/.git/hooks
+runs recorded for the repository at [TMP]/demo/.git
+pre-commit: unparseable: shell syntax could not be parsed (syntax error at end of input)
+  last run: none
+post-commit: current
+  last run: none
+post-merge: current
+  last run: none
+post-rewrite: current
+  last run: none
+post-checkout: current
+  last run: none
+pre-push: current
+  last run: none

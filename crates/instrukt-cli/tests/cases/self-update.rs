@@ -77,11 +77,11 @@ fn stub_binary(reported_version: &str, log_path: &Path) -> String {
     format!(
         "#!/bin/sh\n\
          set -eu\n\
-         log=\"{log}\"\n\
          if [ \"${{1:-}}\" = \"--version\" ]; then\n\
            printf 'instrukt {ver}\\n'\n\
            exit 0\n\
          fi\n\
+         log=\"{log}\"\n\
          if [ \"${{1:-}}\" = \"install\" ] && [ \"${{2:-}}\" = \"--check\" ]; then\n\
            printf 'install-check\\n' >> \"$log\"\n\
            exit 0\n\
@@ -1647,7 +1647,7 @@ fn missing_pre_push_hook_surfaces_local_obstruction_keeps_fallback_and_recovers_
         std::fs::write(
             &path,
             format!(
-                "#!/bin/sh\n# >>> instrukt >>>\ninstrukt hooks run {hook} \"$@\" || true\n# <<< instrukt <<<\n"
+                "#!/bin/sh\n# >>> instrukt >>>\ninstrukt_rc=$?\ninstrukt hooks run {hook} \"$@\" || true\n(exit \"$instrukt_rc\") && true\n# <<< instrukt <<<\n"
             ),
         )?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
@@ -2133,5 +2133,308 @@ fn self_update_retires_older_backup_after_healthy_assessment() -> Result<()> {
         UpdateAssessment::Healthy.as_str()
     );
     assert_eq!(standing["self_update"]["assessed_release"], candidate);
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/runner/self-update UC-SU9
+#[test]
+fn stable_self_update_skips_releases_without_host_target_until_they_join() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
+    let call_log = env.path("install-calls.log");
+
+    let (maj, min, pat) = parse_pkg_semver()?;
+    let v1 = format!("{maj}.{min}.{}", pat + 1);
+    let v2 = format!("{maj}.{min}.{}", pat + 2);
+    let v_break = next_breaking_version()?;
+    let other_target = "other-platform-gnu";
+
+    // v1 carries the host target; newer compatible v2 and breaking v_break carry only another platform.
+    let (v1_name, v1_bytes, v1_sha) = build_release_archive(&v1, &stub_binary(&v1, &call_log))?;
+    publish_release(
+        &fake,
+        &format!("v{v1}"),
+        v1_name.clone(),
+        v1_bytes,
+        format!("{v1_sha}  {v1_name}\n"),
+        Some("2030-01-01T10:00:00Z"),
+    )?;
+    let v2_other = format!("instrukt-v{v2}-{other_target}.tar.gz");
+    publish_release(
+        &fake,
+        &format!("v{v2}"),
+        v2_other.clone(),
+        b"other-target-v2".to_vec(),
+        format!("{}  {v2_other}\n", "a".repeat(64)),
+        Some("2030-01-01T10:30:00Z"),
+    )?;
+    let break_other = format!("instrukt-v{v_break}-{other_target}.tar.gz");
+    publish_release(
+        &fake,
+        &format!("v{v_break}"),
+        break_other.clone(),
+        b"other-target-break".to_vec(),
+        format!("{}  {break_other}\n", "b".repeat(64)),
+        Some("2030-01-01T10:45:00Z"),
+    )?;
+
+    // First due poll installs v1 without failing or prematurely holding v_break.
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+    env.run(env.home(), ["tick"]).success();
+    assert_eq!(run_version(&target_bin)?, format!("instrukt {v1}"));
+    let st1 = status_json(&env)?;
+    assert_eq!(
+        st1["self_update"]["standing"],
+        UpdateStandingStatus::Ok.as_str()
+    );
+    assert!(
+        st1["self_update"]["held_release"].is_null(),
+        "breaking release without host target must not be held yet: {st1}"
+    );
+
+    // Later, v2 and v_break gain verified host-target assets; next due poll installs v2 and holds v_break.
+    let (v2_name, v2_bytes, v2_sha) = build_release_archive(&v2, &stub_binary(&v2, &call_log))?;
+    publish_release(
+        &fake,
+        &format!("v{v2}"),
+        v2_name.clone(),
+        v2_bytes,
+        format!("{v2_sha}  {v2_name}\n"),
+        Some("2030-01-01T13:00:00Z"),
+    )?;
+    let (vb_name, vb_bytes, vb_sha) =
+        build_release_archive(&v_break, &stub_binary(&v_break, &call_log))?;
+    publish_release(
+        &fake,
+        &format!("v{v_break}"),
+        vb_name.clone(),
+        vb_bytes,
+        format!("{vb_sha}  {vb_name}\n"),
+        Some("2030-01-01T13:05:00Z"),
+    )?;
+
+    env.set_env("INSTRUKT_NOW", "2030-01-01T14:00:00Z");
+    env.run(env.home(), ["tick"]).success();
+    assert_eq!(run_version(&target_bin)?, format!("instrukt {v2}"));
+    let st2 = status_json(&env)?;
+    assert_eq!(
+        st2["self_update"]["standing"],
+        UpdateStandingStatus::Held.as_str()
+    );
+    assert_eq!(st2["self_update"]["held_release"]["version"], v_break);
+    Ok(())
+}
+
+#[test]
+fn stable_self_update_paginates_releases_beyond_first_page_and_withholds_page1_etag() -> Result<()>
+{
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
+    let call_log = env.path("install-calls.log");
+
+    let candidate = next_patch_version()?;
+    let tag = format!("v{candidate}");
+    let (archive_name, archive_bytes, sha256) =
+        build_release_archive(&candidate, &stub_binary(&candidate, &call_log))?;
+    // Seed the real asset endpoints in FakeGitHub so asset downloads succeed once page 2 selects v{candidate}.
+    publish_release(
+        &fake,
+        &tag,
+        archive_name.clone(),
+        archive_bytes,
+        format!("{sha256}  {archive_name}\n"),
+        Some("2030-01-01T10:00:00Z"),
+    )?;
+
+    let page2_url = format!(
+        "{}/repos/{RELEASE_REPOSITORY}/releases?per_page=100&page=2",
+        fake.url()
+    );
+    // Page 1 carries only an incompatible/other-platform release plus Link rel="next" and an ETag.
+    fake.respond_once(
+        "GET",
+        &format!("/repos/{RELEASE_REPOSITORY}/releases"),
+        CannedResponse {
+            status: 200,
+            headers: vec![
+                ("ETag".into(), "\"page1-only-etag\"".into()),
+                ("Link".into(), format!("<{page2_url}>; rel=\"next\"")),
+            ],
+            body: serde_json::json!([{
+                "tag_name": "v99.0.0",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {
+                        "name": "SHA256SUMS",
+                        "state": "uploaded",
+                        "browser_download_url": format!("{}/repos/{RELEASE_REPOSITORY}/releases/assets/9001", fake.url()),
+                        "url": format!("{}/repos/{RELEASE_REPOSITORY}/releases/assets/9001", fake.url())
+                    },
+                    {
+                        "name": "instrukt-v99.0.0-other-target.tar.gz",
+                        "state": "uploaded",
+                        "browser_download_url": format!("{}/repos/{RELEASE_REPOSITORY}/releases/assets/9002", fake.url()),
+                        "url": format!("{}/repos/{RELEASE_REPOSITORY}/releases/assets/9002", fake.url())
+                    }
+                ]
+            }]),
+        },
+    )?;
+    // Page 2 returns the compatible release for the host target backed by FakeGitHub's real download route.
+    fake.respond_once(
+        "GET",
+        &format!("/repos/{RELEASE_REPOSITORY}/releases"),
+        CannedResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::json!([{
+                "tag_name": tag,
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {
+                        "name": "SHA256SUMS",
+                        "state": "uploaded",
+                        "browser_download_url": format!("{}/downloads/{RELEASE_REPOSITORY}/{tag}/SHA256SUMS", fake.url()),
+                    },
+                    {
+                        "name": archive_name,
+                        "state": "uploaded",
+                        "browser_download_url": format!("{}/downloads/{RELEASE_REPOSITORY}/{tag}/{archive_name}", fake.url()),
+                    }
+                ]
+            }]),
+        },
+    )?;
+
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+    env.run(env.home(), ["tick"]).success();
+    assert_eq!(run_version(&target_bin)?, format!("instrukt {candidate}"));
+
+    // Multi-page poll must NOT persist page-1's ETag (otherwise a later 304 on page 1 would hide page-2 updates).
+    let state: SelfUpdateState = serde_json::from_slice(&std::fs::read(
+        env.instrukt_home().join("state/self-update.json"),
+    )?)?;
+    assert_eq!(
+        state.etag, None,
+        "page-1 ETag must be withheld after multi-page stable poll"
+    );
+    Ok(())
+}
+
+#[test]
+fn stable_self_update_stops_after_page1_when_host_target_present_and_keeps_etag() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
+    let call_log = env.path("install-calls.log");
+
+    let candidate = next_patch_version()?;
+    let tag = format!("v{candidate}");
+    let (archive_name, archive_bytes, sha256) =
+        build_release_archive(&candidate, &stub_binary(&candidate, &call_log))?;
+    publish_release(
+        &fake,
+        &tag,
+        archive_name.clone(),
+        archive_bytes,
+        format!("{sha256}  {archive_name}\n"),
+        Some("2030-01-01T10:00:00Z"),
+    )?;
+
+    let page2_url = format!(
+        "{}/repos/{RELEASE_REPOSITORY}/releases?per_page=100&page=2",
+        fake.url()
+    );
+    // Page 1 carries a ready host-target release AND a Link rel="next" header
+    // (simulating >100 historical releases). Polling must stop after page 1
+    // and retain page-1's ETag so subsequent idle polls stay 304 Not Modified.
+    fake.respond_once(
+        "GET",
+        &format!("/repos/{RELEASE_REPOSITORY}/releases"),
+        CannedResponse {
+            status: 200,
+            headers: vec![
+                ("ETag".into(), "\"page1-complete-etag\"".into()),
+                ("Link".into(), format!("<{page2_url}>; rel=\"next\"")),
+            ],
+            body: serde_json::json!([{
+                "tag_name": tag,
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {
+                        "name": "SHA256SUMS",
+                        "state": "uploaded",
+                        "browser_download_url": format!("{}/downloads/{RELEASE_REPOSITORY}/{tag}/SHA256SUMS", fake.url()),
+                    },
+                    {
+                        "name": archive_name,
+                        "state": "uploaded",
+                        "browser_download_url": format!("{}/downloads/{RELEASE_REPOSITORY}/{tag}/{archive_name}", fake.url()),
+                    }
+                ]
+            }]),
+        },
+    )?;
+
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+    env.run(env.home(), ["tick"]).success();
+    assert_eq!(run_version(&target_bin)?, format!("instrukt {candidate}"));
+
+    let release_requests: Vec<_> = fake
+        .requests()?
+        .into_iter()
+        .filter(|req| req.path.ends_with("/releases"))
+        .collect();
+    assert_eq!(
+        release_requests.len(),
+        1,
+        "poller must stop after page 1 when page 1 already carries a host-target release: {release_requests:?}"
+    );
+    let state: SelfUpdateState = serde_json::from_slice(&std::fs::read(
+        env.instrukt_home().join("state/self-update.json"),
+    )?)?;
+    assert_eq!(
+        state.etag.as_deref(),
+        Some("\"page1-complete-etag\""),
+        "page-1 ETag must be preserved when polling stops at page 1"
+    );
+    Ok(())
+}
+
+#[test]
+fn local_edge_build_floors_version_at_highest_reachable_stable_tag() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
+    let fixture = checkout::CheckoutFixture::setup(&mut env, true)?;
+
+    let sha_a = fixture.author.head();
+    // Publish a canonical stable release tag v0.2.0 directly on commit A while Cargo.toml stays at 0.1.0.
+    fixture.author.git(["tag", "v0.2.0", &sha_a]);
+    fixture
+        .author
+        .git(["push", "--quiet", "origin", "refs/tags/v0.2.0"]);
+
+    install_edge_baseline(
+        &env,
+        &fake,
+        &target_bin,
+        &sha_a[..12],
+        "baseline-tag-floor.log",
+    )?;
+    let sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main past v0.2.0")?;
+    main_ci(&fake, &sha_b, "success")?;
+
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+    env.run(env.home(), ["tick", "--self-update"]).success();
+    assert_eq!(
+        run_version(&target_bin)?,
+        format!("instrukt 0.2.0+local.{sha_b}")
+    );
     Ok(())
 }

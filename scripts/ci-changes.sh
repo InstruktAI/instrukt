@@ -71,9 +71,7 @@ is_pipeline_override() {
         scripts/prepare-edge-release.sh | scripts/publish-edge-release.sh | \
         scripts/edge-release-state.sh | scripts/checkout-edge-commit.sh | \
         scripts/publish-release.sh | \
-        scripts/check-release-version.sh | scripts/release-commit.sh | \
-        scripts/plan-release.sh | scripts/route-release.sh | \
-        scripts/prepare-release-candidate.sh | \
+        scripts/plan-release.sh | \
         scripts/release-handoff.py)
         return 0 ;;
     *) return 1 ;;
@@ -87,6 +85,56 @@ is_known_non_rust() {
         renovate.json | .gitignore | Makefile | assets/* | schemas/* | \
         docs/* | skills/* | *.md | instrukt.yaml | instrukt-coverage-baseline.json)
         return 0 ;;
+    *) return 1 ;;
+    esac
+}
+
+# What the pinned contract jobs can judge: the instrukt code that meets the real
+# program, and the check itself. A mistake the ordinary tests show as well, with
+# their stand-ins, is theirs and selects neither job
+# (project/instrukt/policy/testing).
+
+# Both jobs: how a program is started and read, the environment the tests give
+# it, the features that select the checks, the toolchain and the time budget.
+reaches_real_program() {
+    case "$1" in
+    crates/instrukt-core/src/process* | \
+        crates/instrukt-cli/tests/common/mod.rs | crates/instrukt-cli/Cargo.toml | \
+        rust-toolchain* | .cargo/* | .config/*)
+        return 0 ;;
+    *) return 1 ;;
+    esac
+}
+
+reaches_real_t3() {
+    if reaches_real_program "$1"; then return 0; fi
+    case "$1" in
+    # The adapter with its pin, the runtime interface that types T3's answers
+    # and derives the deletion identity T3 stores, and the HTTP client. The
+    # stand-in speaks through the adapter's own libraries, so an update of one
+    # that changes both sides alike shows only against the release.
+    crates/instrukt-runtime-t3/* | crates/instrukt-runtime/* | crates/instrukt-outside/* | \
+        Cargo.toml | Cargo.lock) return 0 ;;
+    # The check, its support and the stand-in it holds to the release, all
+    # named after T3, and the documents its `instrukt sync` publishes.
+    crates/instrukt-cli/tests/*t3* | crates/instrukt-cli/tests/support/documented.rs) return 0 ;;
+    # Opening the database T3 keeps, and reading the identities T3 makes.
+    crates/instrukt-core/src/fsx* | crates/instrukt-core/src/ids.rs) return 0 ;;
+    # `instrukt sync`, whose link in an agent home T3 accepts or refuses.
+    crates/instrukt-core/src/publication* | crates/instrukt-cli/src/commands/sync.rs) return 0 ;;
+    # `instrukt history`, which keeps what T3 itself wrote of a conversation.
+    crates/instrukt-runner/src/history* | crates/instrukt-cli/src/commands/history.rs) return 0 ;;
+    *) return 1 ;;
+    esac
+}
+
+reaches_real_graphify() {
+    if reaches_real_program "$1"; then return 0; fi
+    case "$1" in
+    # The pin, the installation, the adapter and the reader of its output.
+    crates/instrukt-blueprint/* | \
+        crates/instrukt-cli/tests/cases/graph-engine.rs | \
+        crates/instrukt-cli/tests/support/mapped.rs) return 0 ;;
     *) return 1 ;;
     esac
 }
@@ -112,24 +160,10 @@ classify_non_rust_checks() {
         ratchet=true ;;
     esac
     case "$1" in
-    Cargo.toml | Cargo.lock) deps=true graphify=true t3=true ;;
-    crates/*/Cargo.toml) deps=true ;;
-    rust-toolchain* | .cargo/* | .config/*) graphify=true t3=true ;;
-    deny.toml) deps=true ;;
+    Cargo.toml | Cargo.lock | crates/*/Cargo.toml | deny.toml) deps=true ;;
     esac
-    case "$1" in
-    crates/instrukt-test-support/* | crates/instrukt-cli/* | crates/instrukt-blueprint/* | \
-        crates/instrukt-runner/* | crates/instrukt-runtime/* | crates/instrukt-runtime-t3/* | \
-        crates/instrukt-core/* | crates/instrukt-connector/* | crates/instrukt-outside/*)
-        graphify=true ;;
-    esac
-    case "$1" in
-    crates/instrukt-test-support/* | crates/instrukt-cli/* | crates/instrukt-runner/* | \
-        crates/instrukt-runtime/* | crates/instrukt-runtime-t3/* | crates/instrukt-blueprint/* | \
-        crates/instrukt-core/* | crates/instrukt-connector/* | crates/instrukt-outside/* | \
-        crates/instrukt-todos/*)
-        t3=true ;;
-    esac
+    if reaches_real_t3 "$1"; then t3=true; fi
+    if reaches_real_graphify "$1"; then graphify=true; fi
     case "$1" in
     docs/* | skills/* | *.md | instrukt.yaml | instrukt-coverage-baseline.json)
         docs=true ;;

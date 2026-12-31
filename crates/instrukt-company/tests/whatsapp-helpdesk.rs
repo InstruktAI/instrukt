@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use instrukt_company::connector_host::Connectors;
 use instrukt_company::conversations::{
     CompanyConversationIntake, ConversationHandler, HelpdeskReplyRequest, HelpdeskReplyTransport,

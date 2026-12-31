@@ -1,5 +1,5 @@
 //! Verification precedes decoding, always over original bytes.
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use instrukt_core::config::{
     SigningSecrets, WebhookProtocol, WebhookSource, webhook_domain, webhook_name,
 };

@@ -6,6 +6,7 @@ use common::TestEnv;
 use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use instrukt_core::home::Home;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 // spec: project/instrukt/spec/feature/configuration/owned-files UC-OF1
 #[test]
@@ -174,25 +175,81 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
     assert_eq!(std::fs::read_to_string(&global).unwrap(), unconvertible);
 }
 
+/// A checkout holding the development script, whose `cargo build` yields the
+/// program at `built` as it is at that moment.
+fn development_checkout(env: &mut TestEnv, built: &Path) -> crate::common::Repo {
+    let repo = env.git_repo("development");
+    repo.write(
+        "scripts/dev-instrukt",
+        include_str!("../../../../scripts/dev-instrukt"),
+    )
+    .write(
+        "scripts/with-build-lock.sh",
+        include_str!("../../../../scripts/with-build-lock.sh"),
+    );
+    let cargo = env.path("runtime-bin/cargo");
+    std::fs::write(&cargo,"#!/usr/bin/env python3\nimport os,pathlib,sys\nif sys.argv[1]=='build':\n p=pathlib.Path(os.environ['CARGO_TARGET_DIR'])/'debug/instrukt'; p.parent.mkdir(parents=True,exist_ok=True)\n if not p.is_symlink(): p.symlink_to(os.environ['TEST_INSTRUKT_BINARY'])\n").unwrap();
+    for script in [
+        repo.path().join("scripts/dev-instrukt"),
+        repo.path().join("scripts/with-build-lock.sh"),
+        cargo,
+    ] {
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    env.set_env("TEST_INSTRUKT_BINARY", built.to_str().unwrap());
+    env.set_env(
+        "CARGO_TARGET_DIR",
+        env.path("build-target").to_str().unwrap(),
+    );
+    repo
+}
+
+/// A developer runs the program they just built, never the one before it, and
+/// a command without a new build copies nothing.
+#[test]
+fn the_development_script_replaces_its_private_program_only_after_a_new_build() {
+    use std::os::unix::fs::MetadataExt as _;
+    let mut env = TestEnv::new();
+    let built = env.path("built");
+    let build = |answer: &str| {
+        std::fs::write(&built, format!("#!/bin/sh\necho {answer}\n")).unwrap();
+        std::fs::set_permissions(&built, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    build("one");
+    let repo = development_checkout(&mut env, &built);
+    let home = repo.path().join(".instrukt-home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join(".seeded-v1"), "").unwrap();
+    let run = || {
+        let output = env
+            .command(&repo.path().join("scripts/dev-instrukt"), repo.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let private = std::fs::metadata(home.join("bin/instrukt")).unwrap().ino();
+        (String::from_utf8(output.stdout).unwrap(), private)
+    };
+    let first = run();
+    assert_eq!(run(), first);
+    // As long as the one before it, so only its time tells them apart.
+    build("two");
+    let rebuilt = run();
+    insta::assert_snapshot!(format!("{}{}", first.0, rebuilt.0), @"
+    one
+    two
+    ");
+}
+
 // spec: project/instrukt/spec/feature/configuration/owned-files UC-OF3
 #[test]
 fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_machine() {
     use assert_cmd::assert::OutputAssertExt;
     let mut env = TestEnv::new();
-    let repo = env.git_repo("development");
+    let repo = development_checkout(&mut env, Path::new(env!("CARGO_BIN_EXE_instrukt")));
     repo.write("instrukt.yaml",&format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: development\n"))
         .write("docs/system/index.yaml","expanded: []\n")
-        .write("docs/system/concept/sample.md","---\ndescription: Development source.\n---\n# Sample — Concept\n\n## What\n\nFirst source.\n\n## Why\n\nIsolation.\n")
-        .write("scripts/dev-instrukt",include_str!("../../../../scripts/dev-instrukt"))
-        .write("scripts/with-build-lock.sh",include_str!("../../../../scripts/with-build-lock.sh"));
+        .write("docs/system/concept/sample.md","---\ndescription: Development source.\n---\n# Sample — Concept\n\n## What\n\nFirst source.\n\n## Why\n\nIsolation.\n");
     repo.write(".gitignore", "/.instrukt-home/\n");
-    for name in ["scripts/dev-instrukt", "scripts/with-build-lock.sh"] {
-        std::fs::set_permissions(
-            repo.path().join(name),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-    }
     repo.commit("first development source");
     let two = env.path("development-two");
     repo.git([
@@ -210,14 +267,6 @@ fn the_development_script_seeds_each_worktrees_own_home_without_changing_the_mac
     env.git(
         &two,
         ["commit", "--quiet", "-m", "second development source"],
-    );
-    let cargo = env.path("runtime-bin/cargo");
-    std::fs::write(&cargo,"#!/usr/bin/env python3\nimport os,pathlib,shutil,sys\nif sys.argv[1]=='build':\n p=pathlib.Path(os.environ['CARGO_TARGET_DIR'])/'debug/instrukt'; p.parent.mkdir(parents=True,exist_ok=True); shutil.copy2(os.environ['TEST_INSTRUKT_BINARY'],p)\n").unwrap();
-    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
-    env.set_env("TEST_INSTRUKT_BINARY", env!("CARGO_BIN_EXE_instrukt"));
-    env.set_env(
-        "CARGO_TARGET_DIR",
-        env.path("build-target").to_str().unwrap(),
     );
     let normal = env.instrukt_home();
     std::fs::create_dir_all(&normal).unwrap();

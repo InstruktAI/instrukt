@@ -36,9 +36,11 @@ the `skills` command installs.
 
 **Build**
 : One revision's archive for a target. A `stable` release holds one
-  revision's build of every supported target. The rolling `edge` release holds,
-  for each target, its current build and the build before it, and its targets
-  can stand at different revisions.
+  revision's builds: its Linux builds publish as soon as Linux checks pass on
+  that commit, and its macOS build joins that same release once macOS checks
+  pass on that same commit. The rolling `edge` release holds, for each target,
+  its current build and the build before it, and its targets can stand at
+  different revisions.
 
 **Edge build identity**
 : `<version>+edge.<sha12>`: the workspace version and the first 12 lowercase
@@ -116,13 +118,12 @@ the `skills` command installs.
   dispatch and workflow results (`ci` and `macos`), GitHub Releases, the
   Agent Skills format and the `skills` command.
 - **Implementation roots:** `.github/workflows/build-release.yml`,
-  `.github/workflows/release.yml`, `.github/workflows/edge-release.yml`,
+  `.github/workflows/release.yml`, `.github/workflows/release-linux.yml`,
+  `.github/workflows/release-macos.yml`, `.github/workflows/edge-release.yml`,
   `scripts/release-linux-arm64-baseline.env`,
   `scripts/build-linux-arm64-gnu.sh`,
   `scripts/verify-linux-arm64-gnu-archive.sh`,
-  `scripts/check-release-version.sh`, `scripts/plan-release.sh`,
-  `scripts/route-release.sh`, `scripts/prepare-release-candidate.sh`,
-  `scripts/release-commit.sh`, `scripts/release-handoff.py`,
+  `scripts/plan-release.sh`, `scripts/release-handoff.py`,
   `scripts/package-release.sh`,
   `scripts/publish-release.sh`, `scripts/prepare-edge-release.sh`,
   `scripts/publish-edge-release.sh`, `scripts/edge-release-state.sh`,
@@ -143,38 +144,68 @@ the `skills` command installs.
 - **Invariants:**
   - Every build comes from a revision on which every check
     `project/instrukt/policy/testing` runs for its target passed, through the
-    shared build workflow. For a `stable` release those are the full Linux
-    (without pull-request proof reuse) and macOS checks run on the exact `main`
-    commit being released, whose `Cargo.toml`, `Cargo.lock`, and
-    `skills/instrukt/SKILL.md` already carry that version (version steps reach
-    `main` through the standing integrator before publication, with no detached
-    release tag and no `main` ruleset bypass). For `edge` a Linux target needs
-    a green `main` commit, and the macOS target needs the full hosted macOS
-    suite on that commit as well. Only the publication step after a build
-    writes the release tag and GitHub release.
-  - A `stable` release is all or nothing: while a check of any supported target
-    has not passed or its archive is missing, nothing is published.
+    shared build workflow. For a `stable` release, the full Linux checks
+    (without pull-request proof reuse) gate building and publishing both Linux
+    targets on the exact judged `main` commit, and the full hosted macOS suite
+    on that same tagged `main` commit gates building and attaching the macOS
+    target. The pipeline never writes `main` and never waits on the standing
+    integrator: the decided version is compiled into each release binary via
+    the validated CI release build input (`project/instrukt/policy/deployment-authority`),
+    and the release tag `v<version>` points directly to the exact judged `main`
+    commit. For `edge` a Linux target needs a green `main` commit, and the
+    macOS target needs the full hosted macOS suite on that commit as well; the
+    `edge` numeric core is the greater of the workspace seed version and the
+    highest `v<version>` release tag reachable from the selected commit. Only
+    the publication step after a build writes the release tag and GitHub
+    release.
+  - A `stable` release publishes its Linux builds as soon as the Linux checks
+    and both Linux builds pass on the judged commit, without waiting for macOS.
+    Once the full hosted macOS suite and macOS build pass on that same tagged
+    commit (in the same run or an automatic subsequent catch-up run), the macOS
+    archive joins that release through an append-only update that preserves
+    every already-published Linux archive and digest unchanged. A published
+    target build is never replaced under the same version; if a run fails after
+    uploading a target archive and before updating `SHA256SUMS`, recovery
+    completes `SHA256SUMS` from the already-uploaded archive without replacing
+    it.
   - An `edge` target moves on its own evidence. While its checks or build have
     not passed, it stays at its last published build, and the other targets
     move without it.
-  - `SHA256SUMS` has exactly one line for each supported target, naming the
-    archive of its current build. Until every supported target has a verified
-    build, no `edge` release is published.
+  - On `stable`, `SHA256SUMS` has exactly one line per published target of that
+    release (both Linux targets at initial publication, plus `aarch64-apple-darwin`
+    once macOS joins, updated through `SHA256SUMS.next` so an interrupted
+    replacement loses no published target's line). On `edge`, `SHA256SUMS` has
+    exactly one line for each supported target, naming the archive of its
+    current build; until every supported target has a verified build, no `edge`
+    release is published.
   - A `stable` release is decided on `main` through `InstruktAI/workflows`'s
     `judged-release` workflow (automatically or via an explicit paired version
-    and summary; dry runs publish nothing). Workspace and cockpit skill
-    versions must agree on the judged commit, and `<version>` equals the
-    workspace version and the cockpit skill's `metadata.version` at the tagged
-    release commit. Workspace versions on `main` never move backwards: when an
-    unpublished automatic (`judged`) version on `main` is overtaken by later
-    commits before publication, the workflow re-judges `baseline..HEAD` fresh
-    and uses `main`'s unpublished version as a monotonic floor if the fresh
-    judgment is lower, whereas an overtaken explicit (`stated`) request is
-    preserved and promoted on `HEAD` and an explicit request below `main`'s
-    unpublished version is refused. It becomes visible with its judged release
-    notes (attaching `release-notes.md` when truncated for GitHub's release
-    body limit), and becomes GitHub's latest release, only with all its assets,
-    and is never changed once published.
+    and summary; dry runs publish nothing, using the workspace version in
+    `Cargo.toml` only as the initial seed before the first stable release).
+    Linux publication serializes independently of macOS catch-up so a queued or
+    failing macOS run never blocks a later Linux release. A `stable` release
+    becomes visible with its judged release notes (attaching `release-notes.md`
+    when truncated for GitHub's release body limit) and becomes GitHub's latest
+    release as soon as its verified Linux asset set is ready; joining macOS
+    never changes release notes, `latest`, the tag, or published Linux builds.
+    A run in which any check, build, or publication failed or never got a runner
+    ends as a failed run even when Linux published.
+  - **Nightly `stable` macOS catch-up cost** (`sdlc/policy/outside-call-cost`).
+    When nothing is pending (idle), `plan-macos` makes `P = floor(N / 100) + 1`
+    GitHub Releases list requests (`per_page=100`, 1 request while `< 100`
+    releases exist; a full 100-item page triggers one terminating page read), 1
+    `git ls-remote`, and 1 `git fetch` of `origin/main`, with 0 `SHA256SUMS`
+    downloads and 0 macOS suite or build runs. Per pending release, the run
+    executes 1 hosted macOS suite, 1 macOS release build, and 1 append-only
+    join (`P` list requests, 1 `SHA256SUMS` download, 1 archive upload, 2
+    checksum uploads, and 1 `SHA256SUMS.next` deletion), plus 1 planning
+    `SHA256SUMS` download only when `macos_updated_at > sums_updated_at`.
+    Growth is bounded per run by `RELEASE_MAX_MACOS_PER_RUN` (default `5`,
+    newest-first, `max-parallel: 2`) with no age cutoff, so any published
+    `stable` release still lacking macOS joins automatically once its macOS
+    checks later pass; if an immutable release commit keeps failing macOS
+    checks, it continues to occupy one of those per-run slots each night
+    (keeping the run red) until macOS passes or an operator intervenes.
   - The `edge` prerelease never becomes GitHub's latest release. A refresh,
     nightly or dispatched on `main`, selects at most one candidate; a
     dispatch from any other ref starts no refresh. Starting at the observed
@@ -239,19 +270,18 @@ the `skills` command installs.
     that finds every target it may move already at its build changes nothing,
     so a rebuilt archive never replaces a published one.
 - **Identifier:** the release tag.
-- **Lifecycle:** a scheduled or dispatched `stable` release run on `main`
-  decides whether a release is warranted; when `main` already carries the
-  decided version (first release, promoted version commit, or a lower
-  re-judgment floored at `main`'s unpublished version) it verifies, builds,
-  tags that `main` commit, and publishes one immutable `stable` release; when
-  the version steps forward it prepares a single version-only commit on
-  `origin/release/stable` for standing integrator promotion to `main` so the
-  resulting `main` push completes verification and publication on that exact
-  `main` commit; and if publication was interrupted after pushing the tag with
-  a complete draft release on an ancestor of `HEAD`, a subsequent run completes
-  that draft at the tagged commit without moving the tag. The first complete
-  `edge` build, nightly or dispatched, creates `edge` and subsequent eligible
-  builds refresh it in place.
+- **Lifecycle:** a scheduled or dispatched `stable` release run on `main` first
+  completes any interrupted tagged draft whose complete Linux asset set is
+  ready on `origin/main` ancestry without moving its tag; otherwise it invokes
+  `judged-release` once, and on an affirmative live decision runs full Linux
+  checks, builds both Linux targets with the decided version compiled in, tags
+  that exact `main` commit, and publishes the release as `latest`. Independently
+  of whether a new Linux release published in the same run, the workflow then
+  discovers published `stable` releases on `origin/main` ancestry that still
+  lack a verified `aarch64-apple-darwin` build and runs the full hosted macOS
+  suite, macOS release build, and append-only join for each pending tag without
+  manual intervention. The first complete `edge` build, nightly or dispatched,
+  creates `edge` and subsequent eligible builds refresh it in place.
 
 The release binary carries publication's company-base source and
 release-carried platform documentation (`docs/system/`, every ordinary

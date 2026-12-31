@@ -5,5 +5,7 @@ expression: "repo.read(\".git/hooks/post-commit\")"
 #!/bin/sh
 echo "the developer's own post-commit"
 # >>> instrukt >>>
+instrukt_rc=$?
 instrukt hooks run post-commit "$@" || true
+(exit "$instrukt_rc") && true
 # <<< instrukt <<<

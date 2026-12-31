@@ -1790,9 +1790,33 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   requests (`If-None-Match` carrying the persisted ETag scoped to
   `(channel, api_url)`, `Accept: application/vnd.github+json`,
   `X-GitHub-Api-Version: 2022-11-28`, `User-Agent: instrukt/<BUILD_VERSION>`):
-  - On `stable`: `GET {api_url}/repos/InstruktAI/instrukt/releases?per_page=30`,
+  - On `stable`: `GET {api_url}/repos/InstruktAI/instrukt/releases?per_page=100`,
     filtering to non-draft, non-prerelease valid `v<major>.<minor>.<patch>`
-    SemVer tags.
+    SemVer tags that carry both `SHA256SUMS` and an uploaded archive for this
+    host's target. Pagination stops as soon as a page yields a ready published
+    release for this host's target (bounded at `MAX_STABLE_PAGES = 10`,
+    metered, and URL-confined).
+    - **Stable polling cost** (`sdlc/policy/outside-call-cost`): because
+      `stable` polling is unauthenticated, GitHub REST API counts every
+      request — including `304 Not Modified` — against the 60-request/hour
+      unauthenticated allowance (`ChargeRule::GitHubUnauthenticated` charges
+      every status; GitHub exempts `304` only on authenticated requests). When
+      idle and page 1 carries a host-target release, each due poll sends 1
+      charged conditional `GET /releases?per_page=100` (`If-None-Match` ->
+      `304 Not Modified`, avoiding response-body transfer while costing 1
+      charged request), bounded by `MIN_POLL_CADENCE` (300 s, at most 12
+      charged requests per hour per computer) and server `Retry-After` /
+      `x-ratelimit-reset` / `X-Poll-Interval`. Per change on page 1 (new
+      release or macOS join), the poll makes 1 charged `200` list request plus
+      at most 1 `SHA256SUMS` download and 1 archive download (release-asset
+      downloads, not REST API calls) when an update is admitted. Growth is
+      `O(1)` (1 charged list request per due poll, preserving page-1 ETag) with
+      total historical releases whenever any of the newest 100 releases carries
+      the host target; only while all newest `100 * k` releases lack the host
+      target does a due poll follow `Link: rel="next"` onto later pages up to
+      `MAX_STABLE_PAGES` (10), withholding page-1's ETag only while
+      `pages_fetched > 1` (at most `k <= 10` charged list requests per due poll
+      until a host-target release appears on page 1 again).
   - On `edge`: `GET {api_url}/repos/InstruktAI/instrukt/releases/tags/edge`,
     requiring non-draft tag `edge` and reading its `SHA256SUMS` asset (the
     single authoritative manifest of the current `edge` build per
@@ -1834,17 +1858,26 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     only for a settled comparison that still applies. Never acknowledge a
     deferred publication as installed. A local failure leaves an eligible
     publication first in line on the next due pass.
-  - On `stable`: by true SemVer ordering against the active binary's SemVer
-    core, the runner selects the highest strictly newer compatible release
-    within the active compatibility series (patch within `0.x.*` while
-    `major == 0`; same major from `1.0` onward) and, independently, the highest
-    strictly newer breaking release crossing that series (`major == 0` with
-    higher `minor` or `major >= 1`; `major >= 1` with higher `major`). When
-    both exist, the compatible release still applies while the breaking release
-    is held. Older or equal releases (including after an `edge` → `stable`
-    channel switch while active SemVer equals or exceeds the latest `stable`
-    release) produce no reinstall and no downgrade
+  - On `stable`: after filtering to published releases that carry both
+    `SHA256SUMS` and an uploaded archive for this host's target, by true SemVer
+    ordering against the active binary's SemVer core, the runner selects the
+    highest strictly newer compatible release within the active compatibility
+    series (patch within `0.x.*` while `major == 0`; same major from `1.0`
+    onward) and, independently, the highest strictly newer breaking release
+    crossing that series (`major == 0` with higher `minor` or `major >= 1`;
+    `major >= 1` with higher `major`). Releases lacking this host's target are
+    ignored for both auto-update and breaking-release holds until that target
+    joins. When both exist, the compatible release still applies while the
+    breaking release is held. Older or equal releases (including after an
+    `edge` → `stable` channel switch while active SemVer equals or exceeds the
+    latest `stable` release) produce no reinstall and no downgrade
     (`sdlc/policy/backward-compatibility-hygiene`).
+  - On `edge` local builds: the compiled numeric SemVer core is the greater of
+    the checkout's workspace version and the highest canonical `v<version>`
+    release tag reachable from the pinned commit, fetched alongside canonical
+    `main` in the same private Git fetch, keeping local and published `edge`
+    builds aligned with numbered releases without writing `Cargo.toml` on
+    `main`.
 - **Preparing a local candidate** (`project/instrukt/policy/deployment-authority`,
   `general/policy/shared-machine-resources`):
   - A local install requires `edge`, an adopted checkout of this repository
@@ -1856,19 +1889,20 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     Checkout maintenance stays separate.
   - Checkout eligibility distinguishes an absent or unrelated registration
     (published-only), a present matching checkout whose required hooks are
-    absent, outdated, damaged, or non-executable (hooks blocked), and an
-    unreadable matching checkout. Scanning scans every admitted project: any
-    eligible matching checkout wins; otherwise a known hook obstruction takes
-    precedence over an unreadable secondary checkout. When a host has no Rust
-    toolchain, a hook-blocked checkout still remains cleanly published-only.
-    When Rust is present, the hook obstruction is recorded as a local `install`
-    failure naming the affected hooks, their condition, and the repair remedy
-    (including `instrukt hooks install`, marker repair, execute permission, or
-    reviewing and committing version-controlled `core.hooksPath` hooks as
-    applicable, without absolute paths or hook file contents), performing zero
-    canonical Git calls, keeping published `edge` fallback eligible, preserving
-    any existing failed-local-revision bookmark without adding a hook bookmark,
-    and preserving any active `converge` or `assessment` failure in standing.
+    absent, outdated, shadowed, misplaced, unparseable, damaged, or
+    non-executable (hooks blocked), and an unreadable matching checkout. Scanning scans every
+    admitted project: any eligible matching checkout wins; otherwise a known
+    hook obstruction takes precedence over an unreadable secondary checkout.
+    When a host has no Rust toolchain, a hook-blocked checkout still remains
+    cleanly published-only. When Rust is present, the hook obstruction is
+    recorded as a local `install` failure naming the affected hooks, their
+    condition, and the repair remedy (including `instrukt hooks install`,
+    marker repair, shell syntax repair, execute permission, or reviewing and
+    committing version-controlled `core.hooksPath` hooks as applicable, without
+    absolute paths or hook file contents), performing zero canonical Git
+    calls, keeping published `edge` fallback eligible, preserving any existing
+    failed-local-revision bookmark without adding a hook bookmark, and
+    preserving any active `converge` or `assessment` failure in standing.
     Post-build revalidation also persists the local `install` obstruction when
     discarding a staged candidate whose checkout lost hook eligibility during
     the build.
@@ -2399,14 +2433,17 @@ todo subject, or the project's canonical main ref for
 | `runner.attention.main_advanced` | The runner fast-forwards the project's canonical main branch to a newer remote commit while the project has at least one active manual dispatch hold | Project, previous local main commit, and new canonical main commit | Project, new canonical main commit | The procedure subscribed to fleet attention in the project |
 | `runner.attention.raised` | An agent raises a condition about active todos of the project it works in | Project, the todos named, the obligation at stake; the raising session as the caller reference | One identity per raise | The procedure subscribed to fleet attention in the project |
 
-Operator attention travels as a local occurrence through the retained
-`operator-alert` consumer. Delivery and episode identity follow
-`project/instrukt/spec/feature/runner/anomaly-notification`.
+Operator attention travels through the retained `operator-alert` consumer on
+the local stream by default, and on the cluster stream (`INSTRUKT_EVENTS`) when
+emitted on a build computer without its own `runner.notify` route so the home
+computer delivers it. Delivery, computer attribution, and episode identity
+follow `project/instrukt/spec/feature/runner/anomaly-notification`.
 
 | Event | Producer and subject | Origin and facts |
 | --- | --- | --- |
-| `runner.operator_attention_needed` | A bound standing procedure signals a wait or the runner observes one. The subject is the session. | The standing home supplies the origin. The fact carries the session, role, home, episode, summary and available procedure, run and link. |
-| `instrukt.operator.attention_requested` | An explicit alert outside a bound standing procedure concerns the calling session, or the emitting computer when there is no session. | The recorded home supplies the origin when available. Otherwise the origin is none. The fact carries the episode and summary, with session, role, home, run and link only as available. |
+| `runner.operator_attention_needed` | A bound standing procedure signals a wait or the runner observes one. The subject is the session. | The standing home supplies the origin. The fact carries the session, role, home, episode, summary and available procedure, run, link and optional emitting runtime computer name. |
+| `instrukt.operator.attention_requested` | An explicit alert outside a bound standing procedure concerns the calling session, or the emitting computer when there is no session. | The recorded home supplies the origin when available. Otherwise the origin is none. The fact carries the episode and summary, with session, role, home, run, link and optional emitting runtime computer name only as available. |
+| `runner.operator_anomaly_reported` | A build computer without its own `runner.notify` route reports an unattended runner anomaly for home-computer delivery. The subject is the emitting computer. | The origin is none. The fact carries the bounded anomaly reference, optional validated deep link and optional emitting runtime computer name without free-text summaries. Excluded from procedure activation (`project/instrukt/spec/feature/runner/procedure-subscription-routing`). |
 
 The two declarations share the standing alert's occurrence key for a session.
 A change of binding during an episode cannot turn a repeat into a new alert.
@@ -2489,9 +2526,11 @@ contents, secrets or raw errors (`system/policy/information-boundaries`,
 those references on the emitting computer
 (`project/instrukt/spec/feature/runner/module-installation`).
 
-Only the emitting computer's retained `operator-alert` consumer delivers
-the open stall (`project/instrukt/spec/feature/runner/anomaly-notification`);
-recovery is silent. Both types are excluded from procedure activation
+The retained `operator-alert` consumer delivers the open stall — locally on the
+emitting computer, or on the home computer when emitted on a build computer
+without its own `runner.notify` route
+(`project/instrukt/spec/feature/runner/anomaly-notification`); recovery is
+silent. Both types are excluded from procedure activation
 (`project/instrukt/spec/feature/runner/procedure-subscription-routing`).
 
 The installation upkeep families of Maintenance attention,

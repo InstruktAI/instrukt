@@ -6,6 +6,8 @@
 # with the installed instrukt as in any adopting repository: it stages what
 # instrukt generates into the commit and never refuses the commit.
 # >>> instrukt >>>
+instrukt_rc=$?
 instrukt hooks run pre-commit "$@" || true
+(exit "$instrukt_rc") && true
 # <<< instrukt <<<
 exec scripts/commit-checks.sh

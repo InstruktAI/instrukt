@@ -1,0 +1,11 @@
+---
+source: crates/instrukt-cli/tests/cases/hook-sections.rs
+expression: env.normalized_stdout(&installed)
+---
+hooks directory: [TMP]/demo/.git/hooks
+pre-commit: written
+post-commit: written before the line running exit (line 4)
+post-merge: written
+post-rewrite: written
+post-checkout: written
+pre-push: written before the line running exit (line 10)

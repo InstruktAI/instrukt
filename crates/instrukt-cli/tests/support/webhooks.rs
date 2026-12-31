@@ -11,7 +11,7 @@ use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Stdio};
 use std::time::Duration;
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use instrukt_runner::events::EventEnvelope;
 use instrukt_runner::transport::EventScope;
 use sha2::Sha256;

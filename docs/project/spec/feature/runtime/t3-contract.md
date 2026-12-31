@@ -197,11 +197,28 @@ framework or a change to other test levels.
 ### Pinned CI
 
 The `pinned T3 contract` job in `.github/workflows/ci.yml` runs the contract
-suite on every push and pull request admitted by that workflow, including
-dependency PRs, against the stable pin. It is a required green result for the
-repository's dependency automerge. The `t3-contract` feature selects the
-real-release check; missing prerequisites under that feature fail rather than
-skip it. The ordinary hook and test commands retain their existing scope.
+suite against the stable pin when a change reaches something the suite can
+judge, and otherwise reports a deliberate skip under the same name
+(`project/instrukt/policy/testing`). It is a required green result for the
+repository's dependency automerge. These changes select it:
+
+| Changed | Why the suite can judge it |
+| --- | --- |
+| The adapter crate with the pin, the runtime interface crate and the outside-call crate | They ask the release, type its answers and derive the deletion identity it stores. |
+| The root Cargo manifest and lock file | The test double speaks through the adapter's own libraries, so an update that changes both sides alike shows only against the release. |
+| The suite, its support, the test double and the environment the harness gives them | They are the check, and the double it holds to the release. |
+| Starting programs, opening databases and reading identities in the core crate | The release is started, its database opened and its identities read through them. |
+| The CLI crate's manifest, the Rust toolchain and the test runner's settings | They hold the suite's feature, build it and bound its time. |
+| Publication and `instrukt sync` | T3 accepts or refuses the link a sync makes in an agent home. |
+| History extraction and `instrukt history` | The suite compares what is retained with what T3 itself wrote. |
+
+A change that selects every check selects this one too: a changed pipeline,
+selector or tool pin, a change that cannot be read or classified, a push to
+`main` without reusable verification and a live stable release.
+
+The `t3-contract` feature selects the real-release check; missing prerequisites
+under that feature fail rather than skip it. The ordinary hook and test commands
+retain their existing scope.
 
 A todo's own pull request defers the job to its integration candidate
 (`project/instrukt/policy/testing`).
@@ -258,6 +275,10 @@ And it leaves the maintainer's runtime and home untouched
   contract; neither this result nor a version string asserts compatibility of
   a different running server.
 
+- A change to instrukt code outside the selection does not run the suite. If it
+  breaks the work with the real release in a way the test double does not show,
+  that appears at the next change that selects the suite, at the latest before a
+  stable release.
 - A T3 release newer than the pin is unchecked until Renovate proposes it, and a
   person can already run it by then. The check does not gate T3's own updater.
 - Provider-free checks cover migration shape and payloads actually produced by

@@ -14,7 +14,8 @@ use super::_error::RepositoryError;
 use super::_git::{self, HooksDir};
 use super::_hook::Hook;
 use super::_run::{self, HookRunRecord};
-use super::_section::{self, Installed, SectionState};
+use super::_section::{self, Installed, MisplacedReason, SectionState};
+use super::_shell::{EarlyExit, EarlyExitSite};
 
 /// The mode of a hook file instrukt creates.
 const NEW_HOOK_MODE: u32 = 0o755;
@@ -35,6 +36,13 @@ pub enum SectionChange {
     /// The file is a script for another interpreter, which cannot run the
     /// section; nothing was written.
     NotShell { interpreter: String },
+    /// The section is the sole command inside a nested shell block of a valid
+    /// shell hook, so moving it out would leave invalid shell syntax; nothing
+    /// was written.
+    SoleBlockContent,
+    /// The file is a shell script whose syntax could not be parsed safely, so
+    /// nothing was written.
+    Unparseable { reason: String },
 }
 
 /// One hook file and what happened to its section.
@@ -43,8 +51,9 @@ pub struct HookChange {
     pub hook: Hook,
     pub file: PathBuf,
     pub change: SectionChange,
-    /// The 1-based line running `exec` the section was inserted before.
-    pub before_exec_line: Option<usize>,
+    /// The 1-based line running `exec` or unconditional `exit` the section
+    /// was placed before.
+    pub before_early_exit: Option<EarlyExitSite>,
     /// The file exists without execute permission, so git does not run it;
     /// instrukt leaves its permissions as they are.
     pub not_executable: bool,
@@ -62,6 +71,21 @@ pub struct HooksReport {
 pub enum SectionStatus {
     Current,
     Outdated,
+    /// An earlier unconditional top-level `exit` or `exec <command>` makes
+    /// the section unreachable.
+    Shadowed {
+        line: usize,
+        kind: EarlyExit,
+    },
+    /// The section sits inside a nested shell block (such as an `if` branch)
+    /// or follows earlier commands in a hook that reads `PIPESTATUS` /
+    /// `pipestatus`.
+    Misplaced(MisplacedReason),
+    /// Shell syntax in the hook file could not be parsed, so reachability
+    /// cannot be verified.
+    Unparseable {
+        reason: String,
+    },
     Absent,
     /// The file's markers do not delimit one section.
     Damaged {
@@ -94,9 +118,9 @@ pub struct HooksStatus {
 }
 
 impl HooksStatus {
-    /// Whether every hook in use has a current, executable instrukt section.
-    /// Empty, absent, outdated, damaged, or non-executable sections fail this
-    /// check.
+    /// Whether every hook in use has a current, reachable, executable instrukt
+    /// section. Empty, absent, outdated, shadowed, misplaced, unparseable,
+    /// damaged, or non-executable sections fail this check.
     pub fn all_current_and_executable(&self) -> bool {
         !self.hooks.is_empty()
             && self
@@ -175,7 +199,7 @@ impl InstallPlan {
                 hook: file.hook,
                 file: file.path.clone(),
                 change: plan.change,
-                before_exec_line: plan.before_exec_line,
+                before_early_exit: plan.before_early_exit,
                 not_executable: file.not_executable(),
             });
         }
@@ -215,7 +239,7 @@ pub fn remove_hooks(cwd: &Path) -> Result<HooksReport, RepositoryError> {
         let plan = plan_removal(&file)?.unwrap_or(Plan {
             text: None,
             change: SectionChange::Absent,
-            before_exec_line: None,
+            before_early_exit: None,
         });
         planned.push((file, plan));
     }
@@ -228,7 +252,7 @@ pub fn remove_hooks(cwd: &Path) -> Result<HooksReport, RepositoryError> {
             hook: file.hook,
             file: file.path.clone(),
             change: plan.change,
-            before_exec_line: None,
+            before_early_exit: None,
             not_executable: file.not_executable(),
         });
     }
@@ -267,6 +291,12 @@ pub fn hooks_status(home: &Home, cwd: &Path) -> Result<HooksStatus, RepositoryEr
             Some(text) => match _section::state(text, hook) {
                 Ok(SectionState::Current) => SectionStatus::Current,
                 Ok(SectionState::Outdated) => SectionStatus::Outdated,
+                Ok(SectionState::Shadowed(site)) => SectionStatus::Shadowed {
+                    line: site.line,
+                    kind: site.kind,
+                },
+                Ok(SectionState::Misplaced(reason)) => SectionStatus::Misplaced(reason),
+                Ok(SectionState::Unparseable { reason }) => SectionStatus::Unparseable { reason },
                 Ok(SectionState::Absent) => SectionStatus::Absent,
                 Err(err) => SectionStatus::Damaged {
                     reason: err.to_string(),
@@ -295,7 +325,7 @@ pub fn hooks_status(home: &Home, cwd: &Path) -> Result<HooksStatus, RepositoryEr
 struct Plan {
     text: Option<String>,
     change: SectionChange,
-    before_exec_line: Option<usize>,
+    before_early_exit: Option<EarlyExitSite>,
 }
 
 fn plan_install(file: &HookFile, hook: Hook) -> Result<Plan, RepositoryError> {
@@ -303,41 +333,56 @@ fn plan_install(file: &HookFile, hook: Hook) -> Result<Plan, RepositoryError> {
         return Ok(Plan {
             text: Some(_section::new_file(hook)),
             change: SectionChange::Written,
-            before_exec_line: None,
+            before_early_exit: None,
         });
     };
     let installed = _section::install(text, hook).map_err(|source| file.damaged(source))?;
     if matches!(
         installed,
-        Installed::Appended(_) | Installed::BeforeExec { .. }
+        Installed::Appended(_) | Installed::BeforeEarlyExit { .. }
     ) && let Some(interpreter) = _section::foreign_interpreter(text)
     {
         return Ok(Plan {
             text: None,
             change: SectionChange::NotShell { interpreter },
-            before_exec_line: None,
+            before_early_exit: None,
         });
     }
     Ok(match installed {
         Installed::Unchanged => Plan {
             text: None,
             change: SectionChange::AlreadyCurrent,
-            before_exec_line: None,
+            before_early_exit: None,
         },
         Installed::Replaced(text) => Plan {
             text: Some(text),
             change: SectionChange::Updated,
-            before_exec_line: None,
+            before_early_exit: None,
+        },
+        Installed::Relocated { text, before } => Plan {
+            text: Some(text),
+            change: SectionChange::Updated,
+            before_early_exit: before,
         },
         Installed::Appended(text) => Plan {
             text: Some(text),
             change: SectionChange::Written,
-            before_exec_line: None,
+            before_early_exit: None,
         },
-        Installed::BeforeExec { text, line } => Plan {
+        Installed::BeforeEarlyExit { text, before } => Plan {
             text: Some(text),
             change: SectionChange::Written,
-            before_exec_line: Some(line),
+            before_early_exit: before,
+        },
+        Installed::SoleBlockContent => Plan {
+            text: None,
+            change: SectionChange::SoleBlockContent,
+            before_early_exit: None,
+        },
+        Installed::Unparseable { reason } => Plan {
+            text: None,
+            change: SectionChange::Unparseable { reason },
+            before_early_exit: None,
         },
     })
 }
@@ -351,7 +396,7 @@ fn plan_removal(file: &HookFile) -> Result<Option<Plan>, RepositoryError> {
     Ok(removed.map(|text| Plan {
         text: Some(text),
         change: SectionChange::Removed,
-        before_exec_line: None,
+        before_early_exit: None,
     }))
 }
 
@@ -474,6 +519,39 @@ mod tests {
         );
         assert!(
             !status_with(vec![hook(SectionStatus::Outdated, false)]).all_current_and_executable()
+        );
+        assert!(
+            !status_with(vec![hook(
+                SectionStatus::Shadowed {
+                    line: 3,
+                    kind: EarlyExit::Exit,
+                },
+                false
+            )])
+            .all_current_and_executable()
+        );
+        assert!(
+            !status_with(vec![hook(
+                SectionStatus::Misplaced(MisplacedReason::NestedBlock),
+                false,
+            )])
+            .all_current_and_executable()
+        );
+        assert!(
+            !status_with(vec![hook(
+                SectionStatus::Misplaced(MisplacedReason::SoleBlockContent),
+                false,
+            )])
+            .all_current_and_executable()
+        );
+        assert!(
+            !status_with(vec![hook(
+                SectionStatus::Unparseable {
+                    reason: "unexpected EOF".into(),
+                },
+                false
+            )])
+            .all_current_and_executable()
         );
         assert!(
             !status_with(vec![hook(

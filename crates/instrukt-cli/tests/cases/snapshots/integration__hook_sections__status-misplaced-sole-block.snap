@@ -1,0 +1,18 @@
+---
+source: crates/instrukt-cli/tests/cases/hook-sections.rs
+expression: "hooks_status(&env, &repo)"
+---
+hooks directory: [TMP]/demo/.git/hooks
+runs recorded for the repository at [TMP]/demo/.git
+pre-commit: misplaced: the instrukt section is the only command inside a nested shell block; remove or fill the empty block and run `instrukt hooks install`
+  last run: none
+post-commit: current
+  last run: none
+post-merge: current
+  last run: none
+post-rewrite: current
+  last run: none
+post-checkout: current
+  last run: none
+pre-push: current
+  last run: none

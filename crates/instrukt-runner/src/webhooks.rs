@@ -675,6 +675,60 @@ fn is_form_urlencoded_content_type(value: &str) -> bool {
         .is_some_and(|media| media.eq_ignore_ascii_case("application/x-www-form-urlencoded"))
 }
 
+/// Why a form is not taken as a sign-in return, whatever it carries.
+#[derive(Debug, PartialEq, Eq)]
+enum FormRefusal {
+    Origin,
+    MediaType,
+    TooLarge,
+}
+
+impl FormRefusal {
+    fn reply(self) -> HttpReply {
+        match self {
+            Self::Origin => refused_return(403, "origin", "forbidden sign-in return origin\n"),
+            Self::MediaType => {
+                refused_return(403, "media_type", "unsupported sign-in return media type\n")
+            }
+            Self::TooLarge => refused_return(400, "body_too_large", "request too large\n"),
+        }
+    }
+}
+
+/// Answers a refused form. The log record names the refusal alone: nothing of
+/// the request, which may carry `code`, `state` or `id_token`, is at hand here.
+fn refused_return(status: u16, reason: &'static str, message: &'static str) -> HttpReply {
+    tracing::warn!(
+        event = "sign_in_return_post_refused",
+        status,
+        reason,
+        "sign-in return POST refused"
+    );
+    HttpReply::plain(status, message.into())
+}
+
+/// Admits a form only from the return page this ingress itself serves, as a
+/// browser names its `origin`, and only within what a return may take.
+/// Without an ingress URL no page is that one, so no form is admitted.
+fn admit_return_form(
+    ingress_url: Option<&str>,
+    origin: Option<&str>,
+    content_type: Option<&str>,
+    length: Option<usize>,
+) -> Result<(), FormRefusal> {
+    let own = ingress_origin(ingress_url).ok_or(FormRefusal::Origin)?;
+    if origin != Some(own.as_str()) {
+        return Err(FormRefusal::Origin);
+    }
+    if !content_type.is_some_and(is_form_urlencoded_content_type) {
+        return Err(FormRefusal::MediaType);
+    }
+    if length.is_some_and(|length| length > MAX_SIGN_IN_BODY_BYTES) {
+        return Err(FormRefusal::TooLarge);
+    }
+    Ok(())
+}
+
 /// Handle `GET /hooks/inbound/sign-in/<return_id>?...` and same-origin form
 /// `POST /hooks/inbound/sign-in/<return_id>` (fragment relay).
 /// Never logs query, form, state, code, or `id_token`.
@@ -721,47 +775,13 @@ fn receive_sign_in(home: &Home, request: &mut Request) -> HttpReply {
                     return HttpReply::plain(500, "cannot read ingress configuration\n".into());
                 }
             };
-            let Some(expected_origin) = ingress_origin(ingress.url.as_deref()) else {
-                tracing::warn!(
-                    event = "sign_in_return_post_refused",
-                    status = 403,
-                    reason = "origin",
-                    "sign-in return POST refused"
-                );
-                return HttpReply::plain(403, "forbidden sign-in return origin\n".into());
-            };
-            if header(request, "Origin").as_deref() != Some(expected_origin.as_str()) {
-                tracing::warn!(
-                    event = "sign_in_return_post_refused",
-                    status = 403,
-                    reason = "origin",
-                    "sign-in return POST refused"
-                );
-                return HttpReply::plain(403, "forbidden sign-in return origin\n".into());
-            }
-            if !header(request, "Content-Type")
-                .as_deref()
-                .is_some_and(is_form_urlencoded_content_type)
-            {
-                tracing::warn!(
-                    event = "sign_in_return_post_refused",
-                    status = 403,
-                    reason = "media_type",
-                    "sign-in return POST refused"
-                );
-                return HttpReply::plain(403, "unsupported sign-in return media type\n".into());
-            }
-            if request
-                .body_length()
-                .is_some_and(|len| len > MAX_SIGN_IN_BODY_BYTES)
-            {
-                tracing::warn!(
-                    event = "sign_in_return_post_refused",
-                    status = 400,
-                    reason = "body_too_large",
-                    "sign-in return POST refused"
-                );
-                return HttpReply::plain(400, "request too large\n".into());
+            if let Err(refusal) = admit_return_form(
+                ingress.url.as_deref(),
+                header(request, "Origin").as_deref(),
+                header(request, "Content-Type").as_deref(),
+                request.body_length(),
+            ) {
+                return refusal.reply();
             }
             let mut bytes = Vec::new();
             if request
@@ -770,31 +790,13 @@ fn receive_sign_in(home: &Home, request: &mut Request) -> HttpReply {
                 .read_to_end(&mut bytes)
                 .is_err()
             {
-                tracing::warn!(
-                    event = "sign_in_return_post_refused",
-                    status = 400,
-                    reason = "unreadable_body",
-                    "sign-in return POST refused"
-                );
-                return HttpReply::plain(400, "invalid body\n".into());
+                return refused_return(400, "unreadable_body", "invalid body\n");
             }
             if bytes.len() > MAX_SIGN_IN_BODY_BYTES {
-                tracing::warn!(
-                    event = "sign_in_return_post_refused",
-                    status = 400,
-                    reason = "body_too_large",
-                    "sign-in return POST refused"
-                );
-                return HttpReply::plain(400, "request too large\n".into());
+                return FormRefusal::TooLarge.reply();
             }
             let Ok(form) = String::from_utf8(bytes) else {
-                tracing::warn!(
-                    event = "sign_in_return_post_refused",
-                    status = 400,
-                    reason = "invalid_utf8",
-                    "sign-in return POST refused"
-                );
-                return HttpReply::plain(400, "malformed form encoding\n".into());
+                return refused_return(400, "invalid_utf8", "malformed form encoding\n");
             };
             (Some(global), form)
         }
@@ -805,12 +807,7 @@ fn receive_sign_in(home: &Home, request: &mut Request) -> HttpReply {
         Ok(None) => return HttpReply::sign_in_page(),
         Err(message) => {
             if response_mode == crate::mcp::SignInResponseMode::Fragment {
-                tracing::warn!(
-                    event = "sign_in_return_post_refused",
-                    status = 400,
-                    reason = "malformed_form",
-                    "sign-in return POST refused"
-                );
+                return refused_return(400, "malformed_form", message);
             }
             return HttpReply::plain(400, message.into());
         }
@@ -934,7 +931,7 @@ fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -
     } else {
         None
     };
-    let identity = delivery.unwrap_or_else(|| format!("{:x}", Sha256::digest(&bytes)));
+    let identity = delivery.unwrap_or_else(|| hex::encode(Sha256::digest(&bytes)));
     let claim = occurrence_id(&[
         &domain,
         protocol.as_str(),
@@ -1020,8 +1017,9 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::{
-        HttpReply, ParsedSignInParams, SIGN_IN_CSP, SIGN_IN_RELAY_SCRIPT, ingress_origin,
-        is_form_urlencoded_content_type, parse_sign_in_params, route,
+        FormRefusal, HttpReply, MAX_SIGN_IN_BODY_BYTES, ParsedSignInParams, SIGN_IN_CSP,
+        SIGN_IN_RELAY_SCRIPT, admit_return_form, ingress_origin, is_form_urlencoded_content_type,
+        parse_sign_in_params, route,
     };
 
     #[test]
@@ -1138,8 +1136,68 @@ mod tests {
         ));
     }
 
+    const INGRESS: Option<&str> = Some("https://ingress.example/base");
+    const FORM: Option<&str> = Some("application/x-www-form-urlencoded");
+
+    /// What becomes of a short form a page of `origin` sends to [`INGRESS`].
+    fn sent_from(origin: Option<&str>) -> Result<(), FormRefusal> {
+        admit_return_form(INGRESS, origin, FORM, Some(20))
+    }
+
     #[test]
-    fn form_urlencoded_content_type_rejects_json() {
-        assert!(!is_form_urlencoded_content_type("application/json"));
+    fn a_return_form_of_the_ingress_page_is_admitted() {
+        assert_eq!(sent_from(Some("https://ingress.example")), Ok(()));
+    }
+
+    #[test]
+    fn a_return_form_of_another_site_is_refused() {
+        assert_eq!(
+            sent_from(Some("https://evil.example")),
+            Err(FormRefusal::Origin)
+        );
+    }
+
+    #[test]
+    fn a_return_form_of_a_page_that_hides_its_origin_is_refused() {
+        assert_eq!(sent_from(Some("null")), Err(FormRefusal::Origin));
+    }
+
+    #[test]
+    fn a_return_form_that_names_no_origin_is_refused() {
+        assert_eq!(sent_from(None), Err(FormRefusal::Origin));
+    }
+
+    #[test]
+    fn without_an_ingress_url_a_form_that_names_no_origin_is_refused() {
+        assert_eq!(
+            admit_return_form(None, None, FORM, Some(20)),
+            Err(FormRefusal::Origin)
+        );
+    }
+
+    #[test]
+    fn a_return_sent_as_json_is_refused() {
+        assert_eq!(
+            admit_return_form(
+                INGRESS,
+                Some("https://ingress.example"),
+                Some("application/json"),
+                Some(20)
+            ),
+            Err(FormRefusal::MediaType)
+        );
+    }
+
+    #[test]
+    fn a_return_form_that_declares_more_than_the_limit_is_refused() {
+        assert_eq!(
+            admit_return_form(
+                INGRESS,
+                Some("https://ingress.example"),
+                FORM,
+                Some(MAX_SIGN_IN_BODY_BYTES + 1)
+            ),
+            Err(FormRefusal::TooLarge)
+        );
     }
 }

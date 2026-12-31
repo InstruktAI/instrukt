@@ -749,7 +749,7 @@ impl SessionBindings for Work {
         let row = db
             .conn()
             .query_row(
-                "SELECT b.semantic_key,t.project,b.worktree FROM session_bindings b JOIN todos t ON t.id=b.todo_id WHERE b.session=?1 AND b.released_at IS NULL",
+                "SELECT b.semantic_key,t.project,b.worktree FROM session_bindings b JOIN todos t ON t.id=b.todo_id WHERE b.session=?1 AND b.released_at IS NULL AND t.status NOT IN ('delivered', 'removed') ORDER BY b.rowid DESC LIMIT 1",
                 [session.to_string()],
                 |row| {
                     Ok((

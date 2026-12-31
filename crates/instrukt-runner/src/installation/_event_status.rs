@@ -2,15 +2,19 @@
 //! facts, admission summary, proposal findings, messaging/service inspection,
 //! and merged status JSON.
 
-use instrukt_core::config::Configuration;
+use instrukt_core::config::{Admitted, Candidate, Configuration};
 
 use super::{
-    _demand, _proposals, InstallationError, Report, Request, converge, inspection_error,
+    _demand, _proposals, InstallationError, Report, Request, converge_demand, inspection_error,
     runner_service,
 };
 
 /// Read retained transport/activation facts without enabling events or creating groups.
-fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, InstallationError> {
+/// `candidate` is what the files admit now, where they admit anything.
+fn retained_event_status(
+    request: &Request<'_>,
+    candidate: Option<&Candidate>,
+) -> Result<serde_json::Value, InstallationError> {
     let state = crate::state::RunnerState::new(request.home);
     // What the runner keeps in its state is reported whatever the files say
     // now: an invalid machine layer must not hide why the runner holds on.
@@ -104,7 +108,7 @@ fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, Ins
     // `Home::runner_admission_file`.
     let runner = crate::state::read_runner_admission(request.home)?
         .map(crate::state::RunnerAdmission::into_json);
-    let conversations = conversations_status(request)?;
+    let conversations = conversations_status(request, candidate)?;
     let mut status = serde_json::json!({
         "runner": runner,
         "workers": workers,
@@ -116,10 +120,8 @@ fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, Ins
         "set_aside": set_aside,
         "conversations": conversations,
     });
-    let retention = crate::thread_retention::status(request.home);
-    if retention.enabled == Some(true) {
-        status["thread_retention"] = serde_json::to_value(retention)
-            .map_err(|error| inspection_error("thread retention", error))?;
+    if candidate.is_some_and(|candidate| candidate.generation.thread_retention().is_some()) {
+        status["thread_retention"] = serde_json::json!({"enabled": true});
     }
     Ok(status)
 }
@@ -127,10 +129,14 @@ fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, Ins
 /// The hosted company's conversations section; while the state database
 /// cannot be read the company shows what is unavailable
 /// (`project/instrukt/spec/feature/company/conversations`).
-fn conversations_status(request: &Request<'_>) -> Result<serde_json::Value, InstallationError> {
+fn conversations_status(
+    request: &Request<'_>,
+    candidate: Option<&Candidate>,
+) -> Result<serde_json::Value, InstallationError> {
+    let admitted = candidate.map(|candidate| &candidate.generation);
     Ok(request
         .company
-        .map(|company| company.status(request.home, request.now))
+        .map(|company| company.status(request.home, request.now, admitted))
         .transpose()
         .map_err(|e| inspection_error("conversations", e))?
         .unwrap_or(serde_json::Value::Null))
@@ -144,7 +150,11 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
         home: &home,
         ..request.clone()
     };
-    let mut status = match retained_event_status(request) {
+    // What the files admit now: each project's admitted modules, the findings
+    // of what is left out, or why no generation can be admitted at all. Read
+    // once, so that every section of the report tells of the same files.
+    let candidate = Admitted::load(request.home);
+    let mut status = match retained_event_status(request, candidate.as_ref().ok()) {
         Ok(status) => status,
         Err(InstallationError::State(crate::state::StateError::Db(
             error @ (instrukt_core::state_db::StateDbError::Newer { .. }
@@ -152,7 +162,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
             | instrukt_core::state_db::StateDbError::Behind { .. }),
         ))) => serde_json::json!({
             "state_database": {"path": home.state_db_file(), "reason": error.to_string()},
-            "conversations": conversations_status(request)?,
+            "conversations": conversations_status(request, candidate.as_ref().ok())?,
         }),
         Err(error) => return Err(error),
     };
@@ -165,9 +175,6 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     let computer = instrukt_core::machine::existing_machine_id(request.home)
         .map_err(|e| inspection_error("machine ID", e))?
         .map(|id| id.as_str().to_owned());
-    // What the files admit now: each project's admitted modules, the findings
-    // of what is left out, or why no generation can be admitted at all.
-    let candidate = instrukt_core::config::Admitted::load(request.home);
     let notification_configured = candidate.as_ref().ok().and_then(|candidate| {
         candidate
             .generation
@@ -243,14 +250,20 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     if let Ok(candidate) = &candidate {
         _proposals::findings(request, candidate, &mut report);
     }
-    let demand = _demand::read(request.home, request.cwd, &mut report, request.company)
+    let mut inspection = Report::default();
+    let demand = _demand::read(request.home, request.cwd, &mut inspection, request.company)
         .map_err(|e| InstallationError::Demand(e.to_string()))?;
-    let infrastructure = converge(&Request {
-        check: true,
-        scope: super::InstallScope::Events,
-        release_docs: None,
-        ..request.clone()
-    })?;
+    report.findings.extend_from_slice(&inspection.findings);
+    let infrastructure = converge_demand(
+        &Request {
+            check: true,
+            scope: super::InstallScope::Events,
+            release_docs: None,
+            ..request.clone()
+        },
+        &demand,
+        inspection,
+    )?;
     // Only the runner service's state is shown: it is read alone, without
     // asking the runtime about anything the status leaves out.
     let mut service = Report::default();

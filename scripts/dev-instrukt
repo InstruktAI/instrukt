@@ -10,6 +10,8 @@ if [ -z "${CARGO_TARGET_DIR:-}" ]; then
 fi
 # Copy under the shared build lock. The private executable can then run while
 # another checkout builds, without holding the build lock for its lifetime.
+# A debug build weighs hundreds of megabytes, so it is copied only after a build
+# changed it: the copy keeps the size and modification time of its source.
 scripts/with-build-lock.sh python3 - "$root" <<'PY'
 import os, pathlib, shutil, subprocess, sys, tempfile
 root = pathlib.Path(sys.argv[1])
@@ -21,13 +23,18 @@ for folder in (home, bins):
     folder.mkdir(exist_ok=True)
 subprocess.run(['cargo', 'build', '--locked', '--bin', 'instrukt'], check=True)
 source = pathlib.Path(os.environ['CARGO_TARGET_DIR']) / 'debug' / 'instrukt'
-with tempfile.NamedTemporaryFile(dir=bins, delete=False) as temporary:
-    copied = pathlib.Path(temporary.name)
-try:
-    shutil.copy2(source, copied)
-    os.replace(copied, bins / 'instrukt')
-finally:
-    copied.unlink(missing_ok=True)
+private = bins / 'instrukt'
+def version(program):
+    found = program.stat()
+    return found.st_size, found.st_mtime_ns
+if not private.is_file() or version(private) != version(source):
+    with tempfile.NamedTemporaryFile(dir=bins, delete=False) as temporary:
+        copied = pathlib.Path(temporary.name)
+    try:
+        shutil.copy2(source, copied)
+        os.replace(copied, private)
+    finally:
+        copied.unlink(missing_ok=True)
 PY
 INSTRUKT_HOME="$root/.instrukt-home"
 INSTRUKT_DEVELOPMENT=1

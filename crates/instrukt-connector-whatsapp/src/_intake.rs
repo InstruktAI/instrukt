@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use instrukt_connector::{
     Attachment, Incoming, IngressOutcome, IngressRoute, IngressSecrets, IngressVerifyError,
     MAX_REPLY_REFERENCE_BYTES, REPLY_REFERENCE_VERSION, ReplyReferenceEnvelope, RequestContext,

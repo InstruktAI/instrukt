@@ -149,6 +149,13 @@ fi
 
 case "$action" in
 clippy)
+    # The pinned contract checks are compiled only under their features, and
+    # their jobs run for few changes (scripts/ci-changes.sh). Lint them with
+    # everything they call, so a change cannot leave them uncompilable.
+    case " ${valid_pkgs:-instrukt-cli} " in
+    *" instrukt-cli "*)
+        set -- "$@" --features instrukt-cli/t3-contract,instrukt-cli/graphify-contract ;;
+    esac
     exec "$@" --all-targets --locked -- -D warnings ;;
 unit-tests)
     # Cargo refuses --lib when no selected package has a library.

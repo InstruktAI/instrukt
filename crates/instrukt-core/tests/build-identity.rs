@@ -108,6 +108,7 @@ impl Probe {
             "INSTRUKT_LOCAL_SHA",
             "INSTRUKT_SOURCE_SHA",
             "INSTRUKT_RELEASE_BUILD",
+            "INSTRUKT_RELEASE_VERSION",
             "INSTRUKT_LOCAL_SOURCE_ROOT",
             "CARGO_CFG_DEBUG_ASSERTIONS",
         ] {
@@ -543,5 +544,108 @@ fn source_commit_follows_source_edge_and_local_shas_and_rejects_mismatch() -> Te
     let dev = probe.run("debug", "0.1.0", &[])?;
     assert!(dev.status.success());
     assert_eq!(emitted_source_commit(&dev), "");
+    Ok(())
+}
+
+#[test]
+fn release_version_override_injects_validated_semver_for_ci_and_local_builds() -> TestResult {
+    let probe = Probe::new()?;
+    let sha = &probe.head_sha;
+
+    // CI stable release build with INSTRUKT_RELEASE_VERSION > CARGO_PKG_VERSION compiles decided version.
+    let stable = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_RELEASE_BUILD", OsString::from("1")),
+            ("INSTRUKT_SOURCE_SHA", OsString::from(sha)),
+            ("INSTRUKT_RELEASE_VERSION", OsString::from("0.2.0")),
+        ],
+    )?;
+    assert!(
+        stable.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stable.stderr)
+    );
+    assert_eq!(emitted_version(&stable), "0.2.0");
+    assert_eq!(emitted_source_commit(&stable), *sha);
+    assert!(has_release_cfg(&stable));
+
+    // CI edge build with INSTRUKT_RELEASE_VERSION composes <version>+edge.<sha12>.
+    let edge = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_RELEASE_BUILD", OsString::from("1")),
+            ("INSTRUKT_EDGE_SHA", OsString::from(sha)),
+            ("INSTRUKT_SOURCE_SHA", OsString::from(sha)),
+            ("INSTRUKT_RELEASE_VERSION", OsString::from("0.2.0")),
+        ],
+    )?;
+    assert!(
+        edge.status.success(),
+        "{}",
+        String::from_utf8_lossy(&edge.stderr)
+    );
+    assert_eq!(emitted_version(&edge), format!("0.2.0+edge.{}", &sha[..12]));
+    assert!(has_release_cfg(&edge));
+
+    // Local build with INSTRUKT_RELEASE_VERSION composes <version>+local.<sha40>.
+    let local = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_RELEASE_BUILD", OsString::from("local")),
+            ("INSTRUKT_LOCAL_SHA", OsString::from(sha)),
+            (
+                "INSTRUKT_LOCAL_SOURCE_ROOT",
+                probe.workspace.as_os_str().to_os_string(),
+            ),
+            ("INSTRUKT_RELEASE_VERSION", OsString::from("0.2.0")),
+        ],
+    )?;
+    assert!(
+        local.status.success(),
+        "{}",
+        String::from_utf8_lossy(&local.stderr)
+    );
+    assert_eq!(emitted_version(&local), format!("0.2.0+local.{sha}"));
+    assert!(has_release_cfg(&local));
+
+    // Refuses stable override without INSTRUKT_RELEASE_BUILD=1 or without INSTRUKT_SOURCE_SHA.
+    let no_release_build = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_SOURCE_SHA", OsString::from(sha)),
+            ("INSTRUKT_RELEASE_VERSION", OsString::from("0.2.0")),
+        ],
+    )?;
+    assert!(!no_release_build.status.success());
+
+    let no_source_sha = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_RELEASE_BUILD", OsString::from("1")),
+            ("INSTRUKT_RELEASE_VERSION", OsString::from("0.2.0")),
+        ],
+    )?;
+    assert!(!no_source_sha.status.success());
+
+    // Refuses malformed SemVer, leading zeros, prerelease, or downgrade below workspace version.
+    for bad in ["v0.2.0", "0.02.0", "0.2.0-rc.1", "0.2.0+meta", "0.0.9"] {
+        let out = probe.run(
+            "release",
+            "0.1.0",
+            &[
+                ("INSTRUKT_RELEASE_BUILD", OsString::from("1")),
+                ("INSTRUKT_SOURCE_SHA", OsString::from(sha)),
+                ("INSTRUKT_RELEASE_VERSION", OsString::from(bad)),
+            ],
+        )?;
+        assert!(!out.status.success(), "expected {bad} to be rejected");
+    }
+
     Ok(())
 }

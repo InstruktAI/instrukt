@@ -47,9 +47,19 @@ query and explain; a `graphify` on `PATH` never substitutes for it. A missing
 binary reports the `instrukt install` repair door. A configured engine command
 continues using the existing command contract below.
 
-CI installs the version from the same file and exercises the real tool's
-code-only generation through the adapter and the node-link contract. Ordinary
-tests fake uv and Graphify only at the process boundary. Renovate updates Cargo
+The `pinned Graphify contract` job in CI installs the version from the same file
+and exercises the real tool's code-only generation through the adapter and the
+node-link contract. That proves four things of instrukt that a fake cannot: its
+uv command installs the pin into the private directories, its inspection
+recognises the version the tool reports and changes nothing, its `update` call is
+one the tool accepts, and its reader accepts the graph the tool writes. The
+blueprint crate, which holds the pin, decides all four. The job runs when that
+crate, the check with its support, build and time budget, or the way the core
+crate starts programs changes, and with every change that selects all checks
+(`project/instrukt/policy/testing`). Otherwise it reports a deliberate skip under
+the same name. Ordinary tests fake uv and Graphify only at the process boundary.
+They cover the installation's decisions, its reuse and repair, and the questions
+asked of a map. Renovate updates Cargo
 dependencies, GitHub Actions SHA pins and the Graphify pin (PyPI datasource).
 The shared InstruktAI Renovate preset, which `renovate.json` extends, owns which
 of those PRs merge automatically and when.
@@ -107,6 +117,8 @@ Then generation fails with the instrukt install repair door and no PATH substitu
 
 ## Known caveats
 
+- The check against the real Graphify covers installation and code-only
+  generation. `query` and `explain` run only against a fake.
 - The engine's extraction quality bounds every answer; instrukt validates
   shape, not completeness.
 

@@ -50,8 +50,7 @@ pub(crate) fn batch_start_key(
         serde_json::to_vec(&(stream_incarnation, ordered_safe_sequences)).map_err(|error| {
             SessionsError::Refused(format!("cannot encode batch identity: {error}"))
         })?;
-    let digest = Sha256::digest(&encoded);
-    feedback_key(&format!("{digest:x}"))
+    feedback_key(&hex::encode(Sha256::digest(&encoded)))
 }
 
 fn remaining_budget(deadline: Instant, stop: &(dyn Fn() -> bool + Sync)) -> Option<Duration> {

@@ -375,6 +375,28 @@ pub fn format_alert_reference(
     occurrence_id: &str,
     payload: &DiskHeadroomStalled,
 ) -> Result<String, &'static str> {
+    format_alert_reference_inner(occurrence_id, None, payload)
+}
+
+/// Validates and formats a bounded, provider-neutral operator-alert reference
+/// for a remote build computer's `instrukt.upkeep.disk_headroom.stalled`
+/// occurrence, reserving the originating computer identity in the prefix.
+pub fn format_remote_alert_reference(
+    occurrence_id: &str,
+    computer: &str,
+    payload: &DiskHeadroomStalled,
+) -> Result<String, &'static str> {
+    if instrukt_core::machine::MachineId::parse(computer).is_none() {
+        return Err("invalid disk_headroom originating computer id");
+    }
+    format_alert_reference_inner(occurrence_id, Some(computer), payload)
+}
+
+fn format_alert_reference_inner(
+    occurrence_id: &str,
+    origin_computer: Option<&str>,
+    payload: &DiskHeadroomStalled,
+) -> Result<String, &'static str> {
     if occurrence_id.is_empty()
         || occurrence_id.len() > MAX_OCCURRENCE_ID_CHARS
         || !occurrence_id
@@ -389,13 +411,22 @@ pub fn format_alert_reference(
         " partial={} inspect=instrukt events status",
         payload.partial
     );
-    let prefix = format!(
-        "disk-headroom occ={occurrence_id} dev={} root={} avail={} floor={}",
-        payload.volume.device,
-        payload.volume.root,
-        format_gib_floor(payload.available_bytes),
-        format_gib_floor(payload.floor_bytes),
-    );
+    let prefix = match origin_computer {
+        Some(computer) => format!(
+            "disk-headroom computer={computer} occ={occurrence_id} dev={} root={} avail={} floor={}",
+            payload.volume.device,
+            payload.volume.root,
+            format_gib_floor(payload.available_bytes),
+            format_gib_floor(payload.floor_bytes),
+        ),
+        None => format!(
+            "disk-headroom occ={occurrence_id} dev={} root={} avail={} floor={}",
+            payload.volume.device,
+            payload.volume.root,
+            format_gib_floor(payload.available_bytes),
+            format_gib_floor(payload.floor_bytes),
+        ),
+    };
     let mut top = String::new();
     for entry in &payload.directories {
         let item = format!("{}:{}", entry.label, format_gib_floor(entry.size_bytes));

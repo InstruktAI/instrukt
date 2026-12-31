@@ -96,17 +96,29 @@ fn create_idle_worktree(
     slug: &str,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
     create_work_phase_change(project, slug);
-    let before = project.rt.started_count();
     project.tick().success();
-    let started = project.rt.started_count();
-    if started != before + 1 {
-        return Err(format!("expected {slug} to start a session, got {before}->{started}").into());
+    let (_, worktree) = started_on(project, slug)?;
+    hold(project, slug);
+    Ok(worktree)
+}
+
+/// The session a wake started for `slug`, and its worktree.
+fn started_on(
+    project: &Tracked,
+    slug: &str,
+) -> Result<(String, PathBuf), Box<dyn std::error::Error>> {
+    for number in 1..=project.rt.started_count() {
+        let sid = format!("s{number}");
+        if has_open_session_binding(project, slug, &sid)? {
+            let worktree = project.rt.worktree(&sid);
+            return Ok((sid, worktree.ok_or("the session has no worktree")?));
+        }
     }
-    let sid = format!("s{started}");
-    let wt = project
-        .rt
-        .worktree(&sid)
-        .ok_or_else(|| format!("expected worktree for {sid}"))?;
+    Err(format!("no session was started for {slug}").into())
+}
+
+/// Holds `slug` for a person, which leaves its worktree idle.
+fn hold(project: &Tracked, slug: &str) {
     project.todo([
         "update",
         slug,
@@ -116,7 +128,6 @@ fn create_idle_worktree(
         "--needs-human",
         "true",
     ]);
-    Ok(wt)
 }
 
 /// Writes `bytes` of non-zero data to `path` and flushes to disk so APFS/ext4
@@ -349,26 +360,19 @@ fn persistent_shortage_defers_only_new_work_and_notifies_once()
     let mut project = Tracked::new(true);
     enable_regenerable_build_out(&project)?;
 
-    // 1. Idle worktree holding eligible regenerable output (must still be reclaimed).
-    let idle_wt = create_idle_worktree(&project, "idle-cleanup")?;
+    // 1. Two work-phase todos started before the shortage. One is held since: its
+    //    idle worktree holds eligible regenerable output (must still be reclaimed).
+    create_work_phase_change(&project, "idle-cleanup");
+    create_work_phase_change(&project, "inflight-work");
+    project.tick().success();
+    let (_, idle_wt) = started_on(&project, "idle-cleanup")?;
+    hold(&project, "idle-cleanup");
     let idle_blob = idle_wt.join("build/out/stale.bin");
     let _guard = write_allocated_blob(&idle_blob, 2 * 1024 * 1024)?;
 
-    // 2. Active in-flight work-phase todo started before the shortage, with
-    //    protected regenerable output inside its active worktree.
-    create_work_phase_change(&project, "inflight-work");
-    let before_inflight = project.rt.started_count();
-    project.tick().success();
-    assert_eq!(project.rt.started_count(), before_inflight + 1);
-    let inflight_sid = format!("s{}", project.rt.started_count());
-    assert!(
-        has_open_session_binding(&project, "inflight-work", &inflight_sid)?,
-        "inflight-work must hold an open session binding before shortage"
-    );
-    let inflight_wt = project
-        .rt
-        .worktree(&inflight_sid)
-        .ok_or("expected worktree for inflight-work")?;
+    // 2. The other stays in flight, with protected regenerable output inside its
+    //    active worktree.
+    let (inflight_sid, inflight_wt) = started_on(&project, "inflight-work")?;
     let active_blob = inflight_wt.join("build/out/active.bin");
     let _active_guard = write_allocated_blob(&active_blob, 1024 * 1024)?;
 

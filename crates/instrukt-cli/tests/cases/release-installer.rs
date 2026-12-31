@@ -300,7 +300,7 @@ fn default_install_stays_on_stable_while_edge_is_published() {
     assert!(!release.env.path("served/edge").exists());
 }
 
-// Smoke/wiring: validated release assets reach gh in draft-then-publish order.
+// Smoke/wiring: validated Linux release assets reach gh in draft-then-publish order.
 #[test]
 fn standalone_publication_checks_the_tagged_asset_set_before_gh_and_publishes_a_draft_first() {
     let release = Release::new();
@@ -311,10 +311,6 @@ fn standalone_publication_checks_the_tagged_asset_set_before_gh_and_publishes_a_
     repo.write(
         "Cargo.toml",
         &format!("[workspace.package]\nversion = \"{version}\"\n"),
-    );
-    repo.write(
-        "skills/instrukt/SKILL.md",
-        &format!("---\nmetadata:\n  version: \"{version}\"\n---\n"),
     );
     let head = repo.commit("seed release checkout");
     repo.git(["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
@@ -371,12 +367,26 @@ fn standalone_publication_checks_the_tagged_asset_set_before_gh_and_publishes_a_
     assert!(!publish(&tag, &head).status.success());
     assert!(!calls.exists());
 
-    for target in TARGETS {
-        std::fs::write(
-            repo.path().join(format!("instrukt-{tag}-{target}.tar.gz")),
-            target,
-        )
-        .unwrap();
+    for target in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"] {
+        let pkg_name = format!("instrukt-{tag}-{target}");
+        let folder = release.env.path(&format!("pub-payload/{pkg_name}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        script(
+            &folder.join("instrukt"),
+            &format!("#!/bin/sh\necho 'instrukt {version}'\n"),
+        );
+        std::fs::write(folder.join("README.md"), "release\n").unwrap();
+        assert!(
+            std::process::Command::new("tar")
+                .args(["-czf"])
+                .arg(repo.path().join(format!("{pkg_name}.tar.gz")))
+                .arg("-C")
+                .arg(folder.parent().unwrap())
+                .arg(&pkg_name)
+                .status()
+                .unwrap()
+                .success()
+        );
     }
     // Dry-run handoff and mismatched commit both fail before touching gh.
     write_handoff_json(&tag, &head, true);
@@ -1226,6 +1236,7 @@ fn nightly_edge_select_and_confirm_publish_green_head_within_three_actions_reads
     head_sha=[SHA_A]
     tag_sha=
     release_label=v0.1.0-edge.[SHA_A12]
+    release_version=0.1.0
     "
     );
     assert_eq!(
@@ -1266,6 +1277,7 @@ fn nightly_edge_select_and_confirm_publish_green_head_within_three_actions_reads
     head_sha=[SHA_A]
     tag_sha=
     release_label=v0.1.0-edge.[SHA_A12]
+    release_version=0.1.0
     "
     );
     assert_eq!(
@@ -1331,6 +1343,7 @@ fn nightly_edge_select_picks_green_predecessor_past_red_tip_and_derives_selected
     head_sha=[SHA_B]
     tag_sha=[SHA_A]
     release_label=v0.2.0-edge.[SHA_B12]
+    release_version=0.2.0
     "
     );
     assert_eq!(
@@ -1383,6 +1396,7 @@ fn nightly_edge_select_excludes_off_main_runs_and_publishes_docs_only_advance() 
     head_sha=[SHA_D]
     tag_sha=[SHA_A]
     release_label=v0.1.0-edge.[SHA_D12]
+    release_version=0.1.0
     "
     );
     assert_eq!(f.ledger().actions_pages, 1);
@@ -1419,6 +1433,7 @@ fn nightly_edge_select_skips_published_tip_with_zero_actions_reads_and_counts_re
     head_sha=[SHA_A]
     tag_sha=[SHA_A]
     release_label=v0.1.0-edge.[SHA_A12]
+    release_version=0.1.0
     "
     );
     assert_eq!(
@@ -1545,6 +1560,7 @@ fn nightly_edge_select_advances_past_non_first_parent_edge_tag() {
     head_sha=[SHA_MERGED]
     tag_sha=[SHA_TAG]
     release_label=v0.1.0-edge.[SHA_MERGED12]
+    release_version=0.1.0
     "
     );
     assert_eq!(
@@ -1626,6 +1642,7 @@ fn nightly_edge_select_advances_past_deep_non_first_parent_edge_tag() {
     head_sha=[SHA_MERGED]
     tag_sha=[SHA_TAG]
     release_label=v0.1.0-edge.[SHA_MERGED12]
+    release_version=0.1.0
     "
     );
     assert_eq!(
@@ -1773,6 +1790,7 @@ fn nightly_edge_select_and_confirm_page_second_runs_page_in_four_actions_reads()
     head_sha=[SHA_B]
     tag_sha=[SHA_A]
     release_label=v0.1.0-edge.[SHA_B12]
+    release_version=0.1.0
     "
     );
     let prep = f.ledger();
@@ -1865,6 +1883,7 @@ fn nightly_edge_select_reports_no_eligible_change_across_nights_in_p_reads() {
     head_sha=
     tag_sha=
     release_label=
+    release_version=
     "
     );
     let expected_ledger = EdgeLedger {
@@ -2063,6 +2082,7 @@ fn nightly_edge_confirm_skips_commit_behind_edge_tag() {
     head_sha=[SHA_A]
     tag_sha=[SHA_B]
     release_label=v0.1.0-edge.[SHA_A12]
+    release_version=0.1.0
     "
     );
 }
@@ -2173,6 +2193,7 @@ fn nightly_edge_select_and_confirm_move_only_macos_when_linux_is_already_at_the_
     head_sha=[SHA_B]
     tag_sha=[SHA_B]
     release_label=v0.1.0-edge.[SHA_B12]
+    release_version=0.1.0
     ");
     assert_eq!(
         f.github_output(Some(&b), &[], &live, &[(&b, "B")]),
@@ -2208,6 +2229,7 @@ fn nightly_edge_select_moves_nothing_when_the_tagged_commit_is_no_longer_green()
     head_sha=
     tag_sha=[SHA_B]
     release_label=
+    release_version=
     "
     );
 }
@@ -3238,6 +3260,73 @@ fn ci_changes_selects_slack_manifest_with_binary_and_without_contract_checks() {
     );
 }
 
+/// Whether a change to `path`, a file of this repository, selects the pinned
+/// T3 and Graphify contract checks. A file that moved fails the test, so the
+/// selection cannot go on naming its old place.
+fn pinned_contracts(path: &str) -> [bool; 2] {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert!(root.join(path).is_file(), "{path} is gone");
+    let kv = parse_kv(&CiFixture::new().classify(&format!("{path}\n"), &[]));
+    assert_eq!(kv["reason"], "classified");
+    ["t3", "graphify"].map(|check| kv[check] == "true")
+}
+
+#[test]
+fn ci_changes_checks_real_t3_when_its_adapter_changes() {
+    assert_eq!(
+        pinned_contracts("crates/instrukt-runtime-t3/t3.version"),
+        [true, false]
+    );
+}
+
+#[test]
+fn ci_changes_checks_real_t3_when_the_stand_in_changes() {
+    assert_eq!(
+        pinned_contracts("crates/instrukt-cli/tests/common/t3_readiness/_retention.rs"),
+        [true, false]
+    );
+}
+
+#[test]
+fn ci_changes_checks_real_t3_when_the_links_a_sync_makes_change() {
+    assert_eq!(
+        pinned_contracts("crates/instrukt-core/src/publication/_agents.rs"),
+        [true, false]
+    );
+}
+
+#[test]
+fn ci_changes_checks_real_t3_when_retained_history_changes() {
+    assert_eq!(
+        pinned_contracts("crates/instrukt-runner/src/history/_selection.rs"),
+        [true, false]
+    );
+}
+
+#[test]
+fn ci_changes_checks_real_graphify_when_its_adapter_changes() {
+    assert_eq!(
+        pinned_contracts("crates/instrukt-blueprint/graphify.version"),
+        [false, true]
+    );
+}
+
+#[test]
+fn ci_changes_checks_both_real_programs_when_starting_programs_changes() {
+    assert_eq!(
+        pinned_contracts("crates/instrukt-core/src/process.rs"),
+        [true, true]
+    );
+}
+
+#[test]
+fn ci_changes_leaves_other_program_code_to_the_ordinary_tests() {
+    assert_eq!(
+        pinned_contracts("crates/instrukt-runner/src/runner.rs"),
+        [false, false]
+    );
+}
+
 #[test]
 fn ci_changes_treats_runner_test_sql_as_non_binary() {
     let f = CiFixture::new();
@@ -3923,7 +4012,7 @@ fn ci_packages_scopes_linux_invocations_to_selected_crates() {
         None,
     );
     insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @r"
-    clippy -p instrukt-cli -p instrukt-connector-slack --all-targets --locked -- -D warnings
+    clippy -p instrukt-cli -p instrukt-connector-slack --features instrukt-cli/t3-contract,instrukt-cli/graphify-contract --all-targets --locked -- -D warnings
     test -p instrukt-connector-slack --locked --doc
     nextest archive -p instrukt-cli -p instrukt-connector-slack --locked --archive-file out.tar.zst
     ");
@@ -3945,7 +4034,7 @@ fn ci_build_runs_the_unit_tests_only_on_a_todos_own_pull_request() {
         None,
     );
     insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @r"
-    clippy -p instrukt-cli -p instrukt-connector-slack --all-targets --locked -- -D warnings
+    clippy -p instrukt-cli -p instrukt-connector-slack --features instrukt-cli/t3-contract,instrukt-cli/graphify-contract --all-targets --locked -- -D warnings
     test -p instrukt-connector-slack --locked --doc
     test -p instrukt-cli -p instrukt-connector-slack --locked --lib --bins
     ");
@@ -3974,7 +4063,7 @@ fn ci_packages_skips_doctests_on_valid_bin_only_selection() {
         None,
     );
     insta::assert_snapshot!(out, @"no library targets in selected packages; skipping doctests");
-    insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @"clippy -p instrukt-cli --all-targets --locked -- -D warnings");
+    insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @"clippy -p instrukt-cli --features instrukt-cli/t3-contract,instrukt-cli/graphify-contract --all-targets --locked -- -D warnings");
 }
 
 #[test]
@@ -3992,7 +4081,7 @@ fn ci_packages_falls_back_to_workspace_on_invalid_package_selection() {
         None,
     );
     insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @r"
-    clippy --workspace --all-targets --locked -- -D warnings
+    clippy --workspace --features instrukt-cli/t3-contract,instrukt-cli/graphify-contract --all-targets --locked -- -D warnings
     test --workspace --locked --doc
     ");
 }
@@ -4775,4 +4864,276 @@ fn install_sh_on_macos_delegates_to_install_self_and_preserves_previous_on_failu
     let failed = release.install(&["--version", "0.1.1"]);
     assert!(!failed.status.success());
     assert_eq!(release.installed_version().trim(), "instrukt 0.1.0");
+}
+
+// spec: project/instrukt/spec/feature/distribution/release-installer UC-RI8
+#[test]
+fn stable_install_falls_back_to_newest_release_with_host_target_and_refuses_pinned_or_absent() {
+    use sha2::{Digest as _, Sha256};
+
+    let release = Release::new();
+    script(
+        &release.bin.join("uname"),
+        "#!/bin/sh\ncase $1 in -s) echo Darwin;; -m) echo arm64;; esac\n",
+    );
+
+    let api_page = release.env.path("api-releases.json");
+    let root = release.env.path("").display().to_string();
+    script(
+        &release.bin.join("curl"),
+        &format!(
+            concat!(
+                "#!/bin/sh\n",
+                "for a in \"$@\"; do url=$a; done\n",
+                "case $url in\n",
+                "  *releases/latest) echo https://github.com/InstruktAI/instrukt/releases/tag/v0.2.0; exit 0 ;;\n",
+                "  *api.github.com/repos/InstruktAI/instrukt/releases*) cat '{api}'; exit 0 ;;\n",
+                "esac\n",
+                "file=${{url#*/releases/download/}}\n",
+                "if [ ! -f '{root}/assets/'\"$file\" ]; then exit 22; fi\n",
+                "mkdir -p '{root}/served/'\"${{file%/*}}\"\n",
+                ": > '{root}/served/'\"$file\"\n",
+                "cat '{root}/assets/'\"$file\"\n",
+            ),
+            api = api_page.display(),
+            root = root,
+        ),
+    );
+
+    // Seed v0.2.0 with Linux-only SHA256SUMS (no macOS build yet).
+    std::fs::create_dir_all(release.env.path("assets/v0.2.0")).unwrap();
+    std::fs::write(
+        release.env.path("assets/v0.2.0/SHA256SUMS"),
+        format!(
+            "{}  instrukt-v0.2.0-x86_64-unknown-linux-gnu.tar.gz\n",
+            "a".repeat(64)
+        ),
+    )
+    .unwrap();
+
+    // Seed v0.1.1 with uploaded macOS asset but SHA256SUMS missing the macOS line (interrupted join).
+    std::fs::create_dir_all(release.env.path("assets/v0.1.1")).unwrap();
+    std::fs::write(
+        release.env.path("assets/v0.1.1/SHA256SUMS"),
+        format!(
+            "{}  instrukt-v0.1.1-x86_64-unknown-linux-gnu.tar.gz\n",
+            "b".repeat(64)
+        ),
+    )
+    .unwrap();
+
+    // Seed v0.1.0 with a complete verified macOS archive and SHA256SUMS.
+    std::fs::create_dir_all(release.env.path("assets/v0.1.0")).unwrap();
+    let darwin_name = "instrukt-v0.1.0-aarch64-apple-darwin";
+    let darwin_folder = release.env.path(&format!("payload/{darwin_name}"));
+    std::fs::create_dir_all(&darwin_folder).unwrap();
+    script(
+        &darwin_folder.join("instrukt"),
+        "#!/bin/sh\n\
+         if [ \"${1:-}\" = \"--version\" ]; then echo 'instrukt 0.1.0'; exit 0; fi\n\
+         if [ \"${1:-}\" = \"install-self\" ] && [ \"${2:-}\" = \"--destination\" ]; then\n\
+           cp \"$0\" \"$3\" && chmod 755 \"$3\"\n\
+           exit 0\n\
+         fi\n\
+         exit 1\n",
+    );
+    std::fs::write(darwin_folder.join("README.md"), "release\n").unwrap();
+    let darwin_archive = release
+        .env
+        .path(&format!("assets/v0.1.0/{darwin_name}.tar.gz"));
+    assert!(
+        std::process::Command::new("tar")
+            .args(["-czf"])
+            .arg(&darwin_archive)
+            .arg("-C")
+            .arg(darwin_folder.parent().unwrap())
+            .arg(darwin_name)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let darwin_digest = hex::encode(Sha256::digest(std::fs::read(&darwin_archive).unwrap()));
+    std::fs::write(
+        release.env.path("assets/v0.1.0/SHA256SUMS"),
+        format!(
+            "{darwin_digest}  {darwin_name}.tar.gz\n{}  instrukt-v0.1.0-x86_64-unknown-linux-gnu.tar.gz\n",
+            "c".repeat(64)
+        ),
+    )
+    .unwrap();
+
+    // API returns:
+    // - v0.2.0 (Linux-only, plus body containing spoofed tag_name/assets JSON text)
+    // - v0.1.2 (macOS asset still in "starter" state)
+    // - v0.1.1 (macOS asset uploaded, but SHA256SUMS lacks macOS line)
+    // - v0.1.0 (complete macOS build, with "assets" placed BEFORE "tag_name" to prove key-order safety)
+    std::fs::write(
+        &api_page,
+        serde_json::json!([
+            {
+                "tag_name": "v0.2.0",
+                "draft": false,
+                "prerelease": false,
+                "body": "Notes mentioning \"tag_name\": \"v9.9.9\", \"assets\": [{\"name\": \"SHA256SUMS\", \"state\": \"uploaded\"}, {\"name\": \"instrukt-v9.9.9-aarch64-apple-darwin.tar.gz\", \"state\": \"uploaded\"}]",
+                "assets": [
+                    {"name": "SHA256SUMS", "state": "uploaded"},
+                    {"name": "instrukt-v0.2.0-x86_64-unknown-linux-gnu.tar.gz", "state": "uploaded"}
+                ]
+            },
+            {
+                "tag_name": "v0.1.2",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {"name": "SHA256SUMS", "state": "uploaded"},
+                    {"name": "instrukt-v0.1.2-aarch64-apple-darwin.tar.gz", "state": "starter"}
+                ]
+            },
+            {
+                "tag_name": "v0.1.1",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {"name": "SHA256SUMS", "state": "uploaded"},
+                    {"name": "instrukt-v0.1.1-aarch64-apple-darwin.tar.gz", "state": "uploaded"}
+                ]
+            },
+            {
+                "assets": [
+                    {"state": "uploaded", "name": "SHA256SUMS", "uploader": {"name": "bot"}},
+                    {"state": "uploaded", "name": "instrukt-v0.1.0-aarch64-apple-darwin.tar.gz"}
+                ],
+                "draft": false,
+                "prerelease": false,
+                "tag_name": "v0.1.0"
+            }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    // 1. Unpinned stable install falls back cleanly to v0.1.0 and prints its @v0.1.0 skill command.
+    let ok = release.install(&[]);
+    assert!(
+        ok.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&ok.stdout);
+    assert!(
+        stdout.contains("npx skills add InstruktAI/instrukt@v0.1.0 --skill instrukt -g -y"),
+        "expected @v0.1.0 skill command, got:\n{stdout}"
+    );
+    assert_eq!(release.installed_version().trim(), "instrukt 0.1.0");
+    let installed_bytes = std::fs::read(release.installed()).unwrap();
+
+    // 2. Pinned --version v0.2.0 refuses cleanly without falling back and preserves 0.1.0.
+    let pinned_fail = release.install(&["--version", "v0.2.0"]);
+    assert!(!pinned_fail.status.success());
+    let pinned_err = String::from_utf8_lossy(&pinned_fail.stderr);
+    assert!(
+        pinned_err.contains("does not have a verified build for aarch64-apple-darwin"),
+        "unexpected stderr: {pinned_err}"
+    );
+    assert_eq!(std::fs::read(release.installed()).unwrap(), installed_bytes);
+
+    // 3. When no published stable release carries macOS at all, unpinned install refuses cleanly and preserves existing binary.
+    std::fs::write(
+        &api_page,
+        serde_json::json!([
+            {
+                "tag_name": "v0.2.0",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {"name": "SHA256SUMS", "state": "uploaded"},
+                    {"name": "instrukt-v0.2.0-x86_64-unknown-linux-gnu.tar.gz", "state": "uploaded"}
+                ]
+            }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let none_fail = release.install(&[]);
+    assert!(!none_fail.status.success());
+    let none_err = String::from_utf8_lossy(&none_fail.stderr);
+    assert!(
+        none_err
+            .contains("no published stable release has a verified build for aarch64-apple-darwin"),
+        "unexpected stderr: {none_err}"
+    );
+    assert_eq!(std::fs::read(release.installed()).unwrap(), installed_bytes);
+
+    // 4. Malformed API JSON is refused fail-closed without disturbing the existing install.
+    std::fs::write(
+        &api_page,
+        r#"[{"tag_name": "v7.7.7" stray "assets": [{"name": "SHA256SUMS"} {"name": "instrukt-v7.7.7-aarch64-apple-darwin.tar.gz"}]}] trailing"#,
+    )
+    .unwrap();
+    let malformed = release.install(&[]);
+    assert!(!malformed.status.success());
+    let malformed_err = String::from_utf8_lossy(&malformed.stderr);
+    assert!(
+        malformed_err.contains("cannot parse stable releases for aarch64-apple-darwin"),
+        "unexpected stderr: {malformed_err}"
+    );
+    assert_eq!(std::fs::read(release.installed()).unwrap(), installed_bytes);
+
+    // 5. On macOS without jq and with a non-functional python3 xcode-select shim,
+    //    install.sh uses built-in /usr/bin/osascript without ever invoking python3.
+    if Path::new("/usr/bin/osascript").exists() {
+        std::fs::write(
+            &api_page,
+            serde_json::json!([{
+                "tag_name": "v0.1.0",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {"name": "SHA256SUMS", "state": "uploaded"},
+                    {"name": "instrukt-v0.1.0-aarch64-apple-darwin.tar.gz", "state": "uploaded"}
+                ]
+            }])
+            .to_string(),
+        )
+        .unwrap();
+        let no_jq_bin = release.env.path("no-jq-bin");
+        std::fs::create_dir_all(&no_jq_bin).unwrap();
+        for tool in [
+            "tar", "mktemp", "awk", "sort", "cp", "mv", "chmod", "mkdir", "rm", "shasum", "cat",
+            "tail",
+        ] {
+            let dest = no_jq_bin.join(tool);
+            if !dest.exists() {
+                std::os::unix::fs::symlink(common::tool_executable(tool), &dest).unwrap();
+            }
+        }
+        std::fs::copy(release.bin.join("uname"), no_jq_bin.join("uname")).unwrap();
+        std::fs::copy(release.bin.join("curl"), no_jq_bin.join("curl")).unwrap();
+        let py_marker = release.env.path("python3-shim-invoked");
+        script(
+            &no_jq_bin.join("python3"),
+            &format!(
+                "#!/bin/sh\n: > '{}'\necho 'xcode-select: note: No developer tools were found.' >&2\nexit 1\n",
+                py_marker.display()
+            ),
+        );
+        std::fs::remove_file(release.installed()).unwrap();
+        let mac_out = release
+            .env
+            .command(Path::new("/bin/sh"), release.env.home())
+            .env("PATH", &no_jq_bin)
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install.sh"))
+            .output()
+            .unwrap();
+        assert!(
+            mac_out.status.success(),
+            "stock macOS fallback without jq/CLT failed: {}",
+            String::from_utf8_lossy(&mac_out.stderr)
+        );
+        assert!(
+            !py_marker.exists(),
+            "Darwin fallback must use /usr/bin/osascript without invoking python3 shim"
+        );
+        assert_eq!(release.installed_version().trim(), "instrukt 0.1.0");
+    }
 }

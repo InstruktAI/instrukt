@@ -236,6 +236,45 @@ fn redacted_dm(
     })
 }
 
+/// A standing procedure of the `installation-inspector`, as a document.
+fn inspecting_procedure() -> (&'static str, String) {
+    let procedure = crate::fixtures::documented::snippet(
+        "procedure",
+        "Host Upgrade",
+        "Inspect host release holds.",
+        "role: installation-inspector\nsubscription_home: platform\nsubscriptions: [example.changed]\n",
+        &[],
+        "Inspect and alert the operator when needed.\n",
+    );
+    ("docs/domain/ops/procedure/host-upgrade.md", procedure)
+}
+
+/// Has `computer`, whose reader of `local` is prepared, start the session of
+/// [`inspecting_procedure`], returned by its native id.
+fn start_the_inspecting_session(
+    computer: &crate::fixtures::event_transport::Computer,
+    local: &crate::common::nats::NatsServer,
+    t3: &crate::fixtures::t3::FakeT3,
+) -> String {
+    let event = serde_json::json!({
+        "id": "init-standing-1",
+        "type": "example.changed",
+        "source": computer.computer(),
+        "subject": "todo:demo",
+        "home": "none",
+        "home_owner": "none",
+        "time": "2030-01-06T09:00:00Z",
+        "data": {}
+    });
+    local.publish(
+        instrukt_runner::transport::EventScope::Local.subject(),
+        "init-standing-1",
+        event.to_string().as_bytes(),
+    );
+    computer.tick();
+    t3.threads().remove(0)
+}
+
 /// A computer whose runner has prepared its operator-alert reader and delivers
 /// to the operator's Slack.
 struct AlertingComputer {
@@ -264,32 +303,8 @@ impl AlertingComputer {
     /// As [`Self::new`], with a standing `installation-inspector` session at
     /// work, returned by its native id.
     fn with_a_standing_session() -> (Self, String) {
-        let procedure = crate::fixtures::documented::snippet(
-            "procedure",
-            "Host Upgrade",
-            "Inspect host release holds.",
-            "role: installation-inspector\nsubscription_home: platform\nsubscriptions: [example.changed]\n",
-            &[],
-            "Inspect and alert the operator when needed.\n",
-        );
-        let env = Self::new(&[("docs/domain/ops/procedure/host-upgrade.md", procedure)]);
-        let event = serde_json::json!({
-            "id": "init-standing-1",
-            "type": "example.changed",
-            "source": env.computer.computer(),
-            "subject": "todo:demo",
-            "home": "none",
-            "home_owner": "none",
-            "time": "2030-01-06T09:00:00Z",
-            "data": {}
-        });
-        env.nats.publish(
-            instrukt_runner::transport::EventScope::Local.subject(),
-            "init-standing-1",
-            event.to_string().as_bytes(),
-        );
-        env.computer.tick();
-        let session = env.t3.threads().remove(0);
+        let env = Self::new(&[inspecting_procedure()]);
+        let session = start_the_inspecting_session(&env.computer, &env.nats, &env.t3);
         (env, session)
     }
 
@@ -481,4 +496,157 @@ fn standing_session_waiting_for_input_alerts_once_and_suppresses_after_explicit_
     let runs = env.attention_runs();
     assert_eq!(runs.len(), 2);
     assert_ne!(runs[0], runs[1]);
+}
+
+/// Changes the machine layer of `env`.
+fn configure(env: &crate::common::TestEnv, change: impl FnOnce(&mut serde_yaml_ng::Value)) {
+    let path = env.instrukt_home().join("instrukt.yaml");
+    let mut settings: serde_yaml_ng::Value =
+        serde_yaml_ng::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    change(&mut settings);
+    std::fs::write(&path, serde_yaml_ng::to_string(&settings).unwrap()).unwrap();
+}
+
+/// Sets `runner.notify` of `env` to a command that appends what it is given to
+/// the returned file, one line for each alert.
+fn notify_by_command(env: &crate::common::TestEnv) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let received = env.path("notified.log");
+    let command = env.path("notify.sh");
+    std::fs::write(
+        &command,
+        format!(
+            "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$#\" \"$1\" \"${{2:-}}\" >> '{}'\n",
+            received.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
+    configure(env, |settings| {
+        settings["runner"]["notify"] = command.to_str().unwrap().into();
+    });
+    received
+}
+
+// spec: project/instrukt/spec/feature/runner/anomaly-notification UC-AN5
+#[test]
+fn build_computer_operator_alerts_deliver_through_home_computer_notify_route() {
+    use crate::fixtures::event_transport::Computer;
+    let cluster = crate::common::nats::NatsServer::new();
+    let home_local = crate::common::nats::NatsServer::new();
+    let build_local = crate::common::nats::NatsServer::new();
+    let mut home = Computer::without_upstream(&[]);
+    home.config(&cluster, Some(&home_local));
+    let slack = notify_the_operator_in_slack(&mut home.env);
+    let mut build = Computer::without_upstream(&[inspecting_procedure()]);
+    let build_t3 = crate::fixtures::t3::FakeT3::create(&build.env);
+    build.config(&cluster, Some(&build_local));
+    configure(&build.env, |settings| {
+        settings["runner"]["build_computer"] = true.into();
+    });
+    build.env.set_env("INSTRUKT_NOW", "2030-01-08T03:00:00Z");
+
+    // Both prepare their readers, and a standing session is at work on the
+    // build computer.
+    home.tick();
+    build.tick();
+    let session = start_the_inspecting_session(&build, &build_local, &build_t3);
+    assert!(slack.stored_messages().is_empty());
+
+    // Each kind of alert comes up on the build computer: a request, a session
+    // that waits, too little disk space, and a home backup gone stale.
+    let ask = |session: Option<&str>, episode: &str, summary: &str| {
+        explicit(&build.env, build.project.path(), session, episode, summary)
+    };
+    ask(None, "upkeep", "Checkout upkeep needs review");
+    build_t3.set_status(&session, "running");
+    build_t3.set_pending(&session, 1);
+    let available = instrukt_runner::capacity::available_bytes(&build.env.instrukt_home()).unwrap()
+        / instrukt_core::config::BYTES_PER_GIB;
+    configure(&build.env, |settings| {
+        settings["runner"]["disk_headroom_floor"] = (available + 50).into();
+        settings["backup"] = serde_yaml_ng::from_str(&format!(
+            "endpoint: https://s3.example.test\nregion: auto\nbucket: bkt\naccess_key_id: '${{BK_KEY}}'\nsecret_access_key: '${{BK_SECRET}}'\nage_recipient: {}\n",
+            age::x25519::Identity::generate().to_public()
+        ))
+        .unwrap();
+    });
+    let build_home = instrukt_core::home::Home::at_user_home(build.env.home().into());
+    for name in ["BK_KEY", "BK_SECRET"] {
+        instrukt_core::config::set_secret(&build_home, name, "s3-value").unwrap();
+    }
+    std::fs::write(
+        build_home.backup_state_file(),
+        r#"{"schema_version":1,"first_attempt_at":"2030-01-06T03:00:00Z","last_attempt_at":"2030-01-06T03:00:00Z","last_outcome":"ok","last_success_at":"2030-01-06T03:00:00Z","last_generation":"g1","last_error":null}"#,
+    )
+    .unwrap();
+    build.tick();
+    home.tick();
+    let delivered = || {
+        let mut texts: Vec<String> = slack
+            .stored_messages()
+            .iter()
+            .map(|message| {
+                let text = message["text"].as_str().unwrap();
+                // What follows is measured on this disk.
+                let stable = text.split(" occ=").next().unwrap();
+                stable
+                    .replace(&build.computer(), "[BUILD]")
+                    .replace(&session, "[SESSION]")
+            })
+            .collect();
+        texts.sort();
+        texts
+    };
+    let alerts = delivered();
+    insta::assert_snapshot!(alerts.join("\n--\n"), @"
+    Instrukt anomaly alert
+    Computer: [BUILD]
+    Ref: backup:stale:[BUILD]
+    --
+    Instrukt anomaly alert
+    Computer: [BUILD]
+    Ref: disk-headroom computer=[BUILD]
+    --
+    Instrukt operator attention needed
+    Checkout upkeep needs review
+    Computer: Test computer ([BUILD])
+    Ref: computer:[BUILD]
+    --
+    Instrukt operator attention needed (installation-inspector · platform)
+    Standing session is waiting for operator input.
+    Computer: Test computer ([BUILD])
+    Ref: t3:[SESSION]
+    Link: https://example.test/threads/[SESSION]
+    ");
+
+    // The same episodes go on, and one more comes up once the home computer's
+    // route is a command. Then the build computer turns notifications off, and
+    // after that gets a route of its own.
+    let at_home = notify_by_command(&home.env);
+    ask(None, "upkeep", "Checkout upkeep needs review");
+    ask(
+        Some(&session),
+        "cutover",
+        "$(touch pwned) approve the cutover",
+    );
+    build.tick();
+    configure(&build.env, |settings| {
+        settings["runner"]["notify"] = "off".into();
+    });
+    ask(None, "silenced", "Must stay silent");
+    build.tick();
+    let at_build = notify_by_command(&build.env);
+    ask(None, "own-route", "Delivered on the build computer only");
+    build.tick();
+    home.tick();
+    let received = |log: &std::path::Path| {
+        std::fs::read_to_string(log)
+            .unwrap()
+            .replace(&build.computer(), "[BUILD]")
+            .replace(&session, "[SESSION]")
+    };
+    insta::assert_snapshot!(received(&at_home), @"2|computer:[BUILD] t3:[SESSION]|https://example.test/threads/[SESSION]");
+    insta::assert_snapshot!(received(&at_build), @"1|computer:[BUILD]|");
+    assert_eq!(delivered(), alerts);
 }

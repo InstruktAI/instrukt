@@ -135,6 +135,8 @@ pub(crate) fn format_ineligible_hooks_reason(slug: &ProjectSlug, status: &HooksS
     let mut issues = Vec::new();
     let mut needs_install = false;
     let mut has_damaged = false;
+    let mut has_sole_block = false;
+    let mut has_unparseable = false;
     let mut has_not_executable = false;
 
     for hook in &status.hooks {
@@ -148,6 +150,24 @@ pub(crate) fn format_ineligible_hooks_reason(slug: &ProjectSlug, status: &HooksS
             SectionStatus::Outdated => {
                 states.push("outdated");
                 needs_install = true;
+            }
+            SectionStatus::Shadowed { .. } => {
+                states.push("shadowed");
+                needs_install = true;
+            }
+            SectionStatus::Misplaced(
+                instrukt_core::repository::MisplacedReason::SoleBlockContent,
+            ) => {
+                states.push("misplaced");
+                has_sole_block = true;
+            }
+            SectionStatus::Misplaced(_) => {
+                states.push("misplaced");
+                needs_install = true;
+            }
+            SectionStatus::Unparseable { .. } => {
+                states.push("unparseable");
+                has_unparseable = true;
             }
             SectionStatus::Damaged { .. } => {
                 states.push("damaged");
@@ -174,10 +194,18 @@ pub(crate) fn format_ineligible_hooks_reason(slug: &ProjectSlug, status: &HooksS
     if has_damaged {
         actions.push("inspect `instrukt hooks status`, repair damaged hook markers");
     }
+    if has_sole_block {
+        actions.push(
+            "inspect `instrukt hooks status`, remove or fill the empty shell block around the instrukt section",
+        );
+    }
+    if has_unparseable {
+        actions.push("inspect `instrukt hooks status`, fix unparseable hook shell syntax");
+    }
     if has_not_executable {
         actions.push("restore execute permissions (`chmod +x`)");
     }
-    if needs_install || has_damaged {
+    if needs_install || has_damaged || has_sole_block || has_unparseable {
         actions.push("run `instrukt hooks install` in the checkout");
     }
     let remedy = if actions.is_empty() {
@@ -351,20 +379,25 @@ impl PrivateCanonicalRepo {
             git_bin: git_bin.to_path_buf(),
             path_env: path_env.to_owned(),
         };
-        repo.fetch_refspec(
-            "+refs/heads/main:refs/remotes/canonical/main",
+        repo.fetch_refspecs(
+            &[
+                "+refs/heads/main:refs/remotes/canonical/main",
+                "+refs/tags/v*:refs/tags/v*",
+            ],
             gate,
             meter,
             limit,
         )?;
         let fetched_main = repo.resolve_ref("refs/remotes/canonical/main^{commit}")?;
 
-        if let Some(tag) = stable_tag {
+        if let Some(tag) = stable_tag
+            && !tag.starts_with('v')
+        {
             let refspec = format!("+refs/tags/{tag}:refs/tags/{tag}");
             // Missing remote tag is tolerated here so ancestry fails closed
             // without misreporting an outage.
             if let Err(err @ GitRemoteError::TemporaryUnavailable(_)) =
-                repo.fetch_refspec(&refspec, gate, meter, limit)
+                repo.fetch_refspecs(&[&refspec], gate, meter, limit)
             {
                 return Err(err);
             }
@@ -375,6 +408,43 @@ impl PrivateCanonicalRepo {
 
     pub(crate) fn git_dir(&self) -> &Path {
         &self.git_dir
+    }
+
+    /// Returns the highest canonical `v<major>.<minor>.<patch>` release tag
+    /// reachable from `commit` in this private canonical repository.
+    pub(crate) fn highest_reachable_stable_version(
+        &self,
+        commit: &Sha1Commit,
+        limit: Limit,
+    ) -> Result<Option<semver::Version>, String> {
+        let timeout = limit.remaining().min(LOCAL_MATERIALIZE_TIMEOUT);
+        if timeout.is_zero() {
+            return Err("local build time limit expired before inspecting release tags".into());
+        }
+        let out = git::run_isolated_output(
+            &self.git_bin,
+            &self.git_dir,
+            ["tag", "--merged", commit.as_str(), "--list", "v*"],
+            Some(&self.path_env),
+            timeout,
+        )
+        .map_err(|err| format!("git tag --merged failed: {err}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git tag --merged failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        let mut best: Option<semver::Version> = None;
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let Some(ver) = super::_admit::parse_stable_tag(line.trim()) else {
+                continue;
+            };
+            if best.as_ref().is_none_or(|cur| ver > *cur) {
+                best = Some(ver);
+            }
+        }
+        Ok(best)
     }
 
     /// Materializes a fresh clean detached working tree at `commit` in
@@ -487,8 +557,8 @@ impl PrivateCanonicalRepo {
         if &current_tip == pinned_commit {
             return Ok(true);
         }
-        self.fetch_refspec(
-            "+refs/heads/main:refs/remotes/canonical/main",
+        self.fetch_refspecs(
+            &["+refs/heads/main:refs/remotes/canonical/main"],
             gate,
             meter,
             limit,
@@ -507,9 +577,9 @@ impl PrivateCanonicalRepo {
         }
     }
 
-    fn fetch_refspec(
+    fn fetch_refspecs(
         &self,
-        refspec: &str,
+        refspecs: &[&str],
         gate: Option<&Gate>,
         meter: Option<&CallMeter>,
         limit: Limit,
@@ -525,25 +595,26 @@ impl PrivateCanonicalRepo {
                 let key = CallKey::new("git", CANONICAL_REMOTE_URL, GIT_CALLER);
                 meter.record_call(&key, "", true, meter.now());
             }
+            let mut args = vec![
+                "-c",
+                "credential.helper=",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "submodule.recurse=false",
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--no-recurse-submodules",
+                CANONICAL_REMOTE_URL,
+            ];
+            args.extend_from_slice(refspecs);
             let out = git::run_isolated_output(
                 &self.git_bin,
                 &self.git_dir,
-                [
-                    "-c",
-                    "credential.helper=",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                    "-c",
-                    "core.fsmonitor=false",
-                    "-c",
-                    "submodule.recurse=false",
-                    "fetch",
-                    "--quiet",
-                    "--no-tags",
-                    "--no-recurse-submodules",
-                    CANONICAL_REMOTE_URL,
-                    refspec,
-                ],
+                args,
                 Some(&self.path_env),
                 timeout,
             )
@@ -703,7 +774,7 @@ mod tests {
 
     #[test]
     fn format_ineligible_hooks_reason_names_states_and_remedies_without_paths() {
-        use instrukt_core::repository::{Hook, HookStatus, HooksDir};
+        use instrukt_core::repository::{EarlyExit, Hook, HookStatus, HooksDir};
 
         let slug = ProjectSlug::parse("instrukt").unwrap();
         let make_status = |from_hooks_path: bool, hooks: Vec<HookStatus>| HooksStatus {
@@ -778,5 +849,98 @@ mod tests {
         let empty = format_ineligible_hooks_reason(&slug, &make_status(false, vec![]));
         assert!(empty.contains("no hooks configured"), "{empty}");
         assert!(empty.contains("instrukt hooks install"), "{empty}");
+
+        let shadowed = format_ineligible_hooks_reason(
+            &slug,
+            &make_status(
+                false,
+                vec![make_hook(
+                    Hook::PrePush,
+                    SectionStatus::Shadowed {
+                        line: 4,
+                        kind: EarlyExit::Exit,
+                    },
+                    false,
+                )],
+            ),
+        );
+        assert!(shadowed.contains("pre-push: shadowed"), "{shadowed}");
+        assert!(shadowed.contains("instrukt hooks install"), "{shadowed}");
+        assert!(!shadowed.contains("/private/machine"), "{shadowed}");
+
+        let misplaced = format_ineligible_hooks_reason(
+            &slug,
+            &make_status(
+                false,
+                vec![make_hook(
+                    Hook::PreCommit,
+                    SectionStatus::Misplaced(
+                        instrukt_core::repository::MisplacedReason::NestedBlock,
+                    ),
+                    false,
+                )],
+            ),
+        );
+        assert!(misplaced.contains("pre-commit: misplaced"), "{misplaced}");
+        assert!(misplaced.contains("instrukt hooks install"), "{misplaced}");
+        assert!(!misplaced.contains("syntax"), "{misplaced}");
+        assert!(!misplaced.contains("/private/machine"), "{misplaced}");
+
+        let sole_block = format_ineligible_hooks_reason(
+            &slug,
+            &make_status(
+                false,
+                vec![make_hook(
+                    Hook::PreCommit,
+                    SectionStatus::Misplaced(
+                        instrukt_core::repository::MisplacedReason::SoleBlockContent,
+                    ),
+                    false,
+                )],
+            ),
+        );
+        assert!(sole_block.contains("pre-commit: misplaced"), "{sole_block}");
+        assert!(
+            sole_block.contains("remove or fill the empty shell block around the instrukt section"),
+            "{sole_block}"
+        );
+        assert!(
+            !sole_block.contains("move the instrukt section out"),
+            "{sole_block}"
+        );
+        assert!(
+            sole_block.contains("instrukt hooks install"),
+            "{sole_block}"
+        );
+        assert!(!sole_block.contains("unparseable"), "{sole_block}");
+        assert!(!sole_block.contains("syntax"), "{sole_block}");
+        assert!(!sole_block.contains("/private/machine"), "{sole_block}");
+
+        let unparseable = format_ineligible_hooks_reason(
+            &slug,
+            &make_status(
+                false,
+                vec![make_hook(
+                    Hook::PrePush,
+                    SectionStatus::Unparseable {
+                        reason: "secret syntax text".into(),
+                    },
+                    false,
+                )],
+            ),
+        );
+        assert!(
+            unparseable.contains("pre-push: unparseable"),
+            "{unparseable}"
+        );
+        assert!(
+            unparseable.contains("fix unparseable hook shell syntax"),
+            "{unparseable}"
+        );
+        assert!(
+            unparseable.contains("instrukt hooks install"),
+            "{unparseable}"
+        );
+        assert!(!unparseable.contains("secret syntax text"), "{unparseable}");
     }
 }

@@ -4497,4 +4497,216 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn delivered_todo_owner_reserves_and_completes_task_while_retaining_history() {
+        use instrukt_core::ids::{CommitSha, SessionRef};
+        use instrukt_core::state_db::StateRead;
+        use instrukt_runner::interfaces::{
+            SessionBindings, TaskFirings, TaskRunReservationRequest, TaskTimingBasis,
+        };
+
+        let (_dir, work, project, repo_dir) = work_fixture("    enabled: true\n");
+        let owner = SessionRef::parse("t3:orch-1").unwrap();
+        let prereq = TodoSlug::parse("build-feature").unwrap();
+        work.create(
+            &project,
+            CreateRequest {
+                slug: prereq.clone(),
+                content: "Feature work.\n".into(),
+                kind: TodoKind::Change,
+                icebox: false,
+                after: vec![],
+                group: None,
+                schedule: None,
+                catch_up: None,
+                human_involved: None,
+                hold: None,
+            },
+        )
+        .unwrap();
+        let prereq_id = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug: prereq.clone(),
+                    identity: None,
+                },
+            )
+            .unwrap()
+            .record
+            .id;
+        // Record a Driver binding for `owner` on `build-feature` and deliver it
+        // without releasing `released_at` to cover both released and unreleased
+        // delivered bindings.
+        let prereq_key = format!("instrukt:todo:demo/{prereq_id}:todo-owner:1");
+        let driver_evidence = serde_json::json!({
+            "role": "todo-owner",
+            "session": owner.to_string(),
+            "worktree": null,
+            "runtime": "t3",
+            "native_placement": null,
+            "assignment": "driver",
+            "occurrence": null,
+            "attempt": 1,
+            "semantic_key": prereq_key,
+            "native_assignment": null,
+            "lane": "work",
+            "start_from": null,
+            "no_start_reason": null,
+            "branch": null,
+            "base_head": null,
+            "completion_sequence": null,
+            "completed_head": null,
+            "failure_reason": null,
+            "failure_head": null,
+            "failure_workspace": null,
+            "failed_at": null,
+            "released_at": null
+        })
+        .to_string();
+        let db = instrukt_core::state_db::rusqlite::Connection::open(work.home().state_db_file())
+            .unwrap();
+        db.execute(
+            "INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+             VALUES (?1, 'todo-owner', 1, ?2, 't3', ?3, ?4)",
+            [
+                prereq_id.as_str(),
+                prereq_key.as_str(),
+                &owner.to_string(),
+                &driver_evidence,
+            ],
+        )
+        .unwrap();
+        drop(db);
+
+        // Create a one-off task gated on `build-feature` whose plan is written
+        // directly by `owner`, then deliver `build-feature`.
+        let task_slug = TodoSlug::parse("nightly-round").unwrap();
+        work.create(
+            &project,
+            CreateRequest {
+                slug: task_slug.clone(),
+                content: "Run maintenance.\n".into(),
+                kind: TodoKind::Task,
+                icebox: false,
+                after: vec![prereq.clone()],
+                group: None,
+                schedule: None,
+                catch_up: None,
+                human_involved: None,
+                hold: None,
+            },
+        )
+        .unwrap();
+        work.write_artifact(&project, &task_slug, artifact_names::TASK_PLAN, "Plan v1\n")
+            .unwrap();
+        work.stamp(
+            &project,
+            &task_slug,
+            &StampRequest::Approval {
+                gate: crate::evidence::ApprovalGate::Task,
+                reasoning: None,
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+
+        let head = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["-C", repo_dir.to_str().unwrap(), "rev-parse", "HEAD"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        work.deliver(&project, &prereq, &CommitSha::parse(head.trim()).unwrap())
+            .unwrap();
+        let task_record = work
+            .show(
+                &project,
+                &TodoAddress {
+                    slug: task_slug.clone(),
+                    identity: None,
+                },
+            )
+            .unwrap()
+            .record;
+        let plan = crate::workflow::authorized_task_plan(&crate::work::_ports::to_evidence(
+            task_record.clone(),
+            vec![],
+        ))
+        .expect("authorized plan");
+
+        let occ = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let reserved = work
+            .reserve_task_run(
+                &project,
+                &task_slug,
+                &TaskRunReservationRequest {
+                    occurrence: occ,
+                    writer: owner.clone(),
+                    role: RoleName::parse("task-preparer").unwrap(),
+                    plan,
+                    timing_basis: TaskTimingBasis::Unscheduled,
+                },
+            )
+            .unwrap();
+        assert_eq!(reserved.todo_id, task_record.id);
+
+        // Active task binding wins in recorded_assignment and session_owner,
+        // while assignment_candidates still retains the delivered todo for worked_on.
+        let read = StateRead::open(work.home()).unwrap().unwrap();
+        let active_assignment = crate::work::recorded_assignment(&read, &owner, &[])
+            .unwrap()
+            .expect("resolved active task");
+        assert_eq!(
+            active_assignment.todo.as_deref(),
+            Some(task_record.id.as_str())
+        );
+        assert_eq!(active_assignment.role.as_str(), "task-preparer");
+        let all_candidates =
+            crate::work::_assignment::assignment_candidates(read.conn(), read.path(), &owner, &[])
+                .unwrap();
+        assert!(all_candidates.iter().any(|c| c.is_on(prereq_id.as_str())));
+        assert!(
+            all_candidates
+                .iter()
+                .any(|c| c.is_on(task_record.id.as_str()))
+        );
+        drop(read);
+
+        let session_owner = work
+            .session_owner(&owner)
+            .unwrap()
+            .expect("live task session_owner");
+        assert_eq!(session_owner.key, reserved.key);
+
+        // Completing the one-off task delivers it too; recorded_assignment must
+        // still resolve cleanly across the two delivered todos.
+        work.record_firing_started(&project, &task_slug, occ, &owner)
+            .unwrap();
+        work.stamp(
+            &project,
+            &task_slug,
+            &StampRequest::TaskOutcome {
+                result: crate::evidence::TaskResult::Success,
+                reason: None,
+                occurrence: Some(occ),
+            },
+            &repo_dir,
+            None,
+        )
+        .unwrap();
+        let read = StateRead::open(work.home()).unwrap().unwrap();
+        let after_delivery = crate::work::recorded_assignment(&read, &owner, &[])
+            .unwrap()
+            .expect("resolved after both delivered");
+        assert_eq!(
+            after_delivery.todo.as_deref(),
+            Some(task_record.id.as_str()),
+            "most recent delivered todo must win over earlier delivered todo"
+        );
+    }
 }

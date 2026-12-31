@@ -7,6 +7,8 @@ expression: "std::fs::read_to_string(&post_commit).unwrap()"
 other-tool run post-commit
 # <<< other-tool <<<
 # >>> instrukt >>>
+instrukt_rc=$?
 instrukt hooks run post-commit "$@" || true
+(exit "$instrukt_rc") && true
 # <<< instrukt <<<
 HOOK_NAME=post-commit exec sh -c 'echo ran >> "$(git rev-parse --git-dir)/own-hook-ran"'

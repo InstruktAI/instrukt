@@ -43,7 +43,7 @@ impl Revision {
     }
 
     fn shown(self) -> String {
-        let mut hex = format!("{:x}", self.0.finalize());
+        let mut hex = hex::encode(self.0.finalize());
         hex.truncate(SHOWN);
         hex
     }
