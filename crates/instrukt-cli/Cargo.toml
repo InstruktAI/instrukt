@@ -60,7 +60,7 @@ tar.workspace = true
 zstd.workspace = true
 base64.workspace = true
 rustix.workspace = true
-nix.workspace = true
+nix = { workspace = true, features = ["process", "signal"] }
 jsonwebtoken.workspace = true
 nkeys.workspace = true
 pem.workspace = true
