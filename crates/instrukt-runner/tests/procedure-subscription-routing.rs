@@ -1,42 +1,14 @@
 //! Subscription index failures exposed by the runner's operator read model.
+#[path = "support/operator_status.rs"]
+mod operator_status;
 
-use instrukt_core::config::{Env, GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
+use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 use instrukt_core::index::GlobalIndex;
-use instrukt_core::interfaces::{AutomaticReviewReadiness, ProposalReadiness, ReviewReadiness};
 use instrukt_core::publication::PublishedRecord;
-use instrukt_runner::install::{Scheduler, SchedulerLocations, WakeUp};
-use instrukt_runner::installation::{InstallScope, Request, events_status};
-use instrukt_runner::interfaces::GitHubReadiness;
-use instrukt_runner::runtime::RuntimeRegistry;
-use jiff::Timestamp;
-
-struct NoGitHub;
-
-impl AutomaticReviewReadiness for NoGitHub {
-    fn review_readiness(&self, _: &str, _: Timestamp) -> ReviewReadiness {
-        ReviewReadiness::CannotAsk("no GitHub in this fixture".into())
-    }
-}
-
-impl ProposalReadiness for NoGitHub {
-    fn proposal_readiness(&self, _: &str, _: Timestamp) -> ReviewReadiness {
-        ReviewReadiness::CannotAsk("no GitHub in this fixture".into())
-    }
-}
-
-impl GitHubReadiness for NoGitHub {
-    fn reflection_ready(
-        &self,
-        _: &str,
-        _: Option<&instrukt_core::config::BoardRef>,
-        _: Timestamp,
-    ) -> Result<(), instrukt_core::github::AppError> {
-        Err(instrukt_core::github::AppError::Unreachable)
-    }
-}
+use operator_status::operator_status;
 
 #[test]
 fn missing_index_after_publication_is_not_an_empty_subscription_set() -> anyhow::Result<()> {
@@ -71,44 +43,14 @@ fn missing_index_after_publication_is_not_an_empty_subscription_set() -> anyhow:
         serde_yaml_ng::to_string(&GlobalIndex::default())?,
     )?;
 
-    let env = Env::default();
-    let runtimes = RuntimeRegistry::new();
-    let meter = instrukt_outside::CallMeter::new();
-    let request = Request {
-        home: &home,
-        cwd: dir.path(),
-        env: &env,
-        runtimes: &runtimes,
-        scheduler: Scheduler::Crontab,
-        wake: WakeUp {
-            home: &home,
-            locations: SchedulerLocations {
-                systemd: dir.path().join("systemd"),
-                launch_agents: dir.path().join("launch-agents"),
-                crontab_file: Some(dir.path().join("crontab")),
-                environment: Default::default(),
-            },
-            executable: dir.path(),
-            path_env: "",
-        },
-        check: true,
-        scope: InstallScope::Events,
-        github: &NoGitHub,
-        now: "2026-12-06T12:00:01Z".parse()?,
-        company: None,
-        migrations: Default::default(),
-        migrated: false,
-        defer_runner_restart: false,
-        meter: &meter,
-        release_docs: None,
-    };
-    let status = events_status(&request)?;
+    let now = "2026-12-06T12:00:01Z".parse()?;
+    let status = operator_status(&home, dir.path(), now)?;
     assert_eq!(
         status["consumers"]["subscriptions"],
         serde_json::json!({"dropped": []})
     );
     fsx::remove_file(home.index_file())?;
-    let status = events_status(&request)?;
+    let status = operator_status(&home, dir.path(), now)?;
     assert!(
         status["consumers"]["subscriptions"]["error"]
             .as_str()

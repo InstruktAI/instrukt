@@ -1,9 +1,12 @@
 //! Operator alerts at the runner's boundary with a real process and a real
-//! store: the shell-command form of `runner.notify`, the wake that reports a
-//! stale home backup, and what the feedback digest alert requires before it is
+//! store: the shell-command form of `runner.notify`, the wake and the operator
+//! status that report a home backup, and what the feedback digest alert requires before it is
 //! recorded.
 #[path = "support/input_adapter.rs"]
 mod input_adapter;
+
+#[path = "support/operator_status.rs"]
+mod operator_status;
 
 #[path = "support/runtime_declaration.rs"]
 mod runtime_declaration;
@@ -15,6 +18,7 @@ use input_adapter::StubAdapter;
 use instrukt_core::capabilities::{Assignment, Capabilities, FEEDBACK_KEY_PREFIX, RoleClass};
 use instrukt_core::config::{
     Configuration, Env, FEEDBACK_CURATOR_ROLE, GLOBAL_SCHEMA_VERSION, install_runtime_declarations,
+    set_secret,
 };
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
@@ -29,6 +33,7 @@ use instrukt_runner::standing::{AlertKind, AlertRequest, BindingHome, alert};
 use instrukt_runtime::{InputState, RuntimeAdapter, RuntimeFactory, RuntimeRegistry, SessionState};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use operator_status::operator_status;
 
 /// A notification command in `dir` that appends what it is given to the
 /// returned file, one argument a line.
@@ -80,12 +85,14 @@ fn shell_command_delivery_passes_only_reference_and_link_never_summary()
     Ok(())
 }
 
-#[test]
-fn a_wake_reports_a_home_backup_that_went_stale() -> anyhow::Result<()> {
+/// The secret half of the backup credentials of [`backed_up_home`].
+const BACKUP_SECRET: &str = "s3-secret-value";
+
+/// A home under `root` that notifies through `command` and whose backup ended
+/// as `state` records.
+fn backed_up_home(root: &Path, command: &Path, state: &str) -> anyhow::Result<Home> {
     install_runtime_declarations(&runtime_declaration::RUNTIMES);
-    let root = fsx::temp_dir(&tempfile::Builder::new())?;
-    let home = Home::at_user_home(root.path().to_path_buf());
-    let (command, received) = recording_command(root.path())?;
+    let home = Home::at_user_home(root.to_path_buf());
     let recipient = age::x25519::Identity::generate().to_public();
     fsx::atomic_write(
         &home.global_config(),
@@ -95,9 +102,20 @@ fn a_wake_reports_a_home_backup_that_went_stale() -> anyhow::Result<()> {
         )
         .as_bytes(),
     )?;
-    fsx::atomic_write(
-        &home.backup_state_file(),
-        br#"{"schema_version":1,"first_attempt_at":"2030-01-06T03:00:00Z","last_attempt_at":"2030-01-06T03:00:00Z","last_outcome":"ok","last_success_at":"2030-01-06T03:00:00Z","last_generation":"g1","last_error":null}"#,
+    set_secret(&home, "BK_KEY", "s3-key-value")?;
+    set_secret(&home, "BK_SECRET", BACKUP_SECRET)?;
+    fsx::atomic_write(&home.backup_state_file(), state.as_bytes())?;
+    Ok(home)
+}
+
+#[test]
+fn a_wake_reports_a_home_backup_that_went_stale() -> anyhow::Result<()> {
+    let root = fsx::temp_dir(&tempfile::Builder::new())?;
+    let (command, received) = recording_command(root.path())?;
+    let home = backed_up_home(
+        root.path(),
+        &command,
+        r#"{"schema_version":1,"first_attempt_at":"2030-01-06T03:00:00Z","last_attempt_at":"2030-01-06T03:00:00Z","last_outcome":"ok","last_success_at":"2030-01-06T03:00:00Z","last_generation":"g1","last_error":null}"#,
     )?;
     let computer = instrukt_core::machine::machine_id(&home)?;
     let now: Timestamp = "2030-01-08T03:00:00Z".parse()?;
@@ -120,6 +138,50 @@ fn a_wake_reports_a_home_backup_that_went_stale() -> anyhow::Result<()> {
         std::fs::read_to_string(&received)?,
         format!("backup:stale:{computer}\n")
     );
+    let status = operator_status(&home, root.path(), now)?;
+    insta::assert_json_snapshot!(status["backup"], @r#"
+    {
+      "standing": "stale",
+      "admitted": true,
+      "stale": true,
+      "last_attempt_at": "2030-01-06T03:00:00Z",
+      "last_success_at": "2030-01-06T03:00:00Z",
+      "last_generation": "g1",
+      "last_error": null,
+      "repair_door": "run `instrukt backup run` to publish a fresh generation, and run `instrukt install --check` to verify the daily backup timer"
+    }
+    "#);
+    Ok(())
+}
+
+#[test]
+fn a_failed_home_backup_stays_in_status_while_the_configuration_is_refused() -> anyhow::Result<()> {
+    let root = fsx::temp_dir(&tempfile::Builder::new())?;
+    let (command, _) = recording_command(root.path())?;
+    let home = backed_up_home(
+        root.path(),
+        &command,
+        r#"{"schema_version":1,"first_attempt_at":"2030-01-06T03:00:00Z","last_attempt_at":"2030-01-07T15:05:00Z","last_outcome":"failed","last_success_at":"2030-01-06T03:00:00Z","last_generation":"g1","last_error":"upload failed"}"#,
+    )?;
+    let mut refused = std::fs::read_to_string(home.global_config())?;
+    refused.push_str("unknown_top_level_key: true\n");
+    fsx::atomic_write(&home.global_config(), refused.as_bytes())?;
+
+    let status = operator_status(&home, root.path(), "2030-01-07T15:05:00Z".parse()?)?;
+    assert!(status["admission"]["error"].is_string());
+    insta::assert_json_snapshot!(status["backup"], @r#"
+    {
+      "standing": "failed",
+      "admitted": true,
+      "stale": true,
+      "last_attempt_at": "2030-01-07T15:05:00Z",
+      "last_success_at": "2030-01-06T03:00:00Z",
+      "last_generation": "g1",
+      "last_error": "upload failed",
+      "repair_door": "resolve the error in `last_error` and run `instrukt backup run` to publish a fresh generation; run `instrukt install --check` if scheduled runs are failing"
+    }
+    "#);
+    assert!(!status.to_string().contains(BACKUP_SECRET));
     Ok(())
 }
 
