@@ -733,7 +733,7 @@ fn publish_linux_refuses_off_main_commit_and_already_published_tag() {
 }
 
 #[test]
-fn plan_macos_bounds_per_run_count_and_skips_releases_past_age_window() {
+fn plan_macos_bounds_per_run_count_and_retains_older_pending_releases() {
     let mut env = TestEnv::new();
     let calls = env.path("gh-calls");
     let (releases_file, _assets_store) = install_gh_stub(&mut env, &calls, "[]");
@@ -753,12 +753,12 @@ fn plan_macos_bounds_per_run_count_and_skips_releases_past_age_window() {
             {"id": 3, "name": format!("instrukt-{tag}-aarch64-unknown-linux-gnu.tar.gz"), "state": "uploaded", "updated_at": "2026-12-30T00:00:00Z"}
         ])
     };
-    // v0.1.0 was published 20 days before RELEASE_NOW (> 14-day default window);
-    // v0.4.0, v0.3.0, v0.2.0 are within the window, capped to 2 by RELEASE_MAX_MACOS_PER_RUN=2.
+    // v0.1.0 is older (> 14 days) and MUST remain eligible for automatic catch-up;
+    // RELEASE_MAX_MACOS_PER_RUN caps each run newest-first.
     std::fs::write(
         &releases_file,
         serde_json::json!([
-            {"id": 1, "tag_name": "v0.1.0", "draft": false, "prerelease": false, "published_at": "2026-12-10T00:00:00Z", "assets": linux_only_assets("v0.1.0")},
+            {"id": 1, "tag_name": "v0.1.0", "draft": false, "prerelease": false, "published_at": "2026-12-01T00:00:00Z", "assets": linux_only_assets("v0.1.0")},
             {"id": 2, "tag_name": "v0.2.0", "draft": false, "prerelease": false, "published_at": "2026-12-28T00:00:00Z", "assets": linux_only_assets("v0.2.0")},
             {"id": 3, "tag_name": "v0.3.0", "draft": false, "prerelease": false, "published_at": "2026-12-29T00:00:00Z", "assets": linux_only_assets("v0.3.0")},
             {"id": 4, "tag_name": "v0.4.0", "draft": false, "prerelease": false, "published_at": "2026-12-30T00:00:00Z", "assets": linux_only_assets("v0.4.0")}
@@ -774,7 +774,6 @@ fn plan_macos_bounds_per_run_count_and_skips_releases_past_age_window() {
         .arg("--plan-macos")
         .env("GITHUB_REPOSITORY", "fixture/project")
         .env("GITHUB_OUTPUT", &plan_out)
-        .env("RELEASE_NOW", "2026-12-31T00:00:00Z")
         .env("RELEASE_MAX_MACOS_PER_RUN", "2")
         .output()
         .unwrap();
@@ -794,31 +793,31 @@ fn plan_macos_bounds_per_run_count_and_skips_releases_past_age_window() {
         ])
     );
 
-    // Raising the per-run cap to 5 still excludes 20-day-old v0.1.0 under the 14-day default window.
-    let plan_age_out = env.path("plan-age.out");
-    let plan_age = env
+    // Under default cap 5, older v0.1.0 remains included alongside newer pending releases.
+    let plan_all_out = env.path("plan-all.out");
+    let plan_all = env
         .command(Path::new("/bin/sh"), repo.path())
         .arg(repo_script("plan-release.sh"))
         .arg("--plan-macos")
         .env("GITHUB_REPOSITORY", "fixture/project")
-        .env("GITHUB_OUTPUT", &plan_age_out)
-        .env("RELEASE_NOW", "2026-12-31T00:00:00Z")
+        .env("GITHUB_OUTPUT", &plan_all_out)
         .env("RELEASE_MAX_MACOS_PER_RUN", "5")
         .output()
         .unwrap();
     assert!(
-        plan_age.status.success(),
+        plan_all.status.success(),
         "{}",
-        String::from_utf8_lossy(&plan_age.stderr)
+        String::from_utf8_lossy(&plan_all.stderr)
     );
-    let kv_age = parse_github_output(&plan_age_out);
-    let matrix_age: serde_json::Value = serde_json::from_str(&kv_age["matrix"]).unwrap();
+    let kv_all = parse_github_output(&plan_all_out);
+    let matrix_all: serde_json::Value = serde_json::from_str(&kv_all["matrix"]).unwrap();
     assert_eq!(
-        matrix_age,
+        matrix_all,
         serde_json::json!([
             {"tag": "v0.4.0", "version": "0.4.0", "commit": head_sha},
             {"tag": "v0.3.0", "version": "0.3.0", "commit": head_sha},
-            {"tag": "v0.2.0", "version": "0.2.0", "commit": head_sha}
+            {"tag": "v0.2.0", "version": "0.2.0", "commit": head_sha},
+            {"tag": "v0.1.0", "version": "0.1.0", "commit": head_sha}
         ])
     );
 }

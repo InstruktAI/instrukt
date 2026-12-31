@@ -261,12 +261,11 @@ the `skills` command installs.
     checksum uploads, and 1 `SHA256SUMS.next` deletion), plus 1 planning
     `SHA256SUMS` download only when `macos_updated_at > sums_updated_at`.
     Growth is bounded per run by `RELEASE_MAX_MACOS_PER_RUN` (default `5`,
-    newest-first, `max-parallel: 2`) and bounded per release by the automatic
-    catch-up age window `RELEASE_MACOS_MAX_AGE_DAYS` (default `14` days from
-    `published_at`, `0` to disable on explicit backfill), so an immutable
-    release commit whose macOS suite fails permanently stops consuming nightly
-    runs after 14 days without extra durable state; a code fix ships as a newer
-    release.
+    newest-first, `max-parallel: 2`) with no age cutoff, so any published
+    `stable` release still lacking macOS joins automatically once its macOS
+    checks later pass; if an immutable release commit keeps failing macOS
+    checks, it continues to occupy one of those per-run slots each night
+    (keeping the run red) until macOS passes or an operator intervenes.
 <!-- /planned-change:numbered-release-per-platform -->
   - The `edge` prerelease never becomes GitHub's latest release. A refresh,
     nightly or dispatched on `main`, selects at most one candidate; a
