@@ -32,19 +32,28 @@ fail() { warn_err "$*"; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }
 
 require_root() {
-    [[ $(id -u) -eq 0 ]] || fail 'must run as root for dedicated unprivileged app execution'
+    [[ $caller_uid -eq 0 ]] || fail 'must run as root for dedicated unprivileged app execution'
 }
 
-sha256_file() {
-    if has sha256sum; then sha256sum "$1" | awk '{ print $1 }'
-    elif has shasum; then shasum -a 256 "$1" | awk '{ print $1 }'
+# Prints the SHA-256 digest of stdin.
+sha256_stdin() {
+    local sum
+    if has sha256sum; then sum=$(sha256sum) || return 1
+    elif has shasum; then sum=$(shasum -a 256) || return 1
     else fail 'missing sha256sum or shasum'; fi
+    printf '%s' "${sum%% *}"
 }
 
-sha256_str() {
-    if has sha256sum; then printf '%s' "$1" | sha256sum | awk '{ print $1 }'
-    elif has shasum; then printf '%s' "$1" | shasum -a 256 | awk '{ print $1 }'
-    else fail 'missing sha256sum or shasum'; fi
+# Reads several values of one JSON document in one pass: read_fields FILE FILTERS VAR...
+# The comma-separated jq filters fill the caller's variables in order. Values are separated by NUL,
+# which no value keeps, so one holding a newline cannot shift the next.
+read_fields() {
+    local fields_file=$1 fields_filter=$2
+    shift 2
+    while [[ $# -gt 0 ]]; do
+        IFS= read -r -d '' "${1?}" || return 1
+        shift
+    done < <(jq -j "$fields_filter | tostring | (explode | map(select(. != 0)) | implode) + \"\\u0000\"" "$fields_file")
 }
 
 validate_slug() {
@@ -113,9 +122,10 @@ remove_dir_force() {
 }
 
 resolve_company_home_dir() {
-    if [[ $(id -u) -eq 0 ]] && has getent; then
+    if [[ $caller_uid -eq 0 ]] && has getent; then
         local c_home
-        c_home=$(getent passwd "$company_user" 2>/dev/null | cut -d: -f6 || true)
+        c_home=$(getent passwd "$company_user" 2>/dev/null) || true
+        IFS=: read -r _ _ _ _ _ c_home _ <<<"$c_home"
         if [[ -n $c_home ]]; then
             printf '%s' "$c_home"
             return 0
@@ -125,18 +135,18 @@ resolve_company_home_dir() {
 }
 
 resolve_roots() {
+    caller_uid=$(id -u)
     company_user=${INSTRUKT_APP_COMPANY_USER:-company}
     company_group=$company_user
     company_home_dir=$(resolve_company_home_dir)
     # Set only for a root caller, which then drops to this account; any other caller already is unprivileged.
     company_uid="" company_gid=""
-    if [[ $(id -u) -eq 0 ]]; then
-        id -u "$company_user" >/dev/null 2>&1 ||
+    if [[ $caller_uid -eq 0 ]]; then
+        company_uid=$(id -u "$company_user" 2>/dev/null) ||
             fail "company user '$company_user' not found; set INSTRUKT_APP_COMPANY_USER"
-        company_uid=$(id -u "$company_user")
         company_gid=$(id -g "$company_user")
     fi
-    if [[ $(id -u) -eq 0 && -z ${INSTRUKT_HOME:-} ]]; then
+    if [[ $caller_uid -eq 0 && -z ${INSTRUKT_HOME:-} ]]; then
         [[ -n $company_home_dir ]] || fail "company user '$company_user' not found; set INSTRUKT_HOME"
         instrukt_home="$company_home_dir/.instrukt"
     else
@@ -164,8 +174,8 @@ resolve_roots() {
     manager_file="$install_dir/guest-app.sh"
     unit_base="instrukt-app-$company-$app"
     local hash
-    hash=$(sha256_str "$company/$app" | cut -c1-10)
-    app_user="iapp-$hash"
+    hash=$(printf '%s' "$company/$app" | sha256_stdin)
+    app_user="iapp-${hash:0:10}"
 }
 
 # Root works on root-owned locations only. Whatever lives under the company home, or in a directory
@@ -915,22 +925,22 @@ invoke_release() {
     local release_dir=$1 cmd=$2 record_standing=$3 extra_arg=${4:-} stage_state_out=${5:-}
     local manifest="$release_dir/app-package.json"
     local meta="$release_dir/release.meta.json"
+    local pkg ver state_ver rt_kind entry_rel commands entry_bin path_env timeout_sec stale_sec active_sha
     validate_package_manifest "$manifest" || return 1
-    if ! jq -e --arg cmd "$cmd" '.commands | any(. == $cmd)' "$manifest" >/dev/null; then
+    read_fields "$manifest" \
+        '.package, .version, .state_schema_version, .runtime.kind, .runtime.entrypoint, (.commands | join(" "))' \
+        pkg ver state_ver rt_kind entry_rel commands || return 1
+    if [[ " $commands " != *" $cmd "* ]]; then
         warn_err "release does not declare command '$cmd'"
         return 1
     fi
-    if [[ ! -f $meta || -L $meta ]] || ! jq -e 'type == "object" and (.credentials | type == "array")' "$meta" >/dev/null; then
+    if [[ ! -f $meta || -L $meta ]] || ! read_fields "$meta" \
+        'if type == "object" and (.credentials | type == "array") then . else error("invalid") end
+            | .schedule.timeout_sec // 300, .schedule.stale_after_sec // 3600, .sha256 // ""' \
+        timeout_sec stale_sec active_sha 2>/dev/null; then
         warn_err 'missing or invalid release.meta.json'
         return 1
     fi
-
-    local pkg ver state_ver rt_kind entry_rel entry_bin path_env timeout_sec stale_sec active_sha
-    pkg=$(jq -r '.package' "$manifest")
-    ver=$(jq -r '.version' "$manifest")
-    state_ver=$(jq -r '.state_schema_version' "$manifest")
-    rt_kind=$(jq -r '.runtime.kind' "$manifest")
-    entry_rel=$(jq -r '.runtime.entrypoint' "$manifest")
     validate_relpath 'entrypoint' "$entry_rel" || return 1
     if [[ $rt_kind == python-wheelhouse ]]; then
         entry_bin="$release_dir/venv/$entry_rel"
@@ -947,10 +957,6 @@ invoke_release() {
         warn_err 'missing config snapshot in release'
         return 1
     fi
-
-    timeout_sec=$(jq -r '.schedule.timeout_sec // 300' "$meta")
-    stale_sec=$(jq -r '.schedule.stale_after_sec // 3600' "$meta")
-    active_sha=$(jq -r '.sha256 // ""' "$meta")
 
     recover_interrupted_state || {
         record_adapter_failure "$record_standing" "$cmd" state_error "$ver" "$active_sha" "$stale_sec" "$pkg" 40
@@ -1015,12 +1021,11 @@ invoke_release() {
     ' "$meta")
     rm -f "$key_file"
 
-    if ! id -u "$app_user" >/dev/null 2>&1; then
+    if ! app_uid=$(id -u "$app_user" 2>/dev/null); then
         warn_err "missing dedicated app user $app_user; run init-custody"
         cleanup_tmp
         return 1
     fi
-    app_uid=$(id -u "$app_user") || { cleanup_tmp; return 1; }
     app_gid=$(id -g "$app_user") || { cleanup_tmp; return 1; }
     chown -R "$app_uid:$app_gid" "$work_creds" "$work_upd" "$work_state" "$work_home" "$work_tmp" "$result_file" || { cleanup_tmp; return 1; }
     chmod 0500 "$work_creds" || { cleanup_tmp; return 1; }
@@ -1066,7 +1071,7 @@ invoke_release() {
         cred_update_err=true
     else
         while IFS= read -r -d '' upd_entry; do
-            upd_name=$(basename -- "$upd_entry")
+            upd_name=${upd_entry##*/}
             if [[ ! -f $upd_entry || -L $upd_entry || ! -s $upd_entry ]]; then
                 warn_err 'refusing non-regular or empty entry in INSTRUKT_APP_CREDENTIAL_UPDATES_DIR'
                 cred_update_err=true
@@ -1115,11 +1120,8 @@ invoke_release() {
 
     if [[ $rc -eq 124 || $rc -eq 137 ]]; then
         outcome=failed; failure_class='timeout'; retryable=true; state_dirty=false; rc=124
-    elif [[ $valid_res == true ]]; then
-        outcome=$(jq -r '.status' "$result_copy")
-        failure_class=$(jq -r '.failure_class' "$result_copy")
-        retryable=$(jq -r '.retryable' "$result_copy")
-        state_dirty=$(jq -r '.state_dirty' "$result_copy")
+    elif [[ $valid_res == true ]] && read_fields "$result_copy" \
+        '.status, .failure_class, .retryable, .state_dirty' outcome failure_class retryable state_dirty; then
         if [[ $rc -ne 0 && $outcome == ok ]]; then
             outcome=failed; failure_class=invalid_result; retryable=false; state_dirty=false; rc=1
         elif [[ $rc -eq 0 && $outcome != ok ]]; then
@@ -1451,16 +1453,10 @@ cmd_deploy() {
     recover_interrupted_state || fail 'failed recovering interrupted state before deploy'
 
     local decl_pkg decl_ver decl_sha decl_enabled timeout_sec stale_sec on_boot on_active on_cal decl_creds
-    decl_pkg=$(jq -r '.package' "$decl_copy")
-    decl_ver=$(jq -r '.release.version' "$decl_copy")
-    decl_sha=$(jq -r '.release.sha256' "$decl_copy")
-    decl_enabled=$(jq -r '.enabled' "$decl_copy")
-    timeout_sec=$(jq -r '.schedule.timeout_sec' "$decl_copy")
-    stale_sec=$(jq -r '.schedule.stale_after_sec' "$decl_copy")
-    on_boot=$(jq -r '.schedule.on_boot_sec // ""' "$decl_copy")
-    on_active=$(jq -r '.schedule.on_unit_active_sec // ""' "$decl_copy")
-    on_cal=$(jq -r '.schedule.on_calendar // ""' "$decl_copy")
-    decl_creds=$(jq -c '.credentials' "$decl_copy")
+    read_fields "$decl_copy" '.package, .release.version, .release.sha256, .enabled, .credentials,
+        (.schedule | .timeout_sec, .stale_after_sec, .on_boot_sec // "", .on_unit_active_sec // "", .on_calendar // "")' \
+        decl_pkg decl_ver decl_sha decl_enabled decl_creds timeout_sec stale_sec on_boot on_active on_cal ||
+        fail "unreadable application declaration: $decl_file"
 
     validate_schedule_values "$on_boot" "$on_active" "$on_cal" || exit 1
     [[ $expected_sha == "$decl_sha" ]] ||
@@ -1470,7 +1466,7 @@ cmd_deploy() {
     mkdir -p "$install_root"
     archive_copy=$(mktemp "$install_root/.archive.XXXXXX")
     cp "$archive" "$archive_copy"
-    actual_sha=$(sha256_file "$archive_copy")
+    actual_sha=$(sha256_stdin <"$archive_copy")
     [[ $actual_sha == "$expected_sha" ]] ||
         fail "archive digest mismatch (expected $expected_sha, got $actual_sha)"
 
@@ -1493,11 +1489,12 @@ cmd_deploy() {
     fi
 
     local pkg_name pkg_ver pkg_state_ver rt_kind entry_rel
-    pkg_name=$(jq -r '.package' "$stage_dir/app-package.json")
-    pkg_ver=$(jq -r '.version' "$stage_dir/app-package.json")
-    pkg_state_ver=$(jq -r '.state_schema_version' "$stage_dir/app-package.json")
-    rt_kind=$(jq -r '.runtime.kind' "$stage_dir/app-package.json")
-    entry_rel=$(jq -r '.runtime.entrypoint' "$stage_dir/app-package.json")
+    if ! read_fields "$stage_dir/app-package.json" \
+        '.package, .version, .state_schema_version, .runtime.kind, .runtime.entrypoint' \
+        pkg_name pkg_ver pkg_state_ver rt_kind entry_rel; then
+        remove_dir_force "$stage_dir"
+        fail 'failed reading package manifest'
+    fi
 
     if [[ $pkg_name != "$decl_pkg" || $pkg_ver != "$decl_ver" ]]; then
         remove_dir_force "$stage_dir"
@@ -1582,10 +1579,9 @@ cmd_deploy() {
 
     if [[ $rt_kind == python-wheelhouse ]]; then
         local py_min req_rel wheels_rel
-        py_min=$(jq -r '.runtime.python_min' "$release_dir/app-package.json")
-        req_rel=$(jq -r '.runtime.requirements' "$release_dir/app-package.json")
-        wheels_rel=$(jq -r '.runtime.wheels_dir' "$release_dir/app-package.json")
-        if ! validate_relpath 'requirements' "$req_rel" || ! validate_relpath 'wheels_dir' "$wheels_rel" ||
+        if ! read_fields "$release_dir/app-package.json" \
+            '.runtime | .python_min, .requirements, .wheels_dir' py_min req_rel wheels_rel ||
+            ! validate_relpath 'requirements' "$req_rel" || ! validate_relpath 'wheels_dir' "$wheels_rel" ||
             ! has python3 ||
             ! python3 -I -c "import sys; req=tuple(int(x) for x in '$py_min'.split('.')); sys.exit(0 if sys.version_info[:2] >= req else 1)" ||
             ! validate_wheelhouse_bundle "$release_dir" "$req_rel" "$wheels_rel"; then
@@ -1628,20 +1624,16 @@ cmd_rollback() {
     local cur_state_ver tgt_min_rb tgt_state_ver tgt_ver tgt_pkg tgt_sha tgt_rel tgt_enabled
     local tgt_timeout tgt_stale tgt_on_boot tgt_on_active tgt_on_cal
     cur_state_ver=$(read_standing_state_ver) || exit 1
-    tgt_pkg=$(jq -r '.package' "$target_dir/app-package.json")
-    tgt_ver=$(jq -r '.version' "$target_dir/app-package.json")
-    tgt_state_ver=$(jq -r '.state_schema_version' "$target_dir/app-package.json")
-    tgt_min_rb=$(jq -r '.min_rollback_state_version' "$target_dir/app-package.json")
-    tgt_sha=$(jq -r '.sha256 // ""' "$target_dir/release.meta.json")
-    tgt_rel=$(jq -r '.release_id // ""' "$target_dir/release.meta.json")
-    [[ -n $tgt_rel ]] || tgt_rel=$(basename -- "$target_dir")
-    tgt_enabled=$(jq -r '.enabled' "$target_dir/release.meta.json")
+    read_fields "$target_dir/app-package.json" \
+        '.package, .version, .state_schema_version, .min_rollback_state_version' \
+        tgt_pkg tgt_ver tgt_state_ver tgt_min_rb || fail 'unreadable rollback target app-package.json'
+    read_fields "$target_dir/release.meta.json" '.sha256 // "", .release_id // "", .enabled,
+        (.schedule | .timeout_sec // 300, .stale_after_sec // 3600,
+            .on_boot_sec // "", .on_unit_active_sec // "", .on_calendar // "")' \
+        tgt_sha tgt_rel tgt_enabled tgt_timeout tgt_stale tgt_on_boot tgt_on_active tgt_on_cal ||
+        fail 'unreadable rollback target release.meta.json'
+    [[ -n $tgt_rel ]] || tgt_rel=${target_dir##*/}
     [[ $tgt_enabled == true || $tgt_enabled == false ]] || fail 'rollback target release.meta.json missing boolean enabled'
-    tgt_timeout=$(jq -r '.schedule.timeout_sec // 300' "$target_dir/release.meta.json")
-    tgt_stale=$(jq -r '.schedule.stale_after_sec // 3600' "$target_dir/release.meta.json")
-    tgt_on_boot=$(jq -r '.schedule.on_boot_sec // ""' "$target_dir/release.meta.json")
-    tgt_on_active=$(jq -r '.schedule.on_unit_active_sec // ""' "$target_dir/release.meta.json")
-    tgt_on_cal=$(jq -r '.schedule.on_calendar // ""' "$target_dir/release.meta.json")
     validate_schedule_values "$tgt_on_boot" "$tgt_on_active" "$tgt_on_cal" || exit 1
 
     if [[ $cur_state_ver -gt 0 && ( $cur_state_ver -gt $tgt_state_ver || $cur_state_ver -lt $tgt_min_rb ) ]]; then
@@ -1651,7 +1643,7 @@ cmd_rollback() {
     activate_release "$target_dir" rollback "$tgt_pkg" "$tgt_ver" "$tgt_sha" "$tgt_rel" \
         "$tgt_enabled" "$tgt_timeout" "$tgt_on_boot" "$tgt_on_active" "$tgt_on_cal" "$tgt_stale" \
         false "$cur_state_ver" "$tgt_state_ver" false
-    say "rolled back $company/$app to $(basename -- "$target_dir")"
+    say "rolled back $company/$app to ${target_dir##*/}"
 }
 
 cmd_report_service_failure() {
