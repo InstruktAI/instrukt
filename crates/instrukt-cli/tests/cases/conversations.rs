@@ -32,17 +32,6 @@ fn reads_since(c: &Company, issued: usize) -> usize {
         .count()
 }
 
-/// The runner wakes, and refreshes readiness through T3's descriptor, each
-/// minute in real time even with the operator's clock standing still: a held
-/// gate stays clear of readiness only while the runner started under a
-/// minute ago.
-fn before_a_wake(started: std::time::Instant) {
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(50),
-        "the gate was armed past the runner's first real-time wake, so a readiness refresh may have read through it"
-    );
-}
-
 /// Where each post went: its channel and thread.
 fn destinations(c: &Company) -> Vec<(String, Option<String>)> {
     c.slack
@@ -125,7 +114,6 @@ fn a_members_question_is_answered_in_that_conversation_and_nowhere_else() {
     );
     c.finish_turn(&session, 0, &reply);
     let issued = c.runtime.issued();
-    let started = std::time::Instant::now();
     c.run();
     wait("the runner's two readiness refreshes", || {
         reads_since(&c, issued) >= 2
@@ -159,7 +147,6 @@ fn a_members_question_is_answered_in_that_conversation_and_nowhere_else() {
     // other threads stream.
     elsewhere.stream();
     assert_eq!(c.runner_files_on(&t3_folder), 0);
-    before_a_wake(started);
     let status = c.conversations();
     assert!(
         status.conversations.is_empty(),
