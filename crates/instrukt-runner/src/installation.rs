@@ -352,6 +352,18 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
         )?)
     };
     let mut report = Report::default();
+    let demand = _demand::read(request.home, request.cwd, &mut report, request.company)
+        .map_err(|e| InstallationError::Demand(e.to_string()))?;
+    converge_demand(request, &demand, report)
+}
+
+/// [`converge`] for a `demand` already read, whose findings `report` holds.
+/// The caller holds the installation lock unless `request` only checks.
+fn converge_demand(
+    request: &Request<'_>,
+    demand: &Demand,
+    mut report: Report,
+) -> Result<Report, InstallationError> {
     if request.scheduler == Scheduler::Launchd
         && request.wake.locations.launch_agents
             != request
@@ -361,8 +373,6 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
     {
         report.notices.push("alternate LaunchAgents directory is loaded explicitly; it is not automatically scanned at login".into());
     }
-    let demand = _demand::read(request.home, request.cwd, &mut report, request.company)
-        .map_err(|e| InstallationError::Demand(e.to_string()))?;
     if request.check && matches!(request.scope, InstallScope::All | InstallScope::Todos) {
         for work in &demand.work {
             if let Err(error) =
@@ -415,8 +425,8 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
     // service restarts. Converge release platform docs afterward so their
     // cached global-input digest reflects the final global `instrukt.yaml`
     // and the next `instrukt install` takes the fast `reused` path.
-    _nats::converge(request, &demand, &mut report);
-    _transcription::converge(request, &demand, &mut report);
+    _nats::converge(request, demand, &mut report);
+    _transcription::converge(request, demand, &mut report);
     if request.scope == InstallScope::All {
         _release_docs::converge(request, &mut report);
         admission_findings(request, &mut report);
@@ -439,12 +449,12 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
     };
     if runner_in_scope || (request.migrated && _services::registered(request, ResourceKind::Runner))
     {
-        runner_service(request, &demand, &mut report);
+        runner_service(request, demand, &mut report);
     }
-    runtime_projects(request, &demand, &mut report);
+    runtime_projects(request, demand, &mut report);
     if request.scope == InstallScope::Conversations {
-        fleet_permissions(request, &demand, &mut report);
-        boot_prerequisite(request, &demand, &mut report);
+        fleet_permissions(request, demand, &mut report);
+        boot_prerequisite(request, demand, &mut report);
         return Ok(report);
     }
     if request.scope == InstallScope::All
@@ -479,18 +489,18 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
         }
     }
     if !matches!(request.scope, InstallScope::Todos | InstallScope::History) {
-        if let Err(error) = receiver(request, &demand, &mut report) {
+        if let Err(error) = receiver(request, demand, &mut report) {
             report.finding("receiver", error);
         }
         _tunnel::converge(request, demand.complete, &mut report);
     }
-    fleet_permissions(request, &demand, &mut report);
+    fleet_permissions(request, demand, &mut report);
     if request.scope == InstallScope::All
         && let Err(error) = _services::report_unknown(request, &mut report)
     {
         report.finding("registrations", error);
     }
-    boot_prerequisite(request, &demand, &mut report);
+    boot_prerequisite(request, demand, &mut report);
     Ok(report)
 }
 

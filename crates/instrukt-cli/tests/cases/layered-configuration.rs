@@ -1777,6 +1777,66 @@ fn events_status_names_projects_whose_github_changes_cannot_arrive_here() {
     );
 }
 
+/// The report reads the computer's files once and hands what they admit to
+/// the parts of instrukt that write its sections.
+#[test]
+fn events_status_names_each_company_home_that_is_not_ready() {
+    let env = TestEnv::new();
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    instrukt_core::machine::machine_id(&home).unwrap();
+    let seed = nkeys::KeyPair::new_user().seed().unwrap();
+    instrukt_core::config::set_secret(&home, "INSTRUKT_NATS_SEED", &seed).unwrap();
+    write_global(
+        &env,
+        &format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nnats:\n  local: {{url: 'nats://127.0.0.1:1'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n"
+        ),
+    );
+    for (name, settings) in [
+        (
+            "acme",
+            format!(
+                "schema_version: {}\ncompany: acme\nconnectors:\n  support: {{kind: slack, handle: '@support', admit: public_visitors, app_token: '${{APP}}', bot_token: '${{BOT}}'}}\n",
+                instrukt_core::config::COMPANY_SCHEMA_VERSION
+            ),
+        ),
+        ("broken", "invalid: [".to_owned()),
+    ] {
+        let folder = env.instrukt_home().join("companies").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("company.yaml"), settings).unwrap();
+        env.git(&folder, ["init", "--quiet", "--initial-branch=main"]);
+        env.git(&folder, ["add", "company.yaml"]);
+        env.git(&folder, ["commit", "--quiet", "-m", "init company"]);
+    }
+
+    for name in ["APP", "BOT"] {
+        env.instrukt(env.home())
+            .args(["secrets", "set", name, "--company", "acme"])
+            .write_stdin("a-token")
+            .assert()
+            .success();
+    }
+
+    let status: serde_json::Value = serde_json::from_slice(
+        &env.run(env.home(), ["events", "status", "--json"])
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    let waiting = &status["conversations"]["connectors"][0];
+    assert!(waiting["failure"].is_string(), "{status:#}");
+    let broken: Vec<&str> = status["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|finding| finding.contains("broken"))
+        .collect();
+    assert_eq!(broken.len(), 1, "{status:#}");
+}
+
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL18
 #[test]
 fn ordered_screening_configuration_is_admitted_as_a_unit() {

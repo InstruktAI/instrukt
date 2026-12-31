@@ -1758,7 +1758,8 @@ fn explicit_reply_stops_between_pieces_when_registration_changes_and_does_not_se
         "must stop immediately before posting piece 2"
     );
 
-    let status = instrukt_company::conversations::status_at(&home, now)?;
+    let admitted = instrukt_core::config::Admitted::load(&home)?.generation;
+    let status = instrukt_company::conversations::status_at(&home, now, Some(&admitted))?;
     assert!(
         status
             .conversations

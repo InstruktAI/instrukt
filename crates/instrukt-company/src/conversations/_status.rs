@@ -1,7 +1,7 @@
 //! Connector and conversation status as reported to the operator.
 use std::collections::BTreeMap;
 
-use instrukt_core::config::{Agents, Layer, inspect_layer};
+use instrukt_core::config::{Admitted, Agents, Layer, inspect_layer};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::state_db::rusqlite::params;
@@ -150,7 +150,7 @@ fn local_connector_finding(
     declared: &instrukt_core::config::DeclaredConnector,
     agents: Option<&Agents>,
     global: Option<&serde_yaml_ng::Value>,
-    admitted: Option<&instrukt_core::config::Admitted>,
+    admitted: Option<&Admitted>,
 ) -> Option<String> {
     if let Some(nats) = instrukt_core::config::connector_nats_finding(home, company, global) {
         return Some(nats.message);
@@ -181,16 +181,17 @@ fn local_connector_finding(
 /// failures with their cause; no conversation text or credentials. A connector
 /// the running runner does not host is stopped, whatever an earlier run
 /// recorded for it, and a declared connector no run ever hosted is listed as
-/// stopped too.
-pub fn status(home: &Home) -> Result<Status, ConversationError> {
-    status_at(home, Timestamp::now())
-}
-
-pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationError> {
+/// stopped too. `admitted` is what the files admit now, `None` where nothing
+/// can be admitted.
+pub fn status_at(
+    home: &Home,
+    now: Timestamp,
+    admitted: Option<&Admitted>,
+) -> Result<Status, ConversationError> {
     let state = RunnerState::new(home);
     let hosted = instrukt_runner::runner::hosted(home);
     if let Some(finding) = unreadable(&state)? {
-        return unavailable(home, &hosted, finding);
+        return unavailable(home, &hosted, finding, admitted);
     }
     let watermark_failures: BTreeMap<(String, String), String> = state
         .read(|conn, path| {
@@ -238,9 +239,6 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
     let global = inspect_layer(home, &Layer::Global)
         .ok()
         .and_then(|view| view.value().cloned());
-    let admitted = instrukt_core::config::Admitted::load(home)
-        .ok()
-        .map(|loaded| loaded.generation);
     for (company, declared) in demand(home)? {
         let local_failure = local_connector_finding(
             home,
@@ -248,7 +246,7 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
             &declared,
             agents.as_ref(),
             global.as_ref(),
-            admitted.as_ref(),
+            admitted,
         )
         .map(FailureStatus::Cause);
         let watermark_failure = watermark_failures
@@ -369,14 +367,12 @@ fn unavailable(
     home: &Home,
     hosted: &[instrukt_runner::runner::HostedConnector],
     finding: String,
+    admitted: Option<&Admitted>,
 ) -> Result<Status, ConversationError> {
     let agents = Agents::load(home).ok();
     let global = inspect_layer(home, &Layer::Global)
         .ok()
         .and_then(|view| view.value().cloned());
-    let admitted = instrukt_core::config::Admitted::load(home)
-        .ok()
-        .map(|loaded| loaded.generation);
     let mut connectors = demand(home)?
         .into_iter()
         .map(|(company, declared)| {
@@ -389,7 +385,7 @@ fn unavailable(
                 &declared,
                 agents.as_ref(),
                 global.as_ref(),
-                admitted.as_ref(),
+                admitted,
             );
             let route = website_tunnel_route(&declared);
             match live {

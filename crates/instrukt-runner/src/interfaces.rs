@@ -1773,11 +1773,13 @@ pub trait CompanyPorts: Send + Sync {
         &self,
         ctx: ConversationConsumerContext,
     ) -> Result<Arc<dyn crate::consumers::KeyedHandler>, CompanyError>;
-    /// The conversations section of the inspection report.
+    /// The conversations section of the inspection report; `admitted` is what
+    /// the report read as admitted, `None` where nothing can be.
     fn status(
         &self,
         home: &instrukt_core::home::Home,
         now: jiff::Timestamp,
+        admitted: Option<&instrukt_core::config::Admitted>,
     ) -> Result<serde_json::Value, CompanyError>;
     /// Whether `head` is an admitted knowledge proposal of the company
     /// repository checked out at `root`, against its remote-tracking
