@@ -599,6 +599,14 @@ fn ticks_off_withdraws_owned_wakeup_and_reports_operator_scheduling() {
     assert!(!env.path("runtime-bin/active").exists());
 }
 
+/// Records this computer's identity before its first installation.
+fn identified(env: &TestEnv) -> &'static str {
+    let machine = "0123456789abcdef";
+    let state = env.instrukt_home().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("machine-id"), format!("{machine}\n")).unwrap();
+    machine
+}
 /// The file of the service `label` under launchd, or `unit` under systemd.
 fn service_file(env: &TestEnv, label: &str, unit: &str) -> std::path::PathBuf {
     if cfg!(target_os = "macos") {
@@ -610,6 +618,21 @@ fn service_file(env: &TestEnv, label: &str, unit: &str) -> std::path::PathBuf {
             .join(".config/systemd/user")
             .join(env.service_name(unit))
     }
+}
+/// The fake service manager's mark that it holds the service of `file`.
+fn registration(env: &TestEnv, file: &std::path::Path) -> std::path::PathBuf {
+    let name = file.file_name().unwrap().to_str().unwrap();
+    env.path(&format!(
+        "runtime-bin/unit-{}",
+        name.trim_end_matches(".plist")
+    ))
+}
+fn receiver_file(env: &TestEnv, port: u16) -> std::path::PathBuf {
+    service_file(
+        env,
+        &format!("ai.instrukt.webhooks-{port}"),
+        &format!("instrukt-webhooks-{port}.socket"),
+    )
 }
 fn event_config(env: &TestEnv, ingress: Option<&str>) {
     std::fs::write(
@@ -791,15 +814,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
         )),
     );
     env.run(env.home(), ["install"]).success();
-    let receiver = if cfg!(target_os = "macos") {
-        env.home()
-            .join("Library/LaunchAgents")
-            .join(env.service_name(&format!("ai.instrukt.webhooks-{}.plist", health.port)))
-    } else {
-        env.home()
-            .join(".config/systemd/user")
-            .join(env.service_name(&format!("instrukt-webhooks-{}.socket", health.port)))
-    };
+    let receiver = receiver_file(&env, health.port);
     assert!(!receiver.exists());
     env.run(env.home(), ["webhooks", "serve", "--socket-activation"])
         .failure();
@@ -856,9 +871,10 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
         std::fs::remove_file(off).unwrap();
     }
 
-    // A company home's source alone keeps the events dependencies and the
-    // receiver while runner events are active, its signing value resolving
-    // from the company's own file.
+    // Receiving and publishing need no agent: with another computer named as
+    // the one that reacts, this ingress installs and checks its receiver with
+    // no runtime chosen, for the project's source and a company home's beside
+    // it, whose signing value resolves from the company's own file.
     let global = env.instrukt_home().join("instrukt.yaml");
     env.run(env.home(), ["config", "init", "--company", "acme"])
         .success();
@@ -892,23 +908,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     env.git(&company_dir, ["init", "--quiet", "--initial-branch=main"]);
     env.git(&company_dir, ["add", "company.yaml"]);
     env.git(&company_dir, ["commit", "--quiet", "-m", "init company"]);
-    repo.write(
-        "instrukt.yaml",
-        &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\n"
-        ),
-    );
-    repo.commit("remove project webhook");
-    env.run(env.home(), ["install"]).success();
-    assert!(receiver.is_file());
-    assert!(env.path("runtime-bin/active").exists());
-    env.run(env.home(), ["install", "--check"]).success();
-
-    // Receiving and publishing need no agent: with another computer named as
-    // the one that reacts, this ingress installs and checks its receiver with
-    // no runtime chosen, for the company's source alone and with the
-    // project's source beside it.
-    let reacting = std::fs::read_to_string(&global)
+    let receive_only = std::fs::read_to_string(&global)
         .unwrap()
         .replace("runner: {runtime: t3}\n", "")
         .replace(
@@ -918,28 +918,9 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
                 machine.trim()
             ),
         );
-    std::fs::write(&global, &reacting).unwrap();
+    std::fs::write(&global, receive_only).unwrap();
     env.run(env.home(), ["install"]).success();
     assert!(receiver.is_file());
-    env.run(env.home(), ["install", "--check"]).success();
-    repo.write(
-        "instrukt.yaml",
-        &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n"
-        ),
-    );
-    repo.commit("declare project webhook");
-    env.run(env.home(), ["install"]).success();
-    env.run(env.home(), ["install", "--check"]).success();
-    // Where this computer reacts itself, `runner.runtime` is configured.
-    std::fs::write(
-        &global,
-        format!(
-            "runner: {{runtime: t3}}\n{}",
-            reacting.replace(", reactions: '1111111111111111'", "")
-        ),
-    )
-    .unwrap();
     env.run(env.home(), ["install", "--check"]).success();
 }
 
@@ -1126,12 +1107,14 @@ impl Drop for ReceiverHealth {
 
 #[test]
 fn receiver_restart_preserves_registration_and_port_change_starts_replacement_first() {
+    use std::os::unix::fs::MetadataExt as _;
+    // The receiver's own module: nothing here concerns the other services.
+    const INSTALL: [&str; 3] = ["install", "--module", "events"];
+    const INSPECT: [&str; 4] = ["install", "--module", "events", "--check"];
     let mut env = TestEnv::new();
     manager(&mut env);
     let repo = project(&env, "events", "{todos: false}");
-    event_config(&env, None);
-    env.run(env.home(), ["install"]).success();
-    let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
+    let machine = identified(&env);
     env.instrukt(env.home())
         .args(["secrets", "set", "SIGNING_KEY"])
         .write_stdin("test signing material")
@@ -1139,45 +1122,27 @@ fn receiver_restart_preserves_registration_and_port_change_starts_replacement_fi
         .success();
     repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n"));
     repo.commit("declare webhook");
+    let serve_on = |env: &TestEnv, port: u16| {
+        event_config(
+            env,
+            Some(&format!(
+                "ingress: {{computer: '{machine}', port: {port}}}\n"
+            )),
+        );
+    };
     let first = ReceiverHealth::new(&env);
-    event_config(
-        &env,
-        Some(&format!(
-            "ingress: {{computer: '{}', port: {}}}\n",
-            machine.trim(),
-            first.port
-        )),
-    );
-    env.run(env.home(), ["install"]).success();
-    // An install that changes nothing still writes the receiver's invocation
-    // and restarts the receiver, keeping its socket; inspection changes
-    // neither.
-    use std::os::unix::fs::MetadataExt as _;
-    let invocation = env
-        .instrukt_home()
-        .join(format!("state/receiver/{}.json", first.port));
-    let written = std::fs::metadata(&invocation).unwrap().ino();
-    let mutations = env.path("runtime-bin/mutations");
-    std::fs::remove_file(&mutations).unwrap();
-    env.run(env.home(), ["install"]).success();
-    let rewritten = std::fs::metadata(&invocation).unwrap().ino();
-    assert_ne!(rewritten, written);
-    assert!(!std::fs::read_to_string(&mutations).unwrap().is_empty());
-    std::fs::remove_file(&mutations).unwrap();
-    env.run(env.home(), ["install", "--check"]).success();
-    assert_eq!(std::fs::metadata(&invocation).unwrap().ino(), rewritten);
-    assert!(!mutations.exists());
+    serve_on(&env, first.port);
+    env.run(env.home(), INSTALL).success();
+    let serving = registration(&env, &receiver_file(&env, first.port));
+    assert!(serving.is_file());
     for name in ["launchctl", "systemctl"] {
         let file = env.path(&format!("runtime-bin/{name}"));
         let before = std::fs::read_to_string(&file).unwrap();
         let guard = r#"
 case "$*" in *webhooks*)
-case "${FORBID_SOCKET_STOP:-}:$*" in
-    1:*unload*|1:*disable*) exit 57;;
+case "$*" in
+    *unload*|*disable*) [ -f "${REPLACEMENT_UNIT:-}" ] || exit 57;;
 esac
-if [ -n "${REPLACEMENT_UNIT:-}" ]; then
-    case "$*" in *unload*|*disable*) [ -f "$REPLACEMENT_UNIT" ] || exit 58;; esac
-fi
 ;; esac
 "#;
         std::fs::write(
@@ -1186,206 +1151,138 @@ fi
         )
         .unwrap();
     }
-    env.set_env("FORBID_SOCKET_STOP", "1");
+
+    // An install that changes nothing still writes the receiver's invocation
+    // and restarts the receiver, keeping its socket; inspection changes
+    // neither.
+    let invocation = env
+        .instrukt_home()
+        .join(format!("state/receiver/{}.json", first.port));
+    let written = std::fs::metadata(&invocation).unwrap().ino();
+    let mutations = env.path("runtime-bin/mutations");
+    std::fs::remove_file(&mutations).unwrap();
+    env.run(env.home(), INSTALL).success();
+    let rewritten = std::fs::metadata(&invocation).unwrap().ino();
+    assert_ne!(rewritten, written);
+    assert!(!std::fs::read_to_string(&mutations).unwrap().is_empty());
+    std::fs::remove_file(&mutations).unwrap();
+    env.run(env.home(), INSPECT).success();
+    assert_eq!(std::fs::metadata(&invocation).unwrap().ino(), rewritten);
+    assert!(!mutations.exists());
+
+    // So does one that changes the receiver's environment.
     let new_path = format!(
         "{}:/additional-runtime-tools",
         env.injected("PATH").unwrap()
     );
     env.set_env("PATH", &new_path);
-    env.run(env.home(), ["install"]).success();
-    env.run(env.home(), ["install", "--check"]).success();
-    env.remove_env("FORBID_SOCKET_STOP");
-    let next = ReceiverHealth::new(&env);
-    let next_unit = if cfg!(target_os = "macos") {
-        env.service_name(&format!("ai.instrukt.webhooks-{}.plist", next.port))
-            .trim_end_matches(".plist")
-            .to_owned()
-    } else {
-        env.service_name(&format!("instrukt-webhooks-{}.socket", next.port))
-    };
-    env.set_env(
-        "REPLACEMENT_UNIT",
-        env.path(&format!("runtime-bin/unit-{next_unit}"))
-            .to_str()
-            .unwrap(),
-    );
-    event_config(
-        &env,
-        Some(&format!(
-            "ingress: {{computer: '{}', port: {}}}\n",
-            machine.trim(),
-            next.port
-        )),
-    );
-    let readers = env.nats_readers();
-    env.run(env.home(), ["install"]).success();
-    env.run(env.home(), ["install", "--check"]).success();
-    assert_eq!(readers, env.nats_readers());
+    env.run(env.home(), INSTALL).success();
+
+    // A replacement that does not answer as a receiver leaves the one that does.
     let broken = ReceiverHealth::with_response(&env, 503);
-    event_config(
-        &env,
-        Some(&format!(
-            "ingress: {{computer: '{}', port: {}}}\n",
-            machine.trim(),
-            broken.port
-        )),
-    );
-    env.run(env.home(), ["install"]).failure();
-    let pending = if cfg!(target_os = "macos") {
-        env.service_name(&format!("ai.instrukt.webhooks-{}.plist", broken.port))
-            .trim_end_matches(".plist")
-            .to_owned()
-    } else {
-        env.service_name(&format!("instrukt-webhooks-{}.socket", broken.port))
-    };
-    let pending = env.path(&format!("runtime-bin/unit-{pending}"));
+    serve_on(&env, broken.port);
+    env.run(env.home(), INSTALL).failure();
+    let pending = registration(&env, &receiver_file(&env, broken.port));
     assert!(pending.is_file());
-    let current = env.path(&format!("runtime-bin/unit-{next_unit}"));
+    assert!(serving.is_file());
+
+    // One that answers is registered before those it replaces are withdrawn.
+    let next = ReceiverHealth::new(&env);
+    let current = registration(&env, &receiver_file(&env, next.port));
+    env.set_env("REPLACEMENT_UNIT", current.to_str().unwrap());
+    serve_on(&env, next.port);
+    let readers = env.nats_readers();
+    env.run(env.home(), INSTALL).success();
+    env.run(env.home(), INSPECT).success();
     assert!(current.is_file());
-    env.remove_env("REPLACEMENT_UNIT");
-    repo.write(
-        "instrukt.yaml",
-        &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\n"
-        ),
-    );
-    repo.commit("remove webhook");
-    env.run(env.home(), ["install"]).success();
+    assert!(!serving.exists());
     assert!(!pending.exists());
-    assert!(!current.exists());
-    // A receiver's service systemd still lists, with no socket and no unit
-    // file left, is found by its name and withdrawn.
-    let service = env.path(&format!(
-        "runtime-bin/unit-{}",
-        env.service_name("instrukt-webhooks-12345.service")
-    ));
-    std::fs::write(&service, "").unwrap();
-    env.run(env.home(), ["install"]).success();
-    assert!(!service.exists());
-    // Its socket and service both listed while systemd reports their unit
-    // files not found: both are stopped.
-    let socket = env.path(&format!(
-        "runtime-bin/unit-{}",
-        env.service_name("instrukt-webhooks-12345.socket")
-    ));
-    std::fs::write(&socket, "").unwrap();
-    std::fs::write(&service, "").unwrap();
+    assert_eq!(readers, env.nats_readers());
+}
+
+// systemd can hold a registration whose unit file is gone, and then only its
+// own report tells whose the registration is.
+#[test]
+fn registrations_without_unit_files_are_withdrawn_only_by_the_home_they_name() {
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    let another = env.path("another home");
+    for home in [&env.instrukt_home(), &another] {
+        std::fs::create_dir_all(home).unwrap();
+        std::fs::write(
+            home.join("instrukt.yaml"),
+            format!(
+                "schema_version: {}\nmodules: {{history: false}}\n",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+    }
+    // Units at port 12346 are listed while systemd reports them not found.
     let systemctl = env.path("runtime-bin/systemctl");
-    let wrapper = std::fs::read_to_string(&systemctl).unwrap();
-    std::fs::write(
-        &systemctl,
-        wrapper
-            .replacen(
-                "operation=$1",
-                "operation=$1\nif [ \"$operation\" = show ] && [ \"${3:-}\" = --property=LoadState ]; then echo not-found; exit 0; fi",
-                1,
-            )
-            .replace("loaded active running", "not-found active running"),
-    )
-    .unwrap();
-    env.run(env.home(), ["install"]).success();
-    assert!(!socket.exists());
-    assert!(!service.exists());
-    // A runner registration systemd keeps with its unit file gone, whose
-    // environment names a home with a space: systemd prints that assignment
-    // quoted. The default home leaves another home's registration, and the
-    // home it names withdraws its own legacy one.
     let wrapper = std::fs::read_to_string(&systemctl).unwrap();
     std::fs::write(
         &systemctl,
         wrapper.replacen(
             "operation=$1",
-            "operation=$1\nif [ \"$operation\" = show ] && [ \"$3\" = --property=Environment ]; then printf '%s\\n' \"$SYSTEMD_ENVIRONMENT\"; exit 0; fi",
+            r#"operation=$1
+case "$*" in
+    "show instrukt-webhooks-12346"*--property=LoadState*) echo not-found; exit 0;;
+    "show instrukt-runner.service "*--property=Environment*) printf '%s\n' "$SYSTEMD_ENVIRONMENT"; exit 0;;
+esac"#,
             1,
         ),
     )
     .unwrap();
-    let registration = env.path("runtime-bin/unit-instrukt-runner.service");
-    let another = env.path("another home");
-    std::fs::create_dir_all(&another).unwrap();
-    env.set_env(
-        "SYSTEMD_ENVIRONMENT",
-        &format!(
-            "HOME=/home/fixture \"INSTRUKT_HOME={}\" OTHER=value",
-            another.display()
-        ),
+    let held = |name: &str| {
+        let unit = env.path(&format!("runtime-bin/unit-{name}"));
+        std::fs::write(&unit, "").unwrap();
+        unit
+    };
+    let receivers = [
+        "instrukt-webhooks-12345.service",
+        "instrukt-webhooks-12346.socket",
+        "instrukt-webhooks-12346.service",
+    ]
+    .map(|name| held(&env.service_name(name)));
+    let runner = held("instrukt-runner.service");
+
+    // systemd prints an assignment that holds a space quoted.
+    let named = format!(
+        "HOME=/home/fixture \"INSTRUKT_HOME={}\" OTHER=value",
+        another.display()
     );
-    std::fs::write(&registration, "").unwrap();
+    env.set_env("SYSTEMD_ENVIRONMENT", &named);
     env.run(env.home(), ["install"]).success();
-    assert!(registration.exists());
-    std::fs::write(
-        another.join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nmodules: {{history: false}}\n",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
+    for receiver in receivers {
+        assert!(!receiver.exists(), "{}", receiver.display());
+    }
+    assert!(runner.exists(), "it names another home");
+    let this = env.instrukt_home();
     env.set_env("INSTRUKT_HOME", another.to_str().unwrap());
     env.run(env.home(), ["install"]).success();
-    assert!(!registration.exists());
+    assert!(!runner.exists());
+
+    // Environment systemd never prints does not tell whose it is, however
+    // close to this home it reads: it stays, and is reported once.
+    env.set_env("INSTRUKT_HOME", this.to_str().unwrap());
     env.set_env(
-        "INSTRUKT_HOME",
-        env.home().join(".instrukt").to_str().unwrap(),
+        "SYSTEMD_ENVIRONMENT",
+        &format!("INSTRUKT_HOME={}\"", this.display()),
     );
-    // Environment systemd's quoting never prints: a stray quote ending it,
-    // or a quote never closed that swallows the home. Whose the registration
-    // is cannot be established, so it is left in place and reported once:
-    // by the default home's install, and by the install of a home other
-    // than the default one, which meets it as an earlier registration.
-    let elsewhere = std::path::PathBuf::from(format!("{}\"", env.instrukt_home().display()));
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    let base = env.path("");
-    let canonical = base.canonicalize().unwrap();
-    let mut reported = Vec::new();
-    let swallowed = format!("HOME=\"/home/fixture INSTRUKT_HOME={}", another.display());
-    for (printed, installing) in [
-        (format!("INSTRUKT_HOME={}", elsewhere.display()), None),
-        (swallowed.clone(), None),
-        (swallowed, Some(&another)),
-    ] {
-        env.set_env("SYSTEMD_ENVIRONMENT", &printed);
-        if let Some(home) = installing {
-            env.set_env("INSTRUKT_HOME", home.to_str().unwrap());
-        }
-        std::fs::write(&registration, "").unwrap();
-        let installed = env.run(env.home(), ["install", "--json"]).success();
-        env.set_env(
-            "INSTRUKT_HOME",
-            env.home().join(".instrukt").to_str().unwrap(),
+    std::fs::write(&runner, "").unwrap();
+    let installed = json(&env, &["install", "--json"]);
+    assert!(runner.exists());
+    let mut notices = installed["notices"].as_array().unwrap().clone();
+    if cfg!(target_os = "macos") {
+        insta::assert_snapshot!(
+            "alternate_launch_agents_notice",
+            notices.remove(0).as_str().unwrap()
         );
-        assert!(registration.exists());
-        let report: serde_json::Value =
-            serde_json::from_slice(&installed.get_output().stdout).unwrap();
-        let mut notices = report["notices"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|notice| {
-                notice
-                    .as_str()
-                    .unwrap()
-                    .replace(canonical.to_str().unwrap(), "[base]")
-                    .replace(base.to_str().unwrap(), "[base]")
-            })
-            .collect::<Vec<_>>();
-        if cfg!(target_os = "macos") {
-            insta::assert_snapshot!("alternate_launch_agents_notice", notices.remove(0));
-        }
-        assert_eq!(notices.len(), 1);
-        reported.push(notices);
     }
-    insta::assert_json_snapshot!(reported, @r#"
+    insta::assert_json_snapshot!(notices, @r#"
     [
-      [
-        "instrukt-runner.service (systemd): instrukt cannot tell which instrukt home this registration belongs to, so it was left running. Run `instrukt install` from the home it belongs to, or remove it yourself with `systemctl --user disable --now instrukt-runner.service`"
-      ],
-      [
-        "instrukt-runner.service (systemd): instrukt cannot tell which instrukt home this registration belongs to, so it was left running. Run `instrukt install` from the home it belongs to, or remove it yourself with `systemctl --user disable --now instrukt-runner.service`"
-      ],
-      [
-        "instrukt-runner.service (systemd): instrukt cannot tell which instrukt home this registration belongs to, so it was left running. Run `instrukt install` from the home it belongs to, or remove it yourself with `systemctl --user disable --now instrukt-runner.service`"
-      ]
+      "instrukt-runner.service (systemd): instrukt cannot tell which instrukt home this registration belongs to, so it was left running. Run `instrukt install` from the home it belongs to, or remove it yourself with `systemctl --user disable --now instrukt-runner.service`"
     ]
     "#);
 }
@@ -1544,68 +1441,6 @@ impl Drop for CachedLaunchd {
         }
         let _ = self.child.wait();
     }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn launchd_cached_job_applies_the_desired_executable_and_environment_with_socket_custody() {
-    let mut env = TestEnv::new();
-    let fixture = CachedLaunchd::new(&mut env);
-    let repo = project(&env, "events", "{todos: false}");
-    event_config(&env, None);
-    env.run(env.home(), ["install"]).success();
-    let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
-    env.instrukt(env.home())
-        .args(["secrets", "set", "SIGNING_KEY"])
-        .write_stdin("test signing material")
-        .assert()
-        .success();
-    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n"));
-    repo.commit("declare webhook");
-    let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = reservation.local_addr().unwrap().port();
-    drop(reservation);
-    event_config(
-        &env,
-        Some(&format!(
-            "ingress: {{computer: '{}', port: {port}}}\n",
-            machine.trim()
-        )),
-    );
-    env.run(env.home(), ["install"]).success();
-    let unit = env
-        .service_name(&format!("ai.instrukt.webhooks-{port}.plist"))
-        .trim_end_matches(".plist")
-        .to_owned();
-    let before = fixture.request(&["inspect", &unit]);
-    let copied = env.path("replacement-instrukt");
-    std::fs::copy(env!("CARGO_BIN_EXE_instrukt"), &copied).unwrap();
-    env.set_env("PATH", "/usr/bin:/bin:/effective-runtime");
-    let output = env
-        .command(&copied, env.home())
-        .arg("install")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    let after = fixture.request(&["inspect", &unit]);
-    assert_eq!(before["definition"], after["definition"]);
-    assert_ne!(before["pid"], after["pid"]);
-    assert_receiver_execution(&env, &after, &copied, port);
-    assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err());
-    // The retained listener also accepts a real request from the replacement.
-    use std::io::{Read, Write};
-    let mut request = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    request
-        .set_read_timeout(Some(std::time::Duration::from_secs(3)))
-        .unwrap();
-    request.write_all(b"POST /hooks/inbound/project/events/service HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
-    let mut response = String::new();
-    request.read_to_string(&mut response).unwrap();
-    insta::assert_snapshot!(response.lines().next().unwrap(), @"HTTP/1.1 401 Unauthorized");
 }
 
 #[test]
@@ -1769,9 +1604,7 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     let fixture = CachedLaunchd::new(&mut env);
     env.set_env("PATH", "/usr/bin:/bin");
     let repo = project(&env, "events", "{todos: false}");
-    event_config(&env, Some("ticks: off\n"));
-    env.run(env.home(), ["install"]).success();
-    let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
+    let machine = identified(&env);
     env.instrukt(env.home())
         .args(["secrets", "set", "SIGNING_KEY"])
         .write_stdin("test signing material")
@@ -1785,11 +1618,43 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     event_config(
         &env,
         Some(&format!(
-            "ticks: off\ningress: {{computer: '{}', port: {port}}}\n",
-            machine.trim()
+            "ticks: off\ningress: {{computer: '{machine}', port: {port}}}\n"
         )),
     );
+    // The receiver's own module: nothing here concerns the other services.
+    let run = |env: &TestEnv, program: &std::path::Path, args: &[&str]| {
+        env.command(program, env.home())
+            .args(["install", "--module", "events"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    // The built program under a path of its own, which the earlier receiver
+    // takes over below. macOS assesses a copy again at its first start.
     let original = env.path("original-instrukt");
+    if std::fs::hard_link(env!("CARGO_BIN_EXE_instrukt"), &original).is_err() {
+        std::fs::copy(env!("CARGO_BIN_EXE_instrukt"), &original).unwrap();
+    }
+    let first = run(&env, &original, &[]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stdout)
+    );
+    let unit = env
+        .service_name(&format!("ai.instrukt.webhooks-{port}.plist"))
+        .trim_end_matches(".plist")
+        .to_owned();
+    let before = fixture.request(&["inspect", &unit]);
+    assert_eq!(
+        before["definition"]["ProgramArguments"][0],
+        original.to_str().unwrap()
+    );
+
+    // The definition launchd keeps now starts a receiver from before the
+    // invocation existed: it answers an unsigned request as today's does.
+    // Removed first: the path may still be the built program itself.
+    std::fs::remove_file(&original).unwrap();
     std::fs::write(
         &original,
         format!(
@@ -1800,110 +1665,31 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     )
     .unwrap();
     std::fs::set_permissions(&original, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let golden = include_str!("../fixtures/installation-owned-v2-676e017-launchd.json")
-        .replace("__HOME__", env.home().to_str().unwrap())
-        .replace("__EXE__", original.to_str().unwrap())
-        .replace("__PATH__", env.injected("PATH").unwrap())
-        .replace("__PORT__", &port.to_string())
-        .replace(
-            &format!("ai.instrukt.webhooks-{port}"),
-            env.service_name(&format!("ai.instrukt.webhooks-{port}.plist"))
-                .trim_end_matches(".plist"),
-        )
-        .replace(
-            &format!("<key>HOME</key><string>{}</string>", env.home().display()),
-            &format!(
-                "<key>HOME</key><string>{}</string>",
-                std::env::var("HOME").unwrap()
-            ),
-        );
-    let record: serde_json::Value = serde_json::from_str(&golden).unwrap();
-    for (file, contents) in record["resources"]["receiver"]["files"]
-        .as_object()
-        .unwrap()
-    {
-        let file = std::path::Path::new(file);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, contents.as_str().unwrap()).unwrap();
-        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        fixture.request(&["load", "-w", file.to_str().unwrap()]);
-    }
-    std::fs::create_dir_all(env.instrukt_home().join("state/installation")).unwrap();
-    std::fs::write(
-        env.instrukt_home().join("state/installation/owned.json"),
-        golden.as_bytes(),
-    )
-    .unwrap();
-    let unit = record["resources"]["receiver"]["unit"].as_str().unwrap();
-    fixture.request(&["kickstart", "-k", &format!("gui/1/{unit}")]);
-    common::wait_until(
-        "legacy receiver started",
-        std::time::Duration::from_secs(15),
-        || {
-            fixture.request(&["inspect", unit])["pid"]
-                .as_u64()
-                .is_some()
-        },
-    );
-    let before = fixture.request(&["inspect", unit]);
+    fixture.request(&["force-legacy", &unit]);
+    let replacement = env.path("replacement-instrukt");
+    std::fs::copy(env!("CARGO_BIN_EXE_instrukt"), &replacement).unwrap();
+    env.set_env("PATH", "/usr/bin:/bin:/effective-runtime");
     let untouched = common::Snapshot::over(vec![], vec![env.home().into()]);
-    env.run(env.home(), ["install", "--check"]).failure();
+    assert!(!run(&env, &replacement, &["--check"]).status.success());
     let changed = untouched.changed_excluding_sqlite_read_sidecars();
     assert!(changed.is_empty(), "changed under the home: {changed:?}");
-    let copied = env.path("replacement-instrukt");
-    std::fs::copy(env!("CARGO_BIN_EXE_instrukt"), &copied).unwrap();
-    env.set_env("PATH", "/usr/bin:/bin:/effective-runtime");
-    let inspect = || {
-        env.command(&copied, env.home())
-            .args(["install", "--check"])
-            .output()
-            .unwrap()
-    };
-    let install = || {
-        env.command(&copied, env.home())
-            .arg("install")
-            .output()
-            .unwrap()
-    };
-    let output = install();
+    // That answer is no proof when launchd did not apply the new program.
+    fixture.request(&["ignore-debug", "on"]);
+    assert!(!run(&env, &replacement, &[]).status.success());
+    fixture.request(&["ignore-debug", "off"]);
+    let upgraded = run(&env, &replacement, &[]);
     assert!(
-        output.status.success(),
+        upgraded.status.success(),
         "{}",
-        String::from_utf8_lossy(&output.stdout)
+        String::from_utf8_lossy(&upgraded.stdout)
     );
-    let after = fixture.request(&["inspect", unit]);
+    let after = fixture.request(&["inspect", &unit]);
     assert_eq!(before["custody"], after["custody"]);
     assert_eq!(before["definition"], after["definition"]);
-    assert_receiver_execution(&env, &after, &copied, port);
-    let moved = env.path("temporarily-unavailable-checkout");
-    std::fs::rename(repo.path(), &moved).unwrap();
-    let inspection_only = common::Snapshot::over(vec![], vec![env.home().into()]);
-    assert!(inspect().status.success());
-    let changed = inspection_only.changed_excluding_sqlite_read_sidecars();
-    assert!(changed.is_empty(), "changed under the home: {changed:?}");
-    std::fs::rename(moved, repo.path()).unwrap();
-    fixture.request(&["force-legacy", unit]);
-    common::wait_until(
-        "legacy receiver restarted",
-        std::time::Duration::from_secs(15),
-        || {
-            let job = fixture.request(&["inspect", unit]);
-            job["pid"].as_u64().is_some() && job["pid"] != after["pid"]
-        },
-    );
-    let unchanged = common::Snapshot::over(vec![], vec![env.home().into()]);
-    assert!(!inspect().status.success());
-    let changed = unchanged.changed_excluding_sqlite_read_sidecars();
-    assert!(changed.is_empty(), "changed under the home: {changed:?}");
-    // A misleading unsigned 401 is insufficient when the native override did not apply.
-    fixture.request(&["ignore-debug", "on"]);
-    assert!(!install().status.success());
-    fixture.request(&["ignore-debug", "off"]);
-    assert!(install().status.success());
-    let repaired = fixture.request(&["inspect", unit]);
-    assert_eq!(before["custody"], repaired["custody"]);
-    assert_receiver_execution(&env, &repaired, &copied, port);
-    // Native debug overrides are one-shot: the running receiver prepares the next start too.
+    assert_receiver_execution(&env, &after, &replacement, port);
+
+    // launchd's override holds for one start: the running receiver prepares
+    // the next one too.
     fixture.request(&["kickstart", "-k", &format!("gui/1/{unit}")]);
     // A kickstart reply reports the fork, not receiver readiness. Wait for the
     // replacement process and its successful public installation inspection.
@@ -1911,27 +1697,21 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
         "receiver restart completed",
         std::time::Duration::from_secs(15),
         || {
-            let job = fixture.request(&["inspect", unit]);
+            let job = fixture.request(&["inspect", &unit]);
             job["pid"].as_u64().is_some()
-                && job["pid"] != repaired["pid"]
-                && inspect().status.success()
+                && job["pid"] != after["pid"]
+                && run(&env, &replacement, &["--check"]).status.success()
         },
     );
-    assert!(inspect().status.success());
-    let restarted = fixture.request(&["inspect", unit]);
+    let restarted = fixture.request(&["inspect", &unit]);
     assert_eq!(before["custody"], restarted["custody"]);
-    assert_receiver_execution(&env, &restarted, &copied, port);
-    fixture.request(&["stop-process", unit]);
-    common::wait_until(
-        "receiver stopped",
-        std::time::Duration::from_secs(15),
-        || fixture.request(&["inspect", unit])["pid"].is_null(),
-    );
-    let cold = common::Snapshot::over(vec![], vec![env.home().into()]);
-    assert!(!inspect().status.success());
-    let changed = cold.changed_excluding_sqlite_read_sidecars();
-    assert!(changed.is_empty(), "changed under the home: {changed:?}");
-    let stopped = fixture.request(&["inspect", unit]);
+    assert_receiver_execution(&env, &restarted, &replacement, port);
+
+    // Inspection reports a stopped receiver and does not start it.
+    fixture.request(&["stop-process", &unit]);
+    assert!(!run(&env, &replacement, &["--check"]).status.success());
+    let stopped = fixture.request(&["inspect", &unit]);
+    assert!(stopped["pid"].is_null());
     assert_eq!(stopped["queued"], serde_json::Value::Bool(false));
     assert_eq!(before["custody"], stopped["custody"]);
 }

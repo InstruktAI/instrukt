@@ -735,6 +735,37 @@ mod tests {
     }
 
     #[test]
+    fn a_company_source_alone_demands_the_receiver_on_a_receive_only_ingress() {
+        let this = "0123456789abcdef";
+        let (_dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\ningress: {{computer: '{this}', reactions: 'fedcba9876543210', port: 8787}}\n"
+        ));
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        std::fs::write(home.machine_id_file(), format!("{this}\n")).unwrap();
+        let company = instrukt_core::ids::ProjectSlug::parse("acme").unwrap();
+        std::fs::create_dir_all(home.company_dir(&company)).unwrap();
+        std::fs::write(
+            home.company_dir(&company)
+                .join(instrukt_core::config::COMPANY_DOCUMENT),
+            format!(
+                "schema_version: {}\ncompany: acme\nwebhooks:\n  erp:\n    secret: '${{ERP_SECRET}}'\n",
+                instrukt_core::config::COMPANY_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        let mut report = Report::default();
+
+        let demand = read(&home, home.root(), &mut report, None).unwrap();
+
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        let sources = demand
+            .sources
+            .iter()
+            .map(|source| (source.kind, &source.slug));
+        assert_eq!(sources.collect::<Vec<_>>(), vec![("company", &company)]);
+    }
+
+    #[test]
     fn declared_company_connectors_demand_local_nats_even_before_nats_is_written() {
         let (_dir, home) = setup_home(&format!(
             "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\n"
