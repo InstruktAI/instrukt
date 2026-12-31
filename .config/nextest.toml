@@ -58,11 +58,6 @@ threads-required = 6
 filter = 'test(=conversations::a_member_is_answered_for_a_message_written_while_the_assistant_was_offline)'
 threads-required = 2
 
-# UC-GR8 / UC-PR2 runs four independent GitHub owner-decision fixtures in parallel.
-[[profile.default.overrides]]
-filter = 'test(=github_record::github_owner_decisions_verify_provenance_writers_immutability_and_retire_slash_commands)'
-threads-required = 4
-
 # UC-TC1 downloads and extracts a real T3 release, runs the real-release and
 # overlay-link contract workers in parallel, and compares against the fake
 # worker (phase bounds owned by `download()`, `REAL_WORKER_TIMEOUT`,

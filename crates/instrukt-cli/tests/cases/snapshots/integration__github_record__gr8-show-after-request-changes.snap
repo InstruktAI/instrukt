@@ -1,12 +1,12 @@
 ---
 source: crates/instrukt-cli/tests/cases/github-record.rs
-expression: show_after_req
+expression: "fx.normalize_show(&session, &project.todo([\"show\", \"gr8-todo\"]))"
 ---
 gr8-todo · feature · active
 identity: <id 1>
 record status: active
 created: <time> by Test Developer
-revision: 8
+revision: 9
 intent:
   Exercise owner-only GitHub gate decisions.
 reflection: pending: not yet reflected
@@ -23,11 +23,12 @@ artifacts:
     <digest 1> by Test Developer at <time>
   prd (1 version)
     <digest 2> by Test Developer at <time>
-  prd-review-findings (1 version)
+  prd-review-findings (2 versions)
     <digest 3> by Test Developer at <time>
+    <digest 4> by Test Developer at <time>
 stamps:
-  #4 <time> prd_review verdict approve — target <digest 2>, report <digest 3> — by session t3:prd-reviewer-1, model unknown, eval <digest 4>
-  #5 <time> changes requested on prd: @instruktai-author Please tighten section 2 before approval. — <digest 2>, source https://github.test/acme/demo/issues/1#issuecomment-1028, writers admin_user — by @admin_user (issue-comment:1028), eval <digest 4>
+  #4 <time> prd_review verdict approve — target <digest 2>, report <digest 3> — by session t3:prd-reviewer-1, model unknown, eval <digest 5>
+  #6 <time> changes requested on prd: @instruktai-author Please tighten section 2 before approval. — <digest 2>, source https://github.test/acme/demo/issues/1#issuecomment-1020, writers admin_user — by @admin_user (issue-comment:1020), eval <digest 5>
 workspace:
   branch: gr8-todo/work
   worktree: [TMP]/t3-state/worktrees/<orch-session> (clean)

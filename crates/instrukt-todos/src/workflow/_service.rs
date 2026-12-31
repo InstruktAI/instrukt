@@ -892,6 +892,10 @@ mod tests {
         map.insert(waiting.id.clone(), waiting.clone());
         let wf = Workflow::new(home.clone(), Arc::new(MemStore(map)), Env::default());
         assert!(wf.assignment(&project, &waiting.slug).unwrap().is_none());
+        assert_eq!(
+            wf.mention_standing(&project, &waiting.slug).unwrap(),
+            Some(WorkflowMentionStanding::FinalizedAwaitingIntegration)
+        );
 
         // 3. Kickback at same head resets handoff -> runner wakes todo-owner again!
         waiting.stamps.push(stamp(

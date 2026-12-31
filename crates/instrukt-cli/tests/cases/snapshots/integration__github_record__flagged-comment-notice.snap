@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/github-record.rs
+expression: "notices.join(\"\\n---\\n\")"
+---
+Safety screening withheld an outside comment by @outsider from agent context: https://github.test/acme/demo/issues/1#issuecomment-1016

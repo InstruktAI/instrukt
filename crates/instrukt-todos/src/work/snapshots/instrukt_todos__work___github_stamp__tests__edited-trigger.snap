@@ -1,0 +1,9 @@
+---
+source: crates/instrukt-todos/src/work/_github_stamp.rs
+expression: "check(\"Wait.\", None).unwrap_err()"
+---
+triggering comment `issue-comment:2` was edited after delivery; re-read both current admitted texts and re-run with `--comment-digest 862fe7169c78` only if they still state this decision:
+triggering `issue-comment:2`:
+Please record the approval above.
+cited `issue-comment:1`:
+Approved.

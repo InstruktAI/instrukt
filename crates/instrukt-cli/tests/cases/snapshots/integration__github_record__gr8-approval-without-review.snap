@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/github-record.rs
+expression: "String::from_utf8_lossy(&unreviewed.get_output().stderr)"
+---
+instrukt: approving the PRD requires a current independent `prd_review` verdict `approve` of the current prd (sha256:025603f36e37a913f1ae4b937ac0c74be70133c0aff49c78c38103af7443ddd0) and `prd-review-findings`: its findings have changed since the review
