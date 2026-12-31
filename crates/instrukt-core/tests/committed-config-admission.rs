@@ -344,3 +344,70 @@ fn committed_tree_blob_rejects_symlink_ancestors_and_email_secret_rotation_leave
 
     Ok(())
 }
+
+#[test]
+fn a_file_is_read_once_per_commit_id_and_again_for_a_name_that_moves()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = fsx::temp_dir(&tempfile::Builder::new())?;
+    let repo = tmp.path().join("repo");
+    fsx::create_dir_all(&repo)?;
+    let read = |commit: &str, path: &str| committed_tree_blob(&repo, commit, path);
+
+    commit_files(&repo, &[("a.yaml", "first")], "first")?;
+    let first = common::git(&repo, ["rev-parse", "HEAD"])?;
+    assert_eq!(read(&first, "a.yaml")?, Some(b"first".to_vec()));
+    assert_eq!(read(&first, "b.yaml")?, None);
+    assert_eq!(read("HEAD", "a.yaml")?, Some(b"first".to_vec()));
+    assert_eq!(read("HEAD", "b.yaml")?, None);
+
+    // The name follows the new commit; each id keeps what it holds.
+    commit_files(
+        &repo,
+        &[("a.yaml", "second"), ("b.yaml", "added")],
+        "second",
+    )?;
+    let second = common::git(&repo, ["rev-parse", "HEAD"])?;
+    assert_eq!(read("HEAD", "a.yaml")?, Some(b"second".to_vec()));
+    assert_eq!(read("HEAD", "b.yaml")?, Some(b"added".to_vec()));
+    assert_eq!(read(&second, "a.yaml")?, Some(b"second".to_vec()));
+    assert_eq!(read(&second, "b.yaml")?, Some(b"added".to_vec()));
+    assert_eq!(read(&first, "b.yaml")?, None);
+
+    // Another repository is asked itself, and its failure is not kept.
+    let other = tmp.path().join("other");
+    fsx::create_dir_all(&other)?;
+    commit_files(&other, &[("a.yaml", "elsewhere")], "elsewhere")?;
+    assert!(committed_tree_blob(&other, &first, "a.yaml").is_err());
+    let from = repo.to_string_lossy();
+    common::git(&other, ["fetch", "--quiet", from.as_ref(), "main"])?;
+    assert_eq!(
+        committed_tree_blob(&other, &first, "a.yaml")?,
+        Some(b"first".to_vec())
+    );
+
+    // With the objects gone git can answer nothing; what was read by id
+    // still holds, and a name is asked again and refused.
+    fsx::remove_dir_all(repo.join(".git").join("objects"))?;
+    assert_eq!(read(&first, "a.yaml")?, Some(b"first".to_vec()));
+    assert_eq!(read(&second, "b.yaml")?, Some(b"added".to_vec()));
+    assert!(read("HEAD", "a.yaml").is_err());
+    Ok(())
+}
+
+#[test]
+fn a_replacement_ref_does_not_change_what_a_commit_id_holds()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = fsx::temp_dir(&tempfile::Builder::new())?;
+    let repo = tmp.path().join("repo");
+    fsx::create_dir_all(&repo)?;
+    commit_files(&repo, &[("a.yaml", "first")], "first")?;
+    let first = common::git(&repo, ["rev-parse", "HEAD"])?;
+    commit_files(&repo, &[("a.yaml", "second")], "second")?;
+    let second = common::git(&repo, ["rev-parse", "HEAD"])?;
+    common::git(&repo, ["replace", &first, &second])?;
+    assert_eq!(
+        committed_tree_blob(&repo, &first, "a.yaml")?,
+        Some(b"first".to_vec())
+    );
+    Ok(())
+}
