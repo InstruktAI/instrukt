@@ -42,8 +42,15 @@ routing share the consumer matcher; no second glob implementation is admitted.
 An explicit role is retained; absence resolves to `event-handler` with the class
 and grants in `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
 The resolved role is independent of workflow membership and todo enablement.
+<!-- planned-change:standing-procedure-workspaces -->
 Handling instructions come from the procedure's authored Required reads, resolved
 through ordinary closure. Metadata injects no documentation dependencies.
+<!-- change:standing-procedure-workspaces -->
+Procedure-specific instructions come from the procedure's authored Required
+reads, while applicable shared event-handling guidance reaches standing
+activations under `project/instrukt/spec/feature/runner/procedure-event-delivery`.
+Routing metadata injects no additional documentation dependencies of its own.
+<!-- /planned-change:standing-procedure-workspaces -->
 
 General and domain positions answer every origin of their declared kind.
 Project-position procedures must declare project home and answer only that
