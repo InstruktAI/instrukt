@@ -429,11 +429,14 @@ fn a_tick_preserves_dirty_work_then_publishes_integrated_contracts_on_retry() {
     let home = Home::at_user_home(env.home().to_path_buf());
     let slug = ProjectSlug::parse("demo").unwrap();
 
-    repo.write("uncommitted.txt", "owned by another session");
+    repo.write(
+        "docs/project/concept/remote-contract.md",
+        "owned by another session",
+    );
     env.run(env.home(), ["tick"]).success();
     assert_eq!(repo.head(), old);
     assert_eq!(
-        std::fs::read(repo.path().join("uncommitted.txt")).unwrap(),
+        std::fs::read(repo.path().join("docs/project/concept/remote-contract.md")).unwrap(),
         b"owned by another session"
     );
     assert_eq!(
@@ -446,7 +449,7 @@ fn a_tick_preserves_dirty_work_then_publishes_integrated_contracts_on_retry() {
     );
     insta::assert_snapshot!("dirty-main-sync-refused", sync_refusals(&env, &repo));
 
-    std::fs::remove_file(repo.path().join("uncommitted.txt")).unwrap();
+    std::fs::remove_file(repo.path().join("docs/project/concept/remote-contract.md")).unwrap();
     env.run(env.home(), ["tick"]).success();
     assert_eq!(repo.head(), delivered);
     crate::common::wait_until("post-merge publication", Duration::from_secs(30), || {

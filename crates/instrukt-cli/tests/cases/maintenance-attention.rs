@@ -159,7 +159,7 @@ fn a_developers_stuck_upkeep_reaches_its_standing_owner_once() -> Result<(), Box
     let local_head = harness.repo.head();
 
     harness.push_upstream("upstream.txt", "v1\n", "feat: upstream v1");
-    harness.repo.write("local-edit.txt", "uncommitted work\n");
+    harness.repo.write("upstream.txt", "uncommitted work\n");
 
     harness.tick();
 
@@ -181,7 +181,7 @@ fn a_developers_stuck_upkeep_reaches_its_standing_owner_once() -> Result<(), Box
     assert_eq!(stalled.project.as_str(), "demo");
     assert_eq!(stalled.refusal, CheckoutRefusal::LocalChanges);
     assert_eq!(stalled.local_head.as_deref(), Some(local_head.as_str()));
-    assert_eq!(stalled.changed_paths, vec!["local-edit.txt".to_owned()]);
+    assert_eq!(stalled.changed_paths, vec!["upstream.txt".to_owned()]);
     assert_eq!(stalled.remote_holds_changes, Some(false));
 
     // Across a fresh runner process (restart) and an unrelated remote main
@@ -215,7 +215,7 @@ fn a_resolved_obstruction_is_told_and_its_return_is_told_again() -> Result<(), B
     let harness = MaintenanceHarness::new("['instrukt.upkeep.checkout.*']")?;
 
     let v1 = harness.push_upstream("upstream.txt", "v1\n", "feat: upstream v1");
-    harness.repo.write("local-edit.txt", "uncommitted work\n");
+    harness.repo.write("upstream.txt", "uncommitted work\n");
     harness.tick();
 
     let rows = harness.upkeep_event_rows("instrukt.upkeep.checkout.%")?;
@@ -227,7 +227,7 @@ fn a_resolved_obstruction_is_told_and_its_return_is_told_again() -> Result<(), B
 
     // Clearing the obstruction lets mechanical fast-forward proceed and emits
     // one recovered event for the same project.
-    std::fs::remove_file(harness.repo.path().join("local-edit.txt"))?;
+    std::fs::remove_file(harness.repo.path().join("upstream.txt"))?;
     harness.tick();
     assert_eq!(harness.repo.head(), v1);
 
@@ -266,7 +266,7 @@ fn a_resolved_obstruction_is_told_and_its_return_is_told_again() -> Result<(), B
     harness.push_upstream("upstream-v2.txt", "v2\n", "feat: upstream v2");
     harness
         .repo
-        .write("local-edit.txt", "uncommitted work returns\n");
+        .write("upstream-v2.txt", "uncommitted work returns\n");
     harness.tick();
 
     let rows = harness.upkeep_event_rows("instrukt.upkeep.checkout.%")?;

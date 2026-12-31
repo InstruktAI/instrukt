@@ -354,8 +354,10 @@ Do not rebase shared local main or overwrite another session's uncommitted files
 
 Routine canonical checkout synchronization stays mechanical in the runner: after
 promotion, confirm remote main and let each computer's next wake fast-forward
-its clean canonical checkout, publish docs and hand the revision to blueprint,
-with no routine agent sync.
+its canonical checkout when it sits on canonical main with no tracked or staged
+changes and no untracked path colliding with incoming changes (leaving
+non-colliding untracked files untouched on disk), publish docs and hand the
+revision to blueprint, with no routine agent sync.
 
 When the runner emits `instrukt.upkeep.<area>.stalled` (`checkout`,
 `publication`, `graph_handoff`, `reclamation`, `proposals`,
@@ -366,11 +368,15 @@ cleared, and the event authorizes nothing by itself.
 
 - **Zero-loss clearing boundary:** Resolve automatically only obstructions
   proven lossless against current live state:
-  - **`checkout` (`local_changes`):** Re-verify live against `origin/<main>`
-    that every modified or untracked path in the canonical checkout matches
-    `origin/<main>` byte-for-byte (with deleted paths absent on `origin/<main>`
-    too). Only when that live check proves zero unique content exists, restore
-    the canonical checkout cleanly so the next runner wake fast-forwards it.
+  - **`checkout` (`local_changes`):** Distinguish blocking paths (tracked or
+    staged changes, and untracked paths colliding with incoming changes on
+    `origin/<main>`) from non-colliding untracked files, which stay untouched on
+    disk. Re-verify live against `origin/<main>` that every blocking path
+    matches `origin/<main>` byte-for-byte (with deleted tracked paths absent on
+    `origin/<main>` too). Only when that live check proves zero unique content
+    exists among the blocking paths, restore only those blocking paths cleanly —
+    leaving any non-colliding untracked files untouched — so the next runner
+    wake fast-forwards the checkout.
   - **`checkout` (`wrong_branch`):** Re-verify live that the canonical checkout
     is clean before switching back to the canonical branch.
   - **`checkout` (`diverged`):** Re-verify live that local `<main>` and
@@ -388,9 +394,10 @@ cleared, and the event authorizes nothing by itself.
     worktrees, blocked proposals, or unmet readiness finding; repair safe
     operational state when lossless, or escalate what requires operator action.
 - **Preserve unique work:** Whenever clearing an obstruction would discard
-  unique uncommitted edits, untracked files not present on `origin/<main>`, or
-  a diverged canonical branch whose tree differs from `origin/<main>`
-  (regardless of `unique_commits`), leave the canonical checkout
+  unique tracked or staged edits, a colliding untracked path whose content is
+  not held byte-for-byte on `origin/<main>`, any non-colliding untracked file
+  on disk, or a diverged canonical branch whose tree differs from
+  `origin/<main>` (regardless of `unique_commits`), leave the canonical checkout
   completely untouched and ask the host operator in this thread with the exact
   files or commits holding it back (`general/policy/human-contract`,
   `sdlc/policy/version-control-safety`).

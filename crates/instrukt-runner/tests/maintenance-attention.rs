@@ -400,11 +400,48 @@ fn checkout_observation_distinguishes_superseded_unique_absent_and_untracked() -
     let stalled = observe_stalled_checkout(&slug, &local)?;
     assert_eq!(stalled.remote_holds_changes, Some(false));
 
-    // 4. Restore superseded config.yaml, add untracked file not on origin/main -> Some(false).
+    // 4. Restore superseded config.yaml, add non-colliding untracked file absent on origin/main:
+    //    blocking paths exclude the non-colliding untracked file so remote_holds_changes stays Some(true).
     fsx::write(local.join("config.yaml"), "version: 2\n")?;
     fsx::write(local.join("scratch.txt"), "human notes\n")?;
     let stalled = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(
+        stalled.changed_paths,
+        vec!["config.yaml".to_owned(), "obsolete.txt".to_owned()]
+    );
+    assert_eq!(stalled.remote_holds_changes, Some(true));
+
+    // 5. Upstream adds colliding.txt; local untracked colliding.txt with differing content
+    //    is included in changed_paths (while non-colliding scratch.txt stays excluded) -> Some(false).
+    fsx::write(upstream.join("colliding.txt"), "remote content\n")?;
+    repo::git(&upstream, ["add", "colliding.txt"])?;
+    repo::git(&upstream, ["commit", "-m", "add colliding file"])?;
+    repo::git(&upstream, ["push", "origin", "main"])?;
+    fsx::write(local.join("colliding.txt"), "local unique\n")?;
+    let stalled = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(
+        stalled.changed_paths,
+        vec![
+            "colliding.txt".to_owned(),
+            "config.yaml".to_owned(),
+            "obsolete.txt".to_owned()
+        ]
+    );
     assert_eq!(stalled.remote_holds_changes, Some(false));
+
+    // 6. Once local colliding.txt matches origin/main byte-for-byte -> Some(true)
+    //    even while non-colliding scratch.txt remains on disk.
+    fsx::write(local.join("colliding.txt"), "remote content\n")?;
+    let stalled = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(
+        stalled.changed_paths,
+        vec![
+            "colliding.txt".to_owned(),
+            "config.yaml".to_owned(),
+            "obsolete.txt".to_owned()
+        ]
+    );
+    assert_eq!(stalled.remote_holds_changes, Some(true));
     Ok(())
 }
 

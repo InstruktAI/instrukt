@@ -10,7 +10,10 @@ use instrukt_core::git;
 use instrukt_core::ids::ProjectSlug;
 
 use crate::self_update::_state::redact_error;
-use crate::sources::{CANONICAL_REMOTE, MainObservation, SourceError, SyncRefusal};
+use crate::sources::{
+    CANONICAL_REMOTE, MainObservation, PorcelainEntry, SourceError, SyncRefusal, blocking_entries,
+    read_porcelain_status,
+};
 
 use super::{CheckoutRefusal, CheckoutStalled, UpkeepFact, UpkeepObservation, stuck_state_digest};
 
@@ -81,13 +84,55 @@ pub fn observe_checkout_sync_error(
 
     let refusal_kind = match refusal {
         SyncRefusal::LocalChanges => {
-            match porcelain_entries(root) {
-                Ok(entries) => {
-                    changed_paths = sorted_changed_paths(&entries);
-                    remote_holds_changes = remote_main
-                        .as_deref()
-                        .filter(|_| !entries.is_empty())
-                        .map(|rm| remote_holds_all_changes(root, rm, &entries));
+            match read_porcelain_status(root) {
+                Ok(status) => {
+                    let has_malformed = status.has_malformed_record;
+                    let entries = match (local_head.as_deref(), remote_main.as_deref()) {
+                        (Some(lh), Some(rm)) => match blocking_entries(root, status, lh, rm) {
+                            Ok(entries) => Some(entries),
+                            Err(err) => {
+                                tracing::warn!(
+                                    event = "maintenance_checkout_inspection_failed",
+                                    project = %project,
+                                    step = "blocking_local_changes",
+                                    error = %err
+                                );
+                                failure = Some(redact_error(&format!(
+                                    "blocking local-changes inspection failed: {err}"
+                                )));
+                                inspection_failed = true;
+                                None
+                            }
+                        },
+                        _ => {
+                            if status.entries.iter().any(PorcelainEntry::is_untracked) {
+                                inspection_failed = true;
+                                failure = Some(
+                                    "blocking local-changes inspection failed: missing local or remote head"
+                                        .to_owned(),
+                                );
+                            }
+                            Some(status.entries)
+                        }
+                    };
+                    if has_malformed {
+                        inspection_failed = true;
+                        if failure.is_none() {
+                            failure = Some(
+                                "working-tree status inspection found malformed porcelain record"
+                                    .to_owned(),
+                            );
+                        }
+                    }
+                    if let Some(entries) = entries {
+                        changed_paths = sorted_changed_paths(&entries);
+                        if !has_malformed {
+                            remote_holds_changes = remote_main
+                                .as_deref()
+                                .filter(|_| !entries.is_empty())
+                                .map(|rm| remote_holds_all_changes(root, rm, &entries));
+                        }
+                    }
                 }
                 Err(err) => {
                     tracing::warn!(
@@ -343,52 +388,7 @@ fn current_branch(root: &Path) -> Result<Option<String>, String> {
     }
 }
 
-struct StatusEntry {
-    index_status: u8,
-    path: String,
-    orig_path: Option<String>,
-}
-
-fn porcelain_entries(root: &Path) -> Result<Vec<StatusEntry>, String> {
-    let output = git::run_output(
-        root,
-        ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-    )
-    .map_err(|err| err.to_string())?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(format!("git status exited {}: {stderr}", output.status));
-    }
-    Ok(parse_porcelain_z(&output.stdout))
-}
-
-fn parse_porcelain_z(bytes: &[u8]) -> Vec<StatusEntry> {
-    let mut records = bytes.split(|b| *b == 0);
-    let mut entries = Vec::new();
-    while let Some(rec) = records.next() {
-        if rec.len() < 4 || rec[2] != b' ' {
-            continue;
-        }
-        let x = rec[0];
-        let y = rec[1];
-        let path = String::from_utf8_lossy(&rec[3..]).into_owned();
-        let orig_path = if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') {
-            records
-                .next()
-                .map(|orig| String::from_utf8_lossy(orig).into_owned())
-        } else {
-            None
-        };
-        entries.push(StatusEntry {
-            index_status: x,
-            path,
-            orig_path,
-        });
-    }
-    entries
-}
-
-fn sorted_changed_paths(entries: &[StatusEntry]) -> Vec<String> {
+fn sorted_changed_paths(entries: &[PorcelainEntry]) -> Vec<String> {
     let mut set = BTreeSet::new();
     for entry in entries {
         set.insert(entry.path.clone());
@@ -399,8 +399,11 @@ fn sorted_changed_paths(entries: &[StatusEntry]) -> Vec<String> {
     set.into_iter().collect()
 }
 
-fn remote_holds_all_changes(root: &Path, remote_main: &str, entries: &[StatusEntry]) -> bool {
+fn remote_holds_all_changes(root: &Path, remote_main: &str, entries: &[PorcelainEntry]) -> bool {
     for entry in entries {
+        if !entry.utf8_valid {
+            return false;
+        }
         if !path_matches_remote(root, remote_main, &entry.path, entry.index_status) {
             return false;
         }
@@ -699,8 +702,9 @@ mod tests {
     #[test]
     fn porcelain_z_parses_modified_untracked_and_renamed_paths() {
         let raw = b" M a file.txt\0?? untracked.txt\0R  new name.txt\0old name.txt\0";
-        let entries = parse_porcelain_z(raw);
-        let paths = sorted_changed_paths(&entries);
+        let status = crate::sources::parse_porcelain_z(raw);
+        assert!(!status.has_malformed_record);
+        let paths = sorted_changed_paths(&status.entries);
         assert_eq!(
             paths,
             vec![
