@@ -535,7 +535,7 @@ fn map_readonly_error(store: &'static str, path: &Path, err: rusqlite::Error) ->
     if matches!(
         err,
         rusqlite::Error::SqliteFailure(ffi, _)
-            if ffi.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK
+            if ffi.extended_code.get() == rusqlite::ffi::SQLITE_READONLY_ROLLBACK
     ) {
         return StoreError::RollbackPending {
             store,
