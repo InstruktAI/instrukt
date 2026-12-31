@@ -533,6 +533,36 @@ mod tests {
     }
 
     #[test]
+    fn an_instance_without_its_harness_is_unavailable() {
+        let mut facts = provider("codex", "codex", true);
+        facts["installed"] = json!(false);
+        let snapshot =
+            serde_json::from_value(json!({"providers": [facts], "settings": {}})).unwrap();
+        assert!(
+            translate(snapshot).providers[0]
+                .unavailable_reason
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_usage_window_names_the_one_model_family_it_is_limited_to() {
+        let mut facts = provider("claudeAgent", "claudeAgent", true);
+        facts["usageLimits"] = json!({"windows": [
+            {"id": "five_hour", "usedPercent": 40},
+            {"id": "seven_day_fable", "usedPercent": 100, "resetsAt": "2099-01-01T00:00:00Z"},
+        ]});
+        let snapshot =
+            serde_json::from_value(json!({"providers": [facts], "settings": {}})).unwrap();
+        let usage = &translate(snapshot).providers[0].usage;
+        let families: Vec<_> = usage.iter().map(|w| w.model_family.as_deref()).collect();
+        assert_eq!(families, [None, Some("fable")]);
+        assert_eq!(usage[0].resets_at, None);
+        assert_eq!(usage[1].resets_at, "2099-01-01T00:00:00Z".parse().ok());
+        assert!((usage[1].used_percent - 100.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
     fn ready_codex_with_unknown_openai_auth_is_available() {
         let facts = provider("codex", "codex", true);
         let snapshot =

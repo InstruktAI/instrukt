@@ -5,6 +5,7 @@ expression: "project.todo([\"list\"])"
 first-item · change · active · claimed here
 second-item · change · active · claimed here
 third-item · change · active
+fourth-item · change · active
 
 GitHub Projects — sorting reference for new views missing the “Updated” sort
 “Board” view — “Needs you” ascending (Yes first), then “Updated” descending (newest first).
