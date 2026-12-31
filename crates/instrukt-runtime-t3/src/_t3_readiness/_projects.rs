@@ -46,7 +46,7 @@ fn classify_projects_response(
     if !status.is_success() {
         return Err(ProjectsFetchError::Cause(ExecutionRootCause::Unreachable));
     }
-    live_projects(body).map_err(ProjectsFetchError::Cause)
+    parse_live_projects(body).map_err(ProjectsFetchError::Cause)
 }
 
 fn root_unavailable(checkout: &Path, cause: ExecutionRootCause) -> RuntimeError {
@@ -124,7 +124,7 @@ fn fetch_live_projects(
     classify_projects_response(status, &text)
 }
 
-fn live_projects(text: &str) -> Result<Vec<LiveProject>, ExecutionRootCause> {
+fn parse_live_projects(text: &str) -> Result<Vec<LiveProject>, ExecutionRootCause> {
     let malformed = ExecutionRootCause::MalformedMetadata;
     let snapshot: serde_json::Value = serde_json::from_str(text).map_err(|_| malformed)?;
     let mut live = Vec::new();
@@ -175,48 +175,64 @@ pub(crate) fn exact_project_id(
     lease: Option<&ReadTokenLease>,
     checkout: &Path,
 ) -> Result<Option<String>, RuntimeError> {
+    project_id_at(&live_projects(home, env, lease), checkout)
+}
+
+/// The id of the one project of a listing rooted exactly at `checkout`; a
+/// listing that could not be had names its cause for `checkout`.
+pub(crate) fn project_id_at(
+    projects: &Result<Vec<LiveProject>, ExecutionRootCause>,
+    checkout: &Path,
+) -> Result<Option<String>, RuntimeError> {
+    match projects {
+        Ok(projects) => exact_project_id_in(projects, checkout),
+        Err(cause) => Err(root_unavailable(checkout, *cause)),
+    }
+}
+
+/// T3's live projects, as its server lists them now.
+pub(crate) fn live_projects(
+    home: &Home,
+    env: &Env,
+    lease: Option<&ReadTokenLease>,
+) -> Result<Vec<LiveProject>, ExecutionRootCause> {
     let endpoint = server_endpoint(home, env).map_err(|_| {
-        let cause = if crate::_t3_home::T3Home::discover(home, env)
+        if crate::_t3_home::T3Home::discover(home, env)
             .descriptor()
             .exists()
         {
             ExecutionRootCause::MalformedMetadata
         } else {
             ExecutionRootCause::Unreachable
-        };
-        root_unavailable(checkout, cause)
+        }
     })?;
-    let projects = if let Some(lease) = lease {
+    if let Some(lease) = lease {
         let token = lease
             .get_or_issue(TIMEOUT)
-            .map_err(|_| root_unavailable(checkout, ExecutionRootCause::Unreachable))?;
-        match fetch_live_projects(&endpoint, &token.secret) {
-            Ok(projects) => projects,
+            .map_err(|_| ExecutionRootCause::Unreachable)?;
+        return match fetch_live_projects(&endpoint, &token.secret) {
             Err(ProjectsFetchError::Unauthorized) => {
                 lease.invalidate_if_matching(&token.secret);
                 let fresh = lease
                     .get_or_issue(TIMEOUT)
-                    .map_err(|_| root_unavailable(checkout, ExecutionRootCause::Unreachable))?;
+                    .map_err(|_| ExecutionRootCause::Unreachable)?;
                 fetch_live_projects(&endpoint, &fresh.secret)
-                    .map_err(|err| root_unavailable(checkout, err.into_cause()))?
             }
-            Err(err) => return Err(root_unavailable(checkout, err.into_cause())),
+            fetched => fetched,
         }
-    } else {
-        let token = Token::issue_scoped(
-            &Issuing::default(),
-            "orchestration:read",
-            "instrukt-project-snapshot",
-        )
-        .map_err(|_| root_unavailable(checkout, ExecutionRootCause::Unreachable))?;
-        let result = fetch_live_projects(&endpoint, &token.secret)
-            .map_err(|err| root_unavailable(checkout, err.into_cause()));
-        if let Err(cleanup) = token.revoke_quick() {
-            tracing::warn!(event = "t3_project_snapshot_token_cleanup_failed", %cleanup);
-        }
-        result?
-    };
-    exact_project_id_in(&projects, checkout)
+        .map_err(ProjectsFetchError::into_cause);
+    }
+    let token = Token::issue_scoped(
+        &Issuing::default(),
+        "orchestration:read",
+        "instrukt-project-snapshot",
+    )
+    .map_err(|_| ExecutionRootCause::Unreachable)?;
+    let fetched = fetch_live_projects(&endpoint, &token.secret);
+    if let Err(cleanup) = token.revoke_quick() {
+        tracing::warn!(event = "t3_project_snapshot_token_cleanup_failed", %cleanup);
+    }
+    fetched.map_err(ProjectsFetchError::into_cause)
 }
 
 pub(crate) fn resolve_launch(
@@ -453,7 +469,7 @@ mod tests {
 
     use super::{
         LiveProject, ProjectsFetchError, classify_projects_response, exact_project_id_in,
-        live_projects,
+        parse_live_projects,
     };
 
     fn snapshot_of(roots: &[(&str, &Path, bool)]) -> Vec<LiveProject> {
@@ -463,7 +479,7 @@ mod tests {
                 json!({"id": id, "workspaceRoot": root, "deletedAt": if *deleted { json!("2026-11-01T00:00:00Z") } else { json!(null) }})
             })
             .collect();
-        live_projects(&json!({ "projects": projects }).to_string()).unwrap()
+        parse_live_projects(&json!({ "projects": projects }).to_string()).unwrap()
     }
 
     #[test]

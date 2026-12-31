@@ -259,6 +259,19 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         mode: ExecutionRootMode,
     ) -> Result<ExecutionRootStatus, RuntimeError>;
 
+    /// [`Self::execution_root`] for each of `roots`, in their order. A runtime
+    /// that answers from a listing of its projects reads it once for all.
+    fn execution_roots(
+        &self,
+        roots: &[&Path],
+        mode: ExecutionRootMode,
+    ) -> Vec<Result<ExecutionRootStatus, RuntimeError>> {
+        roots
+            .iter()
+            .map(|root| self.execution_root(root, mode))
+            .collect()
+    }
+
     fn delivery_realization(&self) -> DeliveryRealization;
 
     fn supports(&self, capability: Capability) -> bool;
