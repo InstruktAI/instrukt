@@ -126,19 +126,27 @@ impl Invocation<'_> {
             if phase.outcome == TickOutcome::Busy {
                 return Ok(TickOutcome::Busy);
             }
-            if crate::history::enabled(self.home).map_err(RunnerError::from)? {
-                let _ = launch(Maintenance::History)?;
-            }
-            let _ = launch(Maintenance::Activity)?;
+            // Read again, since the tick can have changed what is admitted.
+            // Every worker is decided on from this one read, before any starts.
             let admitted_after_tick = Admitted::load(self.home)
+                .map_err(|error| crate::history::HistoryError::Source(error.to_string()))
                 .map_err(RunnerError::from)?
                 .generation;
+            let history_needed = admitted_after_tick
+                .history_enabled()
+                .map_err(RunnerError::from)?;
             let helpdesk_retention_needed = self.home.helpdesk_db_file().exists()
                 || admitted_after_tick
                     .companies()
                     .iter()
                     .any(|c| c.jailed_runtime.is_some());
-            if admitted_after_tick.thread_retention().is_some() || helpdesk_retention_needed {
+            let retention_needed =
+                admitted_after_tick.thread_retention().is_some() || helpdesk_retention_needed;
+            if history_needed {
+                let _ = launch(Maintenance::History)?;
+            }
+            let _ = launch(Maintenance::Activity)?;
+            if retention_needed {
                 let _ = launch(Maintenance::Retention)?;
             }
             if phase.feedback_due {
