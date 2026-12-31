@@ -73,6 +73,7 @@ fn reason(outcome: &Outcome) -> String {
         Outcome::NotDelivered => "the request could not be delivered".to_owned(),
         Outcome::StoreFailed => "the store failed while its answer was awaited".to_owned(),
         Outcome::NoAnswer => "answering after the wait ends".to_owned(),
+        Outcome::Away => "no answer, and not seen running for over five minutes".to_owned(),
         Outcome::Incompatible(refusal) => {
             let why = match refusal {
                 CompatibilityRefusal::Protocol {
@@ -222,6 +223,7 @@ pub fn covering(asked: &Asked<'_>) -> Result<Report, Refused> {
                     QueryOptions {
                         requirements: QueryRequirements::baseline(),
                         members: record.as_ref(),
+                        now: Some(asked.now),
                     },
                 )
                 .unwrap_or_else(|error| {
@@ -438,6 +440,7 @@ pub fn query_covering(
                     QueryOptions {
                         requirements: QueryRequirements::baseline(),
                         members: record.as_ref(),
+                        now: Some(now),
                     },
                 )
                 .unwrap_or_else(|error| {

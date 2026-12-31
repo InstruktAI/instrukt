@@ -102,6 +102,9 @@ rejection pass.)
        confirms from `instrukt todo show {slug}` that active build-entry
        standing (`--build-started`, no active hold or missing sign-off) holds
        and reports back to `todo-owner` if missing.
+   - Before writing any test, settle its design under `sdlc/policy/testing` and
+     the project test-design rules it names, and record it with the design note
+     in `log` or in the commit body.
    - Before writing scenario-bound tests (including on a thin slice that binds
      a scenario), apply `sdlc/policy/testing`: on continuing-owner `change` or
      `bug` work (without a separate specialist planner pass), author any

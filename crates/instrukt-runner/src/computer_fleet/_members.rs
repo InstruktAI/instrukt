@@ -8,7 +8,7 @@
 
 use async_nats::jetstream::{ErrorCode, kv};
 use instrukt_core::machine::MachineId;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize as _, Serialize};
 use serde_json::{Map, Value};
 
@@ -18,6 +18,11 @@ use crate::transport::{NatsClient, NatsError};
 
 /// The record's bucket.
 const MEMBERS: &str = "instrukt_fleet_members";
+
+/// How long after a member was last seen it counts as away. A running member
+/// writes its entry at least once a minute; the rest is room for a long wake
+/// and for clocks that differ.
+const AWAY_AFTER: SignedDuration = SignedDuration::from_mins(5);
 
 /// The entry keys an advertisement is read from; none present is an entry
 /// written before advertisement.
@@ -55,6 +60,18 @@ pub enum LastSeen {
     At(Timestamp),
     /// The entry's time cannot be read.
     Unknown,
+}
+
+impl LastSeen {
+    /// Whether a member last seen then is away at `now`: its runner has let
+    /// its entry grow older than a running one does. An unknown time, or one
+    /// after `now`, says nothing of the kind.
+    pub(super) fn is_away(self, now: Timestamp) -> bool {
+        match self {
+            Self::At(seen) => now.duration_since(seen) > AWAY_AFTER,
+            Self::Unknown => false,
+        }
+    }
 }
 
 /// What a member's entry says of its compatibility.
@@ -308,6 +325,20 @@ mod tests {
 
     fn capability(name: &str) -> Capability {
         Capability::parse(name).unwrap()
+    }
+
+    #[test]
+    fn a_member_is_away_once_its_entry_is_older_than_a_running_one_keeps_it() {
+        let after = |seconds| seen() + jiff::SignedDuration::from_secs(seconds);
+        assert!(!LastSeen::At(seen()).is_away(after(60)));
+        assert!(LastSeen::At(seen()).is_away(after(3600)));
+    }
+
+    #[test]
+    fn a_member_whose_clock_runs_ahead_or_cannot_be_read_is_not_away() {
+        let before = seen() - jiff::SignedDuration::from_secs(3600);
+        assert!(!LastSeen::At(seen()).is_away(before));
+        assert!(!LastSeen::Unknown.is_away(seen()));
     }
 
     #[test]

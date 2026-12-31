@@ -27,7 +27,8 @@ const C: &str = "cccccccccccccccc";
 const D: &str = "dddddddddddddddd";
 const E: &str = "eeeeeeeeeeeeeeee";
 const NOW: &str = "2030-01-15T09:00:00Z";
-const SEEN: &str = "2030-01-15T08:00:00Z";
+/// When the peers were last seen: a minute before [`NOW`], as running ones are.
+const SEEN: &str = "2030-01-15T08:59:00Z";
 const MEMBERS: &str = "instrukt_fleet_members";
 const STREAM: &str = "INSTRUKT_FLEET";
 const RETIRED: &str = "fleet.membership.metadata";

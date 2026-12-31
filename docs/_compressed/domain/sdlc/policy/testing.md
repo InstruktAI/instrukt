@@ -1,5 +1,5 @@
 ---
-source_sha256: e466500ecb471e6f0b87dcd32c1d1b650c497aa4c12a414c4541948861dd8e1d
+source_sha256: 5e89ad608607840883bc0068f96e5679a7298ec05aa39dc8d78fa5989125f67f
 model: claude-opus-5-6
 ---
 - MUST default test authorship for every SDLC delivery adding/changing scenario-bound behavior; all mandates apply unless explicit project-scope opt-out (`general/policy/conflict-resolution`): frozen corpus (no new tests) | no corpus.
@@ -20,6 +20,8 @@ model: claude-opus-5-6
 ## Levels
 - MUST choose owner and smallest real boundary exposing specific production mistake and observable result; value decision beside owner when units admitted; representative distinct risks.
 - MUST skip proposed check when compiler, declaration, dependency guarantee or existing test already supplies same protection, or when there is no distinct credible failure worth maintaining; required scenario, migration, smoke and live-verification evidence still applies.
+- MUST settle before writing the test's code, per test: mistake it catches, smallest boundary that catches it, what it shares with existing tests and, for a test of the assembled product, which part of the assembly a smaller test would leave out; record where the route already records design (design note | plan's test evidence | commit body).
+- project extension point `project/<slug>/policy/test-design` = project's own rules for choosing, sharing and bounding the cost of its tests; listed in `docs/project/index.yaml` -> MUST read it before settling the above and before reviewing a test; absent -> say so in that record and apply this policy alone.
 - MUST functional enter real caller surface, exercise real in-process chain, fake only process/network boundary (`sdlc/concept/functional-test-boundary`); use full journey for failures independently correct parts can still produce; judge wider setup by failure escaping smaller proof.
 - MUST smoke small set of machine-checkable wiring facts (registered services, mounted routes, subscribed bus, one request end to end); startup without crash insufficient; existing journey observing same wiring failure supplies smoke proof.
 - MUST exercise owned interaction with real caller and collaborator; retain store, broker, time sampling or lifecycle when semantics matter; doubles outside claimed interaction only; retain broader proof until feasible narrower replacement catches failure.

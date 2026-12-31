@@ -32,6 +32,9 @@ url.workspace = true
 walkdir.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+nix.workspace = true
+
 [dev-dependencies]
 insta.workspace = true
 proptest.workspace = true

@@ -94,7 +94,7 @@ pub(super) fn merge(home: &Home, search: &super::Search<'_>) -> Result<SearchRes
                 Operation::RemoteSearch,
                 &HistoryError::Fleet("the store failed while the answer was awaited"),
             )),
-            Outcome::NoAnswer => result.failures.push(unanswered(
+            Outcome::NoAnswer | Outcome::Away => result.failures.push(unanswered(
                 "computer did not answer before the search deadline".into(),
             )),
             Outcome::Incompatible(refusal) => result.failures.push(unanswered(refused(&refusal))),
