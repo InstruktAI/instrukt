@@ -301,6 +301,13 @@ pub fn slack_settings(members: &str, extra: &str) -> String {
     )
 }
 
+/// The same declaration with [`MEMBERS`], as the company document holds it.
+fn slack_declarations(extra: &str) -> String {
+    format!(
+        "members: {MEMBERS}\nconnectors: {{slack: {{handle: '@acme', app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'{extra}}}}}\n"
+    )
+}
+
 /// Publishes the procedure conversations start from: one declaring the
 /// role `company-agent`, in a domain of a docs project of its own. The
 /// docs project keeps no history, so it adds no installation demand of
@@ -336,6 +343,66 @@ pub fn publish_company_procedure_answering(env: &TestEnv, subscriptions: &str) {
         ],
     );
     documented::sync(env, &docs);
+}
+
+/// The home of [`COMPANY`] as [`company_home`] leaves it, with `settings` as
+/// its declarations: written at once, for a test that starts where the
+/// operator's commands have ended.
+fn written_company_home(env: &TestEnv, settings: &str) {
+    use instrukt_core::config::{COMPANY_SCHEMA_VERSION, SecretSource, set_secret_in};
+
+    let home = Home::at_user_home(env.home().into());
+    let slug = ProjectSlug::parse(COMPANY).unwrap();
+    let dir = home.company_dir(&slug);
+    // An onboarded company's home has its runtime project.
+    env.place_company_project(COMPANY);
+    let document = dir.join("company.yaml");
+    let identity = format!("schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: {COMPANY}\n");
+    std::fs::write(&document, &identity).unwrap();
+    // The document is there, so this only ignores what stays on the computer.
+    instrukt_core::config::write_company_settings(&dir, &slug).unwrap();
+    // A secret is stored for a valid company only, and this process knows no
+    // connector kinds: the declarations follow.
+    let source = SecretSource::Company(slug);
+    set_secret_in(&home, &source, "SLACK_APP_TOKEN", APP_TOKEN).unwrap();
+    set_secret_in(&home, &source, "SLACK_BOT_TOKEN", BOT_TOKEN).unwrap();
+    std::fs::write(&document, format!("{identity}{settings}")).unwrap();
+    env.git(&dir, ["init", "--quiet", "--initial-branch=main"]);
+    env.git(&dir, ["add", ".gitignore", "company.yaml"]);
+    env.git(&dir, ["commit", "--quiet", "-m", "init company"]);
+}
+
+/// The procedure of [`publish_company_procedure`] as its publication leaves
+/// it, beside what the home already holds.
+fn written_company_procedure(env: &TestEnv) {
+    use instrukt_core::index::GlobalIndex;
+
+    let home = Home::at_user_home(env.home().into());
+    let path = "assistance/procedure/company-assistance.md";
+    let description = "Assist a company's people in their conversations.";
+    let snippet = home.root().join("docs").join(path);
+    std::fs::create_dir_all(snippet.parent().unwrap()).unwrap();
+    std::fs::write(
+        snippet,
+        documented::snippet(
+            "procedure",
+            "Company Assistance",
+            description,
+            "role: company-agent\n",
+            &[],
+            "Carry out the message that addresses you.\n",
+        ),
+    )
+    .unwrap();
+    let mut index = GlobalIndex::load(&home).unwrap().unwrap_or_default();
+    index.snippets.push(
+        serde_yaml_ng::from_str(&format!(
+            "id: assistance/procedure/company-assistance\ndescription: {description}\ntype: procedure\nscope: global\ndomain: assistance\npath: {path}\nsource_project: assistance-docs\nrole: company-agent\n"
+        ))
+        .unwrap(),
+    );
+    std::fs::create_dir_all(home.state_dir()).unwrap();
+    std::fs::write(home.index_file(), serde_yaml_ng::to_string(&index).unwrap()).unwrap();
 }
 
 impl Company {
@@ -377,13 +444,7 @@ impl Company {
             ),
         )
         .unwrap();
-        company_home(
-            &company.env,
-            COMPANY,
-            APP_TOKEN,
-            BOT_TOKEN,
-            &slack_settings(MEMBERS, extra),
-        );
+        written_company_home(&company.env, &slack_declarations(extra));
         company.publish_procedure();
         company
     }
@@ -416,13 +477,7 @@ impl Company {
             ),
         )
         .unwrap();
-        company_home(
-            &company.env,
-            COMPANY,
-            APP_TOKEN,
-            BOT_TOKEN,
-            &slack_settings(MEMBERS, extra),
-        );
+        written_company_home(&company.env, &slack_declarations(extra));
         company
     }
 
@@ -444,93 +499,12 @@ impl Company {
         }
     }
 
-    /// A company with its configuration and published procedure already in
-    /// place. The recovery scenarios start after configuration and publication.
-    pub fn prepared_for_recovery(env: TestEnv) -> Self {
-        use instrukt_core::config::{
-            COMPANY_SCHEMA_VERSION, GLOBAL_SCHEMA_VERSION, SecretSource, set_secret_in,
-        };
-        use instrukt_core::index::GlobalIndex;
-
-        let mut company = Self::with_fakes(env);
-        let nats_decl = company.attach_nats();
-        let home = Home::at_user_home(company.env.home().into());
-        let slug = ProjectSlug::parse(COMPANY).unwrap();
-        std::fs::write(
-            home.root().join("instrukt.yaml"),
-            format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n{nats_decl}"
-            ),
-        )
-        .unwrap();
-        let company_path = home.company_dir(&slug);
-        std::fs::create_dir_all(&company_path).unwrap();
-        company.env.place_company_project(COMPANY);
-        let config = company_path.join("company.yaml");
-        let identity = format!("schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: {COMPANY}\n");
-        std::fs::write(&config, &identity).unwrap();
-        let source = SecretSource::Company(slug);
-        set_secret_in(&home, &source, "SLACK_APP_TOKEN", APP_TOKEN).unwrap();
-        set_secret_in(&home, &source, "SLACK_BOT_TOKEN", BOT_TOKEN).unwrap();
-        std::fs::write(
-            config,
-            format!(
-                "{identity}members: {MEMBERS}\nconnectors: {{slack: {{handle: '@acme', app_token: '${{SLACK_APP_TOKEN}}', bot_token: '${{SLACK_BOT_TOKEN}}'}}}}\n",
-            ),
-        ).unwrap();
-        instrukt_core::config::write_company_settings(
-            &company_path,
-            &ProjectSlug::parse(COMPANY).unwrap(),
-        )
-        .unwrap();
-        company
-            .env
-            .git(&company_path, ["init", "--quiet", "--initial-branch=main"]);
-        company
-            .env
-            .git(&company_path, ["add", ".gitignore", "company.yaml"]);
-        company.env.git(
-            &company_path,
-            ["commit", "--quiet", "--allow-empty", "-m", "init company"],
-        );
-
-        let procedure = "assistance/procedure/company-assistance.md";
-        let description = "Assist a company's people in their conversations.";
-        let snippet = home.root().join("docs").join(procedure);
-        std::fs::create_dir_all(snippet.parent().unwrap()).unwrap();
-        std::fs::write(
-            snippet,
-            documented::snippet(
-                "procedure",
-                "Company Assistance",
-                description,
-                "role: company-agent\n",
-                &[],
-                "Carry out the message that addresses you.\n",
-            ),
-        )
-        .unwrap();
-        let mut index = GlobalIndex::default();
-        index.snippets.push(
-            serde_yaml_ng::from_str(concat!(
-                "id: assistance/procedure/company-assistance\n",
-                "description: Assist a company's people in their conversations.\n",
-                "type: procedure\n",
-                "scope: global\n",
-                "domain: assistance\n",
-                "path: assistance/procedure/company-assistance.md\n",
-                "source_project: assistance-docs\n",
-                "role: company-agent\n",
-            ))
-            .unwrap(),
-        );
-        let state = home.root().join("state");
-        std::fs::create_dir_all(&state).unwrap();
-        std::fs::write(
-            state.join("index.yaml"),
-            serde_yaml_ng::to_string(&index).unwrap(),
-        )
-        .unwrap();
+    /// The company as [`Self::new`] makes it, for a test that starts where
+    /// configuration and publication have ended: history is off, and the
+    /// procedure is there without the docs project that published it.
+    pub fn prepared(extra: &str) -> Self {
+        let company = Self::without_procedure(TestEnv::new(), ", history: false", "", extra);
+        written_company_procedure(&company.env);
         company
     }
 
@@ -981,12 +955,32 @@ impl Company {
         thread["messages"][n]["busy"].as_bool().unwrap_or(false)
     }
 
-    /// The conversations `instrukt events status` reports with pending work
-    /// or failures.
-    /// The conversations section of `instrukt events status`, read while the
-    /// state database reads.
+    /// The operator's clock of this company's programs.
+    fn now(&self) -> jiff::Timestamp {
+        let Some(set) = self.env.injected("INSTRUKT_NOW") else {
+            return jiff::Timestamp::now();
+        };
+        match set.strip_prefix('@') {
+            Some(file) => std::fs::read_to_string(file)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap(),
+            None => set.parse().unwrap(),
+        }
+    }
+
+    /// The conversations section of `instrukt events status`, read as that
+    /// command reads it, while the state database reads. Waits ask this: the
+    /// command inspects the whole installation each time. What the operator is
+    /// shown is asserted through [`Self::status`].
     pub fn conversations(&self) -> Conversations {
-        serde_json::from_value(self.status()["conversations"].clone()).unwrap()
+        let home = Home::at_user_home(self.env.home().into());
+        let status = instrukt_company::conversations::status_at(&home, self.now()).unwrap();
+        Conversations {
+            connectors: status.connectors,
+            conversations: status.conversations.unwrap(),
+        }
     }
 
     /// `instrukt events status --json`.

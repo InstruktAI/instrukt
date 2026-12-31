@@ -30,7 +30,7 @@ fn collect_files(root: &Path, out: &mut Vec<std::path::PathBuf>) {
 #[test]
 fn voice_messages_are_transcribed_redelivered_and_never_leaked()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     let now: jiff::Timestamp = "2026-11-20T12:00:00Z".parse()?;
     let mut clock = OperatorClock::on(&mut c.env, &now.to_string());
 
@@ -529,7 +529,7 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
 #[test]
 fn non_audio_attachments_are_delivered_readable_and_undeliverable_files_are_marked()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     let pdf_bytes = b"%PDF-1.7-INVOICE-PAYLOAD";
     let md_bytes = b"# Company Notes\nRevenue grew 20%.\n";
 
@@ -653,7 +653,7 @@ fn non_audio_attachments_are_delivered_readable_and_undeliverable_files_are_mark
 #[test]
 fn voice_transcript_echo_posts_before_turn_excludes_context_and_handles_edge_cases()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     let now: jiff::Timestamp = "2026-11-20T12:00:00Z".parse()?;
     let mut clock = OperatorClock::on(&mut c.env, &now.to_string());
 

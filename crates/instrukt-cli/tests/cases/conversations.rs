@@ -46,7 +46,7 @@ fn destinations(c: &Company) -> Vec<(String, Option<String>)> {
 fn a_members_question_is_answered_in_that_conversation_and_nowhere_else() {
     // History is off, so the conversation relay is the stand-in's only
     // source reader while the runner runs.
-    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    let mut c = Company::prepared("");
     // The machine's and the company's secrets files hold values that are
     // also ordinary words of the answer, as a secret value can be an
     // everyday word: a machine login named `instrukt` is one.
@@ -177,7 +177,7 @@ fn a_members_question_is_answered_in_that_conversation_and_nowhere_else() {
 // spec: project/instrukt/spec/feature/company/conversations UC-CV3
 #[test]
 fn two_members_in_one_conversation_each_have_their_own_turn_in_order() {
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     c.run();
     let root = c
         .slack
@@ -256,7 +256,7 @@ fn two_members_in_one_conversation_each_have_their_own_turn_in_order() {
 // spec: project/instrukt/spec/feature/company/conversations UC-CV4
 #[test]
 fn a_person_who_is_not_one_of_the_companys_own_receives_one_fixed_reply_and_no_session_starts() {
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     // The runner's clock stands still, so the wait Slack names passes only
     // when the test moves it.
     let mut clock = common::clock::OperatorClock::on(&mut c.env, "2030-01-01T09:00:00Z");
@@ -305,7 +305,7 @@ fn a_person_who_is_not_one_of_the_companys_own_receives_one_fixed_reply_and_no_s
     c.finish_turn(&asked_session, 0, "Yes.");
     wait("Steven's opening turn settled", || {
         c.answer_bodies().len() == 1
-            && retained_conversations(&c)
+            && c.conversations()
                 .conversations
                 .iter()
                 .all(|row| row.conversation != format!("{channel}/{asked}"))
@@ -541,7 +541,7 @@ fn wait_for_answer_fixture(what: &str, condition: impl FnMut() -> bool) {
 }
 
 fn answer_recovery_company(debug: bool) -> (Company, std::path::PathBuf) {
-    let mut c = Company::prepared_for_recovery(common::TestEnv::new());
+    let mut c = Company::prepared("");
     if debug {
         c.env.set_env("INSTRUKT_LOG_LEVEL", "debug");
     }
@@ -764,7 +764,7 @@ fn a_member_gets_the_answer_after_the_assistants_work_failed() {
     assert_eq!(c.runtime.message_count(&session), 3);
     let destination = format!("{channel}/{parent}");
     let failures = |c: &Company| {
-        retained_conversations(c)
+        c.conversations()
             .conversations
             .into_iter()
             .filter(|row| row.conversation == destination)
@@ -1126,7 +1126,7 @@ fn a_live_deletion_is_confirmed_once_across_relay_passes() {
 }
 
 fn conversation_failures(c: &Company) -> Vec<String> {
-    retained_conversations(c)
+    c.conversations()
         .conversations
         .into_iter()
         .filter(|row| row.conversation == "D30")
@@ -1741,69 +1741,10 @@ fn a_member_can_keep_asking_after_the_assistant_fails_to_answer() {
     insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Yes, two changes.");
 }
 
-/// Publish once per test process. Each scenario gets its own home, Slack,
-/// T3 database, local NATS server, and runner, with only the immutable
-/// company settings and published procedure copied.
-fn prepared_status_company() -> Company {
-    struct FixtureFile {
-        path: &'static str,
-        content: Vec<u8>,
-        permissions: std::fs::Permissions,
-    }
-    static FILES: std::sync::OnceLock<Vec<FixtureFile>> = std::sync::OnceLock::new();
-    let files = FILES.get_or_init(|| {
-        let template = Company::without_nats(common::TestEnv::new(), ", history: false", "", "");
-        [
-            "companies/acme/company.yaml",
-            "companies/acme/secrets.env",
-            "state/index.yaml",
-            "docs/assistance/procedure/company-assistance.md",
-        ]
-        .into_iter()
-        .map(|path| {
-            let source = template.env.instrukt_home().join(path);
-            FixtureFile {
-                path,
-                content: std::fs::read(&source).unwrap(),
-                permissions: std::fs::metadata(source).unwrap().permissions(),
-            }
-        })
-        .collect()
-    });
-    let mut company = Company::with_fakes(common::TestEnv::new());
-    let nats_decl = company.attach_nats();
-    std::fs::create_dir_all(company.env.instrukt_home()).unwrap();
-    std::fs::write(
-        company.env.instrukt_home().join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n{nats_decl}",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    for file in files {
-        let path = company.env.instrukt_home().join(file.path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, &file.content).unwrap();
-        std::fs::set_permissions(path, file.permissions.clone()).unwrap();
-    }
-    // The copied company is onboarded: its home has its runtime project.
-    company.env.place_company_project(COMPANY);
-    let company_dir = company.env.instrukt_home().join("companies").join(COMPANY);
-    company
-        .env
-        .git(&company_dir, ["init", "--quiet", "--initial-branch=main"]);
-    company.env.git(&company_dir, ["add", "company.yaml"]);
-    company
-        .env
-        .git(&company_dir, ["commit", "--quiet", "-m", "init company"]);
-    company
-}
-
 /// A company whose conversations run on a runner under the operator's clock
 /// in the file it returns, set to `at`.
 fn status_company(at: jiff::Timestamp) -> (Company, std::path::PathBuf) {
-    let mut c = prepared_status_company();
+    let mut c = Company::prepared("");
     let clock = c.env.path("clock");
     set_clock(&clock, at);
     c.env
@@ -2006,7 +1947,7 @@ fn a_queued_turn_acceptance_closes_the_unavailable_interval() {
 #[cfg(debug_assertions)]
 #[test]
 fn a_completed_turn_is_read_again_after_a_locked_read() {
-    let mut c = prepared_status_company();
+    let mut c = Company::prepared("");
     c.env.set_env("INSTRUKT_LOG_LEVEL", "debug");
     c.env.set_env("INSTRUKT_NOW", "2026-11-19T10:00:00Z");
     c.run();
@@ -2032,7 +1973,7 @@ fn a_completed_turn_is_read_again_after_a_locked_read() {
 
     c.runtime.flag("show-failure", true);
     wait("the relay reports the observation outage", || {
-        retained_conversations(&c)
+        c.conversations()
             .conversations
             .iter()
             .any(|row| !row.failures.is_empty())
@@ -2049,7 +1990,7 @@ fn a_completed_turn_is_read_again_after_a_locked_read() {
     crate::fixtures::conversing::wait_until(
         "operator status to clear its stale answer-read error",
         std::time::Duration::from_secs(20),
-        || retained_conversations(&c).conversations.is_empty(),
+        || c.conversations().conversations.is_empty(),
     );
     assert!(c.conversations().conversations.is_empty());
 }
@@ -2064,7 +2005,7 @@ fn a_failed_scan_resumes_without_repeating_saved_messages() {
     use instrukt_core::state_db::rusqlite::Connection;
     use std::os::unix::fs::PermissionsExt as _;
 
-    let mut c = Company::prepared_for_recovery(common::TestEnv::new());
+    let mut c = Company::prepared("");
     let notify_log = c.env.path("anomaly.log");
     let notify_script = c.env.path("notify.sh");
     std::fs::write(
@@ -2418,7 +2359,7 @@ fn company_validation_names_the_missing_published_procedure() {
 
 #[test]
 fn company_validation_names_the_blank_token() {
-    let c = Company::new("");
+    let c = Company::prepared("");
     let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
     let secrets = home.company_dir(&c.company()).join("secrets.env");
     std::fs::write(
@@ -2435,7 +2376,7 @@ fn company_validation_names_the_blank_token() {
 
 #[test]
 fn events_status_names_the_missing_slack_scope() {
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     c.slack.scopes(Some("app_mentions:read,chat:write,channels:history,groups:history,groups:read,im:history,im:read,users:read,users:read.email"));
     c.start_runner();
     let missing_scope = || {
@@ -2457,10 +2398,11 @@ fn events_status_names_the_missing_slack_scope() {
 // spec: project/instrukt/spec/feature/company/conversations UC-CV12
 #[test]
 fn a_member_is_answered_while_a_projects_event_responses_are_not_admitted() {
-    // Deadlock-free onboarding: `config patch --company` succeeded without global
+    // Deadlock-free onboarding: `config patch --company` succeeds without global
     // `nats`, while `config validate --company` and runner admission withhold the
     // connector naming `instrukt install`.
     let no_nats = Company::without_nats(common::TestEnv::new(), ", history: false", "", "");
+    patch_company(&no_nats.env, COMPANY, "profiles: [claude]");
     let missing_nats = company_validation(&no_nats);
     insta::assert_snapshot!(no_nats.env.normalized_text(&missing_nats), @"[TMP]/home/.instrukt/companies/acme/company.yaml: connectors: company `acme` declares connectors and needs local messaging transport (`nats`), which is not declared in the global layer; run `instrukt install`");
     let no_nats_status = no_nats.status();
@@ -2724,7 +2666,7 @@ fn uninstalled(c: &Company, profile: &str) {
 
 #[test]
 fn a_company_without_matching_choices_keeps_the_opening_pending() {
-    let mut c = Company::prepared_for_recovery(common::TestEnv::new());
+    let mut c = Company::prepared("");
     std::fs::write(
         c.env.instrukt_home().join("agents.yaml"),
         "schema_version: 5\ndefault: {candidates: [{profile: codex, model: gpt-6.1-sol}]}\nroles: {company-agent: {candidates: [{profile: codex, model: gpt-6.1-sol}]}}\n",
@@ -2734,7 +2676,7 @@ fn a_company_without_matching_choices_keeps_the_opening_pending() {
     c.run();
     c.slack.direct("D30", "USTEVEN", "When do we ship?");
     wait("the pending opening has a delivery failure", || {
-        retained_conversations(&c)
+        c.conversations()
             .conversations
             .iter()
             .any(|row| !row.failures.is_empty())
@@ -2759,7 +2701,7 @@ fn a_company_without_matching_choices_keeps_the_opening_pending() {
 // order before any observation), even when the runner refresh fails.
 #[test]
 fn a_failing_t3_cli_does_not_refuse_a_start() {
-    let mut c = Company::prepared_for_recovery(common::TestEnv::new());
+    let mut c = Company::prepared("");
     // The company reverses the account priority, including a routed-only choice.
     std::fs::write(c.env.instrukt_home().join("agents.yaml"),
         "schema_version: 5\nroles: {company-agent: {candidates: [{profile: codex, model: gpt-6.1-sol, effort: high}, {profile: claude, model: claude-opus-5-5, effort: high, company_only: true}]}}").unwrap();
@@ -2796,7 +2738,7 @@ fn a_failing_t3_cli_does_not_refuse_a_start() {
 // held establishes that the caller does not wait on that worker.
 #[test]
 fn a_start_does_not_wait_on_an_outstanding_readiness_acquisition() {
-    let mut c = Company::prepared_for_recovery(common::TestEnv::new());
+    let mut c = Company::prepared("");
     // The clock only brings the runner's wakes about: no held acquisition
     // is judged on it, and the fake says itself whether each is still open.
     let mut clock = OperatorClock::on(&mut c.env, "2030-01-01T00:00:00Z");
@@ -2882,7 +2824,7 @@ fn a_start_does_not_wait_on_an_outstanding_readiness_acquisition() {
 // only successful reads and token revocation at the readiness owner.
 #[test]
 fn a_renewed_token_keeps_the_snapshot_fresh() {
-    let mut c = Company::prepared_for_recovery(common::TestEnv::new());
+    let mut c = Company::prepared("");
     patch_company(&c.env, COMPANY, "profiles: [claude, codex]");
     let mut clock = OperatorClock::on(&mut c.env, "2030-01-01T00:00:00Z");
     c.run();
@@ -2957,7 +2899,7 @@ fn restricted_until(c: &Company, profile: &str) -> Vec<serde_json::Value> {
 // the runner selection tests alone cannot detect a wall-clock caller.
 #[test]
 fn a_conversations_quota_restriction_expires_on_the_operator_clock() {
-    let mut c = Company::prepared_for_recovery(common::TestEnv::new());
+    let mut c = Company::prepared("");
     patch_company(&c.env, COMPANY, "profiles: [claude, codex]");
     window_full(&c, "claude");
     let mut clock = OperatorClock::on(&mut c.env, "2030-01-01T00:00:00Z");
@@ -2990,24 +2932,9 @@ fn a_conversations_quota_restriction_expires_on_the_operator_clock() {
     assert_eq!(c.runtime.provider(&started), instance("claude"));
 }
 
-/// Whether no conversation holds an answer piece still to be recorded
-/// posted: status lists a conversation only while it has work outstanding.
-// Poll the same durable status the operator's CLI formats without launching
-// a fresh command on each observation. The runner under test is still a
-// separate process, and assertions about the operator surface use the CLI.
-fn retained_conversations(c: &Company) -> crate::fixtures::conversing::Conversations {
-    let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
-    let status = conversations::status(&home).unwrap();
-    crate::fixtures::conversing::Conversations {
-        connectors: status.connectors,
-        // The state database reads in these tests.
-        conversations: status.conversations.unwrap(),
-    }
-}
-
 #[test]
 fn a_connector_acknowledges_a_question_before_native_dispatch() {
-    let mut c = Company::prepared_for_recovery(common::TestEnv::new());
+    let mut c = Company::prepared("");
     let held = hold_dispatch(&c);
     c.run();
     let question = c
@@ -3044,7 +2971,7 @@ fn admins_only_connector_refuses_non_admin_and_uses_declared_role() {
     use crate::fixtures::conversing::MEMBERS;
     use instrukt_company::conversations::TURN_AWAY_NOT_ADMIN;
 
-    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    let mut c = Company::prepared("");
     // Add a custom standing role `specialist` under `roles:` in agents.yaml.
     let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
     let agents_path = home.root().join("agents.yaml");
@@ -3185,7 +3112,7 @@ fn admins_only_connector_refuses_non_admin_and_uses_declared_role() {
 fn company_scoped_connector_shares_one_standing_session_across_conversations() {
     use crate::fixtures::conversing::MEMBERS;
 
-    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    let mut c = Company::prepared("");
     patch_company(
         &c.env,
         COMPANY,
@@ -3385,7 +3312,7 @@ fn company_scoped_connector_shares_one_standing_session_across_conversations() {
     // an existing `conversation`-scoped connector to `company` keeps existing
     // conversation-scoped threads on their own session and routes only new
     // conversations to the company-scoped session without double delivery.
-    let mut tr = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    let mut tr = Company::prepared("");
     tr.run();
     let legacy_ts = tr
         .slack
@@ -3456,7 +3383,7 @@ fn company_scoped_connector_shares_one_standing_session_across_conversations() {
 fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_written() {
     use crate::fixtures::conversing::MEMBERS;
 
-    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    let mut c = Company::prepared("");
     let here = c.env.path("");
     // The company's and the machine's secrets files hold values the agent's
     // reply will carry.
@@ -3829,7 +3756,7 @@ fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_writ
     // 7. Also verify conversation-scoped sessions include explicit reply & status
     //    instructions in their opening assignment, default `--conversation` to the
     //    bound conversation, and refuse any other conversation.
-    let mut c2 = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    let mut c2 = Company::prepared("");
     c2.run();
     let ch_ts = c2
         .slack
@@ -4506,12 +4433,10 @@ fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
           }
         ]
         "#);
-    let status = c.conversations();
-    let row = status
-        .conversations
-        .iter()
-        .find(|row| row.conversation == "D26")
-        .unwrap();
+    let status: conversations::Status =
+        serde_json::from_value(c.status()["conversations"].clone()).unwrap();
+    let rows = status.conversations.unwrap();
+    let row = rows.iter().find(|row| row.conversation == "D26").unwrap();
     insta::assert_snapshot!(row.failures.join("\n"), @"failed-turn retries exhausted without a reply");
 }
 
@@ -4524,7 +4449,7 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
     use instrukt_company::conversations::ConnectionState;
     use instrukt_core::home::Home;
     use instrukt_core::state_db::WriterLock;
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     c.run();
     wait("the hosted connector's connected state", || {
         c.conversations().connectors.iter().any(|connector| {
@@ -4589,7 +4514,7 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
 #[test]
 fn conversation_envelopes_carry_canonical_speaker_emails_and_block_name_spoofing() {
     use crate::fixtures::slack::BOT_USER;
-    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    let mut c = Company::prepared("");
     c.slack.change("UBRAM", |person| {
         person.display_name = "Bram".into();
         person.email = None;
@@ -4656,7 +4581,7 @@ fn company_members_and_channels_list_bound_workspace_and_refuse_unbound_callers(
     use crate::fixtures::conversing::wait_for_binding;
     use crate::fixtures::slack::Person;
 
-    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    let mut c = Company::prepared("");
     c.slack.change("USTEVEN", |p| p.is_admin = true);
     let mut deleted = Person::member("UDELETED", "Former", "Former Staff", "gone@example.com");
     deleted.deleted = true;
@@ -4905,7 +4830,7 @@ fn company_message_posts_direct_outreach_preserves_continuity_and_refuses_unreac
             .join("\n")
     };
 
-    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    let mut c = Company::prepared("");
     let mut deleted = Person::member("UDELETED", "Former", "Former Staff", "gone@example.com");
     deleted.deleted = true;
     c.slack.add_person(deleted);
@@ -5102,12 +5027,7 @@ fn company_message_posts_direct_outreach_preserves_continuity_and_refuses_unreac
     );
 
     // 5. `session_scope: company` posts outreach cleanly once with no double-posting.
-    let mut co = Company::on(
-        common::TestEnv::new(),
-        ", history: false",
-        "",
-        ", session_scope: company",
-    );
+    let mut co = Company::prepared(", session_scope: company");
     co.slack.set_dm_channel("UANNA", "D_ANNA");
     co.run();
     co.slack.direct("D1", "USTEVEN", "Check with Anna.");
@@ -5138,12 +5058,7 @@ fn company_message_posts_direct_outreach_preserves_continuity_and_refuses_unreac
 
 #[test]
 fn company_scope_shared_session_omits_its_own_outreach_from_followup_context() {
-    let mut co = Company::on(
-        common::TestEnv::new(),
-        ", history: false",
-        "",
-        ", session_scope: company",
-    );
+    let mut co = Company::prepared(", session_scope: company");
     co.slack.set_dm_channel("UANNA", "D_ANNA");
     co.run();
     co.slack.direct("D1", "USTEVEN", "Check with Anna.");
@@ -5188,7 +5103,7 @@ fn company_scope_shared_session_omits_its_own_outreach_from_followup_context() {
 // spec: project/instrukt/spec/feature/company/conversations UC-CV33
 #[test]
 fn a_question_sent_with_reply_to_me_names_the_asking_session_when_the_member_answers() {
-    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    let mut c = Company::prepared("");
     c.slack.set_dm_channel("UANNA", "D_ANNA");
     c.run();
     c.slack.direct("D1", "USTEVEN", "Ask Anna who is off.");
@@ -5261,13 +5176,11 @@ fn company_scheduled_messages_schedule_list_cancel_validate_and_refuse_unsupport
         APP_ID, TeamsCompany, USER_ADA_ID, next_activity_id, personal_activity,
     };
 
-    let mut env = common::TestEnv::new();
     // Deterministic reference clock shared by CLI (`INSTRUKT_NOW`) and FakeSlack.
     let now_str = "2026-12-19T10:00:00Z";
     let now_secs: i64 = 1797674400; // 2026-12-19T10:00:00Z
-    env.set_env("INSTRUKT_NOW", now_str);
-
-    let mut c = Company::on(env, ", history: false", "", "");
+    let mut c = Company::prepared("");
+    c.env.set_env("INSTRUKT_NOW", now_str);
     c.slack.set_scheduled_now(now_secs);
     c.slack.add_channel("C_GEN", "general", false, false, true);
     c.slack
@@ -5690,7 +5603,7 @@ fn company_scheduled_messages_schedule_list_cancel_validate_and_refuse_unsupport
 fn a_requested_check_mark_lands_on_exactly_the_named_message_or_is_reported_as_failed() {
     use instrukt_company::conversations::envelopes::{Span, context_body, segment};
 
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     c.slack.add_channel("COPS", "ops", false, false, true);
     c.slack.add_channel("CFAR", "far", false, false, false);
     let parent = c.slack.say("COPS", "UANNA", "To do before Friday:", None);
@@ -5989,19 +5902,14 @@ impl Administered {
             ),
             "",
         );
-        for (scope, reference, login) in [
-            (None, "OPERATOR_HOSTING", OPERATOR_HOSTING),
-            (Some(COMPANY), "STEVEN_ERP", STEVEN_ERP),
-            (Some(COMPANY), "ANNA_ERP", ANNA_ERP),
-            (Some(COMPANY), "ACME_ERP", ACME_ERP),
-        ] {
-            let mut set = c.env.instrukt(c.env.home());
-            set.args(["secrets", "set", reference]);
-            if let Some(company) = scope {
-                set.args(["--company", company]);
-            }
-            set.write_stdin(login).assert().success();
-        }
+        let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
+        instrukt_core::config::set_secret(&home, "OPERATOR_HOSTING", OPERATOR_HOSTING).unwrap();
+        let secrets = home.company_secrets_file(&c.company());
+        let mut held = std::fs::read_to_string(&secrets).unwrap();
+        held.push_str(&format!(
+            "STEVEN_ERP={STEVEN_ERP}\nANNA_ERP={ANNA_ERP}\nACME_ERP={ACME_ERP}\n"
+        ));
+        std::fs::write(&secrets, held).unwrap();
         patch_company(
             &c.env,
             COMPANY,
@@ -6236,7 +6144,7 @@ fn a_typed_request_goes_on_in_one_private_thread_when_the_administrator_chooses_
 // spec: project/instrukt/spec/feature/company/conversations UC-CV35
 #[test]
 fn a_first_message_reaches_only_a_member_no_conversation_has_begun_with() {
-    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    let mut c = Company::prepared("");
     c.run();
     c.first_message_cmd("anna@example.com", "Hello Anna, good to meet you.")
         .assert()
@@ -6272,7 +6180,7 @@ fn a_first_message_reaches_only_a_member_no_conversation_has_begun_with() {
 // spec: project/instrukt/spec/feature/company/conversations UC-CV36
 #[test]
 fn an_administrator_who_accepts_gets_the_thread_link_privately_and_a_colleague_does_not() {
-    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    let mut c = Company::prepared("");
     c.slack.set_admin("USTEVEN", true);
     c.slack.set_admin("UANNA", false);
     c.slack.set_dm_channel("USTEVEN", "D1");
@@ -6336,7 +6244,7 @@ fn an_administrator_who_accepts_gets_the_thread_link_privately_and_a_colleague_d
 // spec: project/instrukt/spec/feature/company/conversations UC-CV38
 #[test]
 fn an_edit_that_addresses_the_agent_is_taken_up_only_while_the_message_is_the_latest() {
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     c.run();
     let channel = "C1";
     let asked = c.slack.say(channel, "UANNA", "Is the invoice paid?", None);
@@ -6392,7 +6300,7 @@ fn an_edit_that_addresses_the_agent_is_taken_up_only_while_the_message_is_the_la
 // spec: project/instrukt/spec/feature/company/conversations UC-CV37
 #[test]
 fn edits_of_a_message_the_agent_received_get_one_reply_and_change_nothing() {
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     c.run();
     let channel = "C1";
     let asked = c
