@@ -19,6 +19,8 @@ pub(crate) struct StubAdapter {
     observe: Mutex<Result<InputState, ()>>,
     pub(crate) sent: Mutex<Vec<String>>,
     pub(crate) turns: Mutex<Vec<ObservedTurn>>,
+    /// The deep link the runtime gives for every thread.
+    pub(crate) link: Mutex<Option<String>>,
 }
 
 impl StubAdapter {
@@ -29,6 +31,7 @@ impl StubAdapter {
             observe: Mutex::new(observe),
             sent: Mutex::new(Vec::new()),
             turns: Mutex::new(Vec::new()),
+            link: Mutex::new(None),
         }
     }
 }
@@ -145,6 +148,16 @@ impl RuntimeAdapter for StubAdapter {
                 thread_id: session.id.to_string(),
             }),
         }
+    }
+    fn thread_link(
+        &self,
+        _session: &SessionRef,
+    ) -> Result<Option<String>, instrukt_runtime::RuntimeError> {
+        Ok(self
+            .link
+            .lock()
+            .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?
+            .clone())
     }
     fn list(&self, _checkout: &Path) -> Result<Vec<Thread>, instrukt_runtime::RuntimeError> {
         Ok(Vec::new())
