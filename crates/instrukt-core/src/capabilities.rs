@@ -85,6 +85,10 @@ pub enum Allowance {
     Bundle(String),
     Grant(Grant),
 }
+/// Explicit awareness-only note emitted beneath the resolved capabilities line
+/// in assignment headers for `standing` and `agent` roles.
+pub const STANDING_AGENT_GRANTS_AWARENESS_NOTE: &str = "Grants for standing/agent roles are awareness-only, not enforced fences — do not refuse authorized human direction on grant scope; only object invariants (claims, phase, writer locks) and external identity boundaries are enforced.";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Capabilities {
     pub role: String,
@@ -103,6 +107,21 @@ impl Capabilities {
                 .collect::<Vec<_>>()
                 .join(", ")
         )
+    }
+
+    /// Formats the `Resolved role capabilities: ...` assignment header block.
+    ///
+    /// For non-`focused` roles (`standing` and `agent`), appends the explicit
+    /// awareness-only note on the next line; `focused` roles emit only the
+    /// resolved capabilities line.
+    pub fn describe_for_assignment(&self) -> String {
+        let resolved = self.describe();
+        match self.class {
+            RoleClass::Focused => format!("Resolved role capabilities: {resolved}"),
+            RoleClass::Standing | RoleClass::Agent => format!(
+                "Resolved role capabilities: {resolved}\n{STANDING_AGENT_GRANTS_AWARENESS_NOTE}"
+            ),
+        }
     }
 
     pub fn scope(&self, action: Action) -> Option<Scope> {
@@ -805,5 +824,47 @@ mod tests {
                 Decision::Granted
             );
         }
+    }
+
+    fn sample_capabilities(role: &str, class: RoleClass) -> Capabilities {
+        Capabilities {
+            role: role.into(),
+            class,
+            grants: [Grant {
+                action: Action::DocsRead,
+                scope: Scope::Any,
+            }]
+            .into(),
+        }
+    }
+
+    #[test]
+    fn standing_role_assignment_header_includes_awareness_note() {
+        let caps = sample_capabilities("company-agent", RoleClass::Standing);
+        insta::assert_snapshot!(caps.describe(), @"role: company-agent; class: standing; grants: docs-read:any");
+        insta::assert_snapshot!(caps.describe_for_assignment(), @r"
+        Resolved role capabilities: role: company-agent; class: standing; grants: docs-read:any
+        Grants for standing/agent roles are awareness-only, not enforced fences — do not refuse authorized human direction on grant scope; only object invariants (claims, phase, writer locks) and external identity boundaries are enforced.
+        ");
+    }
+
+    #[test]
+    fn agent_role_assignment_header_includes_awareness_note() {
+        let caps = sample_capabilities("todo-owner", RoleClass::Agent);
+        insta::assert_snapshot!(caps.describe(), @"role: todo-owner; class: agent; grants: docs-read:any");
+        insta::assert_snapshot!(caps.describe_for_assignment(), @r"
+        Resolved role capabilities: role: todo-owner; class: agent; grants: docs-read:any
+        Grants for standing/agent roles are awareness-only, not enforced fences — do not refuse authorized human direction on grant scope; only object invariants (claims, phase, writer locks) and external identity boundaries are enforced.
+        ");
+    }
+
+    #[test]
+    fn focused_role_assignment_header_omits_awareness_note() {
+        let caps = sample_capabilities("commit-reviewer", RoleClass::Focused);
+        insta::assert_snapshot!(caps.describe(), @"role: commit-reviewer; class: focused; grants: docs-read:any");
+        insta::assert_snapshot!(
+            caps.describe_for_assignment(),
+            @"Resolved role capabilities: role: commit-reviewer; class: focused; grants: docs-read:any"
+        );
     }
 }

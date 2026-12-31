@@ -93,9 +93,9 @@ pub(crate) fn opening(
         && entry.subscriptions.is_empty()
     {
         let capabilities = instrukt_core::config::Agents::load(home)?.capabilities(role)?;
-        let resolved = capabilities.describe();
+        let resolved = capabilities.describe_for_assignment();
         text.push_str(&format!(
-            "\nResolved role capabilities: {resolved}\nAssignment scope: the fixed todo, home and workspace evidence supplied with this assignment. Object claims, phase and writer constraints apply.\n"
+            "\n{resolved}\nAssignment scope: the fixed todo, home and workspace evidence supplied with this assignment. Object claims, phase and writer constraints apply.\n"
         ));
     }
     Ok(text)

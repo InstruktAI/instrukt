@@ -1181,6 +1181,7 @@ fn a_member_keeps_their_question_when_the_conversation_thread_is_archived_or_del
         Procedure: assistance/procedure/company-assistance
         Role: company-agent
         Resolved role capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, bug-report:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own, company-reply:own, safety-check:any, feedback-submit:any
+        Grants for standing/agent roles are awareness-only, not enforced fences — do not refuse authorized human direction on grant scope; only object invariants (claims, phase, writer locks) and external identity boundaries are enforced.
         Company: acme
         Connector: slack
         Conversation: D30
@@ -3160,6 +3161,7 @@ fn admins_only_connector_refuses_non_admin_and_uses_declared_role() {
         Procedure: assistance/procedure/company-assistance
         Role: specialist
         Resolved role capabilities: role: specialist; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own, company-reply:own, safety-check:any
+        Grants for standing/agent roles are awareness-only, not enforced fences — do not refuse authorized human direction on grant scope; only object invariants (claims, phase, writer locks) and external identity boundaries are enforced.
         Company: acme
         Connector: ops
         Conversation: C1/1700000004.000100
@@ -3246,6 +3248,7 @@ fn company_scoped_connector_shares_one_standing_session_across_conversations() {
         Procedure: assistance/procedure/company-assistance
         Role: company-agent
         Resolved role capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, bug-report:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own, company-reply:own, safety-check:any, feedback-submit:any
+        Grants for standing/agent roles are awareness-only, not enforced fences — do not refuse authorized human direction on grant scope; only object invariants (claims, phase, writer locks) and external identity boundaries are enforced.
         Company: acme
         Connector: desk
         Session scope: company (shared across admitted conversations on this connector)
@@ -3541,6 +3544,7 @@ fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_writ
         Procedure: assistance/procedure/company-assistance
         Role: company-agent
         Resolved role capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, bug-report:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own, company-reply:own, safety-check:any, feedback-submit:any
+        Grants for standing/agent roles are awareness-only, not enforced fences — do not refuse authorized human direction on grant scope; only object invariants (claims, phase, writer locks) and external identity boundaries are enforced.
         Company: acme
         Connector: quiet
         Session scope: company (shared across admitted conversations on this connector)
@@ -3877,6 +3881,7 @@ fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_writ
         Procedure: assistance/procedure/company-assistance
         Role: company-agent
         Resolved role capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, bug-report:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own, company-reply:own, safety-check:any, feedback-submit:any
+        Grants for standing/agent roles are awareness-only, not enforced fences — do not refuse authorized human direction on grant scope; only object invariants (claims, phase, writer locks) and external identity boundaries are enforced.
         Company: acme
         Connector: slack
         Conversation: C1/[THREAD]
