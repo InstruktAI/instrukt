@@ -1,5 +1,5 @@
-//! Which recorded product feedback curator starts a wake retires, on a real
-//! store with a stand-in runtime.
+//! Product feedback on its real stores: which curator starts a wake retires,
+//! and what installation leaves of a reader it cannot use.
 #[path = "support/input_adapter.rs"]
 mod input_adapter;
 
@@ -9,21 +9,30 @@ mod runtime_declaration;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_nats::jetstream::{AckKind, consumer::pull};
 use input_adapter::StubAdapter;
-use instrukt_core::config::{AgentSelection, Env, HarnessKind, install_runtime_declarations};
+use instrukt_core::config::{
+    AgentSelection, Env, HarnessKind, NatsSettings, install_runtime_declarations,
+};
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProfileName, ProviderInstanceId, SessionRef};
 use instrukt_core::state_db::StateDb;
 use instrukt_core::state_db::rusqlite::{Params, params};
+use instrukt_runner::feedback::{
+    FEEDBACK_CONSUMER, FEEDBACK_STREAM, FEEDBACK_SUBJECT, converge_feedback_stream,
+    desired_consumer_config, desired_stream_config,
+};
 use instrukt_runner::interfaces::RunnerWiring;
 use instrukt_runner::keyed::{RuntimeInvocation, feedback_key, start_feedback};
 use instrukt_runner::runner::{RunnerContext, TickOutcome, tick};
 use instrukt_runner::runtime::RuntimeAssignment;
+use instrukt_runner::transport::{NatsClient, nats};
 use instrukt_runtime::{
     InputState, Presence, RuntimeAdapter, RuntimeFactory, RuntimeRegistry, RuntimeStart,
     SessionState,
 };
+use instrukt_test_support::nats::NatsServer;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
@@ -298,5 +307,41 @@ fn one_shot_wakes_reach_an_absent_start_behind_a_full_page_of_kept_ones() -> Tes
     for start in &kept {
         assert!(computer.recorded(start)?);
     }
+    Ok(())
+}
+
+#[test]
+fn an_incompatible_reader_is_refused_and_keeps_its_position() -> TestResult {
+    let server = NatsServer::with_jetstream()?;
+    let client = NatsClient::connect_local(&NatsSettings {
+        local: server.url.clone(),
+        cluster: None,
+        seed: nkeys::KeyPair::new_user().seed()?,
+    })?;
+    client.create_stream(desired_stream_config())?;
+    client.ensure_consumer(
+        FEEDBACK_STREAM,
+        pull::Config {
+            max_deliver: 3,
+            ..desired_consumer_config()
+        },
+    )?;
+    client.publish(
+        FEEDBACK_SUBJECT,
+        nats::message_id("processed"),
+        br#"{"text":"already processed"}"#.to_vec(),
+    )?;
+    let taken = client.fetch(FEEDBACK_STREAM, FEEDBACK_CONSUMER, 1, None)?;
+    nats::acknowledge(&taken[0], AckKind::Ack)?;
+
+    assert!(converge_feedback_stream(&client).is_err());
+
+    let reader = client
+        .consumer_info(FEEDBACK_STREAM, FEEDBACK_CONSUMER)?
+        .ok_or("the reader is gone")?;
+    assert_eq!(
+        (reader.config.max_deliver, reader.ack_floor.stream_sequence),
+        (3, 1)
+    );
     Ok(())
 }

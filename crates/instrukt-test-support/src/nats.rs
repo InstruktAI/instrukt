@@ -1,6 +1,6 @@
-//! A disposable NATS server that grants each key its own subjects.
+//! Disposable NATS servers on a loopback port.
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -26,7 +26,6 @@ pub struct NatsServer {
 impl NatsServer {
     /// A server admitting the keys of `grants`, each to its subjects alone.
     pub fn granting(grants: &[Grant<'_>]) -> Result<Self, Failure> {
-        let dir = fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-nats-"))?;
         let users: String = grants
             .iter()
             .map(|grant| {
@@ -38,11 +37,25 @@ impl NatsServer {
                 )
             })
             .collect();
+        Self::started(|_| format!("authorization {{ users: [\n{users}] }}\n"))
+    }
+
+    /// A server with JetStream on that admits any key.
+    pub fn with_jetstream() -> Result<Self, Failure> {
+        Self::started(|dir| format!("jetstream {{ store_dir: {:?} }}\n", dir.join("js")))
+    }
+
+    /// A server on a free port with `settings`, given its own directory.
+    fn started(settings: impl FnOnce(&Path) -> String) -> Result<Self, Failure> {
+        let dir = fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-nats-"))?;
         let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
         let config = dir.path().join("nats.conf");
         fsx::write(
             &config,
-            format!("host: \"127.0.0.1\"\nport: {port}\nauthorization {{ users: [\n{users}] }}\n"),
+            format!(
+                "host: \"127.0.0.1\"\nport: {port}\n{}",
+                settings(dir.path())
+            ),
         )?;
         let mut child = Command::new(program()?)
             .arg("-c")

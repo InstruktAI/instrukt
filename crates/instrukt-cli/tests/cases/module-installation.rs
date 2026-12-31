@@ -599,6 +599,18 @@ fn ticks_off_withdraws_owned_wakeup_and_reports_operator_scheduling() {
     assert!(!env.path("runtime-bin/active").exists());
 }
 
+/// The file of the service `label` under launchd, or `unit` under systemd.
+fn service_file(env: &TestEnv, label: &str, unit: &str) -> std::path::PathBuf {
+    if cfg!(target_os = "macos") {
+        env.home()
+            .join("Library/LaunchAgents")
+            .join(env.service_name(&format!("{label}.plist")))
+    } else {
+        env.home()
+            .join(".config/systemd/user")
+            .join(env.service_name(unit))
+    }
+}
 fn event_config(env: &TestEnv, ingress: Option<&str>) {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
@@ -686,15 +698,49 @@ fn broken_established_local_endpoint_keeps_config_and_never_falls_back() {
     let mut local = common::nats::NatsServer::new();
     let cluster = common::nats::NatsServer::new();
     let declaration = local.declaration(&env, Some(&cluster));
-    std::fs::write(
-        env.instrukt_home().join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\n{declaration}",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
+    let declare = |nats: &str| {
+        std::fs::write(
+            env.instrukt_home().join("instrukt.yaml"),
+            format!(
+                "schema_version: {}\nrunner: {{runtime: t3}}\n{nats}",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+    };
+    // Another server answers where this home's own server would.
+    declare(&format!(
+        "nats:\n  local: {{url: '{}', owned: true}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n",
+        cluster.url
+    ));
+    let occupied = env
+        .run(env.home(), ["install", "--check", "--json"])
+        .failure();
+    let occupied: serde_json::Value =
+        serde_json::from_slice(&occupied.get_output().stdout).unwrap();
+    let this = env.service_name("instrukt.service");
+    let nats = occupied["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| {
+            masked(&env, finding.as_str().unwrap())
+                .replace(&cluster.url, "[ADDRESS]")
+                .replace(&common::nats::client(&cluster.url).server_name(), "[OTHER]")
+                .replace(this.trim_end_matches(".service"), "[THIS HOME]")
+        })
+        .filter(|finding| finding.contains("NATS"))
+        .collect::<Vec<_>>();
+    insta::assert_json_snapshot!(nats, @r#"
+    [
+      "nats: another NATS server answers at [ADDRESS], named `[OTHER]` rather than this home's `[THIS HOME]`; stop the server holding that port, or remove `nats.local.url` to have installation choose another, then run `instrukt install`"
+    ]
+    "#);
+    declare(&declaration);
     env.run(env.home(), ["install"]).success();
+    // The declared server is the operator's: it gets no unit or store of ours.
+    assert!(!service_file(&env, "ai.instrukt.nats", "instrukt-nats.service").exists());
+    assert!(!env.instrukt_home().join("state/nats").exists());
     let machine_id = std::fs::read_to_string(env.instrukt_home().join("state/machine-id"))
         .unwrap()
         .trim()
@@ -3606,21 +3652,25 @@ fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer
 }
 
 // Smoke/wiring: a module that needs messaging has installation write the
-// `nats` entry and register one owned local NATS server; installation
-// succeeds once the server its configuration starts answers this computer's
-// key under this home's name, and not while another server answers at that
-// address; ending the demand withdraws the unit while its store stays, and a
-// home restored from backup, which keeps the global layer but not
+// `nats` entry and register one owned local NATS server, and succeed once the
+// server its configuration starts answers this computer's key under this
+// home's name; ending the demand withdraws the unit while its store stays,
+// and a home restored from backup, which keeps the global layer but not
 // `state/nats/`, gets its owned server back.
 #[test]
 fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     let mut env = TestEnv::new();
-    manager(&mut env);
-    let history_project = format!(
-        "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: history\nmodules: {{todos: false}}\n"
-    );
+    let manager = ServiceManager::new(&mut env);
+    if cfg!(target_os = "linux") {
+        manager.linger(true);
+    }
     let repo = project(&env, "history", "{todos: false}");
-    repo.write("instrukt.yaml", &history_project);
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: history\nmodules: {{todos: false}}\n"
+        ),
+    );
     repo.commit("configure fixture");
     let global = env.instrukt_home().join("instrukt.yaml");
     // Global leaves `modules.history` on (default `true`) with no `runner.runtime`.
@@ -3632,121 +3682,47 @@ fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
         ),
     )
     .unwrap();
-    // The fake service manager starts nothing: the server does not answer.
-    env.run(env.home(), ["install"]).failure();
-    let settings: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
-    assert_eq!(settings["nats"]["local"]["owned"], true);
-    let port = instrukt_core::config::nats_loopback_port(
-        settings["nats"]["local"]["url"].as_str().unwrap(),
-    )
-    .unwrap();
+    env.run(env.home(), ["install"]).success();
+    let definition = service_file(&env, "ai.instrukt.nats", "instrukt-nats.service");
+    let unit = definition.file_name().unwrap().to_str().unwrap();
+    let unit = unit.trim_end_matches(".plist");
+    assert!(definition.is_file());
     let written = std::fs::read_to_string(&global).unwrap();
-    let dir = env.instrukt_home().join("state/nats");
-    let conf = std::fs::read_to_string(dir.join("nats.conf")).unwrap();
-    let other = env.path("other-nats.conf");
-    let (identity, rest) = conf.split_once('\n').unwrap();
-    let owned_name = identity.split_once(':').unwrap().1.trim().trim_matches('"');
-    assert!(!owned_name.is_empty());
-    std::fs::write(&other, format!("server_name: \"someone-else\"\n{rest}")).unwrap();
-    let foreign = common::nats::NatsServer::from_config(&other, port);
-    let refused = env.run(env.home(), ["install", "--json"]).failure();
-    let report: serde_json::Value = serde_json::from_slice(&refused.get_output().stdout).unwrap();
-    let conflict = masked(&env, report["findings"][0].as_str().unwrap())
-        .replace(&format!("127.0.0.1:{port}"), "127.0.0.1:[PORT]")
-        .replace(owned_name, "[OWNED]");
-    insta::assert_snapshot!(conflict, @"nats: another NATS server answers at nats://127.0.0.1:[PORT], named `someone-else` rather than this home's `[OWNED]`; stop the server holding that port, or remove `nats.local.url` to have installation choose another, then run `instrukt install`");
-    drop(foreign);
-    let server = common::nats::NatsServer::from_config(&dir.join("nats.conf"), port);
-    env.run(env.home(), ["install"]).success();
+    let settings: serde_yaml_ng::Value = serde_yaml_ng::from_str(&written).unwrap();
+    assert_eq!(settings["nats"]["local"]["owned"], true);
     env.run(env.home(), ["install", "--check"]).success();
-    let definition = if cfg!(target_os = "macos") {
-        env.home()
-            .join("Library/LaunchAgents")
-            .join(env.service_name("ai.instrukt.nats.plist"))
-    } else {
-        env.home()
-            .join(".config/systemd/user")
-            .join(env.service_name("instrukt-nats.service"))
-    };
-    assert!(definition.is_file());
-    // With `nats` written, the minute wake-up alone keeps the server: its
-    // runner stays in the computer fleet, which the server serves.
-    let github = env.with_fake_github();
-    github.add_repo("fixture/project").unwrap();
-    let with_github = std::fs::read_to_string(&global).unwrap();
-    std::fs::write(
-        &global,
-        format!("{with_github}\nmodules: {{history: false}}\n"),
-    )
-    .unwrap();
-    repo.write(
-        "instrukt.yaml",
-        &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: history\nmodules: {{todos: true}}\ngithub: {{repository: fixture/project}}\n"
-        ),
-    );
-    repo.commit("enable todos");
-    env.run(env.home(), ["install"]).success();
-    env.run(env.home(), ["install", "--check"]).success();
-    assert!(definition.is_file());
-    drop(server);
-    repo.write("instrukt.yaml", &history_project);
-    repo.commit("disable todos");
-    env.run(env.home(), ["install"]).success();
-    assert!(!definition.exists());
-    assert!(dir.join("js").is_dir());
-    // A restore returns the global layer as installation wrote it, without
-    // `state/nats/` or the unit.
-    repo.write("instrukt.yaml", &history_project);
-    repo.commit("restore project config");
-    std::fs::write(&global, &written).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
-    env.run(env.home(), ["install"]).failure();
-    assert!(definition.is_file());
-    assert!(dir.join("nats.conf").is_file());
-}
-
-// Smoke/wiring: a declaration naming a local NATS server installation did
-// not place reuses it unchanged where a module needs messaging: no
-// configuration or unit is placed, the server is reported operator-owned,
-// and inspection fails once it stops answering.
-#[test]
-fn operator_supplied_nats_is_reused_unchanged() {
-    let (mut env, mut server) = nats_home(None);
-    manager(&mut env);
-    let global = env.instrukt_home().join("instrukt.yaml");
-    let declared = std::fs::read_to_string(&global).unwrap();
-    let repo = project(&env, "history", "{todos: false}");
-    repo.write(
-        "instrukt.yaml",
-        &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: history\nmodules: {{todos: false}}\n"
-        ),
-    );
-    repo.commit("configure fixture");
-    std::fs::write(&global, declared).unwrap();
-    let installed = json(&env, &["install", "--json"]);
-    let nats = installed["resources"]
+    // Registered is not enough: the server has to answer. The fleet's own
+    // check misses it too, so the server's finding is the one read here.
+    manager.hold_unit(unit);
+    let silent = env
+        .run(env.home(), ["install", "--check", "--json"])
+        .failure();
+    let silent: serde_json::Value = serde_json::from_slice(&silent.get_output().stdout).unwrap();
+    let unanswered = silent["findings"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["name"] == "nats")
+        .filter_map(|finding| finding.as_str().unwrap().strip_prefix("nats: "))
+        .next_back()
         .unwrap();
-    assert_eq!(nats["disposition"], "externally_supplied", "{installed}");
-    assert!(!env.instrukt_home().join("state/nats").exists());
-    let definition = if cfg!(target_os = "macos") {
-        env.home()
-            .join("Library/LaunchAgents")
-            .join(env.service_name("ai.instrukt.nats.plist"))
-    } else {
-        env.home()
-            .join(".config/systemd/user")
-            .join(env.service_name("instrukt-nats.service"))
-    };
+    insta::assert_snapshot!(
+        unanswered.split(" (os error").next().unwrap(),
+        @"cannot connect to the local NATS server with this computer's key: IO error: Connection refused"
+    );
+
+    std::fs::write(&global, format!("{written}\nmodules: {{history: false}}\n")).unwrap();
+    env.run(env.home(), ["install"]).success();
     assert!(!definition.exists());
-    server.stop();
-    env.run(env.home(), ["install", "--check"]).failure();
+    assert!(!manager.registered_unit(unit));
+    let dir = env.instrukt_home().join("state/nats");
+    assert!(dir.join("js").is_dir());
+
+    // A restore returns the global layer as installation wrote it, without
+    // `state/nats/` or the unit.
+    std::fs::write(&global, &written).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    env.run(env.home(), ["install"]).success();
+    assert!(definition.is_file());
 }
 
 /// A home whose global layer declares its own local NATS server and, when
@@ -5296,103 +5272,6 @@ fn inspection_leaves_reader_unchanged() {
             .unwrap()
             .is_none()
     );
-}
-
-#[test]
-fn incompatible_reader_keeps_its_position() {
-    use crate::common::nats::{NatsServer, TlsTestPki, client_with_seed};
-    use async_nats::jetstream::{consumer, stream};
-    use instrukt_runner::feedback::{
-        FEEDBACK_CONSUMER, FEEDBACK_STREAM, FEEDBACK_SUBJECT, desired_stream_config,
-    };
-
-    let key = nkeys::KeyPair::new_user();
-    let seed = key.seed().unwrap();
-    let cluster = NatsServer::with_authorized_keys(&[&key.public_key()]);
-    let pki = TlsTestPki::new();
-    let proxy = pki.trusted_proxy(cluster.port(), "localhost");
-    let client = client_with_seed(&cluster.url, &seed);
-
-    // Pre-create compatible stream, then an incompatible durable consumer (finite max_deliver=3)
-    // and advance its ack position to sequence 1.
-    client.create_stream(desired_stream_config()).unwrap();
-    client
-        .ensure_consumer(
-            FEEDBACK_STREAM,
-            consumer::pull::Config {
-                durable_name: Some(FEEDBACK_CONSUMER.into()),
-                filter_subject: FEEDBACK_SUBJECT.into(),
-                deliver_policy: consumer::DeliverPolicy::All,
-                ack_policy: consumer::AckPolicy::Explicit,
-                ack_wait: std::time::Duration::from_secs(3600),
-                max_ack_pending: 16,
-                max_deliver: 3,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    client
-        .publish(
-            FEEDBACK_SUBJECT,
-            instrukt_runner::transport::nats::message_id("seed-1"),
-            br#"{"text":"already processed"}"#.to_vec(),
-        )
-        .unwrap();
-    let msgs = client
-        .fetch(FEEDBACK_STREAM, FEEDBACK_CONSUMER, 1, None)
-        .unwrap();
-    assert_eq!(msgs.len(), 1);
-    instrukt_runner::transport::nats::acknowledge(&msgs[0], async_nats::jetstream::AckKind::Ack)
-        .unwrap();
-    let before = client
-        .consumer_info(FEEDBACK_STREAM, FEEDBACK_CONSUMER)
-        .unwrap()
-        .unwrap();
-    assert_eq!(before.ack_floor.stream_sequence, 1);
-
-    // Configure machine with feedback.receiver and run `instrukt install`: must fail
-    // reporting incompatibility WITHOUT overwriting the consumer or resetting its position.
-    let mut env = TestEnv::new();
-    manager(&mut env);
-    env.set_env("SSL_CERT_FILE", &pki.ca_cert_path().display().to_string());
-    let machine = "0123456789abcdef";
-    let reactions = "1111111111111111";
-    std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
-    std::fs::write(
-        env.instrukt_home().join("state/machine-id"),
-        format!("{machine}\n"),
-    )
-    .unwrap();
-    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
-    instrukt_core::config::set_secret(&home, "INSTRUKT_NATS_SEED", &seed).unwrap();
-    std::fs::write(
-        env.instrukt_home().join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nmodules: {{history: false}}\ningress: {{computer: '{machine}', reactions: '{reactions}', port: 19992}}\nnats:\n  cluster: {{url: 'tls://localhost:{}'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\nfeedback:\n  receiver:\n    enabled: true\n",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
-            proxy.port
-        ),
-    )
-    .unwrap();
-
-    let failed = env.run(env.home(), ["install", "--json"]).failure();
-    let report: serde_json::Value = serde_json::from_slice(&failed.get_output().stdout).unwrap();
-    let findings = report["findings"]
-        .as_array()
-        .expect("install --json findings array");
-    let incompat = findings
-        .get(1)
-        .and_then(serde_json::Value::as_str)
-        .expect("expected feedback cluster finding at index 1");
-    insta::assert_snapshot!("incompatible_feedback_consumer", incompat);
-
-    let after = client
-        .consumer_info(FEEDBACK_STREAM, FEEDBACK_CONSUMER)
-        .unwrap()
-        .unwrap();
-    assert_eq!(after.config.max_deliver, 3);
-    assert_eq!(after.ack_floor.stream_sequence, 1);
-    let _ = stream::RetentionPolicy::WorkQueue;
 }
 
 #[test]
