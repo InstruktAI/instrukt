@@ -51,8 +51,8 @@ pub use _administration::{
     AdministrationThread, admit_administrators_access, hand_to_administration,
 };
 pub use _availability::{
-    INTAKE_INTERVAL, NOTICE_AFTER, Notice, NoticeStep, Unfinished, effective_since, notice_step,
-    notices, unfinished,
+    INTAKE_INTERVAL, NOTICE_AFTER, Notice, NoticeStep, Unfinished, effective_since, next_notice,
+    notice_step, notices, unfinished,
 };
 pub(crate) use _binding::{
     current_push_registration, current_push_registration_from_home, provider_conversation,

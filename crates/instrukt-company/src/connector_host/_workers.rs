@@ -13,6 +13,7 @@ use tokio::task::{AbortHandle, JoinSet};
 use instrukt_connector::{Connector, PermissionCheck, Place, RequestContext, Status};
 use instrukt_core::ids::ProjectSlug;
 use instrukt_outside::Wait;
+use jiff::Timestamp;
 
 use crate::conversations;
 
@@ -22,6 +23,20 @@ use super::{
 
 /// How often the working pass looks at what is unfinished.
 const STATUS_TICK: Duration = Duration::from_secs(1);
+
+/// How soon the notice worker reads the operator's clock again while a notice
+/// is to fall due: that clock can be set apart from the one it sleeps on.
+const NOTICE_CLOCK_RECHECK: Duration = Duration::from_millis(200);
+
+/// How long the notice worker waits at `now` for the earliest notice still
+/// owed, due at `due`. One already due is being attempted, or was skipped.
+fn notice_pause(due: Option<Timestamp>, now: Timestamp) -> Duration {
+    due.and_then(|due| Duration::try_from(due.duration_since(now)).ok())
+        .filter(|left| !left.is_zero())
+        .map_or(conversations::INTAKE_INTERVAL, |left| {
+            left.min(NOTICE_CLOCK_RECHECK)
+        })
+}
 
 /// The calls the outside gate answered with a wait, each owed until that
 /// wait's moment: the part that made a call honours the wait it was handed,
@@ -200,8 +215,10 @@ async fn permission_recheck_worker(
     }
 }
 
-/// Evaluate notice eligibility in memory on `conversations::INTAKE_INTERVAL`.
-/// Each member and conversation has at most one delivery in flight.
+/// Evaluate notice eligibility in memory at each change of the tracked
+/// messages, when a notice falls due, and at least once per
+/// `conversations::INTAKE_INTERVAL`. Each member and conversation has at most
+/// one delivery in flight.
 async fn notice_worker(connection: &Arc<Connection>, mut stop: watch::Receiver<bool>) {
     let Connection { company, key, .. } = connection.as_ref();
     let mut pending = BTreeMap::<_, AbortHandle>::new();
@@ -213,6 +230,7 @@ async fn notice_worker(connection: &Arc<Connection>, mut stop: watch::Receiver<b
             }
         }
         pending.retain(|_, task| !task.is_finished());
+        let changed = connection.ephemeral.changed();
         let now = connection.connectors.now();
         for notice in conversations::notices(&connection.ephemeral, company, key, now) {
             let member = (notice.conversation.clone(), notice.sender.clone());
@@ -221,9 +239,14 @@ async fn notice_worker(connection: &Arc<Connection>, mut stop: watch::Receiver<b
                 tasks.spawn(async move { deliver_notice(&connection, &notice).await })
             });
         }
+        let pause = notice_pause(
+            conversations::next_notice(&connection.ephemeral, company, key),
+            now,
+        );
         tokio::select! {
             () = stopped(&mut stop) => break,
-            () = sleep_until(Instant::now() + conversations::INTAKE_INTERVAL) => {}
+            () = changed => {}
+            () = sleep_until(Instant::now() + pause) => {}
         }
     }
     while let Some(result) = tasks.join_next().await {
@@ -390,6 +413,7 @@ async fn status_worker(connection: Arc<Connection>, mut stop: watch::Receiver<bo
     let mut state = StatusState::default();
     let mut failing: Option<String> = None;
     while !*stop.borrow() {
+        let changed = connection.ephemeral.changed();
         let pass = match connection.open() {
             Ok(connector) => {
                 let source = Arc::clone(&connection);
@@ -447,7 +471,7 @@ async fn status_worker(connection: Arc<Connection>, mut stop: watch::Receiver<bo
         }
         tokio::select! {
             () = stopped(&mut stop) => break,
-            () = connection.ephemeral.status_notified() => {}
+            () = changed => {}
             () = sleep_until(Instant::now() + STATUS_TICK) => {}
         }
     }
@@ -681,12 +705,13 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use instrukt_connector::{Connector, Limits, Place, Status};
+    use jiff::Timestamp;
 
     use crate::conversations;
 
     use super::super::wait_after;
     use super::test_connector::TestConnector;
-    use super::{Owed, shown, status_pass, wanted};
+    use super::{NOTICE_CLOCK_RECHECK, Owed, notice_pause, shown, status_pass, wanted};
 
     fn connector(per_message: bool) -> TestConnector {
         TestConnector {
@@ -717,6 +742,17 @@ mod tests {
 
     fn place(connector: &TestConnector, conversation: &str, message: &str) -> Place {
         connector.place(conversation, message)
+    }
+
+    #[test]
+    fn a_notice_to_come_is_met_on_its_minute_and_one_already_due_is_not_hurried() {
+        let now: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
+        let left = |millis| Some(now + jiff::SignedDuration::from_millis(millis));
+        assert_eq!(notice_pause(left(60_000), now), NOTICE_CLOCK_RECHECK);
+        assert_eq!(notice_pause(left(30), now), Duration::from_millis(30));
+        for waiting in [None, left(0), left(-1)] {
+            assert_eq!(notice_pause(waiting, now), conversations::INTAKE_INTERVAL);
+        }
     }
 
     #[test]

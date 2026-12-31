@@ -22,6 +22,9 @@ pub struct Ctx {
     pub home: Home,
     /// The caller's working directory.
     pub cwd: PathBuf,
+    /// The working tree `cwd` lay in when the command opened, where opening it
+    /// had to find out ([`Ctx::root`]).
+    opened_in: Option<OpenedIn>,
     /// The command output writer.
     pub out: Output,
     /// The clock every command takes its time from.
@@ -45,9 +48,10 @@ impl Ctx {
     pub fn open(opening: Opening) -> anyhow::Result<Self> {
         let home = Home::from_env()?.opened(opening);
         let cwd = std::env::current_dir().context("cannot read the working directory")?;
-        if opening == Opening::Write {
-            enter_writing(&home, &cwd)?;
-        }
+        let opened_in = match opening {
+            Opening::Write => Some(enter_writing(&home, &cwd)?),
+            _ => None,
+        };
         let clock = Clock::from_process()?;
         let meter = instrukt_outside::CallMeter::with_clock(clock.shared());
         let screening_gate = instrukt_outside::Gate::new(
@@ -67,6 +71,7 @@ impl Ctx {
             runtimes,
             home,
             cwd,
+            opened_in,
             out: Output::stdout(),
             clock,
             receiver: None,
@@ -82,7 +87,19 @@ impl Ctx {
     /// it was built with.
     pub fn turn_writing(&mut self) -> anyhow::Result<()> {
         self.home = self.home.opened(Opening::Write);
-        enter_writing(&self.home, &self.cwd)
+        self.opened_in = Some(enter_writing(&self.home, &self.cwd)?);
+        Ok(())
+    }
+
+    /// The working tree the caller stands in, `None` outside any, for what
+    /// comes before the command acts: its admission, its switches and its
+    /// wiring. Like `cwd` it is where the command started. What follows a
+    /// change the command made asks git itself.
+    pub fn root(&self) -> anyhow::Result<Option<PathBuf>> {
+        match &self.opened_in {
+            Some(OpenedIn(root)) => Ok(root.clone()),
+            None => Ok(instrukt_core::git::worktree_root(&self.cwd)?),
+        }
     }
 
     /// Turns a context opened otherwise into a writing one without reading any
@@ -96,11 +113,15 @@ impl Ctx {
     }
 }
 
+/// The working tree a command was opened in, `None` outside any.
+struct OpenedIn(Option<PathBuf>);
+
 /// The writing entry: the agents file brought to its current state and the
 /// configuration loaded, which refuses an older machine-owned document with
 /// the `instrukt install` door (`project/instrukt/spec/feature/configuration/owned-files`).
-fn enter_writing(home: &Home, cwd: &std::path::Path) -> anyhow::Result<()> {
+fn enter_writing(home: &Home, cwd: &std::path::Path) -> anyhow::Result<OpenedIn> {
     instrukt_core::config::Agents::converge_file(home)?;
-    instrukt_core::config::Configuration::load_at(home, cwd)?;
-    Ok(())
+    let root = instrukt_core::git::worktree_root(cwd)?;
+    instrukt_core::config::Configuration::load(home, root.as_deref())?;
+    Ok(OpenedIn(root))
 }

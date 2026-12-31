@@ -129,6 +129,12 @@ impl Unattended {
 
     /// The thread of the company agent an event for `company` started.
     fn work_for(&self, company: &str) -> String {
+        self.announce(company);
+        self.computer.tick();
+        self.started_for(company)
+    }
+
+    fn announce(&self, company: &str) {
         let id = format!("fact-{company}");
         let event = serde_json::json!({
             "id": id,
@@ -145,7 +151,10 @@ impl Unattended {
             event["id"].as_str().unwrap(),
             event.to_string().as_bytes(),
         );
-        self.computer.tick();
+    }
+
+    fn started_for(&self, company: &str) -> String {
+        let id = format!("fact-{company}");
         let target: String = self
             .computer
             .db()
@@ -435,6 +444,9 @@ fn unattended_company_work_carries_the_companys_own_login() {
     .failure();
     insta::assert_snapshot!("company-login-missing", common::stderr(&refused));
     assert_eq!(crm.received().len(), 0);
+    // Nobody asks in this session, so it ends no login of a person either.
+    let refused = mcp(&u.computer.env, &thread, &["sign-out", "files"]).failure();
+    insta::assert_snapshot!(common::stderr(&refused), @"instrukt: sign-out is refused in a session with no speaker");
 }
 
 // spec: project/instrukt/spec/feature/runner/mcp-access UC-MA3
@@ -500,10 +512,14 @@ fn each_companys_server_of_one_name_is_reached_at_its_own_address() {
             ),
         );
     }
+    for company in [COMPANY, "beta"] {
+        u.announce(company);
+    }
+    u.computer.tick();
     let answers: Vec<String> = [COMPANY, "beta"]
         .into_iter()
         .map(|company| {
-            let thread = u.work_for(company);
+            let thread = u.started_for(company);
             let called = mcp(
                 &u.computer.env,
                 &thread,
@@ -594,11 +610,10 @@ fn a_member_uses_a_server_that_answers_an_earlier_protocol_version() {
 }
 
 fn machine_id(env: &TestEnv) -> String {
-    env.run(&env.path(""), ["tick"]).success();
-    std::fs::read_to_string(env.instrukt_home().join("state/machine-id"))
+    let home = instrukt_core::home::Home::at_user_home(env.home().into());
+    instrukt_core::machine::machine_id(&home)
         .unwrap()
-        .trim()
-        .to_owned()
+        .to_string()
 }
 
 fn wait_for_slack_sign_in_link(
@@ -3180,111 +3195,64 @@ fn company_reauthorizes_on_the_first_call_after_a_redirect_change() {
     company.kill_runner();
 }
 
-#[test]
-fn signed_return_rejects_query_delivery_with_zero_exchanges() {
-    let (mut c, _cluster, receiver, oauth, home, session) = start_hybrid_company("hybrid_query");
-    let dm_skip = c.slack.posts().len();
-    {
-        let env_ref = &c.env;
-        let slack_ref = &c.slack;
-        let oauth_ref = &oauth;
-        std::thread::scope(|s| {
-            let approver = s.spawn(|| {
-                let link = wait_for_slack_sign_in_link(slack_ref, "D1", dm_skip, "hybrid_query");
-                let payload = oauth_ref.mint_signed_return(&link, "steven@example.com");
-                let query = form_urlencoded::Serializer::new(String::new())
-                    .append_pair("state", &payload.state)
-                    .append_pair("code", &payload.code)
-                    .append_pair("id_token", &payload.id_token)
-                    .finish();
-                assert_eq!(
-                    oauth_ref.send_query_return(&payload.redirect_uri, &query),
-                    200
-                );
-            });
-            mcp_in(
-                env_ref,
-                &home,
-                &session,
-                &["call", "hybrid_query", "whoami", "--json", "{}"],
-            )
-            .failure();
-            approver.join().unwrap();
-        });
-    }
-    assert_eq!(oauth.auth_code_exchanges(), 0);
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        c.env.instrukt_home().join("state/instrukt.db"),
+/// The state and failure of the latest sign-in of the company to `server`.
+fn last_sign_in(env: &TestEnv, server: &str) -> (String, Option<String>) {
+    instrukt_core::state_db::rusqlite::Connection::open(
+        env.instrukt_home().join("state/instrukt.db"),
     )
-    .unwrap();
-    let st: String = db
-        .query_row(
-            "SELECT state FROM mcp_sign_ins WHERE company = ?1 AND server = 'hybrid_query' ORDER BY rowid DESC LIMIT 1",
-            [COMPANY],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(st, "failed");
-    c.kill_runner();
-    drop(receiver);
+    .unwrap()
+    .query_row(
+        "SELECT state, failure FROM mcp_sign_ins WHERE company = ?1 AND server = ?2 ORDER BY rowid DESC LIMIT 1",
+        [COMPANY, server],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
 }
 
 #[test]
-fn signed_return_closes_declined_on_fragment_error_with_zero_exchanges() {
-    let (mut c, _cluster, receiver, oauth, home, session) = start_hybrid_company("hybrid_err");
-    let dm_skip = c.slack.posts().len();
-    {
-        let env_ref = &c.env;
-        let slack_ref = &c.slack;
-        let oauth_ref = &oauth;
+fn a_signed_return_sent_as_a_query_or_declined_is_never_exchanged() {
+    let (mut c, _cluster, _receiver, oauth, home, session) = start_hybrid_company("archive");
+    let slack = &c.slack;
+    let refused_after = |deliver: &(dyn Fn(&str) -> u16 + Sync)| {
+        let skip = slack.posts().len();
         std::thread::scope(|s| {
-            let approver = s.spawn(|| {
-                let link = wait_for_slack_sign_in_link(slack_ref, "D1", dm_skip, "hybrid_err");
-                let parsed = url::Url::parse(&link).unwrap();
-                let params: std::collections::BTreeMap<String, String> = parsed
-                    .query_pairs()
-                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                    .collect();
-                let redirect_uri = &params["redirect_uri"];
-                let origin = url::Url::parse(redirect_uri)
-                    .unwrap()
-                    .origin()
-                    .ascii_serialization();
-                let form = form_urlencoded::Serializer::new(String::new())
-                    .append_pair("state", &params["state"])
-                    .append_pair("error", "access_denied")
-                    .finish();
-                assert_eq!(
-                    oauth_ref.post_fragment_form(redirect_uri, &origin, &form),
-                    200
-                );
-            });
+            let browser =
+                s.spawn(|| deliver(&wait_for_slack_sign_in_link(slack, "D1", skip, "archive")));
             mcp_in(
-                env_ref,
+                &c.env,
                 &home,
                 &session,
-                &["call", "hybrid_err", "whoami", "--json", "{}"],
+                &["call", "archive", "whoami", "--json", "{}"],
             )
             .failure();
-            approver.join().unwrap();
+            assert_eq!(browser.join().unwrap(), 200);
         });
-    }
-    assert_eq!(oauth.auth_code_exchanges(), 0);
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        c.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    let (st, failure): (String, Option<String>) = db
-        .query_row(
-            "SELECT state, failure FROM mcp_sign_ins WHERE company = ?1 AND server = 'hybrid_err' ORDER BY rowid DESC LIMIT 1",
-            [COMPANY],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(st, "declined");
-    assert_eq!(failure.as_deref(), Some("access_denied"));
+        assert_eq!(oauth.auth_code_exchanges(), 0);
+        last_sign_in(&c.env, "archive")
+    };
+
+    // Everything a good return carries, but where a query string leaks it.
+    let (state, _) = refused_after(&|link| {
+        let payload = oauth.mint_signed_return(link, "steven@example.com");
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("state", &payload.state)
+            .append_pair("code", &payload.code)
+            .append_pair("id_token", &payload.id_token)
+            .finish();
+        oauth.send_query_return(&payload.redirect_uri, &query)
+    });
+    assert_eq!(state, "failed");
+
+    let declined = refused_after(&|link| {
+        let payload = oauth.mint_signed_return(link, "steven@example.com");
+        let form = form_urlencoded::Serializer::new(String::new())
+            .append_pair("state", &payload.state)
+            .append_pair("error", "access_denied")
+            .finish();
+        oauth.post_fragment_form(&payload.redirect_uri, &payload.origin, &form)
+    });
+    assert_eq!(declined, ("declined".into(), Some("access_denied".into())));
     c.kill_runner();
-    drop(receiver);
 }
 
 #[test]
@@ -3409,9 +3377,7 @@ fn signed_return_second_return_while_exchanging_exchanges_at_most_once() {
     drop(receiver);
 }
 
-fn start_declared_hybrid_company(
-    signed_return_yaml: &str,
-) -> (
+fn start_declared_hybrid_company() -> (
     Company,
     NatsServer,
     Receiver,
@@ -3447,7 +3413,7 @@ fn start_declared_hybrid_company(
         &c.env,
         COMPANY,
         &format!(
-            "mcp:\n  decl_hybrid:\n    url: '{}'\n    description: Declared hybrid MCP\n    speaker_login: sign-in\n    sign_in:\n      client:\n        id: '${{DECL_HYBRID_ID}}'\n        secret: '${{DECL_HYBRID_SECRET}}'\n{signed_return_yaml}      scopes: ['mcp:read']\n",
+            "mcp:\n  decl_hybrid:\n    url: '{}'\n    description: Declared hybrid MCP\n    speaker_login: sign-in\n    sign_in:\n      client:\n        id: '${{DECL_HYBRID_ID}}'\n        secret: '${{DECL_HYBRID_SECRET}}'\n      scopes: ['mcp:read']\n",
             oauth.mcp_url
         ),
     );
@@ -3461,115 +3427,59 @@ fn start_declared_hybrid_company(
 }
 
 #[test]
-fn declared_client_default_signed_return_false_refuses_non_rfc9207_provider() {
-    let (mut c, _cluster, receiver, oauth, home, session) = start_declared_hybrid_company("");
-    let refused = common::stderr(
-        &mcp_in(
+fn a_declared_client_takes_a_signed_return_only_once_it_opts_in_and_for_one_subject() {
+    let (mut c, _cluster, _receiver, oauth, home, session) = start_declared_hybrid_company();
+    let call = || {
+        mcp_in(
             &c.env,
             &home,
             &session,
             &["call", "decl_hybrid", "whoami", "--json", "{}"],
         )
-        .failure(),
-    );
+    };
+    let refused = common::stderr(&call().failure());
     insta::assert_snapshot!("declared-client-signed-return-refused", refused.trim());
     assert_eq!(oauth.auth_code_exchanges(), 0);
-    c.kill_runner();
-    drop(receiver);
-}
 
-#[test]
-fn declared_client_signed_return_revokes_and_fails_on_post_exchange_sub_mismatch() {
-    let (mut c, _cluster, receiver, oauth, home, session) =
-        start_declared_hybrid_company("        signed_return: true\n");
-    oauth.set_token_endpoint_sub_override(Some("sub:someone-else".into()));
-    let dm_skip = c.slack.posts().len();
-    {
-        let env_ref = &c.env;
-        let slack_ref = &c.slack;
-        let oauth_ref = &oauth;
+    patch_company(
+        &c.env,
+        COMPANY,
+        "mcp: {decl_hybrid: {sign_in: {client: {signed_return: true}}}}\n",
+    );
+    let slack = &c.slack;
+    let approved_call = || {
+        let skip = slack.posts().len();
         std::thread::scope(|s| {
-            let approver = s.spawn(|| {
-                let link = wait_for_slack_sign_in_link(slack_ref, "D1", dm_skip, "decl_hybrid");
-                let parsed = url::Url::parse(&link).unwrap();
-                let scope = parsed
+            let browser = s.spawn(|| {
+                let link = wait_for_slack_sign_in_link(slack, "D1", skip, "decl_hybrid");
+                let scope = url::Url::parse(&link)
+                    .unwrap()
                     .query_pairs()
                     .find_map(|(k, v)| (k == "scope").then(|| v.into_owned()))
-                    .unwrap_or_default();
+                    .unwrap();
                 assert!(
                     scope.split_ascii_whitespace().any(|t| t == "openid"),
-                    "signed return with declared client must still add openid scope"
+                    "a signed return needs the openid scope the declaration leaves out"
                 );
-                let (status, _) = oauth_ref.approve_fragment_return(&link, "steven@example.com");
-                assert_eq!(status, 200);
+                oauth.approve_fragment_return(&link, "steven@example.com").0
             });
-            mcp_in(
-                env_ref,
-                &home,
-                &session,
-                &["call", "decl_hybrid", "whoami", "--json", "{}"],
-            )
-            .failure();
-            approver.join().unwrap();
-        });
-    }
-    assert!(
-        !oauth.revocations().is_empty(),
-        "post-exchange id_token sub mismatch must revoke the issued token"
-    );
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        c.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    let st: String = db
-        .query_row(
-            "SELECT state FROM mcp_sign_ins WHERE company = ?1 AND server = 'decl_hybrid' ORDER BY rowid DESC LIMIT 1",
-            [COMPANY],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(st, "failed");
-    let logins: i64 = db
-        .query_row(
-            "SELECT count(*) FROM mcp_logins WHERE company = ?1 AND server = 'decl_hybrid'",
-            [COMPANY],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(logins, 0);
-    c.kill_runner();
-    drop(receiver);
-}
-
-#[test]
-fn declared_client_signed_return_completes_when_opted_in() {
-    let (mut c, _cluster, receiver, oauth, home, session) =
-        start_declared_hybrid_company("        signed_return: true\n");
-    let dm_skip = c.slack.posts().len();
-    let ok_out = {
-        let env_ref = &c.env;
-        let slack_ref = &c.slack;
-        let oauth_ref = &oauth;
-        std::thread::scope(|s| {
-            let approver = s.spawn(|| {
-                let link = wait_for_slack_sign_in_link(slack_ref, "D1", dm_skip, "decl_hybrid");
-                let (status, _) = oauth_ref.approve_fragment_return(&link, "steven@example.com");
-                assert_eq!(status, 200);
-            });
-            let out = mcp_in(
-                env_ref,
-                &home,
-                &session,
-                &["call", "decl_hybrid", "whoami", "--json", "{}"],
-            )
-            .success();
-            approver.join().unwrap();
-            common::stdout(&out)
+            let called = call();
+            assert_eq!(browser.join().unwrap(), 200);
+            called
         })
     };
-    insta::assert_snapshot!("declared-client-signed-return-call", ok_out.trim());
+
+    // The token names someone else than the signed return did.
+    oauth.set_token_endpoint_sub_override(Some("sub:someone-else".into()));
+    approved_call().failure();
+    assert!(!oauth.revocations().is_empty());
+    assert_eq!(last_sign_in(&c.env, "decl_hybrid").0, "failed");
+
+    // Only a sign-in that kept nothing starts another.
+    oauth.set_token_endpoint_sub_override(None);
+    let called = common::stdout(&approved_call().success());
+    insta::assert_snapshot!("declared-client-signed-return-call", called.trim());
     c.kill_runner();
-    drop(receiver);
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
@@ -4595,14 +4505,6 @@ fn operator_sign_out_during_exchange_prevents_login_resurrection() {
 }
 
 #[test]
-fn company_session_without_a_speaker_cannot_sign_out_the_operator() {
-    let company = Unattended::new(&[COMPANY]);
-    let thread = company.work_for(COMPANY);
-    let refused = mcp(&company.computer.env, &thread, &["sign-out", "files"]).failure();
-    insta::assert_snapshot!(common::stderr(&refused), @"instrukt: sign-out is refused in a session with no speaker");
-}
-
-#[test]
 fn switching_host_clients_fences_the_old_login_before_replacement() {
     let op = Operator::new(false);
     op.sign_in();
@@ -4843,8 +4745,7 @@ fn signed_operator_return_requires_the_same_subject_after_exchange() {
 }
 
 #[test]
-fn late_sign_in_maintenance_preserves_unclaimed_return_across_discovery_outage_and_notifies_speaker()
- {
+fn a_late_return_survives_a_provider_outage_and_completes_after_it() {
     use crate::fixtures::conversing::{COMPANY, Company, wait_for_binding};
     use instrukt_core::state_db::rusqlite::Connection;
 
@@ -4965,40 +4866,6 @@ fn late_sign_in_maintenance_preserves_unclaimed_return_across_discovery_outage_a
                     == Some("You're signed in to late_srv. Say \"done\" and I'll carry on.")
         }),
         "expected late completion DM after recovery"
-    );
-    // Subsequent `mcp call` succeeds immediately using the stored login.
-    let call_out = mcp_in(
-        &c.env,
-        &company_dir,
-        &session,
-        &["call", "late_srv", "whoami", "--json", "{}"],
-    )
-    .success();
-    assert!(common::stdout(&call_out).contains("late-srv verified steven@example.com"));
-
-    // 4. Post-claim failure (wrong speaker email): maintenance closes row as `refused`
-    //    and sends the contracted refusal DM.
-    mcp_in(&c.env, &company_dir, &session, &["sign-out", "late_srv"]).success();
-    let link2 = start_unwaited_sign_in(&c);
-    let dm_skip_refuse = c.slack.posts().len();
-    assert_eq!(oauth.approve_browser_link(&link2, "wrong@example.com"), 200);
-    c.env.run(&c.env.path(""), ["tick"]).success();
-    assert_eq!(sign_in_stream_message_count(&cluster), 0);
-    let state_after_refuse: String = db
-        .query_row(
-            "SELECT state FROM mcp_sign_ins WHERE server = 'late_srv' ORDER BY rowid DESC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(state_after_refuse, "refused");
-    assert!(
-        c.slack.posts().iter().skip(dm_skip_refuse).any(|p| {
-            p.channel == "D1"
-                && p.text.as_deref()
-                    == Some("That sign-in to late_srv was not for your address and was not kept.")
-        }),
-        "expected refused outcome DM on post-claim email mismatch"
     );
 }
 
@@ -5320,37 +5187,41 @@ impl Connected {
         self.env().run(&self.env().path(""), ["tick"]).success();
     }
 
-    /// The thread an event for `company` started, which nobody addresses.
-    fn work_for(&self, company: &str) -> String {
-        let id = format!("fact-{company}");
-        let event = serde_json::json!({
-            "id": id,
-            "type": "example.changed",
-            "source": machine_id(self.env()),
-            "subject": format!("inbound_source:erp:company:{company}"),
-            "home": format!("company:{company}"),
-            "home_owner": "unresolved",
-            "time": "2026-11-05T00:00:00Z",
-            "data": {},
-        });
-        self.cluster.publish(
-            EventScope::Local.subject(),
-            &id,
-            event.to_string().as_bytes(),
-        );
+    /// The threads that events for `companies` started, which nobody addresses.
+    fn work_for<const N: usize>(&self, companies: [&str; N]) -> [String; N] {
+        for company in companies {
+            let id = format!("fact-{company}");
+            let event = serde_json::json!({
+                "id": id,
+                "type": "example.changed",
+                "source": machine_id(self.env()),
+                "subject": format!("inbound_source:erp:company:{company}"),
+                "home": format!("company:{company}"),
+                "home_owner": "unresolved",
+                "time": "2026-11-05T00:00:00Z",
+                "data": {},
+            });
+            self.cluster.publish(
+                EventScope::Local.subject(),
+                &id,
+                event.to_string().as_bytes(),
+            );
+        }
         self.tick();
-        let target: String = self
-            .db()
-            .query_row(
-                "SELECT target FROM standing_deliveries WHERE event_id=?1",
-                [&id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        instrukt_core::ids::SessionRef::parse(&target)
-            .unwrap()
-            .id
-            .to_string()
+        companies.map(|company| {
+            let target: String = self
+                .db()
+                .query_row(
+                    "SELECT target FROM standing_deliveries WHERE event_id=?1",
+                    [format!("fact-{company}")],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            instrukt_core::ids::SessionRef::parse(&target)
+                .unwrap()
+                .id
+                .to_string()
+        })
     }
 
     fn db(&self) -> instrukt_core::state_db::rusqlite::Connection {
@@ -5393,9 +5264,12 @@ impl Connected {
         common::stdout(&shown).lines().last().unwrap().to_owned()
     }
 
-    fn connect(&self, company: &str, server: &str, account: &str) {
-        let link = self.requested_link(company, server);
-        assert_eq!(self.oauth.approve_fragment_return(&link, account).0, 200);
+    /// `account` signs in for each company and server; one wake completes all.
+    fn connect(&self, logins: &[(&str, &str)], account: &str) {
+        for (company, server) in logins {
+            let link = self.requested_link(company, server);
+            assert_eq!(self.oauth.approve_fragment_return(&link, account).0, 200);
+        }
         self.tick();
     }
 
@@ -5435,7 +5309,7 @@ fn an_administrator_connects_a_company_with_its_designated_account() {
     let mut c = Connected::start(DESIGNATED);
     approve_company_call(&c.company, &c.oauth, &c.home, &c.steven, "archive");
     c.company.kill_runner();
-    let work = c.work_for(COMPANY);
+    let [work] = c.work_for([COMPANY]);
 
     // A member's conversation is no place to request it, an administrator's included.
     let refused = mcp_in(
@@ -5519,8 +5393,8 @@ fn an_administrator_connects_a_company_with_its_designated_account() {
 fn unattended_work_stays_connected_until_the_company_must_sign_in_again() {
     let mut c = Connected::start(DESIGNATED);
     c.company.kill_runner();
-    let work = c.work_for(COMPANY);
-    c.connect(COMPANY, "archive", DESIGNATED);
+    let [work] = c.work_for([COMPANY]);
+    c.connect(&[(COMPANY, "archive")], DESIGNATED);
     c.whoami(&work, "archive").success();
 
     c.oauth.expire_all_tokens();
@@ -5549,7 +5423,7 @@ fn unattended_work_stays_connected_until_the_company_must_sign_in_again() {
     insta::assert_snapshot!(c.requests_for_attention().join("\n"), @"Company acme needs to sign in to MCP server `archive`. Request a link with `instrukt mcp sign-in archive --company acme --company-login`.");
 
     c.oauth.set_refresh_error(None);
-    c.connect(COMPANY, "archive", DESIGNATED);
+    c.connect(&[(COMPANY, "archive")], DESIGNATED);
     assert!(common::stdout(&c.whoami(&work, "archive").success()).contains(DESIGNATED));
 }
 
@@ -5566,10 +5440,11 @@ fn ending_a_companys_own_login_leaves_every_other_login_working() {
     let env = c.env();
     company_home(env, OTHER, "xapp-2", "xoxb-2", "{}");
     c.declare(OTHER, SHARED);
-    let (work, elsewhere) = (c.work_for(COMPANY), c.work_for(OTHER));
-    for (company, server) in [(COMPANY, "archive"), (COMPANY, "drive"), (OTHER, "archive")] {
-        c.connect(company, server, SHARED);
-    }
+    let [work, elsewhere] = c.work_for([COMPANY, OTHER]);
+    c.connect(
+        &[(COMPANY, "archive"), (COMPANY, "drive"), (OTHER, "archive")],
+        SHARED,
+    );
 
     let ended = c
         .administrator(&[

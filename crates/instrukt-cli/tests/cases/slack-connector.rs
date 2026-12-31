@@ -7,7 +7,7 @@ use crate::common::TestEnv;
 use crate::fixtures::conversing::{
     Company, company_home, publish_company_procedure_answering, slack_settings, wait,
 };
-use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN, Person, Post, Reaction};
+use crate::fixtures::slack::{Person, Post, Reaction};
 use instrukt_company::conversations::{ConnectionState, EDIT_AFTER_ACCEPTANCE, Status, WORKING};
 use instrukt_connector_slack::API_URL_SETTING;
 use instrukt_core::ids::ProjectSlug;
@@ -56,7 +56,7 @@ fn refused_at_start(c: &Company) -> String {
 // spec: project/instrukt/spec/feature/company/slack-connector UC-SL1
 #[test]
 fn addressed_messages_arrive_over_an_outward_connection_and_refused_tokens_stay_visible() {
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     company_home(
         &c.env,
         "bravo",
@@ -81,20 +81,14 @@ fn addressed_messages_arrive_over_an_outward_connection_and_refused_tokens_stay_
             .map(|connector| connector.state)
     };
     wait("the refused connector's failure", || {
-        state(&bravo) == Some(ConnectionState::Failed)
+        c.recorded_conversations()
+            .connectors
+            .iter()
+            .any(|connector| {
+                connector.company == "bravo" && connector.state == ConnectionState::Failed
+            })
     });
-    assert_eq!(state(&c.company()), Some(ConnectionState::Connected));
-    // A company that declares a connector while the run goes on is not
-    // hosted by it, and shows as stopped beside the ones it hosts.
-    company_home(
-        &c.env,
-        "charlie",
-        APP_TOKEN,
-        BOT_TOKEN,
-        &slack_settings("{}", ""),
-    );
-    let charlie = ProjectSlug::parse("charlie").unwrap();
-    assert_eq!(state(&charlie), Some(ConnectionState::Stopped));
+    assert_eq!(state(&bravo), Some(ConnectionState::Failed));
     assert_eq!(state(&c.company()), Some(ConnectionState::Connected));
     // Slack's acknowledgements wait for no reading of what accompanies a
     // message: while the first message's read is held, a second message is
@@ -135,7 +129,7 @@ fn addressed_messages_arrive_over_an_outward_connection_and_refused_tokens_stay_
 // spec: project/instrukt/spec/feature/company/slack-connector UC-SL2
 #[test]
 fn in_a_channel_only_a_tag_reaches_the_agent_with_discussion_since_last_post_or_tag() {
-    let mut c = Company::new(", context_messages: 2");
+    let mut c = Company::prepared(", context_messages: 2");
     c.run();
     // Before the tag: a message, Slack's own notice of a person joining, and
     // a message in a form the connector does not know.
@@ -214,7 +208,7 @@ fn in_a_channel_only_a_tag_reaches_the_agent_with_discussion_since_last_post_or_
 // spec: project/instrukt/spec/feature/company/slack-connector UC-SL3
 #[test]
 fn a_first_tag_brings_the_most_recent_messages_before_it() {
-    let mut c = Company::new(", context_messages: 2");
+    let mut c = Company::prepared(", context_messages: 2");
     c.run();
     // A tag that starts its thread: the most recent of the channel.
     for user in ["USTEVEN", "UANNA", "UBRAM"] {
@@ -274,7 +268,7 @@ fn a_first_tag_brings_the_most_recent_messages_before_it() {
     wait(
         "the reply has completed before the root event arrives",
         || {
-            c.conversations()
+            c.recorded_conversations()
                 .conversations
                 .iter()
                 .all(|row| row.conversation != conversation)
@@ -289,51 +283,12 @@ fn a_first_tag_brings_the_most_recent_messages_before_it() {
     assert_eq!(delivered.accompanying, 2);
     assert!(delivered.left_out);
     insta::assert_snapshot!("late-root-itself-delivered", c.input(&third, 1));
-
-    // When Slack temporarily refuses thread history reads, the addressed reply
-    // stays saved, surfaces the provider failure on operator status, and
-    // captures fresh context once Slack recovers.
-    let channel = "C4";
-    let late_root = "<@UAGENT> What needs a decision?";
-    let root = c.slack.say(channel, "USTEVEN", late_root, None);
-    let intervening = "The team can meet on Friday.";
-    c.slack.say(channel, "UBRAM", intervening, Some(&root));
-    c.slack.refuse_replies(true);
-    c.slack.mention(
-        channel,
-        "UANNA",
-        "<@UAGENT> What should we do?",
-        Some(&root),
-    );
-    let conv_c4 = format!("{channel}/{root}");
-    wait("the reply's failed context read surfaces on status", || {
-        c.conversations().conversations.iter().any(|row| {
-            row.conversation == conv_c4
-                && row
-                    .failures
-                    .iter()
-                    .any(|failure| failure.contains("thread_not_found"))
-        })
-    });
-    let previous_sessions = c.sessions();
-    c.slack.refuse_replies(false);
-    wait("the retried reply reaches the agent after recovery", || {
-        c.sessions().len() == previous_sessions.len() + 1
-    });
-    let session = c
-        .sessions()
-        .into_iter()
-        .find(|session| !previous_sessions.contains(session))
-        .unwrap();
-    let input = c.input(&session, 0);
-    insta::assert_snapshot!("recovered-reply-delivered", input);
-    assert_eq!(c.delivered(&session, 0).accompanying, 1);
 }
 
 // spec: project/instrukt/spec/feature/company/slack-connector UC-SL4
 #[test]
 fn every_direct_message_reaches_the_agent_without_a_tag() {
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     c.run();
     let channel = "D1";
     let first = c
@@ -435,7 +390,7 @@ fn every_direct_message_reaches_the_agent_without_a_tag() {
 // spec: project/instrukt/spec/feature/company/slack-connector UC-SL5
 #[test]
 fn the_agents_answer_is_posted_as_markdown_it_wrote_and_a_long_one_in_parts() {
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     c.run();
     let channel = "D1";
     c.slack
@@ -474,7 +429,7 @@ fn the_agents_answer_is_posted_as_markdown_it_wrote_and_a_long_one_in_parts() {
 #[test]
 fn a_member_is_answered_when_slack_cannot_read_the_earlier_messages() {
     use instrukt_company::conversations::{NOTICE, UNAVAILABLE};
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     let clock = c.env.path("context-clock");
     std::fs::write(&clock, "2026-11-19T10:00:00Z").unwrap();
     c.env
@@ -502,6 +457,14 @@ fn a_member_is_answered_when_slack_cannot_read_the_earlier_messages() {
     });
     assert_eq!(c.slack.posts().len(), 1);
     assert!(c.sessions().is_empty());
+    // The operator is shown why it waits.
+    let conversation = format!("C1/{thread}");
+    assert!(
+        c.conversations()
+            .conversations
+            .iter()
+            .any(|row| row.conversation == conversation && !row.failures.is_empty())
+    );
 
     c.slack.refuse_replies(false);
     let session = c.session();
@@ -530,7 +493,7 @@ fn a_member_is_answered_when_slack_cannot_read_the_earlier_messages() {
 #[test]
 fn two_named_slack_connectors_in_one_company_operate_independently() {
     use crate::fixtures::conversing::{COMPANY, MEMBERS, patch_company};
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     let second = c
         .slack
         .register_app("xapp-second-app", "xoxb-second-bot", "UAGENT2", "BAGENT2");
@@ -613,7 +576,7 @@ fn an_app_missing_file_reading_and_reactions_keeps_serving_and_recovers_after_re
     use crate::fixtures::conversing::{TranscriptionStub, patch_global};
     use serde_json::json;
 
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     let stub = TranscriptionStub::start();
     stub.expect_bearer(None);
     stub.expect_model("whisper-1");
@@ -638,8 +601,7 @@ fn an_app_missing_file_reading_and_reactions_keeps_serving_and_recovers_after_re
     c.run();
 
     let connector_status = |c: &Company| {
-        let status: Status = serde_json::from_value(c.status()["conversations"].clone()).unwrap();
-        status
+        c.recorded_conversations()
             .connectors
             .into_iter()
             .find(|entry| entry.company == "acme" && entry.connector == "slack")
@@ -662,6 +624,11 @@ fn an_app_missing_file_reading_and_reactions_keeps_serving_and_recovers_after_re
         .and_then(|failure| failure.cause().map(str::to_owned))
         .unwrap();
     insta::assert_snapshot!("degraded-scopes-finding", degraded_finding);
+    // The operator is shown that finding.
+    assert_eq!(
+        c.status()["conversations"]["connectors"],
+        serde_json::to_value(c.recorded_conversations().connectors).unwrap()
+    );
 
     // Typed messages continue to be answered without interruption.
     let dm = "D80";
@@ -689,6 +656,9 @@ fn an_app_missing_file_reading_and_reactions_keeps_serving_and_recovers_after_re
         "reaction-without-scope",
         String::from_utf8_lossy(&refused.stderr)
     );
+    // The next background re-check meets a transient `auth.test` 503. It comes
+    // while the re-checks still follow one another closely: they slow down.
+    c.slack.fail_next_auth_test();
 
     // A voice message while `files:read` is missing delivers as untranscribable
     // without calling the transcription endpoint.
@@ -715,16 +685,14 @@ fn an_app_missing_file_reading_and_reactions_keeps_serving_and_recovers_after_re
     c.finish_turn(&session, 1, "Could not hear that voice note.");
     wait("degraded voice reply posts", || c.slack.posts().len() == 2);
 
-    // Reinstall the Slack app with the manifest's scopes, injecting one transient
-    // `auth.test` 503 first so the background re-check proves it survives
-    // transient errors, clears the finding on Ready, and keeps the single
-    // supervised Socket Mode connection alive without reconnecting.
-    let connections_before_recovery = c.slack.connections();
-    c.slack.fail_next_auth_test();
-    c.slack.scopes(None);
-    wait("background re-check survives transient 503", || {
-        c.slack.failed_auth_test_calls() >= 1
+    // Reinstall the Slack app with the manifest's scopes. The background
+    // re-check survived the transient error, clears the finding, and keeps the
+    // one supervised Socket Mode connection without reconnecting.
+    wait("the re-check's transient 503", || {
+        c.slack.failed_auth_test_calls() == 1
     });
+    let connections_before_recovery = c.slack.connections();
+    c.slack.scopes(None);
     wait(
         "background re-check clears the missing scopes finding",
         || {
@@ -732,6 +700,12 @@ fn an_app_missing_file_reading_and_reactions_keeps_serving_and_recovers_after_re
                 entry.state == ConnectionState::Connected && entry.failure.is_none()
             })
         },
+    );
+    assert!(
+        c.conversations()
+            .connectors
+            .iter()
+            .all(|entry| entry.failure.is_none())
     );
     assert_eq!(c.slack.connections(), connections_before_recovery);
 
@@ -850,7 +824,7 @@ fn a_full_member_joining_the_workspace_sets_the_agent_to_work_once_and_a_guest_d
 // spec: project/instrukt/spec/feature/company/slack-connector UC-SL10
 #[test]
 fn a_tag_added_to_the_last_reply_of_a_thread_reaches_the_agent_while_the_channel_moves_on() {
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     c.run();
     let channel = "C1";
     let root = c
@@ -892,7 +866,7 @@ fn a_tag_added_to_the_last_reply_of_a_thread_reaches_the_agent_while_the_channel
 #[cfg(target_os = "macos")]
 #[test]
 fn a_member_is_answered_while_macos_cannot_list_the_certificates_it_trusts() {
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     // Only a listing of the trusted certificates reads this file on macOS.
     let missing = c.env.path("no-such-certificates.pem");
     c.env

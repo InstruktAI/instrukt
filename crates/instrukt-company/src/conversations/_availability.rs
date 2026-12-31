@@ -50,7 +50,7 @@ pub(super) fn curated_status(text: String, turn: Option<&TurnRecord>) -> Option<
 pub const NOTICE_AFTER: jiff::SignedDuration = jiff::SignedDuration::from_mins(1);
 
 /// The longest a connector's notice worker waits before re-evaluating notice
-/// eligibility in memory.
+/// eligibility in memory. It looks sooner while a notice is about to fall due.
 pub const INTAKE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// One person's eligible unavailable notice in a conversation.
@@ -88,6 +88,15 @@ pub fn notices(
     now: Timestamp,
 ) -> Vec<Notice> {
     tracker.due_notices(company, connector, now)
+}
+
+/// When the earliest notice still owed falls due.
+pub fn next_notice(
+    tracker: &EphemeralTracker,
+    company: &ProjectSlug,
+    connector: &str,
+) -> Option<Timestamp> {
+    tracker.next_notice(company, connector)
 }
 
 /// Recheck the person's interval and claim the one attempt before provider I/O.

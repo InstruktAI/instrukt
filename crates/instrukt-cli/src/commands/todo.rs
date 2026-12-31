@@ -14,7 +14,6 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, bail};
 use instrukt_core::config::{self, Module};
-use instrukt_core::git;
 use instrukt_core::ids::{CommitSha, RoleName, SessionRef, SnippetId, TodoSlug};
 use instrukt_core::publication::PublishedRecord;
 use instrukt_runner::interfaces::{CatchUp, ProjectRef, TaskSchedule, TodoKind};
@@ -544,7 +543,7 @@ pub fn run(args: TodoArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     }
     let root = match named {
         Some(project) => Some(project.root),
-        None => git::worktree_root(&ctx.cwd)?,
+        None => ctx.root()?,
     };
     let enabled = config::module_enabled(&ctx.home, root.as_deref(), Module::Todos)
         .context("cannot read the todos module switch")?;

@@ -2385,6 +2385,12 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
         &f.bin_dir.join("df"),
         "#!/bin/sh\necho header\necho disk 0 0 99999999\n",
     )?;
+    // The time an episode starts is part of its name, so a test that has two
+    // episodes gives the first one a time of its own.
+    write_exec(
+        &f.bin_dir.join("date"),
+        "#!/bin/sh\n[ \"$*\" = +%s ] && [ -n \"${TEST_FLEET_TIME:-}\" ] && { echo \"$TEST_FLEET_TIME\"; exit; }\nexec /bin/date \"$@\"\n",
+    )?;
     write_exec(
         &f.env.path("runtime-bin/t3"),
         "#!/bin/sh\necho '[{\"environmentId\":\"env-acme\",\"status\":\"reachable\"}]'\n",
@@ -2435,7 +2441,7 @@ fn redacted_failure_alerts_and_host_fleet_stale_app_checks_deduplicate_cleanly()
     };
 
     let fleet_app_marker = f.env.path("fleet-state/acme.app-cal-pub");
-    let out1 = run_fleet(&[])?;
+    let out1 = run_fleet(&[("TEST_FLEET_TIME", "1700000000")])?;
     assert!(out1.status.success(), "{}", text(&out1.stderr));
     insta::assert_snapshot!(
         text(&out1.stdout).trim(),

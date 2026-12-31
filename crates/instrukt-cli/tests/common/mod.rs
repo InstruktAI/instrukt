@@ -1212,6 +1212,19 @@ impl Repo {
         self.git(["rev-parse", "HEAD"])
     }
 
+    /// Publishes `main` to the empty `remote` as `origin`, and leaves the
+    /// repository as a clone of it is: knowing the remote's default branch.
+    pub fn publish_to(&self, remote: &Path) {
+        self.git([
+            OsStr::new("remote"),
+            OsStr::new("add"),
+            OsStr::new("origin"),
+            remote.as_os_str(),
+        ]);
+        self.git(["push", "--quiet", "-u", "origin", "main"]);
+        self.git(["remote", "set-head", "origin", "main"]);
+    }
+
     /// Runs `git <args>` in the repository; returns trimmed stdout.
     pub fn git<I, S>(&self, args: I) -> String
     where

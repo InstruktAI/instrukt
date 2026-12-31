@@ -24,7 +24,7 @@ fn machine(settings: &str) -> anyhow::Result<(tempfile::TempDir, Home)> {
 fn history_alone_does_not_admit_sessions() -> anyhow::Result<()> {
     let (_root, home) = machine("modules: {history: true}")?;
     assert!(matches!(
-        CommandDemand::Sessions.require(&home, home.root(), |_| false),
+        CommandDemand::Sessions.require(&home, None, |_| false),
         Err(RunnerError::NoDemand(_))
     ));
     Ok(())
@@ -38,7 +38,7 @@ fn receive_only_ingress_alone_does_not_admit_run() -> anyhow::Result<()> {
     ))?;
     fsx::write(home.machine_id_file(), format!("{computer}\n"))?;
     assert!(matches!(
-        CommandDemand::Run.require(&home, home.root(), |_| false),
+        CommandDemand::Run.require(&home, None, |_| false),
         Err(RunnerError::NoDemand(_))
     ));
     Ok(())

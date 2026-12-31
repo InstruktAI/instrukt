@@ -60,7 +60,7 @@ pub(super) fn available_todo_existence(
     // list, so on another one none is called unknown.
     let build_computer = config::Configuration::load_global(&ctx.home)?.runner_build_computer()?;
     if !instrukt_core::todo_lists::served_here(&ctx.home, build_computer, &project.slug)?
-        || work.runs_for_another(root)?
+        || work.checkout_runs_for_another(root)?
     {
         return Ok(None);
     }
