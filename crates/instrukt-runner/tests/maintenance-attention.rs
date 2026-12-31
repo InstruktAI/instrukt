@@ -408,25 +408,31 @@ fn checkout_observation_distinguishes_superseded_unique_absent_and_untracked() -
     let stalled = observe_stalled_checkout(&slug, &local)?;
     assert_eq!(stalled.remote_holds_changes, Some(false));
 
-    // 5. Clear tracked edits and scratch.txt, then collide on an untracked file added on
-    //    origin/main: differing content -> Some(false), byte-identical content -> Some(true).
+    // 5. Clear tracked edits while keeping non-colliding scratch.txt on disk, then collide
+    //    on an untracked file added on origin/main: the refusal carries Git's exact error
+    //    naming colliding.txt and does not blame unrelated scratch.txt.
     repo::git(&local, ["checkout", "--", "config.yaml", "obsolete.txt"])?;
-    fsx::remove_file(local.join("scratch.txt"))?;
     fsx::write(upstream.join("colliding.txt"), "remote content\n")?;
     repo::git(&upstream, ["add", "colliding.txt"])?;
     repo::git(&upstream, ["commit", "-m", "add colliding file"])?;
     repo::git(&upstream, ["push", "origin", "main"])?;
     fsx::write(local.join("colliding.txt"), "local unique\n")?;
     let stalled = observe_stalled_checkout(&slug, &local)?;
-    assert_eq!(stalled.refusal, CheckoutRefusal::LocalChanges);
-    assert_eq!(stalled.changed_paths, vec!["colliding.txt".to_owned()]);
-    assert_eq!(stalled.remote_holds_changes, Some(false));
-
-    fsx::write(local.join("colliding.txt"), "remote content\n")?;
-    let stalled = observe_stalled_checkout(&slug, &local)?;
-    assert_eq!(stalled.refusal, CheckoutRefusal::LocalChanges);
-    assert_eq!(stalled.changed_paths, vec!["colliding.txt".to_owned()]);
-    assert_eq!(stalled.remote_holds_changes, Some(true));
+    assert_eq!(stalled.refusal, CheckoutRefusal::FastForwardFailed);
+    assert!(stalled.changed_paths.is_empty());
+    assert_eq!(stalled.remote_holds_changes, None);
+    let failure = stalled
+        .failure
+        .as_deref()
+        .ok_or("expected redacted Git refusal in failure")?;
+    assert!(
+        failure.contains("colliding.txt"),
+        "expected failure to name colliding.txt, got: {failure}"
+    );
+    assert!(
+        !failure.contains("scratch.txt"),
+        "expected failure not to blame unrelated scratch.txt, got: {failure}"
+    );
     Ok(())
 }
 

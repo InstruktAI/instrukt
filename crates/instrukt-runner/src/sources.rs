@@ -572,7 +572,6 @@ pub fn synchronize_main(
     if status.has_malformed_record || status.entries.iter().any(|entry| !entry.is_untracked()) {
         return Err(refused(SyncRefusal::LocalChanges));
     }
-    let has_untracked = !status.entries.is_empty();
     git::run(
         root,
         [
@@ -582,13 +581,7 @@ pub fn synchronize_main(
             remote.as_str(),
         ],
     )
-    .map_err(|error| {
-        if has_untracked {
-            refused(SyncRefusal::LocalChanges)
-        } else {
-            refused(SyncRefusal::FastForwardFailed(error.to_string()))
-        }
-    })?;
+    .map_err(|error| refused(SyncRefusal::FastForwardFailed(error.to_string())))?;
     tracing::info!(event = "canonical_checkout_advanced", dir = %root.display(), commit = %remote);
     Ok(MainSyncOutcome::Advanced {
         previous,

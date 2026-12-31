@@ -217,22 +217,33 @@ fn synchronize_main_maps_fast_forward_failure_into_structured_refusal()
     repo::git(&upstream, ["commit", "-m", "track generated.txt"])?;
     repo::git(&upstream, ["push", "origin", "main"])?;
 
-    // Place an ignored generated.txt locally: git status stays clean, but
-    // `git merge --ff-only --no-overwrite-ignore` refuses to overwrite it.
+    // Place an ignored generated.txt locally alongside an unrelated untracked
+    // file: git merge --ff-only --no-overwrite-ignore refuses to overwrite the
+    // ignored file, and the refusal must preserve Git's error naming it rather
+    // than misattributing the failure to the unrelated untracked file.
     instrukt_core::fsx::write(local.join("generated.txt"), "local ignored content\n")?;
+    instrukt_core::fsx::write(local.join("unrelated.txt"), "unrelated untracked\n")?;
     let observed = observe_main(&local)?;
     let err = synchronize_main(&local, &observed)
         .err()
         .ok_or("expected sync refusal")?;
     assert!(
         matches!(
-            err,
+            &err,
             SourceError::Sync {
-                refusal: SyncRefusal::FastForwardFailed(_),
+                refusal: SyncRefusal::FastForwardFailed(detail),
                 ..
-            }
+            } if detail.contains("generated.txt")
         ),
-        "expected FastForwardFailed refusal, got: {err:?}"
+        "expected FastForwardFailed naming generated.txt, got: {err:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(local.join("generated.txt"))?,
+        "local ignored content\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(local.join("unrelated.txt"))?,
+        "unrelated untracked\n"
     );
     Ok(())
 }
@@ -392,18 +403,21 @@ fn synchronize_main_refuses_colliding_untracked_paths_and_tracked_edits_lossless
 
     let observed = observe_main(&local)?;
 
-    // 1. Exact untracked path collision -> LocalChanges, file preserved.
+    // 1. Exact untracked path collision -> FastForwardFailed naming incoming.txt, file preserved.
     instrukt_core::fsx::write(local.join("incoming.txt"), "local unique\n")?;
     let err = synchronize_main(&local, &observed)
         .err()
-        .ok_or("expected LocalChanges on exact untracked collision")?;
-    assert!(matches!(
-        err,
-        SourceError::Sync {
-            refusal: SyncRefusal::LocalChanges,
-            ..
-        }
-    ));
+        .ok_or("expected FastForwardFailed on exact untracked collision")?;
+    assert!(
+        matches!(
+            &err,
+            SourceError::Sync {
+                refusal: SyncRefusal::FastForwardFailed(detail),
+                ..
+            } if detail.contains("incoming.txt")
+        ),
+        "expected FastForwardFailed naming incoming.txt, got: {err:?}"
+    );
     assert_eq!(repo::git(&local, ["rev-parse", "HEAD"])?, base);
     assert_eq!(
         std::fs::read_to_string(local.join("incoming.txt"))?,
@@ -416,14 +430,17 @@ fn synchronize_main_refuses_colliding_untracked_paths_and_tracked_edits_lossless
     instrukt_core::fsx::write(local.join("file_becomes_path/child.txt"), "child\n")?;
     let err = synchronize_main(&local, &observed)
         .err()
-        .ok_or("expected LocalChanges on dir-vs-file prefix collision")?;
-    assert!(matches!(
-        err,
-        SourceError::Sync {
-            refusal: SyncRefusal::LocalChanges,
-            ..
-        }
-    ));
+        .ok_or("expected FastForwardFailed on dir-vs-file prefix collision")?;
+    assert!(
+        matches!(
+            &err,
+            SourceError::Sync {
+                refusal: SyncRefusal::FastForwardFailed(detail),
+                ..
+            } if detail.contains("file_becomes_path")
+        ),
+        "expected FastForwardFailed naming file_becomes_path, got: {err:?}"
+    );
     assert_eq!(repo::git(&local, ["rev-parse", "HEAD"])?, base);
     assert_eq!(
         std::fs::read_to_string(local.join("file_becomes_path/child.txt"))?,
@@ -435,14 +452,17 @@ fn synchronize_main_refuses_colliding_untracked_paths_and_tracked_edits_lossless
     instrukt_core::fsx::write(local.join("slot"), "local file\n")?;
     let err = synchronize_main(&local, &observed)
         .err()
-        .ok_or("expected LocalChanges on file-vs-dir prefix collision")?;
-    assert!(matches!(
-        err,
-        SourceError::Sync {
-            refusal: SyncRefusal::LocalChanges,
-            ..
-        }
-    ));
+        .ok_or("expected FastForwardFailed on file-vs-dir prefix collision")?;
+    assert!(
+        matches!(
+            &err,
+            SourceError::Sync {
+                refusal: SyncRefusal::FastForwardFailed(detail),
+                ..
+            } if detail.contains("slot")
+        ),
+        "expected FastForwardFailed naming slot, got: {err:?}"
+    );
     assert_eq!(repo::git(&local, ["rev-parse", "HEAD"])?, base);
     assert_eq!(std::fs::read_to_string(local.join("slot"))?, "local file\n");
     instrukt_core::fsx::remove_file(local.join("slot"))?;

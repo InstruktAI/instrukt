@@ -368,18 +368,21 @@ cleared, and the event authorizes nothing by itself.
 
 - **Clearing boundary:** Resolve obstructions directly when live inspection
   establishes that no unique value is lost:
-  - **`checkout` (`local_changes`):** Inspect the reported paths live against
-    `origin/<main>` and read their contents and provenance:
-    - **Superseded by `origin/<main>`:** When a modified or colliding untracked
-      path matches `origin/<main>` byte-for-byte (or a deleted tracked path is
-      absent on `origin/<main>` too), restore or remove that path cleanly.
+  - **`checkout` (`local_changes` or `fast_forward_failed` path collisions):**
+    Inspect the blocking paths (from `changed_paths` or the redacted Git merge
+    refusal in `failure`) live against `origin/<main>` and read their contents
+    and provenance:
+    - **Superseded by `origin/<main>`:** When a modified or colliding
+      untracked/ignored path matches `origin/<main>` byte-for-byte (or a
+      deleted tracked path is absent on `origin/<main>` too), restore or remove
+      that path cleanly.
     - **Clearly zero-value remnants:** When live inspection clearly establishes
       that an untracked or stray file holds zero value (for example, an
       obsolete generated manifest or artifact from a retired tool or layout
       with no unique authored content), remove it directly.
-    - **Any genuine doubt:** When a modified, staged, or untracked path may
-      carry unique authored work or unclear intent, leave it untouched, ask the
-      host operator in this thread naming the exact paths
+    - **Any genuine doubt:** When a modified, staged, or untracked/ignored path
+      may carry unique authored work or unclear intent, leave it untouched, ask
+      the host operator in this thread naming the exact paths
       (`general/policy/human-contract`, `sdlc/policy/version-control-safety`),
       and continue any unaffected work that does not collide with it.
   - **`checkout` (`wrong_branch`):** Re-verify live that the canonical checkout
