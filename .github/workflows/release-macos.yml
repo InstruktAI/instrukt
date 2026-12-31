@@ -59,7 +59,6 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_COMMIT: ${{ inputs.commit }}
+          RELEASE_ASSET_DIR: ${{ runner.temp }}/macos-asset
           GH_TOKEN: ${{ github.token }}
-        run: |
-          cp "${RUNNER_TEMP}/macos-asset/instrukt-${RELEASE_TAG}-aarch64-apple-darwin.tar.gz" .
-          scripts/publish-release.sh --join-macos
+        run: scripts/publish-release.sh --join-macos

@@ -279,11 +279,37 @@ fn linux_publishes_higher_decided_version_directly_without_mutating_main_and_mac
     assert_eq!(kv["workspace_version"], "0.1.0");
     assert_eq!(kv["target_commit"], head_sha);
 
-    // 2. Judge decides v0.2.0 (> Cargo.toml's 0.1.0). Linux publishes v0.2.0 directly
-    //    tagging exact main commit without touching main!
+    // 2. Judge decides v0.2.0 (> Cargo.toml's 0.1.0). A mismatched EXPECTED_COMMIT
+    //    is refused before touching gh, then matching EXPECTED_COMMIT publishes v0.2.0
+    //    directly tagging exact main commit without touching main!
     let handoff = env.path("handoff-0.2.0");
     write_handoff(&handoff, "v0.2.0", &head_sha, false);
     write_linux_archives(&env, repo.path(), "v0.2.0", "0.2.0");
+
+    let mismatch_expected = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("publish-release.sh"))
+        .arg("--publish-linux")
+        .env("RELEASE_TAG", "v0.2.0")
+        .env("RELEASE_COMMIT", &head_sha)
+        .env("EXPECTED_COMMIT", "f".repeat(40))
+        .env("RELEASE_HANDOFF_DIR", &handoff)
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .output()
+        .unwrap();
+    assert!(!mismatch_expected.status.success());
+    assert!(
+        String::from_utf8_lossy(&mismatch_expected.stderr)
+            .contains("does not match CI-verified commit"),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&mismatch_expected.stderr)
+    );
+    assert!(
+        !std::fs::read_to_string(&calls)
+            .unwrap_or_default()
+            .contains("create"),
+        "EXPECTED_COMMIT mismatch must refuse before any gh release mutation"
+    );
 
     let pub_linux = env
         .command(Path::new("/bin/sh"), repo.path())
@@ -291,6 +317,7 @@ fn linux_publishes_higher_decided_version_directly_without_mutating_main_and_mac
         .arg("--publish-linux")
         .env("RELEASE_TAG", "v0.2.0")
         .env("RELEASE_COMMIT", &head_sha)
+        .env("EXPECTED_COMMIT", &head_sha)
         .env("RELEASE_HANDOFF_DIR", &handoff)
         .env("GITHUB_REPOSITORY", "fixture/project")
         .output()
@@ -361,12 +388,12 @@ fn linux_publishes_higher_decided_version_directly_without_mutating_main_and_mac
         serde_json::json!([{"tag": "v0.2.0", "version": "0.2.0", "commit": head_sha}])
     );
 
-    // 4. --join-macos attaches aarch64-apple-darwin to v0.2.0, preserves exact Linux
-    //    lines in SHA256SUMS, swaps via SHA256SUMS.next, and leaves main untouched.
+    // 4. --join-macos attaches aarch64-apple-darwin from RELEASE_ASSET_DIR to v0.2.0,
+    //    preserves exact Linux lines in SHA256SUMS, swaps via SHA256SUMS.next, and leaves main untouched.
     let join_dir = env.path("join-work");
     std::fs::create_dir_all(&join_dir).unwrap();
     let (_mac_archive, mac_digest) =
-        write_target_archive(&env, repo.path(), "v0.2.0", "aarch64-apple-darwin", "0.2.0");
+        write_target_archive(&env, &join_dir, "v0.2.0", "aarch64-apple-darwin", "0.2.0");
 
     let join = env
         .command(Path::new("/bin/sh"), repo.path())
@@ -374,6 +401,7 @@ fn linux_publishes_higher_decided_version_directly_without_mutating_main_and_mac
         .arg("--join-macos")
         .env("RELEASE_TAG", "v0.2.0")
         .env("RELEASE_COMMIT", &head_sha)
+        .env("RELEASE_ASSET_DIR", &join_dir)
         .env("GITHUB_REPOSITORY", "fixture/project")
         .output()
         .unwrap();

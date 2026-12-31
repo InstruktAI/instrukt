@@ -113,15 +113,10 @@ jobs:
         env:
           RELEASE_TAG: ${{ needs.judge.outputs.tag }}
           RELEASE_COMMIT: ${{ needs.judge.outputs.commit }}
-          WORKFLOW_SHA: ${{ github.sha }}
+          EXPECTED_COMMIT: ${{ github.sha }}
           RELEASE_HANDOFF_DIR: ${{ runner.temp }}/release-handoff
           GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ "$RELEASE_COMMIT" != "$WORKFLOW_SHA" ]; then
-            printf 'publish-linux: judged commit (%s) does not match CI-verified workflow commit (%s)\n' "$RELEASE_COMMIT" "$WORKFLOW_SHA" >&2
-            exit 1
-          fi
-          scripts/publish-release.sh --publish-linux
+        run: scripts/publish-release.sh --publish-linux
 
   finish-draft:
     needs: [plan]

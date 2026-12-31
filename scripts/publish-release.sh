@@ -53,6 +53,12 @@ if ! printf '%s\n' "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|
     fail "RELEASE_TAG must carry canonical stable SemVer: $tag"
 fi
 is_sha "$commit" || fail "RELEASE_COMMIT is not 40 lowercase hexadecimal characters: $commit"
+expected_commit=${EXPECTED_COMMIT:-}
+if [ -n "$expected_commit" ]; then
+    is_sha "$expected_commit" || fail "EXPECTED_COMMIT is not 40 lowercase hexadecimal characters: $expected_commit"
+    [ "$commit" = "$expected_commit" ] \
+        || fail "RELEASE_COMMIT ($commit) does not match CI-verified commit ($expected_commit)"
+fi
 
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -118,6 +124,8 @@ read_remote_tag() {
 if [ "$mode" = "join-macos" ]; then
     target=aarch64-apple-darwin
     asset="instrukt-$tag-$target.tar.gz"
+    asset_dir=${RELEASE_ASSET_DIR:-.}
+    asset_path="$asset_dir/$asset"
     all_targets=$("$script_dir/release-targets.sh" all)
 
     read_remote_tag
@@ -169,9 +177,9 @@ if [ "$mode" = "join-macos" ]; then
             || fail "cannot download existing uploaded $asset for $tag"
         macos_digest=$(sha256_file "$tmp/uploaded-$asset")
     else
-        [ -f "$asset" ] || fail "missing macOS release asset: $asset"
-        macos_digest=$(sha256_file "$asset")
-        gh release upload "$tag" "$asset" --repo "$repository" \
+        [ -f "$asset_path" ] || fail "missing macOS release asset: $asset_path"
+        macos_digest=$(sha256_file "$asset_path")
+        gh release upload "$tag" "$asset_path" --repo "$repository" \
             || fail "cannot upload $asset to $tag"
     fi
 
