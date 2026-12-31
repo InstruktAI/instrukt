@@ -126,22 +126,19 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
         let declaration = (|| -> Result<bool, String> {
             let config = config.map_err(|error| error.to_string())?;
             let sources = config.webhooks().map_err(|error| error.to_string())?;
-            let has_public_visitors = config.connectors().is_ok_and(|conns| {
-                conns
-                    .iter()
-                    .any(|c| c.admit == instrukt_core::config::ConnectorAdmit::PublicVisitors)
-            });
-            match admit_home_sources(
+            let has_sources = admit_home_sources(
                 home,
                 &ingress,
                 &WebhookHome::Company(name.clone()),
                 &sources,
                 &SecretSource::Company(name.clone()),
-            ) {
-                Ok(enabled) => Ok(enabled || has_public_visitors),
-                Err(_) if has_public_visitors => Ok(true),
-                Err(detail) => Err(detail),
-            }
+            )?;
+            let has_public_visitors = config.connectors().is_ok_and(|conns| {
+                conns
+                    .iter()
+                    .any(|c| c.admit == instrukt_core::config::ConnectorAdmit::PublicVisitors)
+            });
+            Ok(has_sources || has_public_visitors)
         })();
         match declaration {
             Ok(enabled) => demand |= enabled,
