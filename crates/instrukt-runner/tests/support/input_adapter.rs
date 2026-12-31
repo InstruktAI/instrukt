@@ -1,6 +1,6 @@
 //! Recording runtime boundary shared by the runner input tests.
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use instrukt_core::config::{AgentSelection, Env};
 use instrukt_core::home::Home;
@@ -21,6 +21,14 @@ pub(crate) struct StubAdapter {
     pub(crate) turns: Mutex<Vec<ObservedTurn>>,
     /// The deep link the runtime gives for every thread.
     pub(crate) link: Mutex<Option<String>>,
+    /// The state the thread is in from the second read on.
+    pub(crate) after_first_read: Mutex<Option<SessionState>>,
+    /// The next send lands, and its acknowledgement is lost.
+    pub(crate) lose_next_acknowledgement: Mutex<bool>,
+    /// The next command was rejected before.
+    pub(crate) reject_next_command: Mutex<bool>,
+    /// Every command sent, with its text.
+    pub(crate) commands: Mutex<Vec<(String, String)>>,
 }
 
 impl StubAdapter {
@@ -32,8 +40,18 @@ impl StubAdapter {
             sent: Mutex::new(Vec::new()),
             turns: Mutex::new(Vec::new()),
             link: Mutex::new(None),
+            after_first_read: Mutex::new(None),
+            lose_next_acknowledgement: Mutex::new(false),
+            reject_next_command: Mutex::new(false),
+            commands: Mutex::new(Vec::new()),
         }
     }
+}
+
+fn locked<T>(value: &Mutex<T>) -> Result<MutexGuard<'_, T>, instrukt_runtime::RuntimeError> {
+    value
+        .lock()
+        .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))
 }
 
 impl CallerIdentityLookup for StubAdapter {
@@ -153,11 +171,7 @@ impl RuntimeAdapter for StubAdapter {
         &self,
         _session: &SessionRef,
     ) -> Result<Option<String>, instrukt_runtime::RuntimeError> {
-        Ok(self
-            .link
-            .lock()
-            .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?
-            .clone())
+        Ok(locked(&self.link)?.clone())
     }
     fn list(&self, _checkout: &Path) -> Result<Vec<Thread>, instrukt_runtime::RuntimeError> {
         Ok(Vec::new())
@@ -165,11 +179,25 @@ impl RuntimeAdapter for StubAdapter {
     fn dispatch_send(
         &self,
         _session: &SessionRef,
-        _command_id: &str,
-        _text: &str,
+        command_id: &str,
+        text: &str,
         _files: &[instrukt_runtime::TurnFile],
-        _before_write: &mut (dyn FnMut() -> Result<(), instrukt_runtime::RuntimeError> + Send),
+        before_write: &mut (dyn FnMut() -> Result<(), instrukt_runtime::RuntimeError> + Send),
     ) -> Result<(), DispatchError> {
+        before_write().map_err(DispatchError::BeforeWrite)?;
+        locked(&self.commands)
+            .map_err(DispatchError::AfterFrame)?
+            .push((command_id.to_owned(), text.to_owned()));
+        if std::mem::take(
+            &mut *locked(&self.reject_next_command).map_err(DispatchError::AfterFrame)?,
+        ) {
+            return Err(DispatchError::AfterFrame(
+                instrukt_runtime::RuntimeError::CommandPreviouslyRejected {
+                    command_id: command_id.to_owned(),
+                    detail: "stub".into(),
+                },
+            ));
+        }
         Ok(())
     }
     fn send(
@@ -177,27 +205,29 @@ impl RuntimeAdapter for StubAdapter {
         _session: &SessionRef,
         text: &str,
     ) -> Result<(), instrukt_runtime::RuntimeError> {
-        self.sent
-            .lock()
-            .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?
-            .push(text.to_owned());
+        locked(&self.sent)?.push(text.to_owned());
+        if std::mem::take(&mut *locked(&self.lose_next_acknowledgement)?) {
+            return Err(instrukt_runtime::RuntimeError::Observation(
+                "the acknowledgement was lost".into(),
+            ));
+        }
         Ok(())
     }
     fn read_state(&self, session: &SessionRef) -> Result<Thread, instrukt_runtime::RuntimeError> {
-        let state = *self
-            .state
-            .lock()
-            .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?;
+        let state = {
+            let mut current = locked(&self.state)?;
+            let seen = *current;
+            if let Some(next) = locked(&self.after_first_read)?.take() {
+                *current = next;
+            }
+            seen
+        };
         let presence = if state == SessionState::Gone {
             Presence::Absent
         } else {
             Presence::Present
         };
-        let turns = self
-            .turns
-            .lock()
-            .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?
-            .clone();
+        let turns = locked(&self.turns)?.clone();
         let active = turns
             .iter()
             .find(|turn| matches!(turn.state, TurnState::Active { .. }));

@@ -1,6 +1,10 @@
-//! ASAP event delivery through the runner's public adapter boundary.
+//! Event delivery through the runner's public boundary, with a real store and a
+//! recording runtime.
 #[path = "support/input_adapter.rs"]
 mod input_adapter;
+
+#[path = "support/operator_status.rs"]
+mod operator_status;
 
 #[path = "support/runtime_declaration.rs"]
 mod runtime_declaration;
@@ -9,9 +13,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use input_adapter::StubAdapter;
-use instrukt_core::config::{Env, PROJECT_SCHEMA_VERSION, install_runtime_declarations};
+use instrukt_core::config::{
+    Env, GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, install_runtime_declarations,
+};
 use instrukt_core::docs::{ValidationRequest, validate};
 use instrukt_core::interfaces::CoreWiring;
+use instrukt_core::state_db::StateDb;
 use instrukt_core::{fsx, home::Home, ids::SessionRef};
 use instrukt_runner::inputs::{Entry, InputKind, InputOutcome, Intent, enqueue};
 use instrukt_runner::interfaces::RunnerWiring;
@@ -129,5 +136,167 @@ fn asap_hands_over_at_the_first_opportunity_the_runtime_provides() -> anyhow::Re
         };
         insta::assert_snapshot!(snapshot, sent[0].as_str());
     }
+    Ok(())
+}
+
+/// One agent `t3:working` whose runtime takes messages for its next turn.
+struct Agent {
+    _root: tempfile::TempDir,
+    invocation: RuntimeInvocation,
+    adapter: StubAdapter,
+}
+
+impl Agent {
+    fn new(state: SessionState) -> anyhow::Result<Self> {
+        let root = fsx::temp_dir(&tempfile::Builder::new())?;
+        let home = Home::at_user_home(root.path().to_path_buf());
+        Ok(Self {
+            invocation: RuntimeInvocation::acquire(&home, Duration::from_secs(5))?,
+            adapter: StubAdapter::new(state, Ok(InputState::Accepted)),
+            _root: root,
+        })
+    }
+
+    /// Hands the agent the event `id`, or takes its delivery up again.
+    fn deliver(&self, id: &str, intent: Intent) -> anyhow::Result<InputOutcome> {
+        let event = Entry {
+            id,
+            kind: InputKind::Event,
+            assignment: None,
+            source_at: None,
+            arrived_at: "2030-01-01T10:00:00Z".parse()?,
+            intent,
+            content: "{}",
+        };
+        let target = SessionRef::parse("t3:working")?;
+        Ok(enqueue(
+            &self.invocation,
+            &self.adapter,
+            None,
+            &target,
+            &event,
+        )?)
+    }
+
+    fn messages(&self) -> anyhow::Result<usize> {
+        let sent = self.adapter.sent.lock();
+        Ok(sent.map_err(|error| anyhow::anyhow!("{error}"))?.len())
+    }
+}
+
+fn set<T>(value: &std::sync::Mutex<T>, to: T) -> anyhow::Result<()> {
+    *value.lock().map_err(|error| anyhow::anyhow!("{error}"))? = to;
+    Ok(())
+}
+
+#[test]
+fn an_agent_waiting_on_background_work_receives_an_interrupting_event() -> anyhow::Result<()> {
+    let agent = Agent::new(SessionState::Waiting)?;
+    assert_eq!(agent.deliver("next", Intent::Asap)?, InputOutcome::Accepted);
+    assert_eq!(agent.messages()?, 1);
+    Ok(())
+}
+
+#[test]
+fn an_agent_waiting_on_background_work_is_left_alone_until_it_is_idle() -> anyhow::Result<()> {
+    let agent = Agent::new(SessionState::Waiting)?;
+    assert_eq!(agent.deliver("next", Intent::Entry)?, InputOutcome::Pending);
+    assert_eq!(agent.messages()?, 0);
+    set(&agent.adapter.state, SessionState::InputReady)?;
+    assert_eq!(
+        agent.deliver("next", Intent::Entry)?,
+        InputOutcome::Accepted
+    );
+    assert_eq!(agent.messages()?, 1);
+    Ok(())
+}
+
+#[test]
+fn an_interrupting_event_is_handed_over_though_a_run_began_after_the_idle_look()
+-> anyhow::Result<()> {
+    let agent = Agent::new(SessionState::InputReady)?;
+    set(&agent.adapter.after_first_read, Some(SessionState::Running))?;
+    assert_eq!(agent.deliver("next", Intent::Asap)?, InputOutcome::Accepted);
+    assert_eq!(agent.messages()?, 1);
+    Ok(())
+}
+
+#[test]
+fn a_message_whose_acknowledgement_was_lost_is_found_waiting_and_not_sent_again()
+-> anyhow::Result<()> {
+    let agent = Agent::new(SessionState::Running)?;
+    set(&agent.adapter.lose_next_acknowledgement, true)?;
+    assert!(agent.deliver("next", Intent::Asap).is_err());
+    assert_eq!(agent.deliver("next", Intent::Asap)?, InputOutcome::Accepted);
+    assert_eq!(agent.messages()?, 1);
+    Ok(())
+}
+
+#[test]
+fn entries_set_aside_are_listed_briefly_and_retired_after_their_retention() -> anyhow::Result<()> {
+    install_runtime_declarations(&runtime_declaration::RUNTIMES);
+    let root = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(root.path().to_path_buf());
+    fsx::atomic_write(
+        &home.global_config(),
+        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n").as_bytes(),
+    )?;
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let db = StateDb::open(&home)?;
+    for n in 0..12 {
+        db.conn().execute(
+            "INSERT INTO runtime_inputs(runtime,session,input_id,intent,content,state,kind,arrived_at,failure)
+             VALUES('t3','test',?1,'asap',?2,'set_aside','event','2026-11-05T00:00:00Z','too big')",
+            [&format!("retained-{n}"), &digest],
+        )?;
+    }
+    // The runner stopped after compacting an approval's input and before the
+    // approval recorded its own ending.
+    db.conn().execute(
+        "UPDATE runtime_inputs SET kind='approval' WHERE input_id='retained-0'",
+        [],
+    )?;
+    db.conn().execute(
+        "INSERT INTO approval_attention(todo_id,decision_sequence,content,target,input_id,state)
+         VALUES('interrupted-approval',1,?1,'t3:test','retained-0','pending')",
+        ["x".repeat(71_757)],
+    )?;
+    db.conn().execute_batch(
+        "CREATE TRIGGER require_approval_settlement BEFORE DELETE ON approval_attention
+         WHEN OLD.state!='set_aside' OR length(OLD.content)!=71
+         BEGIN SELECT RAISE(ABORT, 'approval must settle and compact before retirement'); END;",
+    )?;
+    drop(db);
+    let listed_at = "2026-11-06T00:00:00Z".parse()?;
+    let listed = operator_status::operator_status(&home, root.path(), listed_at)?;
+    assert_eq!(listed["set_aside"]["count"], 12);
+    assert_eq!(
+        listed["set_aside"]["recent"].as_array().map(Vec::len),
+        Some(10)
+    );
+
+    let adapter = StubAdapter::new(SessionState::Running, Ok(InputState::Accepted));
+    let wiring = RunnerWiring {
+        runtimes: RuntimeRegistry::new().with(Arc::new(RecordingRuntime(Arc::new(adapter)))),
+        ..RunnerWiring::default()
+    };
+    let context = RunnerContext {
+        home: &home,
+        env: &Env::default(),
+        tz: &TimeZone::UTC,
+        wiring: &wiring,
+        reports: &Default::default(),
+        meter: &instrukt_outside::CallMeter::new(),
+    };
+    let long_after: jiff::Timestamp = "2090-01-01T00:00:00Z".parse()?;
+    assert_eq!(tick(&context, &|| long_after)?, TickOutcome::Done);
+    let retired = operator_status::operator_status(&home, root.path(), long_after)?;
+    assert_eq!(retired["set_aside"]["count"], 0);
+    let approvals: u32 = StateDb::open(&home)?.conn().query_row(
+        "SELECT count(*) FROM approval_attention",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(approvals, 0);
     Ok(())
 }
