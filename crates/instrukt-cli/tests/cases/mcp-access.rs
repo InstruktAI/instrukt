@@ -4745,6 +4745,142 @@ fn signed_operator_return_requires_the_same_subject_after_exchange() {
 }
 
 #[test]
+fn cross_origin_non_rfc9207_oauth_sign_in_and_renewal_succeed_without_iss() {
+    let computer = Computer::new();
+    let cluster = NatsServer::new();
+    let _receiver = Receiver::start_with_url(&computer, &cluster);
+    let client_secret = "cross-origin-secret";
+
+    let accepted_oauth = FakeOAuthMcp::start(OAuthMcpOptions {
+        name: "accepted".into(),
+        registration_supported: false,
+        pkce_s256_supported: true,
+        iss_parameter_supported: false,
+        openid_provider: false,
+        signed_return_supported: false,
+        id_token_algs: None,
+        ema_jwt_bearer_supported: false,
+        expected_client: Some(("accepted-id".into(), client_secret.into())),
+    });
+    let accepted_auth_endpoint = accepted_oauth.use_cross_origin_authorization_endpoint();
+
+    let signed_oauth = FakeOAuthMcp::start(OAuthMcpOptions {
+        name: "signed".into(),
+        registration_supported: false,
+        pkce_s256_supported: true,
+        iss_parameter_supported: false,
+        openid_provider: true,
+        signed_return_supported: true,
+        id_token_algs: None,
+        ema_jwt_bearer_supported: false,
+        expected_client: Some(("signed-id".into(), client_secret.into())),
+    });
+    let signed_auth_endpoint = signed_oauth.use_cross_origin_authorization_endpoint();
+
+    let env = &computer.env;
+    for (reference, value) in [
+        ("ACCEPTED_ID", "accepted-id"),
+        ("SIGNED_ID", "signed-id"),
+        ("CROSS_SECRET", client_secret),
+    ] {
+        env.instrukt(env.home())
+            .args(["secrets", "set", reference])
+            .write_stdin(value)
+            .assert()
+            .success();
+    }
+    let rev = common::stdout(
+        &env.run(env.home(), ["config", "get", "--global", "--revision"])
+            .success(),
+    );
+    env.run(
+        env.home(),
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            rev.trim(),
+            "--yaml",
+            &format!(
+                "mcp_clients:\n  accepted: {{issuer: '{}', id: '${{ACCEPTED_ID}}', secret: '${{CROSS_SECRET}}'}}\n  signed: {{issuer: '{}', id: '${{SIGNED_ID}}', secret: '${{CROSS_SECRET}}', signed_return: true}}\nmcp:\n  accepted: {{url: '{}', description: Cross-origin accepted MCP, sign_in: {{client_ref: accepted, scopes: ['mcp:read'], accept_return_without_issuer: true}}}}\n  signed: {{url: '{}', description: Cross-origin signed-return MCP, sign_in: {{client_ref: signed, scopes: ['mcp:read']}}}}\n",
+                accepted_oauth.base_url,
+                signed_oauth.base_url,
+                accepted_oauth.mcp_url,
+                signed_oauth.mcp_url,
+            ),
+        ],
+    )
+    .success();
+
+    // 1. Accepted cross-origin return without RFC 9207 `iss` completes sign-in and renews.
+    let accepted_link = prompt_url(
+        &mcp(
+            env,
+            "accepted-start",
+            &["call", "accepted", "whoami", "--json", "{}"],
+        )
+        .failure(),
+    );
+    let mut accepted_dest = url::Url::parse(&accepted_link).unwrap();
+    accepted_dest.set_query(None);
+    assert_eq!(accepted_dest, accepted_auth_endpoint);
+    assert_eq!(
+        accepted_oauth.approve_browser_link_without_iss(&accepted_link, "operator@example.com"),
+        200
+    );
+    mcp(
+        env,
+        "accepted-finish",
+        &["call", "accepted", "whoami", "--json", "{}"],
+    )
+    .success();
+    assert_eq!(accepted_oauth.auth_code_exchanges(), 1);
+    accepted_oauth.expire_all_tokens();
+    mcp(
+        env,
+        "accepted-renew",
+        &["call", "accepted", "whoami", "--json", "{}"],
+    )
+    .success();
+    assert_eq!(accepted_oauth.refresh_exchanges(), 1);
+
+    // 2. Signed-return cross-origin return without RFC 9207 `iss` completes sign-in and renews.
+    let signed_link = prompt_url(
+        &mcp(
+            env,
+            "signed-start",
+            &["call", "signed", "whoami", "--json", "{}"],
+        )
+        .failure(),
+    );
+    let mut signed_dest = url::Url::parse(&signed_link).unwrap();
+    signed_dest.set_query(None);
+    assert_eq!(signed_dest, signed_auth_endpoint);
+    assert_eq!(
+        signed_oauth
+            .approve_fragment_return(&signed_link, "operator@example.com")
+            .0,
+        200
+    );
+    mcp(
+        env,
+        "signed-finish",
+        &["call", "signed", "whoami", "--json", "{}"],
+    )
+    .success();
+    assert_eq!(signed_oauth.auth_code_exchanges(), 1);
+    signed_oauth.expire_all_tokens();
+    mcp(
+        env,
+        "signed-renew",
+        &["call", "signed", "whoami", "--json", "{}"],
+    )
+    .success();
+    assert_eq!(signed_oauth.refresh_exchanges(), 1);
+}
+
+#[test]
 fn a_late_return_survives_a_provider_outage_and_completes_after_it() {
     use crate::fixtures::conversing::{COMPANY, Company, wait_for_binding};
     use instrukt_core::state_db::rusqlite::Connection;

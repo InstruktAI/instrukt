@@ -354,18 +354,22 @@ async fn open_session(
         .as_deref()
         .is_some_and(|version| PROTOCOL_VERSIONS.contains(&version))
     {
-        let version = answered.unwrap_or_else(|| "none".to_owned());
+        let version = answered.as_deref().unwrap_or("none");
         let _ = running.cancel().await;
-        return Err(McpError::Server {
-            server: server.to_owned(),
-            cause: format!(
-                "it answers protocol version {version}, and instrukt speaks {}",
-                PROTOCOL_VERSIONS.join(", ")
-            ),
-        });
+        return Err(unspoken_protocol_version_error(server, version));
     }
 
     Ok(running)
+}
+
+fn unspoken_protocol_version_error(server: &str, version: &str) -> McpError {
+    McpError::Server {
+        server: server.to_owned(),
+        cause: format!(
+            "it answers protocol version {version}, and instrukt speaks {}",
+            PROTOCOL_VERSIONS.join(", ")
+        ),
+    }
 }
 
 fn convert_tool(server: &str, tool: rmcp::model::Tool) -> Result<Tool, McpError> {
@@ -421,6 +425,16 @@ fn map_init_error(server: &str, url: &str, error: ClientInitializeError) -> McpE
         };
     }
     match error {
+        ClientInitializeError::NoCompatibleProtocolVersion {
+            server_supported, ..
+        } => {
+            let version = server_supported
+                .iter()
+                .map(ProtocolVersion::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            unspoken_protocol_version_error(server, &version)
+        }
         ClientInitializeError::JsonRpcError(rpc) => McpError::Server {
             server: server.to_owned(),
             cause: format_rpc_error(&rpc),

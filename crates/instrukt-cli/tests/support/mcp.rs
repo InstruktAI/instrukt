@@ -384,6 +384,7 @@ struct OAuthState {
     userinfo_email_override: Option<String>,
     token_endpoint_sub_override: Option<String>,
     refresh_error: Option<(u16, String)>,
+    authorization_endpoint_override: Option<String>,
     next_token_id: usize,
 }
 
@@ -457,6 +458,7 @@ impl FakeOAuthMcp {
             userinfo_email_override: None,
             token_endpoint_sub_override: None,
             refresh_error: None,
+            authorization_endpoint_override: None,
             next_token_id: 0,
         }));
         let exchange_gate = Arc::new(ExchangeGate::default());
@@ -564,9 +566,15 @@ impl FakeOAuthMcp {
                             request.respond(tiny_http::Response::empty(503)).unwrap();
                             continue;
                         }
+                        let authorize_url = state
+                            .lock()
+                            .unwrap()
+                            .authorization_endpoint_override
+                            .clone()
+                            .unwrap_or_else(|| authorize.as_str().to_owned());
                         let mut doc = json!({
                             "issuer": base,
-                            "authorization_endpoint": authorize.as_str(),
+                            "authorization_endpoint": authorize_url,
                             "token_endpoint": format!("{base}/token"),
                             "revocation_endpoint": format!("{base}/revoke"),
                             "scopes_supported": ["openid", "email", "mcp:read"],
@@ -1084,10 +1092,31 @@ impl FakeOAuthMcp {
         }
     }
 
+    /// Advertise `authorization_endpoint` on a distinct loopback origin (different
+    /// port) from `issuer`, mirroring providers like Slack whose browser authorize
+    /// host differs from the issuer origin.
+    pub fn use_cross_origin_authorization_endpoint(&self) -> url::Url {
+        let parsed = url::Url::parse(&self.base_url).unwrap();
+        let port = parsed.port().unwrap();
+        let other_port = if port == u16::MAX { port - 1 } else { port + 1 };
+        let endpoint = format!("http://127.0.0.1:{other_port}/authorize");
+        self.state.lock().unwrap().authorization_endpoint_override = Some(endpoint.clone());
+        url::Url::parse(&endpoint).unwrap()
+    }
+
     /// Simulate the user approving the OAuth `auth_link` in their browser:
     /// mints an authorization code bound to the PKCE challenge & redirect URI
     /// and delivers the real browser redirect to `redirect_uri` (the ingress receiver).
     pub fn approve_browser_link(&self, auth_link: &str, email: &str) -> u16 {
+        self.approve_browser_link_inner(auth_link, email, true)
+    }
+
+    /// Like [`Self::approve_browser_link`], omitting the RFC 9207 `iss` query parameter.
+    pub fn approve_browser_link_without_iss(&self, auth_link: &str, email: &str) -> u16 {
+        self.approve_browser_link_inner(auth_link, email, false)
+    }
+
+    fn approve_browser_link_inner(&self, auth_link: &str, email: &str, include_iss: bool) -> u16 {
         let parsed = url::Url::parse(auth_link).unwrap();
         let params: std::collections::BTreeMap<String, String> = parsed
             .query_pairs()
@@ -1114,7 +1143,9 @@ impl FakeOAuthMcp {
             let mut q = callback.query_pairs_mut();
             q.append_pair("code", &code);
             q.append_pair("state", &state);
-            q.append_pair("iss", &self.base_url);
+            if include_iss {
+                q.append_pair("iss", &self.base_url);
+            }
         }
         let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
             follow_redirects: false,
