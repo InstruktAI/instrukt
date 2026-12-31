@@ -4,7 +4,8 @@
 
 use super::_hook::Hook;
 use super::_shell::{
-    EarlyExitSite, first_install_barrier, first_shadowing_site, section_splits_pipe_status,
+    EarlyExitSite, InstallPlacement, first_shadowing_site, install_placement,
+    section_follows_commands_in_pipe_status_hook,
 };
 
 /// The line opening instrukt's section in a hook file.
@@ -91,13 +92,24 @@ struct Span {
     end: usize,
 }
 
+/// Why an existing section in a valid shell hook file is misplaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MisplacedReason {
+    /// The section sits inside a nested shell block (such as an `if` branch)
+    /// rather than at top level.
+    NestedBlock,
+    /// The hook references `PIPESTATUS` or `pipestatus`, and the section
+    /// follows earlier commands whose pipeline statuses it could overwrite.
+    PipeStatus,
+}
+
 /// Whether a file's section is the one instrukt would write now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SectionState {
     Current,
     Outdated,
     Shadowed(EarlyExitSite),
-    Misplaced,
+    Misplaced(MisplacedReason),
     Unparseable { reason: String },
     Absent,
 }
@@ -110,14 +122,20 @@ pub(crate) enum Installed {
     /// The section's content was replaced in place (or moved out of a nested
     /// block to top-level end).
     Replaced(String),
-    /// An existing shadowed or misplaced section was moved before an earlier
-    /// `exit` or `exec`.
-    Relocated { text: String, before: EarlyExitSite },
+    /// An existing shadowed or misplaced section was relocated to a safe
+    /// top-level position.
+    Relocated {
+        text: String,
+        before: Option<EarlyExitSite>,
+    },
     /// The section was appended after every existing line.
     Appended(String),
-    /// The section was inserted before an `exec` or unconditional early exit,
-    /// so it runs before the hook ends or replaces the shell.
-    BeforeEarlyExit { text: String, before: EarlyExitSite },
+    /// The section was inserted before an `exec`, unconditional early exit, or
+    /// the hook's commands when the hook reads pipeline statuses.
+    BeforeEarlyExit {
+        text: String,
+        before: Option<EarlyExitSite>,
+    },
     /// The file is a shell hook whose syntax could not be parsed safely, so
     /// nothing was written.
     Unparseable { reason: String },
@@ -129,7 +147,7 @@ pub(crate) fn state(text: &str, hook: Hook) -> Result<SectionState, SectionError
         None => SectionState::Absent,
         Some(span) => {
             if foreign_interpreter(text).is_none() {
-                if let Err(err) = first_install_barrier(text) {
+                if let Err(err) = install_placement(text) {
                     return Ok(SectionState::Unparseable {
                         reason: err.to_string(),
                     });
@@ -137,14 +155,14 @@ pub(crate) fn state(text: &str, hook: Hook) -> Result<SectionState, SectionError
                 match first_shadowing_site(&text[..span.start]) {
                     Ok(Some(site)) => return Ok(SectionState::Shadowed(site)),
                     Ok(None) => {
-                        if section_splits_pipe_status(text, span.start, span.end) {
-                            return Ok(SectionState::Misplaced);
+                        if section_follows_commands_in_pipe_status_hook(text, span.start) {
+                            return Ok(SectionState::Misplaced(MisplacedReason::PipeStatus));
                         }
                     }
                     Err(err) => {
                         let stripped = remove_span(text, span);
-                        if first_install_barrier(&stripped).is_ok() {
-                            return Ok(SectionState::Misplaced);
+                        if install_placement(&stripped).is_ok() {
+                            return Ok(SectionState::Misplaced(MisplacedReason::NestedBlock));
                         }
                         return Ok(SectionState::Unparseable {
                             reason: err.to_string(),
@@ -187,7 +205,7 @@ pub(crate) fn install(text: &str, hook: Hook) -> Result<Installed, SectionError>
     let is_shell = foreign_interpreter(text).is_none();
     if let Some(span) = locate(text)? {
         if is_shell {
-            if let Err(err) = first_install_barrier(text) {
+            if let Err(err) = install_placement(text) {
                 return Ok(Installed::Unparseable {
                     reason: err.to_string(),
                 });
@@ -195,21 +213,7 @@ pub(crate) fn install(text: &str, hook: Hook) -> Result<Installed, SectionError>
             match first_shadowing_site(&text[..span.start]) {
                 Ok(Some(_)) => {
                     let stripped = remove_span(text, span);
-                    match first_install_barrier(&stripped) {
-                        Ok(Some(barrier)) => {
-                            let out = insert_before(&stripped, barrier.offset, &wanted);
-                            return Ok(Installed::Relocated {
-                                text: out,
-                                before: barrier.site,
-                            });
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            return Ok(Installed::Unparseable {
-                                reason: err.to_string(),
-                            });
-                        }
-                    }
+                    return Ok(relocate_stripped(&stripped, &wanted));
                 }
                 Err(err) => {
                     // The prefix before the section failed to parse (for example
@@ -217,42 +221,17 @@ pub(crate) fn install(text: &str, hook: Hook) -> Result<Installed, SectionError>
                     // branch). If stripping the section yields a valid shell
                     // script, relocate it cleanly to top level; otherwise refuse.
                     let stripped = remove_span(text, span);
-                    match first_install_barrier(&stripped) {
-                        Ok(Some(barrier)) => {
-                            let out = insert_before(&stripped, barrier.offset, &wanted);
-                            return Ok(Installed::Relocated {
-                                text: out,
-                                before: barrier.site,
-                            });
-                        }
-                        Ok(None) => {
-                            return Ok(Installed::Replaced(append_section(&stripped, &wanted)));
-                        }
-                        Err(_) => {
-                            return Ok(Installed::Unparseable {
-                                reason: err.to_string(),
-                            });
-                        }
-                    }
+                    return Ok(match install_placement(&stripped) {
+                        Ok(_) => relocate_stripped(&stripped, &wanted),
+                        Err(_) => Installed::Unparseable {
+                            reason: err.to_string(),
+                        },
+                    });
                 }
                 Ok(None) => {
-                    if section_splits_pipe_status(text, span.start, span.end) {
+                    if section_follows_commands_in_pipe_status_hook(text, span.start) {
                         let stripped = remove_span(text, span);
-                        match first_install_barrier(&stripped) {
-                            Ok(Some(barrier)) => {
-                                let out = insert_before(&stripped, barrier.offset, &wanted);
-                                return Ok(Installed::Relocated {
-                                    text: out,
-                                    before: barrier.site,
-                                });
-                            }
-                            Ok(None) => {}
-                            Err(err) => {
-                                return Ok(Installed::Unparseable {
-                                    reason: err.to_string(),
-                                });
-                            }
-                        }
+                        return Ok(relocate_stripped(&stripped, &wanted));
                     }
                 }
             }
@@ -272,15 +251,22 @@ pub(crate) fn install(text: &str, hook: Hook) -> Result<Installed, SectionError>
         return Ok(Installed::Replaced(out));
     }
     if is_shell {
-        match first_install_barrier(text) {
-            Ok(Some(barrier)) => {
-                let out = insert_before(text, barrier.offset, &wanted);
+        match install_placement(text) {
+            Ok(InstallPlacement::BeforeEarlyExit { offset, site }) => {
+                let out = insert_before(text, offset, &wanted);
                 return Ok(Installed::BeforeEarlyExit {
                     text: out,
-                    before: barrier.site,
+                    before: Some(site),
                 });
             }
-            Ok(None) => {}
+            Ok(InstallPlacement::BeforePipeStatus { offset, early_exit }) => {
+                let out = insert_before(text, offset, &wanted);
+                return Ok(Installed::BeforeEarlyExit {
+                    text: out,
+                    before: early_exit,
+                });
+            }
+            Ok(InstallPlacement::Append) => {}
             Err(err) => {
                 return Ok(Installed::Unparseable {
                     reason: err.to_string(),
@@ -289,6 +275,23 @@ pub(crate) fn install(text: &str, hook: Hook) -> Result<Installed, SectionError>
         }
     }
     Ok(Installed::Appended(append_section(text, &wanted)))
+}
+
+fn relocate_stripped(stripped: &str, wanted: &str) -> Installed {
+    match install_placement(stripped) {
+        Ok(InstallPlacement::BeforeEarlyExit { offset, site }) => Installed::Relocated {
+            text: insert_before(stripped, offset, wanted),
+            before: Some(site),
+        },
+        Ok(InstallPlacement::BeforePipeStatus { offset, early_exit }) => Installed::Relocated {
+            text: insert_before(stripped, offset, wanted),
+            before: early_exit,
+        },
+        Ok(InstallPlacement::Append) => Installed::Replaced(append_section(stripped, wanted)),
+        Err(err) => Installed::Unparseable {
+            reason: err.to_string(),
+        },
+    }
 }
 
 fn append_section(text: &str, wanted: &str) -> String {
@@ -436,10 +439,10 @@ mod tests {
         };
         assert_eq!(
             before,
-            EarlyExitSite {
+            Some(EarlyExitSite {
                 line: 4,
                 kind: EarlyExit::Exec
-            }
+            })
         );
         assert_eq!(remove(&text).unwrap().as_deref(), Some(own));
         let exec_at = text.find("exec npx").unwrap();
@@ -455,10 +458,10 @@ mod tests {
         };
         assert_eq!(
             before,
-            EarlyExitSite {
+            Some(EarlyExitSite {
                 line: 6,
                 kind: EarlyExit::Exit
-            }
+            })
         );
         assert_eq!(state(&text, HOOK).unwrap(), SectionState::Current);
         assert_eq!(install(&text, HOOK).unwrap(), Installed::Unchanged);
@@ -485,10 +488,10 @@ mod tests {
         };
         assert_eq!(
             before,
-            EarlyExitSite {
+            Some(EarlyExitSite {
                 line: 3,
                 kind: EarlyExit::Exit
-            }
+            })
         );
         assert_eq!(state(&text, HOOK).unwrap(), SectionState::Current);
         assert_eq!(install(&text, HOOK).unwrap(), Installed::Unchanged);
@@ -513,10 +516,10 @@ mod tests {
         };
         assert_eq!(
             before,
-            EarlyExitSite {
+            Some(EarlyExitSite {
                 line: 2,
                 kind: EarlyExit::Exec
-            }
+            })
         );
         assert_eq!(state(&text, HOOK).unwrap(), SectionState::Current);
         assert_eq!(install(&text, HOOK).unwrap(), Installed::Unchanged);
@@ -576,13 +579,19 @@ mod tests {
 
     #[test]
     fn the_standard_sections_status_restoration_is_not_taken_for_an_early_exit() {
-        assert_eq!(first_install_barrier(&section(HOOK)), Ok(None));
+        assert_eq!(
+            install_placement(&section(HOOK)),
+            Ok(InstallPlacement::Append)
+        );
         assert_eq!(first_shadowing_site(&section(HOOK)), Ok(None));
     }
 
     #[test]
     fn the_pre_push_sections_own_redirection_is_not_taken_for_an_exec() {
-        assert_eq!(first_install_barrier(&section(Hook::PrePush)), Ok(None));
+        assert_eq!(
+            install_placement(&section(Hook::PrePush)),
+            Ok(InstallPlacement::Append)
+        );
         assert_eq!(first_shadowing_site(&section(Hook::PrePush)), Ok(None));
     }
 
@@ -625,10 +634,10 @@ mod tests {
         };
         assert_eq!(
             before,
-            EarlyExitSite {
+            Some(EarlyExitSite {
                 line: 3,
                 kind: EarlyExit::Exit
-            }
+            })
         );
         assert!(text.find(SECTION_START).unwrap() < text.find("check 2>&1 | tee log").unwrap());
         assert_eq!(
@@ -667,12 +676,44 @@ mod tests {
         );
         assert_eq!(
             state(&splitting, Hook::PreCommit).unwrap(),
-            SectionState::Misplaced
+            SectionState::Misplaced(MisplacedReason::PipeStatus)
         );
         let Installed::Relocated { text, .. } = install(&splitting, Hook::PreCommit).unwrap()
         else {
             panic!("expected section splitting pipeline and PIPESTATUS to relocate");
         };
+        assert!(text.find(SECTION_START).unwrap() < text.find("check 2>&1 | tee log").unwrap());
+        assert_eq!(
+            state(&text, Hook::PreCommit).unwrap(),
+            SectionState::Current
+        );
+        assert_eq!(
+            install(&text, Hook::PreCommit).unwrap(),
+            Installed::Unchanged
+        );
+        assert_eq!(remove(&text).unwrap().as_deref(), Some(own));
+    }
+
+    #[test]
+    fn an_existing_section_splitting_pipestatus_without_early_exit_is_misplaced_and_relocated() {
+        let own = concat!(
+            "#!/usr/bin/env bash\n",
+            "check 2>&1 | tee log\n",
+            "[ \"${PIPESTATUS[0]}\" -eq 0 ] || exit 1\n",
+        );
+        let splitting = format!(
+            "#!/usr/bin/env bash\ncheck 2>&1 | tee log\n{}[ \"${{PIPESTATUS[0]}}\" -eq 0 ] || exit 1\n",
+            section(Hook::PreCommit)
+        );
+        assert_eq!(
+            state(&splitting, Hook::PreCommit).unwrap(),
+            SectionState::Misplaced(MisplacedReason::PipeStatus)
+        );
+        let Installed::Relocated { text, before } = install(&splitting, Hook::PreCommit).unwrap()
+        else {
+            panic!("expected splitting section without early exit to relocate");
+        };
+        assert_eq!(before, None);
         assert!(text.find(SECTION_START).unwrap() < text.find("check 2>&1 | tee log").unwrap());
         assert_eq!(
             state(&text, Hook::PreCommit).unwrap(),
@@ -705,7 +746,7 @@ mod tests {
         assert_ne!(misplaced, pre_commit_hook);
         assert_eq!(
             state(&misplaced, Hook::PreCommit).unwrap(),
-            SectionState::Misplaced
+            SectionState::Misplaced(MisplacedReason::NestedBlock)
         );
         let Installed::Relocated { text, before } = install(&misplaced, Hook::PreCommit).unwrap()
         else {
@@ -713,10 +754,10 @@ mod tests {
         };
         assert_eq!(
             before,
-            EarlyExitSite {
+            Some(EarlyExitSite {
                 line: 3,
                 kind: EarlyExit::Exec
-            }
+            })
         );
         assert!(text.find(SECTION_START).unwrap() < text.find("if [ -x").unwrap());
         assert_eq!(
@@ -735,10 +776,10 @@ mod tests {
         };
         assert_eq!(
             before,
-            EarlyExitSite {
+            Some(EarlyExitSite {
                 line: 3,
                 kind: EarlyExit::Exec
-            }
+            })
         );
         assert_eq!(state(&text, Hook::PrePush).unwrap(), SectionState::Current);
         assert_eq!(install(&text, Hook::PrePush).unwrap(), Installed::Unchanged);

@@ -14,7 +14,7 @@ use super::_error::RepositoryError;
 use super::_git::{self, HooksDir};
 use super::_hook::Hook;
 use super::_run::{self, HookRunRecord};
-use super::_section::{self, Installed, SectionState};
+use super::_section::{self, Installed, MisplacedReason, SectionState};
 use super::_shell::{EarlyExit, EarlyExitSite};
 
 /// The mode of a hook file instrukt creates.
@@ -74,8 +74,9 @@ pub enum SectionStatus {
         kind: EarlyExit,
     },
     /// The section sits inside a nested shell block (such as an `if` branch)
-    /// in an otherwise valid shell hook file rather than at top level.
-    Misplaced,
+    /// or follows earlier commands in a hook that reads `PIPESTATUS` /
+    /// `pipestatus`.
+    Misplaced(MisplacedReason),
     /// Shell syntax in the hook file could not be parsed, so reachability
     /// cannot be verified.
     Unparseable {
@@ -291,7 +292,7 @@ pub fn hooks_status(home: &Home, cwd: &Path) -> Result<HooksStatus, RepositoryEr
                     line: site.line,
                     kind: site.kind,
                 },
-                Ok(SectionState::Misplaced) => SectionStatus::Misplaced,
+                Ok(SectionState::Misplaced(reason)) => SectionStatus::Misplaced(reason),
                 Ok(SectionState::Unparseable { reason }) => SectionStatus::Unparseable { reason },
                 Ok(SectionState::Absent) => SectionStatus::Absent,
                 Err(err) => SectionStatus::Damaged {
@@ -358,7 +359,7 @@ fn plan_install(file: &HookFile, hook: Hook) -> Result<Plan, RepositoryError> {
         Installed::Relocated { text, before } => Plan {
             text: Some(text),
             change: SectionChange::Updated,
-            before_early_exit: Some(before),
+            before_early_exit: before,
         },
         Installed::Appended(text) => Plan {
             text: Some(text),
@@ -368,7 +369,7 @@ fn plan_install(file: &HookFile, hook: Hook) -> Result<Plan, RepositoryError> {
         Installed::BeforeEarlyExit { text, before } => Plan {
             text: Some(text),
             change: SectionChange::Written,
-            before_early_exit: Some(before),
+            before_early_exit: before,
         },
         Installed::Unparseable { reason } => Plan {
             text: None,
@@ -522,7 +523,11 @@ mod tests {
             .all_current_and_executable()
         );
         assert!(
-            !status_with(vec![hook(SectionStatus::Misplaced, false)]).all_current_and_executable()
+            !status_with(vec![hook(
+                SectionStatus::Misplaced(MisplacedReason::NestedBlock),
+                false,
+            )])
+            .all_current_and_executable()
         );
         assert!(
             !status_with(vec![hook(

@@ -454,8 +454,11 @@ fn status(ctx: &mut Ctx) -> anyhow::Result<()> {
                     "shadowed: line {line} {what} before the instrukt section; `instrukt hooks install` moves it before that line"
                 )
             }
-            SectionStatus::Misplaced => {
+            SectionStatus::Misplaced(repository::MisplacedReason::NestedBlock) => {
                 "misplaced: the instrukt section is inside a nested shell block; `instrukt hooks install` moves it to top level".to_owned()
+            }
+            SectionStatus::Misplaced(repository::MisplacedReason::PipeStatus) => {
+                "misplaced: the hook reads pipe statuses (`PIPESTATUS`/`pipestatus`) and the instrukt section follows earlier commands; `instrukt hooks install` moves it before them".to_owned()
             }
             SectionStatus::Unparseable { reason } => format!(
                 "unparseable: shell syntax could not be parsed ({reason})"

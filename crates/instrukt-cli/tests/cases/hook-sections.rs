@@ -1357,12 +1357,13 @@ fn existing_section_splitting_pipestatus_is_reported_misplaced_and_relocated() {
         .find(|item| item["hook"] == "pre-commit")
         .unwrap();
     assert_eq!(pre_commit_json["current"], serde_json::Value::Bool(false));
+    insta::assert_snapshot!("status-misplaced-pipe-status", hooks_status(&env, &repo));
 
     env.run(repo.path(), ["hooks", "install"]).success();
     let relocated = std::fs::read_to_string(&pre_commit).unwrap();
     assert!(
-        relocated.find("# <<< instrukt <<<").unwrap() < relocated.find("check 2>&1 | tee").unwrap(),
-        "splitting section must relocate before pipeline:\n{relocated}"
+        relocated.find("# <<< instrukt <<<").unwrap() < relocated.find("check()").unwrap(),
+        "splitting section must relocate before the hook's first command:\n{relocated}"
     );
     std::fs::write(repo.path().join(".git/fail-pipe"), "block\n").unwrap();
     repo.write("splitting.txt", "blocked\n");
@@ -1373,6 +1374,108 @@ fn existing_section_splitting_pipestatus_is_reported_misplaced_and_relocated() {
             "commit",
             "-m",
             "must fail after relocating splitting section",
+        ])
+        .assert()
+        .failure();
+    assert_eq!(repo.head(), head_before);
+
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), own_hook);
+}
+
+const PIPESTATUS_FORM_E: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "finish() { rc=${PIPESTATUS[0]}; rm -f \"$(git rev-parse --git-dir)/pipe.log\"; exit \"$rc\"; }\n",
+    "trap finish EXIT\n",
+    "check() { [ ! -f \"$(git rev-parse --git-dir)/fail-pipe\" ]; }\n",
+    "check 2>&1 | tee \"$(git rev-parse --git-dir)/pipe.log\"\n",
+    "exit\n",
+);
+
+const PIPESTATUS_FORM_F: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "finish() { rc=${PIPESTATUS[0]}; rm -f \"$(git rev-parse --git-dir)/pipe.log\"; exit \"$rc\"; }\n",
+    "trap finish EXIT\n",
+    "check() { [ ! -f \"$(git rev-parse --git-dir)/fail-pipe\" ]; }\n",
+    "check 2>&1 | tee \"$(git rev-parse --git-dir)/pipe.log\"\n",
+);
+
+#[test]
+fn pre_commit_exit_trap_function_pipestatus_with_exit_refuses_after_install_and_relocation() {
+    assert_pre_commit_pipestatus_hook_preserved(PIPESTATUS_FORM_E);
+}
+
+#[test]
+fn pre_push_exit_trap_function_pipestatus_with_exit_refuses_after_install_and_relocation() {
+    assert_pre_push_pipestatus_hook_preserved(PIPESTATUS_FORM_E);
+}
+
+#[test]
+fn pre_commit_exit_trap_function_pipestatus_without_exit_refuses_after_install_and_relocation() {
+    assert_pre_commit_pipestatus_hook_preserved(PIPESTATUS_FORM_F);
+}
+
+#[test]
+fn pre_push_exit_trap_function_pipestatus_without_exit_refuses_after_install_and_relocation() {
+    assert_pre_push_pipestatus_hook_preserved(PIPESTATUS_FORM_F);
+}
+
+#[test]
+fn existing_section_splitting_pipestatus_without_early_exit_is_misplaced_and_relocated() {
+    let env = machine();
+    let repo = project(&env, "demo");
+    let pre_commit = hook_path(&repo, "pre-commit");
+    let own_hook = concat!(
+        "#!/usr/bin/env bash\n",
+        "check() { [ ! -f \"$(git rev-parse --git-dir)/fail-pipe\" ]; }\n",
+        "check 2>&1 | tee \"$(git rev-parse --git-dir)/pipe.log\"\n",
+        "[ \"${PIPESTATUS[0]}\" -eq 0 ] || exit 1\n",
+    );
+    let splitting = concat!(
+        "#!/usr/bin/env bash\n",
+        "check() { [ ! -f \"$(git rev-parse --git-dir)/fail-pipe\" ]; }\n",
+        "check 2>&1 | tee \"$(git rev-parse --git-dir)/pipe.log\"\n",
+        "# >>> instrukt >>>\n",
+        "instrukt_rc=$?\n",
+        "instrukt hooks run pre-commit \"$@\" || true\n",
+        "(exit \"$instrukt_rc\") && true\n",
+        "# <<< instrukt <<<\n",
+        "[ \"${PIPESTATUS[0]}\" -eq 0 ] || exit 1\n",
+    );
+    write_hook(&pre_commit, splitting, 0o755);
+
+    insta::assert_snapshot!(
+        "status-misplaced-pipe-status-no-exit",
+        hooks_status(&env, &repo)
+    );
+
+    env.run(repo.path(), ["hooks", "install"]).success();
+    let relocated = std::fs::read_to_string(&pre_commit).unwrap();
+    assert!(
+        relocated.find("# <<< instrukt <<<").unwrap() < relocated.find("check()").unwrap(),
+        "splitting section without early exit must relocate before hook commands:\n{relocated}"
+    );
+
+    let status_after = env.run(repo.path(), ["status", "--json"]);
+    let status_json: serde_json::Value =
+        serde_json::from_slice(&status_after.get_output().stdout).unwrap();
+    let pre_commit_json = status_json["repository"]["hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["hook"] == "pre-commit")
+        .unwrap();
+    assert_eq!(pre_commit_json["current"], serde_json::Value::Bool(true));
+
+    std::fs::write(repo.path().join(".git/fail-pipe"), "block\n").unwrap();
+    repo.write("splitting-no-exit.txt", "blocked\n");
+    repo.git(["add", "splitting-no-exit.txt"]);
+    let head_before = repo.head();
+    env.git_command(repo.path())
+        .args([
+            "commit",
+            "-m",
+            "must fail after relocating no-exit splitting",
         ])
         .assert()
         .failure();

@@ -154,7 +154,7 @@ pub(crate) fn format_ineligible_hooks_reason(slug: &ProjectSlug, status: &HooksS
                 states.push("shadowed");
                 needs_install = true;
             }
-            SectionStatus::Misplaced => {
+            SectionStatus::Misplaced(_) => {
                 states.push("misplaced");
                 needs_install = true;
             }
@@ -817,7 +817,13 @@ mod tests {
             &slug,
             &make_status(
                 false,
-                vec![make_hook(Hook::PreCommit, SectionStatus::Misplaced, false)],
+                vec![make_hook(
+                    Hook::PreCommit,
+                    SectionStatus::Misplaced(
+                        instrukt_core::repository::MisplacedReason::NestedBlock,
+                    ),
+                    false,
+                )],
             ),
         );
         assert!(misplaced.contains("pre-commit: misplaced"), "{misplaced}");
