@@ -652,6 +652,87 @@ fn join_macos_recovers_interrupted_upload_removes_starter_and_never_replaces_upl
 }
 
 #[test]
+fn publish_linux_refuses_off_main_commit_and_already_published_tag() {
+    let mut env = TestEnv::new();
+    let calls = env.path("gh-calls");
+    let (releases_file, _assets_store) = install_gh_stub(&mut env, &calls, "[]");
+    let remote = env.bare_remote("origin");
+    let (repo, main_sha) = seed_workspace_repo(&env, &remote, "refusals", "0.1.0");
+
+    // 1. Off-main commit checked out at HEAD (so HEAD == RELEASE_COMMIT passes
+    //    and origin/main ancestry alone refuses publication before touching gh).
+    repo.git(["checkout", "-q", "-b", "off-main", &main_sha]);
+    repo.write("crates/alpha/src/lib.rs", "pub fn unmerged() {}\n");
+    let off_main_sha = repo.commit("feat: unmerged side commit");
+    let off_handoff = env.path("handoff-off-main");
+    write_handoff(&off_handoff, "v0.2.0", &off_main_sha, false);
+    write_linux_archives(&env, repo.path(), "v0.2.0", "0.2.0");
+
+    let off_out = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("publish-release.sh"))
+        .arg("--publish-linux")
+        .env("RELEASE_TAG", "v0.2.0")
+        .env("RELEASE_COMMIT", &off_main_sha)
+        .env("EXPECTED_COMMIT", &off_main_sha)
+        .env("RELEASE_HANDOFF_DIR", &off_handoff)
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .output()
+        .unwrap();
+    assert!(!off_out.status.success());
+    let off_err = String::from_utf8_lossy(&off_out.stderr);
+    assert!(
+        off_err.contains("is not an ancestor of origin/main"),
+        "unexpected stderr: {off_err}"
+    );
+    assert!(!calls.exists(), "off-main refusal must happen before gh");
+    assert_eq!(env.git(&remote, ["tag", "--list", "v0.2.0"]), "");
+
+    // 2. Valid main commit against an already-published stable tag is refused
+    //    without mutating GitHub releases or pushing any tag.
+    repo.git(["checkout", "-q", "main"]);
+    let dup_handoff = env.path("handoff-dup");
+    write_handoff(&dup_handoff, "v0.2.0", &main_sha, false);
+    std::fs::write(
+        &releases_file,
+        serde_json::json!([{
+            "id": 99,
+            "tag_name": "v0.2.0",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-12-30T00:00:00Z",
+            "assets": []
+        }])
+        .to_string(),
+    )
+    .unwrap();
+
+    let dup_out = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("publish-release.sh"))
+        .arg("--publish-linux")
+        .env("RELEASE_TAG", "v0.2.0")
+        .env("RELEASE_COMMIT", &main_sha)
+        .env("EXPECTED_COMMIT", &main_sha)
+        .env("RELEASE_HANDOFF_DIR", &dup_handoff)
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .output()
+        .unwrap();
+    assert!(!dup_out.status.success());
+    let dup_err = String::from_utf8_lossy(&dup_out.stderr);
+    assert!(
+        dup_err.contains("is already published; stable releases are immutable"),
+        "unexpected stderr: {dup_err}"
+    );
+    let calls_text = std::fs::read_to_string(&calls).unwrap_or_default();
+    assert!(
+        !calls_text.contains("create") && !calls_text.contains("edit"),
+        "already-published refusal must not create or edit releases:\n{calls_text}"
+    );
+    assert_eq!(env.git(&remote, ["tag", "--list", "v0.2.0"]), "");
+}
+
+#[test]
 fn prepare_edge_release_floors_version_at_highest_reachable_stable_tag() {
     let mut env = TestEnv::new();
     let remote = env.bare_remote("origin");
