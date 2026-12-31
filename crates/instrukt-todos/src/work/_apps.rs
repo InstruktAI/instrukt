@@ -809,10 +809,8 @@ impl Apps {
         let required_permissions = permissions_map(op);
         check_permissions(&installation["permissions"], required_list)?;
         let unscoped = op == Operation::Board || organisation;
-        let mut token_request = octocrab::models::apps::CreateInstallationAccessToken {
-            permissions: Some(required_permissions.clone()),
-            ..Default::default()
-        };
+        let mut token_request = octocrab::models::apps::CreateInstallationAccessToken::default();
+        token_request.permissions = Some(required_permissions.clone());
         if !unscoped {
             let (_, repo) = repository
                 .split_once('/')
