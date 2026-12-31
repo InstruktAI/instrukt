@@ -105,8 +105,12 @@ struct Span {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MisplacedReason {
     /// The section sits inside a nested shell block (such as an `if` branch)
-    /// rather than at top level.
+    /// alongside other commands rather than at top level.
     NestedBlock,
+    /// The section is the sole command inside a nested shell block (such as
+    /// `if ...; then <section> fi`), so moving it out without editing
+    /// surrounding shell syntax would leave an invalid empty block.
+    SoleBlockContent,
     /// The hook references `PIPESTATUS` or `pipestatus`, and the section
     /// follows earlier commands whose pipeline statuses it could overwrite.
     PipeStatus,
@@ -145,6 +149,10 @@ pub(crate) enum Installed {
         text: String,
         before: Option<EarlyExitSite>,
     },
+    /// The section is the only command inside a nested shell block of a valid
+    /// shell hook, so moving it out would leave invalid shell syntax; nothing
+    /// was written.
+    SoleBlockContent,
     /// The file is a shell hook whose syntax could not be parsed safely, so
     /// nothing was written.
     Unparseable { reason: String },
@@ -168,14 +176,18 @@ pub(crate) fn state(text: &str, hook: Hook) -> Result<SectionState, SectionError
                             return Ok(SectionState::Misplaced(MisplacedReason::PipeStatus));
                         }
                     }
-                    Err(err) => {
+                    Err(_) => {
+                        // The whole file parsed cleanly above, so a prefix
+                        // parse failure before the section means the section
+                        // sits inside a nested shell block rather than that
+                        // the hook file has broken syntax.
                         let stripped = remove_span(text, span);
-                        if install_placement(&stripped).is_ok() {
-                            return Ok(SectionState::Misplaced(MisplacedReason::NestedBlock));
-                        }
-                        return Ok(SectionState::Unparseable {
-                            reason: err.to_string(),
-                        });
+                        let reason = if install_placement(&stripped).is_ok() {
+                            MisplacedReason::NestedBlock
+                        } else {
+                            MisplacedReason::SoleBlockContent
+                        };
+                        return Ok(SectionState::Misplaced(reason));
                     }
                 }
             }
@@ -224,17 +236,17 @@ pub(crate) fn install(text: &str, hook: Hook) -> Result<Installed, SectionError>
                     let stripped = remove_span(text, span);
                     return Ok(relocate_stripped(&stripped, &wanted));
                 }
-                Err(err) => {
-                    // The prefix before the section failed to parse (for example
-                    // when a prior install placed the section inside a compound
-                    // branch). If stripping the section yields a valid shell
-                    // script, relocate it cleanly to top level; otherwise refuse.
+                Err(_) => {
+                    // The whole file parsed cleanly above, so a prefix parse
+                    // failure before the section means the section sits inside
+                    // a nested shell block. Relocate it cleanly to top level
+                    // when stripping leaves valid shell; otherwise leave the
+                    // file untouched rather than producing invalid syntax or
+                    // claiming the hook file is unparseable.
                     let stripped = remove_span(text, span);
                     return Ok(match install_placement(&stripped) {
                         Ok(_) => relocate_stripped(&stripped, &wanted),
-                        Err(_) => Installed::Unparseable {
-                            reason: err.to_string(),
-                        },
+                        Err(_) => Installed::SoleBlockContent,
                     });
                 }
                 Ok(None) => {
@@ -427,7 +439,9 @@ mod tests {
             | Installed::Relocated { text, .. }
             | Installed::Appended(text)
             | Installed::BeforeEarlyExit { text, .. } => text,
-            Installed::Unchanged | Installed::Unparseable { .. } => String::new(),
+            Installed::Unchanged | Installed::SoleBlockContent | Installed::Unparseable { .. } => {
+                String::new()
+            }
         }
     }
 
@@ -774,6 +788,38 @@ mod tests {
             SectionState::Current
         );
         assert_eq!(remove(&text).unwrap().as_deref(), Some(pre_commit_hook));
+    }
+
+    #[test]
+    fn a_section_that_is_the_sole_content_of_an_if_block_is_misplaced_not_unparseable() {
+        let wrapped = format!(
+            "#!/bin/sh\nif [ -z \"${{CI:-}}\" ]; then\n{}fi\n",
+            section(Hook::PreCommit)
+        );
+        assert_eq!(
+            state(&wrapped, Hook::PreCommit).unwrap(),
+            SectionState::Misplaced(MisplacedReason::SoleBlockContent)
+        );
+        assert_eq!(
+            install(&wrapped, Hook::PreCommit).unwrap(),
+            Installed::SoleBlockContent
+        );
+    }
+
+    #[test]
+    fn a_section_that_is_the_sole_content_of_a_function_body_is_misplaced_not_unparseable() {
+        let wrapped = format!(
+            "#!/bin/sh\nrun_hook() {{\n{}}}\nrun_hook \"$@\"\n",
+            section(Hook::PreCommit)
+        );
+        assert_eq!(
+            state(&wrapped, Hook::PreCommit).unwrap(),
+            SectionState::Misplaced(MisplacedReason::SoleBlockContent)
+        );
+        assert_eq!(
+            install(&wrapped, Hook::PreCommit).unwrap(),
+            Installed::SoleBlockContent
+        );
     }
 
     #[test]

@@ -247,7 +247,10 @@ runner (`project/instrukt/spec/domain/runner`,
     reported as misplaced (stating its actual cause) rather than current, a
     shell file that cannot be parsed as a whole is reported as unparseable
     rather than current, and `instrukt hooks install` relocates any shadowed or
-    misplaced section without altering any byte outside instrukt's section.
+    misplaced section without altering any byte outside instrukt's section
+    (leaving a valid hook untouched and stating why when the misplaced section
+    is the sole command inside a nested shell block whose removal would leave
+    invalid shell syntax).
 <!-- /planned:hook-early-exit-shadowing -->
 - **Identifier:** the hook name within the repository's hooks directory.
 <!-- planned-change:hook-early-exit-shadowing -->

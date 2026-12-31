@@ -36,6 +36,10 @@ pub enum SectionChange {
     /// The file is a script for another interpreter, which cannot run the
     /// section; nothing was written.
     NotShell { interpreter: String },
+    /// The section is the sole command inside a nested shell block of a valid
+    /// shell hook, so moving it out would leave invalid shell syntax; nothing
+    /// was written.
+    SoleBlockContent,
     /// The file is a shell script whose syntax could not be parsed safely, so
     /// nothing was written.
     Unparseable { reason: String },
@@ -371,6 +375,11 @@ fn plan_install(file: &HookFile, hook: Hook) -> Result<Plan, RepositoryError> {
             change: SectionChange::Written,
             before_early_exit: before,
         },
+        Installed::SoleBlockContent => Plan {
+            text: None,
+            change: SectionChange::SoleBlockContent,
+            before_early_exit: None,
+        },
         Installed::Unparseable { reason } => Plan {
             text: None,
             change: SectionChange::Unparseable { reason },
@@ -525,6 +534,13 @@ mod tests {
         assert!(
             !status_with(vec![hook(
                 SectionStatus::Misplaced(MisplacedReason::NestedBlock),
+                false,
+            )])
+            .all_current_and_executable()
+        );
+        assert!(
+            !status_with(vec![hook(
+                SectionStatus::Misplaced(MisplacedReason::SoleBlockContent),
                 false,
             )])
             .all_current_and_executable()

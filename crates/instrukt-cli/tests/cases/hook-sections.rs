@@ -2046,3 +2046,78 @@ fn pre_push_terminal_exec_tty_before_section_keeps_terminal_readable_after_secti
     env.run(repo.path(), ["hooks", "remove"]).success();
     assert_eq!(std::fs::read_to_string(&pre_push).unwrap(), own_hook);
 }
+
+#[test]
+fn section_as_sole_content_of_if_block_is_reported_misplaced_not_unparseable() {
+    let env = machine();
+    let repo = project(&env, "demo");
+    let pre_commit = hook_path(&repo, "pre-commit");
+    env.run(repo.path(), ["hooks", "install"]).success();
+    let installed_section = std::fs::read_to_string(&pre_commit).unwrap();
+    let section_only = installed_section
+        .strip_prefix("#!/bin/sh\n")
+        .expect("fresh hook starts with #!/bin/sh");
+    let wrapped = format!("#!/bin/sh\nif [ -z \"${{CI:-}}\" ]; then\n{section_only}fi\n");
+    write_hook(&pre_commit, &wrapped, 0o755);
+
+    let syntax_check = env
+        .command(&common::tool_executable("sh"), repo.path())
+        .args(["-n", &pre_commit.display().to_string()])
+        .output()
+        .unwrap();
+    assert!(
+        syntax_check.status.success(),
+        "wrapped hook must be valid POSIX shell: {}",
+        String::from_utf8_lossy(&syntax_check.stderr)
+    );
+
+    let status_text = hooks_status(&env, &repo);
+    assert!(
+        status_text.contains(
+            "pre-commit: misplaced: the instrukt section is the only command inside a nested shell block"
+        ),
+        "expected truthful misplaced status, got:\n{status_text}"
+    );
+    assert!(
+        !status_text.contains("unparseable") && !status_text.contains("syntax error"),
+        "valid hook must not be called unparseable:\n{status_text}"
+    );
+
+    let status_json_out = env.run(repo.path(), ["status", "--json"]);
+    let status_json: serde_json::Value =
+        serde_json::from_slice(&status_json_out.get_output().stdout).unwrap();
+    let pre_commit_json = status_json["repository"]["hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["hook"] == "pre-commit")
+        .unwrap();
+    assert_eq!(pre_commit_json["current"], serde_json::Value::Bool(false));
+
+    let install_out = env.run(repo.path(), ["hooks", "install"]).success();
+    let install_stdout = String::from_utf8_lossy(&install_out.get_output().stdout);
+    assert!(
+        install_stdout.contains("pre-commit: not written:")
+            && install_stdout.contains("only command inside a nested shell block"),
+        "expected truthful sole-block install message, got:\n{install_stdout}"
+    );
+    assert!(
+        !install_stdout.contains("could not be parsed")
+            && !install_stdout.contains("add this line to it"),
+        "install must not claim broken syntax or repeat hook-run line:\n{install_stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&pre_commit).unwrap(),
+        wrapped,
+        "install must leave the hook file byte-for-byte untouched"
+    );
+
+    repo.write("sole-block.txt", "ok\n");
+    repo.git(["add", "sole-block.txt"]);
+    git_returns(
+        &env,
+        &repo,
+        &["commit", "-m", "commit with sole-block hook"],
+    );
+    env.finished_hook_run(repo.path(), Hook::PreCommit);
+}

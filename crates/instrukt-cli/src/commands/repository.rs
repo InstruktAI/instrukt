@@ -457,6 +457,9 @@ fn status(ctx: &mut Ctx) -> anyhow::Result<()> {
             SectionStatus::Misplaced(repository::MisplacedReason::NestedBlock) => {
                 "misplaced: the instrukt section is inside a nested shell block; `instrukt hooks install` moves it to top level".to_owned()
             }
+            SectionStatus::Misplaced(repository::MisplacedReason::SoleBlockContent) => {
+                "misplaced: the instrukt section is the only command inside a nested shell block; remove or fill the empty block and run `instrukt hooks install`".to_owned()
+            }
             SectionStatus::Misplaced(repository::MisplacedReason::PipeStatus) => {
                 "misplaced: the hook reads pipe statuses (`PIPESTATUS`/`pipestatus`) and the instrukt section follows earlier commands; `instrukt hooks install` moves it before them".to_owned()
             }
@@ -607,6 +610,10 @@ fn hook_change_line(change: &HookChange) -> String {
             "not written: {} runs with {interpreter}; add this line to it: {}",
             change.file.display(),
             repository::hook_run_line(change.hook)
+        ),
+        (SectionChange::SoleBlockContent, _) => format!(
+            "not written: {} has the instrukt section as the only command inside a nested shell block; moving it would leave invalid shell syntax, so instrukt left the file as it is",
+            change.file.display()
         ),
         (SectionChange::Unparseable { reason }, _) => format!(
             "not written: {} could not be parsed as shell ({reason}); add this line to it: {}",

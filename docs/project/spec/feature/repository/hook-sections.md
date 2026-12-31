@@ -121,8 +121,11 @@ lint or test hooks; projects keep their own tooling.
   shell along every path — or the existing section sits inside a nested block
   or follows earlier commands in a hook that references `PIPESTATUS` /
   `pipestatus` — relocates the section to its safe top-level position and
-  reports that it did so; otherwise changes nothing. Reinstalling is
-  idempotent.
+  reports that it did so (or, when the misplaced section is the only command
+  inside a nested shell block so moving it would leave an invalid empty block,
+  leaves the file untouched and explains why without calling the file
+  unparseable or repeating the hook-run line); otherwise changes nothing.
+  Reinstalling is idempotent.
 <!-- /planned-change:hook-early-exit-shadowing -->
 - Never overwrites a file and never touches a line outside its section, except
   a damaged instrukt marker line, kept as a comment as the repository context's
@@ -150,7 +153,9 @@ lint or test hooks; projects keep their own tooling.
   exhaustive compound statement — naming that line and that
   `instrukt hooks install` moves it before that line), misplaced (either inside
   a nested shell block — naming that `instrukt hooks install` moves it to top
-  level — or following earlier commands in a hook that reads `PIPESTATUS` /
+  level, or when it is the only command inside a nested shell block that the
+  surrounding block must be edited before running `instrukt hooks install` —
+  or following earlier commands in a hook that reads `PIPESTATUS` /
   `pipestatus` — naming that `instrukt hooks install` moves it before them),
   unparseable (shell syntax in the hook file could not be parsed), or absent.
 <!-- /planned-change:hook-early-exit-shadowing -->
