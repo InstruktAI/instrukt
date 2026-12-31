@@ -62,6 +62,7 @@ lint or test hooks; projects keep their own tooling.
   that reads `$?` (`exit $?`, bare `exit`, conditional branches on `$?`, or an
   implicit final exit) keeps the exact result of the developer's own commands.
 <!-- /planned:hook-early-exit-shadowing -->
+<!-- planned-change:hook-early-exit-shadowing -->
 - **Pre-push stdin.** Git passes pre-push its ref list on stdin, which every
   section of the hook may need. The pre-push section copies stdin to a
   temporary file, runs `instrukt hooks run pre-push` with that file on its
@@ -69,6 +70,20 @@ lint or test hooks; projects keep their own tooling.
   removes the file. The open descriptor keeps the list readable, so every
   section after it reads the full ref list and nothing stays behind in the
   temporary directory.
+<!-- change:hook-early-exit-shadowing -->
+- **Pre-push stdin.** Git passes pre-push its ref list on stdin, which every
+  section of the hook may need. When stdin is already a terminal (for example
+  after `exec < /dev/tty`), the pre-push section skips copying stdin and runs
+  `instrukt hooks run pre-push` with `/dev/null` on its stdin so it neither
+  hangs waiting for terminal input nor consumes terminal input meant for later
+  lines. Otherwise, the pre-push section copies stdin to a temporary file using
+  POSIX clobber (`>|`) so `set -C` (`noclobber`) does not break the copy, runs
+  `instrukt hooks run pre-push` with that file on its stdin, restores the
+  hook's stdin from the file (`exec 0<"$tmp"`) only when the copy succeeded,
+  and removes the file. The open descriptor keeps the list readable, so every
+  section after it reads the full ref list and nothing stays behind in the
+  temporary directory.
+<!-- /planned-change:hook-early-exit-shadowing -->
 
 ### `instrukt hooks install`
 
@@ -95,8 +110,9 @@ lint or test hooks; projects keep their own tooling.
   conditional branch, loop, `case` arm, function, subshell, heredoc or
   multi-line string, keeping indivisible same-line commands intact — and
   install reports that it did so. When a shell hook file references pipeline
-  statuses (`PIPESTATUS` or `pipestatus`) in its shell commands (excluding
-  comments), the section is inserted before the hook's first top-level command
+  statuses (`PIPESTATUS` or `pipestatus`) in its own parsed shell commands
+  (excluding comments; external files loaded via `.` or `source` are not read),
+  the section is inserted before the hook's first top-level command
   instead, so no hook command, function, or `EXIT` trap can have its pipeline
   statuses overwritten. A shell hook file whose syntax cannot be parsed is left
   untouched and reported with the hook-run line to add.

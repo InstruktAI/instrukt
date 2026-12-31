@@ -236,7 +236,8 @@ runner (`project/instrukt/spec/domain/runner`,
     (including top-level `exit`, `exec` command, and exhaustive `if`/`case`
     blocks), never inside a conditional branch, loop, `case` arm, function,
     subshell, heredoc or multi-line string, keeping indivisible same-line
-    commands intact; when the hook's parsed shell commands (excluding comments)
+    commands intact; when the hook's own parsed shell commands (excluding
+    comments; external files loaded via `.` or `source` are not read)
     reference pipeline statuses (`PIPESTATUS` or `pipestatus`), the section is
     placed before the hook's first top-level command instead so no hook
     command, function, or `EXIT` trap can have its pipeline statuses

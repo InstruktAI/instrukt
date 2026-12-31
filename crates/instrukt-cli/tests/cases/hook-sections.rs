@@ -1669,3 +1669,380 @@ fn pre_commit_multiline_redirection_and_exec_is_not_split() {
     env.run(repo.path(), ["hooks", "remove"]).success();
     assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), own_hook);
 }
+
+#[test]
+fn pre_push_noclobber_exhaustive_if_guard_receives_full_refs_and_refuses() {
+    let env = machine();
+    let remote = env.bare_remote("noclobber-if");
+    let repo = project(&env, "demo");
+    repo.git([
+        std::ffi::OsStr::new("remote"),
+        std::ffi::OsStr::new("add"),
+        std::ffi::OsStr::new("origin"),
+        remote.as_os_str(),
+    ]);
+    repo.write(
+        "instrukt.yaml",
+        &format!("{}modules:\n  todos: true\n", repo.read("instrukt.yaml")),
+    );
+    repo.commit("enable todos for pre-push noclobber check");
+    git_returns(&env, &repo, &["push", "--quiet", "origin", "main"]);
+
+    let guard_path = repo.path().join(".git/guard.sh");
+    let seen_refs = repo.path().join(".git/guard-seen-refs.txt");
+    write_hook(
+        &guard_path,
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "set -euo pipefail\n",
+            "refs=\"$(cat)\"\n",
+            "printf '%s\\n' \"$refs\" > \"$(git rev-parse --git-dir)/guard-seen-refs.txt\"\n",
+            "if printf '%s\\n' \"$refs\" | grep -q 'refs/heads/blocked'; then\n",
+            "  exit 1\n",
+            "fi\n",
+            "exit 0\n",
+        ),
+        0o755,
+    );
+
+    let pre_push = hook_path(&repo, "pre-push");
+    let own_hook = concat!(
+        "#!/usr/bin/env bash\n",
+        "set -euCo pipefail\n",
+        "if \"$(git rev-parse --git-dir)/guard.sh\"; then\n",
+        "  exit 0\n",
+        "else\n",
+        "  exit 1\n",
+        "fi\n",
+    );
+    write_hook(&pre_push, own_hook, 0o755);
+
+    env.run(repo.path(), ["hooks", "install"]).success();
+    let installed = std::fs::read_to_string(&pre_push).unwrap();
+    assert!(
+        installed.contains("# >>> instrukt >>>"),
+        "pre-push section must be installed:\n{installed}"
+    );
+    assert!(
+        installed.find("# <<< instrukt <<<").unwrap() < installed.find("if \"").unwrap(),
+        "section must precede exhaustive if:\n{installed}"
+    );
+
+    repo.git(["checkout", "-b", "blocked"]);
+    repo.write("blocked.txt", "do not push\n");
+    repo.commit("commit on blocked branch");
+    env.git_command(repo.path())
+        .args(["push", "origin", "blocked"])
+        .assert()
+        .failure();
+    let seen = std::fs::read_to_string(&seen_refs).unwrap();
+    assert!(
+        seen.contains("refs/heads/blocked"),
+        "guard must receive full ref list under noclobber, got: {seen:?}"
+    );
+    assert!(
+        env.git(&remote, ["branch", "--list", "blocked"])
+            .trim()
+            .is_empty(),
+        "refused push must not create remote branch"
+    );
+
+    repo.git(["checkout", "main"]);
+    repo.write("allowed.txt", "ok to push\n");
+    repo.commit("commit on main");
+    git_returns(&env, &repo, &["push", "origin", "main"]);
+    let seen_main = std::fs::read_to_string(&seen_refs).unwrap();
+    assert!(
+        seen_main.contains("refs/heads/main"),
+        "guard must receive main ref list under noclobber, got: {seen_main:?}"
+    );
+
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_push).unwrap(), own_hook);
+}
+
+#[test]
+fn pre_push_sh_noclobber_exit_status_guard_receives_full_refs_and_refuses() {
+    let env = machine();
+    let remote = env.bare_remote("noclobber-sh");
+    let repo = project(&env, "demo");
+    repo.git([
+        std::ffi::OsStr::new("remote"),
+        std::ffi::OsStr::new("add"),
+        std::ffi::OsStr::new("origin"),
+        remote.as_os_str(),
+    ]);
+    repo.write(
+        "instrukt.yaml",
+        &format!("{}modules:\n  todos: true\n", repo.read("instrukt.yaml")),
+    );
+    repo.commit("enable todos for pre-push sh noclobber check");
+    git_returns(&env, &repo, &["push", "--quiet", "origin", "main"]);
+
+    let guard_path = repo.path().join(".git/guard.sh");
+    let seen_refs = repo.path().join(".git/guard-seen-refs.txt");
+    write_hook(
+        &guard_path,
+        concat!(
+            "#!/bin/sh\n",
+            "refs=\"$(cat)\"\n",
+            "printf '%s\\n' \"$refs\" > \"$(git rev-parse --git-dir)/guard-seen-refs.txt\"\n",
+            "printf '%s\\n' \"$refs\" | grep -q 'refs/heads/blocked' && exit 1\n",
+            "exit 0\n",
+        ),
+        0o755,
+    );
+
+    let pre_push = hook_path(&repo, "pre-push");
+    let own_hook = concat!(
+        "#!/bin/sh\n",
+        "set -C\n",
+        "\"$(git rev-parse --git-dir)/guard.sh\"\n",
+        "exit $?\n",
+    );
+    write_hook(&pre_push, own_hook, 0o755);
+
+    env.run(repo.path(), ["hooks", "install"]).success();
+    let installed = std::fs::read_to_string(&pre_push).unwrap();
+    assert!(
+        installed.contains("# >>> instrukt >>>"),
+        "pre-push section must be installed:\n{installed}"
+    );
+
+    repo.git(["checkout", "-b", "blocked"]);
+    repo.write("blocked.txt", "do not push\n");
+    repo.commit("commit on blocked branch");
+    env.git_command(repo.path())
+        .args(["push", "origin", "blocked"])
+        .assert()
+        .failure();
+    let seen = std::fs::read_to_string(&seen_refs).unwrap();
+    assert!(
+        seen.contains("refs/heads/blocked"),
+        "guard must receive full ref list under sh set -C, got: {seen:?}"
+    );
+
+    repo.git(["checkout", "main"]);
+    repo.write("allowed.txt", "ok to push\n");
+    repo.commit("commit on main");
+    git_returns(&env, &repo, &["push", "origin", "main"]);
+    let seen_main = std::fs::read_to_string(&seen_refs).unwrap();
+    assert!(
+        seen_main.contains("refs/heads/main"),
+        "guard must receive main ref list under sh set -C, got: {seen_main:?}"
+    );
+
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_push).unwrap(), own_hook);
+}
+
+const PTY_PUSH_DRIVER: &str = concat!(
+    "import fcntl, os, pty, select, subprocess, sys, termios, time\n",
+    "prompt = sys.argv[1].encode()\n",
+    "answer = sys.argv[2].encode()\n",
+    "git_bin = sys.argv[3]\n",
+    "master, slave = pty.openpty()\n",
+    "def attach_tty():\n",
+    "    os.setsid()\n",
+    "    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)\n",
+    "proc = subprocess.Popen(\n",
+    "    [git_bin, 'push', 'origin', 'main'],\n",
+    "    stdin=slave, stdout=slave, stderr=slave,\n",
+    "    preexec_fn=attach_tty,\n",
+    "    close_fds=True,\n",
+    ")\n",
+    "os.close(slave)\n",
+    "buf = b''\n",
+    "sent = False\n",
+    "deadline = time.monotonic() + 8.0\n",
+    "while time.monotonic() < deadline:\n",
+    "    if proc.poll() is not None:\n",
+    "        break\n",
+    "    r, _, _ = select.select([master], [], [], 0.1)\n",
+    "    if r:\n",
+    "        try:\n",
+    "            chunk = os.read(master, 4096)\n",
+    "        except OSError:\n",
+    "            break\n",
+    "        if not chunk:\n",
+    "            break\n",
+    "        buf += chunk\n",
+    "        if not sent and prompt in buf:\n",
+    "            os.write(master, answer)\n",
+    "            sent = True\n",
+    "os.close(master)\n",
+    "if proc.poll() is None:\n",
+    "    proc.kill()\n",
+    "    proc.wait()\n",
+    "    sys.stderr.write('timed out waiting for interactive pre-push\\n')\n",
+    "    sys.exit(124)\n",
+    "sys.exit(proc.returncode)\n",
+);
+
+#[test]
+fn pre_push_terminal_exec_tty_prompt_completes_without_hanging() {
+    let env = machine();
+    let remote = env.bare_remote("tty-remote");
+    let repo = project(&env, "demo");
+    repo.git([
+        std::ffi::OsStr::new("remote"),
+        std::ffi::OsStr::new("add"),
+        std::ffi::OsStr::new("origin"),
+        remote.as_os_str(),
+    ]);
+    repo.write(
+        "instrukt.yaml",
+        &format!("{}modules:\n  todos: true\n", repo.read("instrukt.yaml")),
+    );
+    repo.commit("enable todos for pre-push tty check");
+    git_returns(&env, &repo, &["push", "--quiet", "origin", "main"]);
+
+    let pre_push = hook_path(&repo, "pre-push");
+    let own_hook = concat!(
+        "#!/bin/sh\n",
+        "exec < /dev/tty\n",
+        "printf 'really? (y/n) '\n",
+        "read ans\n",
+        "[ \"$ans\" = y ] || exit 1\n",
+        "exit 0\n",
+    );
+    write_hook(&pre_push, own_hook, 0o755);
+    env.run(repo.path(), ["hooks", "install"]).success();
+    let installed = std::fs::read_to_string(&pre_push).unwrap();
+    assert!(
+        installed.contains("# >>> instrukt >>>"),
+        "pre-push section must be installed:\n{installed}"
+    );
+
+    repo.write("tty-1.txt", "first\n");
+    repo.commit("tty push refused");
+    let refuse = env
+        .command(&common::tool_executable("python3"), repo.path())
+        .args([
+            "-c",
+            PTY_PUSH_DRIVER,
+            "really? (y/n)",
+            "n\n",
+            &common::tool_executable("git").display().to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        refuse.status.code(),
+        Some(1),
+        "answering n must refuse push promptly; stderr: {}",
+        String::from_utf8_lossy(&refuse.stderr)
+    );
+
+    let allow = env
+        .command(&common::tool_executable("python3"), repo.path())
+        .args([
+            "-c",
+            PTY_PUSH_DRIVER,
+            "really? (y/n)",
+            "y\n",
+            &common::tool_executable("git").display().to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        allow.status.success(),
+        "answering y must complete push without hanging; status: {:?}, stderr: {}",
+        allow.status.code(),
+        String::from_utf8_lossy(&allow.stderr)
+    );
+    assert_eq!(
+        env.git(&remote, ["rev-parse", "refs/heads/main"]).trim(),
+        repo.head()
+    );
+
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_push).unwrap(), own_hook);
+}
+
+#[test]
+fn pre_push_terminal_exec_tty_before_section_keeps_terminal_readable_after_section() {
+    let env = machine();
+    let remote = env.bare_remote("tty-after");
+    let repo = project(&env, "demo");
+    repo.git([
+        std::ffi::OsStr::new("remote"),
+        std::ffi::OsStr::new("add"),
+        std::ffi::OsStr::new("origin"),
+        remote.as_os_str(),
+    ]);
+    repo.write(
+        "instrukt.yaml",
+        &format!("{}modules:\n  todos: true\n", repo.read("instrukt.yaml")),
+    );
+    repo.commit("enable todos for pre-push tty-after check");
+    git_returns(&env, &repo, &["push", "--quiet", "origin", "main"]);
+
+    let pre_push = hook_path(&repo, "pre-push");
+    let own_hook = concat!(
+        "#!/bin/sh\n",
+        "exec < /dev/tty\n",
+        "if [ -n \"${SKIP_PROMPT:-}\" ]; then\n",
+        "  exec sh -c 'exit 0'\n",
+        "fi\n",
+        "printf 'confirm? (y/n) '\n",
+        "read ans\n",
+        "[ \"$ans\" = y ] || exit 1\n",
+    );
+    write_hook(&pre_push, own_hook, 0o755);
+    env.run(repo.path(), ["hooks", "install"]).success();
+    let installed = std::fs::read_to_string(&pre_push).unwrap();
+    assert!(
+        installed.find("exec < /dev/tty").unwrap() < installed.find("# >>> instrukt >>>").unwrap(),
+        "section must follow exec < /dev/tty:\n{installed}"
+    );
+    assert!(
+        installed.find("# <<< instrukt <<<").unwrap() < installed.find("read ans").unwrap(),
+        "section must precede read ans so later terminal reads are tested:\n{installed}"
+    );
+
+    repo.write("tty-after.txt", "second\n");
+    repo.commit("tty push after section");
+    let refuse = env
+        .command(&common::tool_executable("python3"), repo.path())
+        .args([
+            "-c",
+            PTY_PUSH_DRIVER,
+            "confirm? (y/n)",
+            "n\n",
+            &common::tool_executable("git").display().to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        refuse.status.code(),
+        Some(1),
+        "answering n after section must refuse push promptly; stderr: {}",
+        String::from_utf8_lossy(&refuse.stderr)
+    );
+
+    let allow = env
+        .command(&common::tool_executable("python3"), repo.path())
+        .args([
+            "-c",
+            PTY_PUSH_DRIVER,
+            "confirm? (y/n)",
+            "y\n",
+            &common::tool_executable("git").display().to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        allow.status.success(),
+        "answering y after section must complete push; status: {:?}, stderr: {}",
+        allow.status.code(),
+        String::from_utf8_lossy(&allow.stderr)
+    );
+    assert_eq!(
+        env.git(&remote, ["rev-parse", "refs/heads/main"]).trim(),
+        repo.head()
+    );
+
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_push).unwrap(), own_hook);
+}

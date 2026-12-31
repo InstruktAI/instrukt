@@ -40,23 +40,32 @@ fn hook_run_call(hook: Hook) -> String {
 /// implicit final-command exit keeps the preceding command's result.
 ///
 /// Git passes pre-push its ref list on stdin, which every section of the
-/// hook may need. The pre-push section copies it to a temporary file, feeds
-/// that file to the hook run, then restores the hook's stdin from the file
-/// with a redirection-only `exec` and removes the file: the open descriptor
-/// keeps the list readable for the sections after it, and nothing stays in
-/// the temporary directory. No step can end the hook or change git's
-/// result, under `set -e` or `set -u` alike: a temporary file that cannot
-/// be made skips the section, a failed copy or removal is ignored, and the
-/// `exec` runs only while its file is readable — a redirection error on
-/// `exec` would end a POSIX shell whatever guards it.
+/// hook may need. When stdin is already a terminal (`[ -t 0 ]`, for example
+/// after `exec < /dev/tty`), the pre-push section skips copying stdin and
+/// feeds `/dev/null` to the hook run so it neither hangs waiting for terminal
+/// input nor consumes input meant for later prompts. Otherwise it copies
+/// stdin to a temporary file using POSIX clobber (`>|`, so `set -C` /
+/// `noclobber` never breaks the copy), feeds that file to the hook run, then
+/// restores the hook's stdin from the file with a redirection-only `exec` and
+/// removes the file: the open descriptor keeps the list readable for the
+/// sections after it, and nothing stays in the temporary directory. If
+/// copying fails for any reason, the section leaves the hook's stdin
+/// untouched and still removes the temporary file. No step can end the hook
+/// or change git's result, under `set -e`, `set -u`, or `set -C` alike: a
+/// temporary file that cannot be made skips the section, a failed copy or
+/// removal is ignored, and the `exec` runs only while its file is readable —
+/// a redirection error on `exec` would end a POSIX shell whatever guards it.
 pub(crate) fn section(hook: Hook) -> String {
     let body = match hook {
         Hook::PrePush => [
-            "if instrukt_refs=\"$(mktemp \"${TMPDIR:-/tmp}/instrukt-pre-push.XXXXXX\" 2>/dev/null)\"; then"
+            "if [ -t 0 ]; then".to_owned(),
+            format!("  {} </dev/null || true", hook_run_call(hook)),
+            "elif instrukt_refs=\"$(mktemp \"${TMPDIR:-/tmp}/instrukt-pre-push.XXXXXX\" 2>/dev/null)\"; then"
                 .to_owned(),
-            "  cat >\"$instrukt_refs\" 2>/dev/null || true".to_owned(),
-            format!("  {} <\"$instrukt_refs\" || true", hook_run_call(hook)),
-            "  if [ -r \"$instrukt_refs\" ]; then exec 0<\"$instrukt_refs\"; fi".to_owned(),
+            "  if { cat >|\"$instrukt_refs\"; } 2>/dev/null; then".to_owned(),
+            format!("    {} <\"$instrukt_refs\" || true", hook_run_call(hook)),
+            "    if [ -r \"$instrukt_refs\" ]; then exec 0<\"$instrukt_refs\"; fi".to_owned(),
+            "  fi".to_owned(),
             "  rm -f \"$instrukt_refs\" 2>/dev/null || true".to_owned(),
             "fi".to_owned(),
         ]
