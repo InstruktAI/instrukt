@@ -184,6 +184,14 @@ pub fn observe_checkout_sync_error(
         }
     };
 
+    let fast_forward_cause = match (refusal, remote_main.as_deref()) {
+        (SyncRefusal::FastForwardFailed(detail), Some(rm)) if !rm.is_empty() => {
+            Some(redact_error(detail).replace(rm, "<remote>"))
+        }
+        (SyncRefusal::FastForwardFailed(detail), _) => Some(redact_error(detail)),
+        _ => None,
+    };
+
     let stuck_state = compute_stuck_state(&StuckStateInput {
         refusal: refusal_kind,
         local_head: local_head.as_deref(),
@@ -192,6 +200,7 @@ pub fn observe_checkout_sync_error(
         remote_holds_changes,
         clean,
         unique_commits: &unique_commits,
+        fast_forward_cause: fast_forward_cause.as_deref(),
         inspection_failed,
     });
 
@@ -270,6 +279,7 @@ pub fn observe_checkout_remote_defect(
         remote_holds_changes: None,
         clean: None,
         unique_commits: &[],
+        fast_forward_cause: None,
         inspection_failed: false,
     });
     Some(UpkeepObservation::stuck(
@@ -299,6 +309,7 @@ struct StuckStateInput<'a> {
     remote_holds_changes: Option<bool>,
     clean: Option<bool>,
     unique_commits: &'a [String],
+    fast_forward_cause: Option<&'a str>,
     inspection_failed: bool,
 }
 
@@ -331,7 +342,12 @@ fn compute_stuck_state(input: &StuckStateInput<'_>) -> String {
                 parts.push(commit.as_str());
             }
         }
-        CheckoutRefusal::FastForwardFailed | CheckoutRefusal::RemoteUnobservable => {}
+        CheckoutRefusal::FastForwardFailed => {
+            if let Some(cause) = input.fast_forward_cause {
+                parts.push(cause);
+            }
+        }
+        CheckoutRefusal::RemoteUnobservable => {}
     }
     stuck_state_digest(&parts)
 }
@@ -569,6 +585,7 @@ mod tests {
             remote_holds_changes,
             clean,
             unique_commits,
+            fast_forward_cause: None,
             inspection_failed: false,
         })
     }
@@ -639,6 +656,7 @@ mod tests {
             remote_holds_changes: None,
             clean: None,
             unique_commits: &[],
+            fast_forward_cause: None,
             inspection_failed: true,
         });
         assert_ne!(div_cleared_patch, div_failed);

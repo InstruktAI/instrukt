@@ -437,6 +437,74 @@ fn checkout_observation_distinguishes_superseded_unique_absent_and_untracked() -
 }
 
 #[test]
+fn fast_forward_failed_stuck_state_tracks_blocking_files_and_ignores_unrelated_remote_advance()
+-> TestResult {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let root = dir.path();
+    let slug = ProjectSlug::parse("demo")?;
+    repo::git(
+        root,
+        ["init", "--bare", "--initial-branch=main", "origin.git"],
+    )?;
+    repo::git(root, ["clone", "origin.git", "local"])?;
+    let local = root.join("local");
+    fsx::write(local.join("README.md"), "base\n")?;
+    repo::git(&local, ["add", "README.md"])?;
+    repo::git(&local, ["commit", "-m", "base"])?;
+    repo::git(&local, ["push", "origin", "main"])?;
+
+    // Two untracked leftovers sit on disk.
+    fsx::write(local.join("a.yaml"), "legacy a\n")?;
+    fsx::write(local.join("b.yaml"), "legacy b\n")?;
+
+    // 1. Upstream starts tracking a.yaml -> FastForwardFailed naming a.yaml.
+    repo::git(root, ["clone", "origin.git", "upstream"])?;
+    let upstream = root.join("upstream");
+    fsx::write(upstream.join("a.yaml"), "remote a\n")?;
+    repo::git(&upstream, ["add", "a.yaml"])?;
+    repo::git(&upstream, ["commit", "-m", "track a.yaml"])?;
+    repo::git(&upstream, ["push", "origin", "main"])?;
+
+    let stalled_a1 = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(stalled_a1.refusal, CheckoutRefusal::FastForwardFailed);
+    let failure_a1 = stalled_a1
+        .failure
+        .as_deref()
+        .ok_or("missing failure for a.yaml")?;
+    assert!(failure_a1.contains("a.yaml"), "got: {failure_a1}");
+    assert!(!failure_a1.contains("b.yaml"), "got: {failure_a1}");
+
+    // 2. Upstream advances with an unrelated commit while a.yaml still blocks ->
+    //    stuck_state stays identical so no duplicate obstruction is published.
+    fsx::write(upstream.join("unrelated.txt"), "v2\n")?;
+    repo::git(&upstream, ["add", "unrelated.txt"])?;
+    repo::git(&upstream, ["commit", "-m", "unrelated advance"])?;
+    repo::git(&upstream, ["push", "origin", "main"])?;
+
+    let stalled_a2 = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(stalled_a2.refusal, CheckoutRefusal::FastForwardFailed);
+    assert_eq!(stalled_a2.stuck_state, stalled_a1.stuck_state);
+
+    // 3. Remove a.yaml and upstream starts tracking b.yaml ->
+    //    distinct stuck_state so the new blocking file is published once.
+    fsx::remove_file(local.join("a.yaml"))?;
+    fsx::write(upstream.join("b.yaml"), "remote b\n")?;
+    repo::git(&upstream, ["add", "b.yaml"])?;
+    repo::git(&upstream, ["commit", "-m", "track b.yaml"])?;
+    repo::git(&upstream, ["push", "origin", "main"])?;
+
+    let stalled_b = observe_stalled_checkout(&slug, &local)?;
+    assert_eq!(stalled_b.refusal, CheckoutRefusal::FastForwardFailed);
+    let failure_b = stalled_b
+        .failure
+        .as_deref()
+        .ok_or("missing failure for b.yaml")?;
+    assert!(failure_b.contains("b.yaml"), "got: {failure_b}");
+    assert_ne!(stalled_b.stuck_state, stalled_a1.stuck_state);
+    Ok(())
+}
+
+#[test]
 fn checkout_diverged_observation_reports_unique_commits_and_marks_failed_inspection() -> TestResult
 {
     let dir = fsx::temp_dir(&tempfile::Builder::new())?;

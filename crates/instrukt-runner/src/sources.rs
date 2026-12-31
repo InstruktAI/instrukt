@@ -581,7 +581,18 @@ pub fn synchronize_main(
             remote.as_str(),
         ],
     )
-    .map_err(|error| refused(SyncRefusal::FastForwardFailed(error.to_string())))?;
+    .map_err(|error| {
+        let detail = match error {
+            GitError::Failed { status, stderr, .. } if !stderr.is_empty() => {
+                format!("git merge --ff-only refused ({status}): {stderr}")
+            }
+            GitError::Failed { status, .. } => {
+                format!("git merge --ff-only refused ({status})")
+            }
+            other => other.to_string(),
+        };
+        refused(SyncRefusal::FastForwardFailed(detail))
+    })?;
     tracing::info!(event = "canonical_checkout_advanced", dir = %root.display(), commit = %remote);
     Ok(MainSyncOutcome::Advanced {
         previous,
