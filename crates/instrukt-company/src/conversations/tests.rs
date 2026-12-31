@@ -997,6 +997,7 @@ fn ephemeral_tracker_dedupes_refusals_and_rearms_outage_notices_on_recovery() {
             .due_notices(&acme, "slack", t0 + NOTICE_AFTER)
             .is_empty()
     );
+    assert_eq!(tracker.next_notice(&acme, "slack"), None);
 
     // Opening outage interval transitions status to Unavailable and fires one notice after 1m.
     let t_fail = t0 + SignedDuration::from_secs(10);
@@ -1004,6 +1005,10 @@ fn ephemeral_tracker_dedupes_refusals_and_rearms_outage_notices_on_recovery() {
     assert_eq!(
         tracker.unfinished_for(&home, &acme, "slack")[0].status,
         Status::Unavailable
+    );
+    assert_eq!(
+        tracker.next_notice(&acme, "slack"),
+        Some(t_fail + NOTICE_AFTER)
     );
     let due = tracker.due_notices(&acme, "slack", t_fail + NOTICE_AFTER);
     assert_eq!(
@@ -1023,6 +1028,7 @@ fn ephemeral_tracker_dedupes_refusals_and_rearms_outage_notices_on_recovery() {
         tracker.claim_notice(&acme, "slack", &due[0], t_fail + NOTICE_AFTER),
         NoticeStep::Cancelled
     );
+    assert_eq!(tracker.next_notice(&acme, "slack"), None);
 
     // Recovery clears outage and rearms notice for a subsequent outage.
     tracker.clear_unavailable(&acme, "slack", "C1", "m1");
