@@ -1048,6 +1048,7 @@ fn a_member_hears_once_that_the_assistant_is_unavailable_then_gets_the_answer() 
     let channel = "C1";
     let steven = "USTEVEN";
     let anna = "UANNA";
+    let bram = "UBRAM";
     c.runtime.flag("separate-completion", true);
     projected(&c);
 
@@ -1072,8 +1073,7 @@ fn a_member_hears_once_that_the_assistant_is_unavailable_then_gets_the_answer() 
     assert_eq!(notices(&c, steven), 0);
 
     // 2. The outage notifies the waiting member once; writing again during
-    //    the same outage brings no second notice, as the count after a later
-    //    member's own notice shows.
+    //    the same outage brings no second notice.
     set_clock(&clock, refused_at + minute());
     wait("the first outage notice posts", || notices(&c, steven) == 1);
     let acks_before_repeat = c.slack.acknowledged().len();
@@ -1082,16 +1082,33 @@ fn a_member_hears_once_that_the_assistant_is_unavailable_then_gets_the_answer() 
     wait("repeat message acknowledged", || {
         c.slack.acknowledged().len() > acks_before_repeat
     });
+    // The same outage reaches a member of another conversation. One worker
+    // decides every notice, so when this member's own is posted, it has looked
+    // at Steven's again while his outage was still open.
+    let elsewhere = c.slack.direct("D30", bram, "Is anyone there?");
+    wait("the outage reaches another conversation", || {
+        c.slack.status("D30", &elsewhere).as_deref() == Some(UNAVAILABLE)
+    });
     let t_after_repeat = refused_at + jiff::SignedDuration::from_mins(3);
     set_clock(&clock, t_after_repeat);
+    wait("the other conversation's notice posts", || {
+        notices(&c, bram) == 1
+    });
+    assert_eq!(notices(&c, steven), 1);
 
     // 3. Recovery delivers Steven's answers, and another member waiting in the same
     //    conversation gets their own notice when their turn hits an outage.
     c.runtime.flag("start-failure", false);
-    let session = started(&c, &[]);
+    wait("both conversations' sessions", || c.sessions().len() == 2);
+    let (theirs, own): (Vec<_>, Vec<_>) = c
+        .sessions()
+        .into_iter()
+        .partition(|session| wait_for_binding(&c.env, session).conversation == "D30");
+    let session = own[0].clone();
+    c.finish_turn(&theirs[0], 0, "Yes, again.");
     c.finish_turn(&session, 0, "Noted.");
     wait("repeat outage turn delivered", || {
-        c.answer_bodies().len() == 1 && c.runtime.message_count(&session) == 2
+        c.answer_bodies().len() == 2 && c.runtime.message_count(&session) == 2
     });
     let acks_before_anna = c.slack.acknowledged().len();
     let _other = c
@@ -1105,7 +1122,7 @@ fn a_member_hears_once_that_the_assistant_is_unavailable_then_gets_the_answer() 
     c.runtime.flag("send-failure", true);
     c.finish_turn(&session, 1, "Still noted.");
     wait("repeat outage reply posted", || {
-        c.answer_bodies().len() == 2
+        c.answer_bodies().len() == 3
     });
     wait("second member's outage opens", || {
         c.slack.status(channel, &root).as_deref() == Some(UNAVAILABLE)
@@ -1123,7 +1140,7 @@ fn a_member_hears_once_that_the_assistant_is_unavailable_then_gets_the_answer() 
     });
     c.finish_turn(&session, 2, "Ada.");
     wait("second member answered and all turns settled", || {
-        c.answer_bodies().len() == 3 && all_turns_settled(&c)
+        c.answer_bodies().len() == 4 && all_turns_settled(&c)
     });
     insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Ada.");
 
@@ -1150,7 +1167,7 @@ fn a_member_hears_once_that_the_assistant_is_unavailable_then_gets_the_answer() 
     });
     c.finish_turn(&session, 3, "Ada signs off.");
     wait("later outage question answered", || {
-        c.answer_bodies().len() == 4 && all_turns_settled(&c)
+        c.answer_bodies().len() == 5 && all_turns_settled(&c)
     });
     insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Ada signs off.");
 }
