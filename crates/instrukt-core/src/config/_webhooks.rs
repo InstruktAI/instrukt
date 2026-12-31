@@ -44,6 +44,21 @@ pub enum WebhookHome {
     Company(ProjectSlug),
 }
 
+/// Reason a declared webhook source cannot be admitted on the ingress computer.
+#[derive(Debug, thiserror::Error)]
+pub enum WebhookAdmissionError {
+    #[error("bearer webhooks require an https ingress.url")]
+    MissingHttpsIngressUrl,
+    #[error(
+        "bearer webhooks require an absolute https ingress.url without credentials, query, or fragment"
+    )]
+    InvalidHttpsIngressUrl,
+    #[error("{0}")]
+    Secret(#[from] ConfigError),
+    #[error("bearer token is shared with another webhook source; configure a dedicated secret")]
+    SharedBearerSecret,
+}
+
 /// Constant-time secret equality over SHA-256 digests so secret length is not
 /// disclosed via timing.
 pub fn constant_time_secret_eq(a: &str, b: &str) -> bool {
@@ -440,6 +455,62 @@ impl WebhookSource {
         }
         Ok(SigningSecrets { current, previous })
     }
+
+    /// Ingress admission step 1: enforce protocol-level ingress prerequisites
+    /// (strict `https` `ingress.url` for `verify: bearer`) and resolve secrets.
+    pub fn resolve_on_ingress(
+        &self,
+        home: &Home,
+        ingress: &Ingress,
+        secrets: &super::SecretSource,
+    ) -> Result<SigningSecrets, WebhookAdmissionError> {
+        let protocol = self.protocol()?;
+        if protocol == WebhookProtocol::Bearer {
+            match ingress.url.as_deref() {
+                None => return Err(WebhookAdmissionError::MissingHttpsIngressUrl),
+                Some(url) if !super::https_ingress_url_admitted(url) => {
+                    return Err(WebhookAdmissionError::InvalidHttpsIngressUrl);
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(self.resolve(home, secrets)?)
+    }
+
+    /// Ingress admission step 2: verify a bearer source's resolved token(s) do
+    /// not match any other readable webhook source's secret across the
+    /// declaring home, registered projects, and company homes.
+    pub fn check_bearer_uniqueness(
+        &self,
+        home: &Home,
+        target_home: Option<&WebhookHome>,
+        domain: &str,
+        resolved: &SigningSecrets,
+        current_home_sources: Option<(&WebhookSources, &super::SecretSource)>,
+    ) -> Result<(), WebhookAdmissionError> {
+        if self.protocol()? == WebhookProtocol::Bearer
+            && bearer_secret_conflicts(home, target_home, domain, resolved, current_home_sources)
+        {
+            return Err(WebhookAdmissionError::SharedBearerSecret);
+        }
+        Ok(())
+    }
+
+    /// Decide full ingress admission for one declared webhook source: ingress
+    /// prerequisites, secret resolution, and cross-source bearer uniqueness.
+    pub fn admit_on_ingress(
+        &self,
+        home: &Home,
+        ingress: &Ingress,
+        target_home: Option<&WebhookHome>,
+        domain: &str,
+        secrets: &super::SecretSource,
+        current_home_sources: Option<(&WebhookSources, &super::SecretSource)>,
+    ) -> Result<SigningSecrets, WebhookAdmissionError> {
+        let resolved = self.resolve_on_ingress(home, ingress, secrets)?;
+        self.check_bearer_uniqueness(home, target_home, domain, &resolved, current_home_sources)?;
+        Ok(resolved)
+    }
 }
 
 impl SigningSecrets {
@@ -761,6 +832,90 @@ mod tests {
         assert!(
             signed
                 .resolve(&home, &crate::config::SecretSource::Machine)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn admit_on_ingress_enforces_https_and_bearer_uniqueness() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::at_user_home(dir.path().to_path_buf());
+        let instrukt_dir = dir.path().join(".instrukt");
+        std::fs::create_dir_all(&instrukt_dir).unwrap();
+        let secrets_path = instrukt_dir.join("secrets.env");
+        std::fs::write(
+            &secrets_path,
+            "TOK_A=\"same-token\"\nTOK_B=\"same-token\"\nTOK_C=\"unique-token\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&secrets_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let sources: super::WebhookSources = serde_yaml_ng::from_str(
+            "{a: {verify: bearer, secret: '${TOK_A}', name: run}, b: {verify: bearer, secret: '${TOK_B}', name: run}, c: {verify: bearer, secret: '${TOK_C}', name: run}}",
+        )
+        .unwrap();
+        let no_url = super::Ingress {
+            computer: crate::machine::MachineId::parse("abcdef0123456789").unwrap(),
+            port: 8765,
+            reactions: None,
+            url: None,
+            conversations: std::collections::BTreeMap::new(),
+            tunnel: None,
+        };
+        assert!(matches!(
+            sources["c"].admit_on_ingress(
+                &home,
+                &no_url,
+                None,
+                "c",
+                &crate::config::SecretSource::Machine,
+                Some((&sources, &crate::config::SecretSource::Machine)),
+            ),
+            Err(super::WebhookAdmissionError::MissingHttpsIngressUrl)
+        ));
+
+        let http_url = super::Ingress {
+            url: Some("http://127.0.0.1:8765".into()),
+            ..no_url.clone()
+        };
+        assert!(matches!(
+            sources["c"].admit_on_ingress(
+                &home,
+                &http_url,
+                None,
+                "c",
+                &crate::config::SecretSource::Machine,
+                Some((&sources, &crate::config::SecretSource::Machine)),
+            ),
+            Err(super::WebhookAdmissionError::InvalidHttpsIngressUrl)
+        ));
+
+        let https_url = super::Ingress {
+            url: Some("https://hooks.example.test".into()),
+            ..no_url
+        };
+        assert!(matches!(
+            sources["a"].admit_on_ingress(
+                &home,
+                &https_url,
+                None,
+                "a",
+                &crate::config::SecretSource::Machine,
+                Some((&sources, &crate::config::SecretSource::Machine)),
+            ),
+            Err(super::WebhookAdmissionError::SharedBearerSecret)
+        ));
+        assert!(
+            sources["c"]
+                .admit_on_ingress(
+                    &home,
+                    &https_url,
+                    None,
+                    "c",
+                    &crate::config::SecretSource::Machine,
+                    Some((&sources, &crate::config::SecretSource::Machine)),
+                )
                 .is_ok()
         );
     }

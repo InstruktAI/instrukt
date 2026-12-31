@@ -1000,37 +1000,16 @@ fn receiver(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyh
             health_probe = Some(_launch::ReceiverProbe::SignedWebhook {
                 route: format!("/hooks/inbound/{}/{}/{domain}", record.kind, record.slug),
             });
-            let protocol = source
-                .protocol()
-                .map_err(|e| anyhow::anyhow!("{} source {domain}: {e}", record.label()))?;
-            if protocol == instrukt_core::config::WebhookProtocol::Bearer
-                && !ingress
-                    .url
-                    .as_deref()
-                    .is_some_and(instrukt_core::config::https_ingress_url_admitted)
-            {
-                anyhow::bail!(
-                    "{} source {domain}: bearer webhooks require an https ingress.url",
-                    record.label()
-                );
-            }
-            let resolved = source
-                .resolve(request.home, &record.secrets)
-                .map_err(|e| anyhow::anyhow!("{} source {domain}: {e}", record.label()))?;
-            if protocol == instrukt_core::config::WebhookProtocol::Bearer
-                && instrukt_core::config::bearer_secret_conflicts(
+            source
+                .admit_on_ingress(
                     request.home,
+                    &ingress,
                     Some(&webhook_home),
                     domain,
-                    &resolved,
+                    &record.secrets,
                     Some((&sources, &record.secrets)),
                 )
-            {
-                anyhow::bail!(
-                    "{} source {domain}: bearer token is shared with another webhook source; configure a dedicated secret",
-                    record.label()
-                );
-            }
+                .map_err(|e| anyhow::anyhow!("{} source {domain}: {e}", record.label()))?;
         }
         projects.push(match record.kind {
             "project" => record.slug.to_string(),

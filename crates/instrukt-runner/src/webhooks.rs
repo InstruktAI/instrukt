@@ -14,8 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_core::config::{
-    Configuration, SecretSource, WebhookHome, WebhookProtocol, bearer_secret_conflicts,
-    company_homes, https_ingress_url_admitted, webhook_domain,
+    Configuration, Ingress, SecretSource, WebhookHome, WebhookProtocol, WebhookSources,
+    company_homes, webhook_domain,
 };
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
@@ -93,10 +93,6 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
     if !has_conversation_routes && !has_feedback_receiver && !global.events_active(&inspection)? {
         return Err(WebhookError::NoSources);
     }
-    let has_https_ingress_url = ingress
-        .url
-        .as_deref()
-        .is_some_and(https_ingress_url_admitted);
     let mut demand = false;
     let mut invalid = None;
     for record in PublishedRecord::load_all(home)? {
@@ -104,51 +100,13 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
             let config = Configuration::load(&inspection, Some(&record.checkout))
                 .map_err(|_| "cannot read webhook configuration".to_owned())?;
             let sources = config.webhooks().map_err(|error| error.to_string())?;
-            let webhook_home = WebhookHome::Project(record.project.clone());
-            let mut valid_source = false;
-            let mut first_error = None;
-            for (domain, source) in &sources {
-                let check = (|| -> Result<(), String> {
-                    let protocol = source.protocol().map_err(|error| error.to_string())?;
-                    if protocol == WebhookProtocol::Bearer && !has_https_ingress_url {
-                        return Err("bearer webhooks require an https ingress.url".to_owned());
-                    }
-                    let resolved = source
-                        .resolve(home, &SecretSource::Machine)
-                        .map_err(|error| error.to_string())?;
-                    if protocol == WebhookProtocol::Bearer
-                        && bearer_secret_conflicts(
-                            home,
-                            Some(&webhook_home),
-                            domain,
-                            &resolved,
-                            Some((&sources, &SecretSource::Machine)),
-                        )
-                    {
-                        return Err(
-                            "bearer token is shared with another webhook source; configure a dedicated secret"
-                                .to_owned(),
-                        );
-                    }
-                    Ok(())
-                })();
-                match check {
-                    Ok(()) => valid_source = true,
-                    Err(detail) => {
-                        tracing::warn!(event = "webhook_declaration_unreadable", project = %record.project, domain = %domain, error = %detail);
-                        if first_error.is_none() {
-                            first_error = Some(detail);
-                        }
-                    }
-                }
-            }
-            if valid_source {
-                Ok(true)
-            } else if let Some(detail) = first_error {
-                Err(detail)
-            } else {
-                Ok(false)
-            }
+            admit_home_sources(
+                home,
+                &ingress,
+                &WebhookHome::Project(record.project.clone()),
+                &sources,
+                &SecretSource::Machine,
+            )
         })();
         match declaration {
             Ok(enabled) => demand |= enabled,
@@ -168,56 +126,21 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
         let declaration = (|| -> Result<bool, String> {
             let config = config.map_err(|error| error.to_string())?;
             let sources = config.webhooks().map_err(|error| error.to_string())?;
-            let secret_source = SecretSource::Company(name.clone());
-            let webhook_home = WebhookHome::Company(name.clone());
-            let mut valid_source = false;
-            let mut first_error = None;
-            for (domain, source) in &sources {
-                let check = (|| -> Result<(), String> {
-                    let protocol = source.protocol().map_err(|error| error.to_string())?;
-                    if protocol == WebhookProtocol::Bearer && !has_https_ingress_url {
-                        return Err("bearer webhooks require an https ingress.url".to_owned());
-                    }
-                    let resolved = source
-                        .resolve(home, &secret_source)
-                        .map_err(|error| error.to_string())?;
-                    if protocol == WebhookProtocol::Bearer
-                        && bearer_secret_conflicts(
-                            home,
-                            Some(&webhook_home),
-                            domain,
-                            &resolved,
-                            Some((&sources, &secret_source)),
-                        )
-                    {
-                        return Err(
-                            "bearer token is shared with another webhook source; configure a dedicated secret"
-                                .to_owned(),
-                        );
-                    }
-                    Ok(())
-                })();
-                match check {
-                    Ok(()) => valid_source = true,
-                    Err(detail) => {
-                        tracing::warn!(event = "webhook_declaration_unreadable", company = %name, domain = %domain, error = %detail);
-                        if first_error.is_none() {
-                            first_error = Some(detail);
-                        }
-                    }
-                }
-            }
             let has_public_visitors = config.connectors().is_ok_and(|conns| {
                 conns
                     .iter()
                     .any(|c| c.admit == instrukt_core::config::ConnectorAdmit::PublicVisitors)
             });
-            if valid_source || has_public_visitors {
-                Ok(true)
-            } else if let Some(detail) = first_error {
-                Err(detail)
-            } else {
-                Ok(false)
+            match admit_home_sources(
+                home,
+                &ingress,
+                &WebhookHome::Company(name.clone()),
+                &sources,
+                &SecretSource::Company(name.clone()),
+            ) {
+                Ok(enabled) => Ok(enabled || has_public_visitors),
+                Err(_) if has_public_visitors => Ok(true),
+                Err(detail) => Err(detail),
             }
         })();
         match declaration {
@@ -406,6 +329,53 @@ fn managed_listener() -> Result<TcpListener, WebhookError> {
         _ => Err(WebhookError::Listen(std::io::Error::other(
             "service manager did not pass a TCP listener",
         ))),
+    }
+}
+
+/// Evaluate ingress admission for one declaring home's webhook sources using
+/// the configuration context's single admission contract. An inadmissible
+/// bearer source does not prevent sibling signed sources in the same home from
+/// supplying receiver demand; a signed source error continues failing the home
+/// as before.
+fn admit_home_sources(
+    home: &Home,
+    ingress: &Ingress,
+    webhook_home: &WebhookHome,
+    sources: &WebhookSources,
+    secret_source: &SecretSource,
+) -> Result<bool, String> {
+    let mut has_admitted = false;
+    let mut bearer_error = None;
+    for (domain, source) in sources {
+        match source.admit_on_ingress(
+            home,
+            ingress,
+            Some(webhook_home),
+            domain,
+            secret_source,
+            Some((sources, secret_source)),
+        ) {
+            Ok(_) => has_admitted = true,
+            Err(error) if source.protocol().ok() == Some(WebhookProtocol::Bearer) => {
+                tracing::warn!(
+                    event = "webhook_declaration_unreadable",
+                    home = ?webhook_home,
+                    domain = %domain,
+                    error = %error
+                );
+                if bearer_error.is_none() {
+                    bearer_error = Some(error.to_string());
+                }
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    if has_admitted {
+        Ok(true)
+    } else if let Some(detail) = bearer_error {
+        Err(detail)
+    } else {
+        Ok(false)
     }
 }
 
@@ -994,29 +964,19 @@ fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -
     let Ok(protocol) = source.protocol() else {
         return fail_config();
     };
+    let Ok(ingress) = declaring.transport.ingress() else {
+        return fail_config();
+    };
+    let secrets = match source.resolve_on_ingress(home, &ingress, &declaring.secrets) {
+        Ok(secrets) => secrets,
+        Err(error) => return (500, format!("{label}: {error}\n")),
+    };
     let bytes = if protocol == WebhookProtocol::Bearer {
-        let has_https_url = declaring
-            .transport
-            .ingress()
-            .ok()
-            .and_then(|ingress| ingress.url)
-            .as_deref()
-            .is_some_and(https_ingress_url_admitted);
-        if !has_https_url {
-            return (
-                500,
-                format!("{label}: bearer webhooks require an https ingress.url\n"),
-            );
-        }
-        let secrets = match source.resolve(home, &declaring.secrets) {
-            Ok(secrets) => secrets,
-            Err(error) => return (500, format!("{label}: {error}\n")),
-        };
         let authorization = header(request, "Authorization");
         if !_protocol::verify_bearer(authorization.as_deref(), &secrets) {
             return (401, "bearer token required or invalid\n".into());
         }
-        if bearer_secret_conflicts(
+        if let Err(error) = source.check_bearer_uniqueness(
             home,
             Some(&declaring.webhook_home()),
             &domain,
@@ -1029,12 +989,7 @@ fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -
                 domain = %domain,
                 "refusing bearer webhook sharing secret with another webhook source"
             );
-            return (
-                500,
-                format!(
-                    "{label}: bearer token is shared with another webhook source; configure a dedicated secret\n"
-                ),
-            );
+            return (500, format!("{label}: {error}\n"));
         }
         match _protocol::read_bounded_body(
             request.body_length(),
@@ -1045,10 +1000,6 @@ fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -
             Err(response) => return response,
         }
     } else {
-        let secrets = match source.resolve(home, &declaring.secrets) {
-            Ok(secrets) => secrets,
-            Err(error) => return (500, format!("{label}: {error}\n")),
-        };
         let signature = source
             .signature_header()
             .and_then(|name| header(request, name));

@@ -321,10 +321,8 @@ fn build_computer_owner(home: &Home, value: &Value) -> Option<KeyFinding> {
     ))
 }
 
-/// On the ingress computer, every declared source's signing or bearer
-/// references resolve from the protected secrets file of the declaring home,
-/// and bearer sources additionally require a strict `https` `ingress.url` and
-/// a token value dedicated to that one source.
+/// On the ingress computer, every declared source must pass ingress admission
+/// owned by `_webhooks::WebhookSource::admit_on_ingress`.
 fn ingress_signing(
     home: &Home,
     effective: &Value,
@@ -341,50 +339,51 @@ fn ingress_signing(
             == Some(ingress.computer.as_str())
         && let Ok(sources) = super::_webhooks::parse(value.get("webhooks"))
     {
-        let mut any_bearer = false;
+        let mut reported_ingress_url = false;
         for (domain, source) in &sources {
-            let is_bearer = source.protocol().ok() == Some(super::WebhookProtocol::Bearer);
-            any_bearer |= is_bearer;
-            match source.resolve(home, secrets) {
-                Ok(resolved) => {
-                    if is_bearer
-                        && super::_webhooks::bearer_secret_conflicts(
-                            home,
-                            current_home.as_ref(),
-                            domain,
-                            &resolved,
-                            Some((&sources, secrets)),
-                        )
-                    {
+            match source.admit_on_ingress(
+                home,
+                &ingress,
+                current_home.as_ref(),
+                domain,
+                secrets,
+                Some((&sources, secrets)),
+            ) {
+                Ok(_) => {}
+                Err(error @ super::WebhookAdmissionError::MissingHttpsIngressUrl) => {
+                    if !reported_ingress_url {
+                        reported_ingress_url = true;
                         found.push(KeyFinding::new(
-                            &format!("webhooks.{domain}"),
-                            FindingKind::InvalidValue,
-                            "bearer token matches another webhook source's secret; configure a dedicated secret",
+                            "ingress.url",
+                            FindingKind::Missing,
+                            error.to_string(),
                         ));
                     }
                 }
-                Err(error) => {
-                    let kind = match error {
-                        super::ConfigError::InvalidValue { .. } => FindingKind::InvalidValue,
-                        _ => FindingKind::UnresolvedReference,
-                    };
-                    found.push(KeyFinding::new("webhooks", kind, error.to_string()));
+                Err(error @ super::WebhookAdmissionError::InvalidHttpsIngressUrl) => {
+                    if !reported_ingress_url {
+                        reported_ingress_url = true;
+                        found.push(KeyFinding::new(
+                            "ingress.url",
+                            FindingKind::InvalidValue,
+                            error.to_string(),
+                        ));
+                    }
                 }
-            }
-        }
-        if any_bearer {
-            match ingress.url.as_deref() {
-                None => found.push(KeyFinding::new(
-                    "ingress.url",
-                    FindingKind::Missing,
-                    "bearer webhooks require an https ingress.url",
-                )),
-                Some(url) if !super::https_ingress_url_admitted(url) => found.push(KeyFinding::new(
-                    "ingress.url",
-                    FindingKind::InvalidValue,
-                    "bearer webhooks require an absolute https ingress.url without credentials, query, or fragment",
-                )),
-                Some(_) => {}
+                Err(error @ super::WebhookAdmissionError::SharedBearerSecret) => {
+                    found.push(KeyFinding::new(
+                        &format!("webhooks.{domain}"),
+                        FindingKind::InvalidValue,
+                        error.to_string(),
+                    ));
+                }
+                Err(super::WebhookAdmissionError::Secret(error)) => {
+                    found.push(KeyFinding::new(
+                        "webhooks",
+                        FindingKind::UnresolvedReference,
+                        error.to_string(),
+                    ));
+                }
             }
         }
     }
