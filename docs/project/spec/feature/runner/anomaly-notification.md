@@ -250,11 +250,15 @@ structurally separate from free-text summaries under
 `sdlc/policy/security-awareness`).
 
 Local episode deduplication and same-run suppression remain on the emitting
-build computer's event log, and cluster stream deduplication preserves
-at-most-once delivery within retention while buffering alerts across home
-computer downtime. When a build computer configures its own `runner.notify`
-command or connector, or explicitly sets `runner.notify: 'off'`, its alerts
-stay on its local stream and are not forwarded to the cluster.
+build computer's event log, cluster stream deduplication drops repeated
+publications of an occurrence ID within retention, and retained consumer
+delivery retries transient failures and may repeat an alert after a crash
+before acknowledgement as owned by
+`project/instrukt/spec/feature/runner/event-transport` and
+`project/instrukt/spec/feature/runner/event-consumers`. When a build computer
+configures its own `runner.notify` command or connector, or explicitly sets
+`runner.notify: 'off'`, its alerts stay on its local stream and are not
+forwarded to the cluster.
 
 The retained `operator-alert` consumer reads both `INSTRUKT_LOCAL` and
 `INSTRUKT_EVENTS`. Own-computer occurrences keep their existing local handling
