@@ -11,9 +11,12 @@ mod runtime_declaration;
 
 use std::sync::Arc;
 
-use instrukt_core::config::{COMPANY_SCHEMA_VERSION, Env, install_runtime_declarations};
+use instrukt_core::config::{
+    COMPANY_SCHEMA_VERSION, Env, GLOBAL_SCHEMA_VERSION, install_runtime_declarations,
+};
 use instrukt_core::state_db::StateDb;
 use instrukt_core::{fsx, home::Home, ids::SessionRef};
+use instrukt_runner::agents::{AvailabilityStatus, availability};
 use instrukt_runner::inputs::{Entry, InputKind, Intent, retain};
 use instrukt_runner::interfaces::RunnerWiring;
 use instrukt_runner::runner::{RunnerContext, TickOutcome, tick};
@@ -172,6 +175,47 @@ fn a_change_for_a_session_that_is_gone_is_dropped() -> anyhow::Result<()> {
     worker.wake(1)?;
     assert!(worker.changes()?.is_empty());
     assert_eq!(worker.session.asked()?, ["claude-opus-5-5 refused"]);
+    Ok(())
+}
+
+/// Without the running service nothing reports a quota end as it happens: the
+/// next wake finds it, on every standing agent whose run ended.
+#[test]
+fn a_wake_finds_that_a_standing_agents_run_ended_on_its_quota() -> anyhow::Result<()> {
+    let mut worker = Worker::at_work()?;
+    fsx::write(
+        worker.home.global_config(),
+        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n"),
+    )?;
+    StateDb::open(&worker.home)?.conn().execute(
+        "INSERT INTO procedure_responsibilities
+             (responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session)
+         VALUES('respond','reactions/procedure/respond','platform',1,'respond',?1,'{\"role\":\"responder\"}','{}','t3:worker')",
+        [worker.home.root().to_string_lossy()],
+    )?;
+    worker.wake(1)?;
+    assert!(availability(&worker.home, worker.now)?.is_empty());
+    worker.runs_out()?;
+    worker.wake(1)?;
+    let out: Vec<_> = availability(&worker.home, worker.now)?
+        .into_iter()
+        .map(|mark| (mark.profile.to_string(), mark.model, mark.status))
+        .collect();
+    assert_eq!(
+        out,
+        [(
+            "codex".to_owned(),
+            Some("gpt-6.1-sol".to_owned()),
+            AvailabilityStatus::Unavailable
+        )]
+    );
+    // What the runner reacts to names the session, so its work can go on.
+    let told: u32 = StateDb::open(&worker.home)?.conn().query_row(
+        "SELECT count(*) FROM events WHERE name='instrukt.agents.exhausted' AND instr(envelope,'t3:worker')>0",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(told, 1);
     Ok(())
 }
 

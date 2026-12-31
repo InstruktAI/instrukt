@@ -287,3 +287,17 @@ fn a_change_the_session_can_never_take_is_set_aside_with_its_cause() {
     assert!(asked(&r.runtime).is_empty());
     insta::assert_snapshot!(findings(&r).join("\n"), @"t3:[THREAD] keeps its selection: T3 model `gpt-6.3-astra` of provider instance `codex` does not accept the options of profile `codex`: unknown option reasoningEffort; supported options: none; change the role candidate's effort or options in agents.yaml");
 }
+
+#[test]
+fn a_standing_agents_successor_starts_on_its_roles_current_choice() {
+    let r = at_work();
+    let before = r.runtime.threads();
+    choose(&r.computer.env, &[("responder", OTHER)]);
+    r.runtime.archive("s1");
+    r.append("next");
+    r.tick();
+    let mut started = r.runtime.threads();
+    started.retain(|thread| !before.contains(thread));
+    assert_eq!(started.len(), 1);
+    insta::assert_snapshot!(runs_on(&r.runtime, &started[0]), @"claudeAgent claude-opus-5-5 high, 1 messages");
+}
