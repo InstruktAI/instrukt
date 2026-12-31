@@ -328,7 +328,7 @@ webhooks:
   github:  {verify: github, secret: ${GITHUB_HOOK_SECRET}}
 ```
 
-Each declared source gets a signed endpoint, `/hooks/inbound/company/<name>/<source>` or `/hooks/inbound/project/<slug>/<source>`, behind your own HTTPS edge. A procedure is a Markdown file in git that names the events it answers:
+Each declared source gets an authenticated endpoint (signed by default, or opt-in static bearer token bound to one fixed event type over HTTPS), `/hooks/inbound/company/<name>/<source>` or `/hooks/inbound/project/<slug>/<source>`, behind your own HTTPS edge. A procedure is a Markdown file in git that names the events it answers:
 
 ```yaml
 ---
@@ -477,7 +477,7 @@ A procedure says "the reviewer role reviews this commit" or "handle `billing.pay
 |---|---|---|
 | Agent runtime | [T3 Code](https://github.com/pingdotgg/t3code), the application that hosts the agent sessions | `runner.runtime` |
 | Team chat | Slack (over a connection instrukt opens outward) and Microsoft Teams (over a public HTTPS endpoint routed to instrukt) | `connectors` in `company.yaml` |
-| Webhook verification | instrukt's own scheme, GitHub's, and generic HMAC-SHA256 | `webhooks` in `company.yaml` or `instrukt.yaml` |
+| Webhook verification | instrukt's own scheme, GitHub's, generic HMAC-SHA256, and opt-in single-event static bearer tokens over HTTPS | `webhooks` in `company.yaml` or `instrukt.yaml` |
 | Models | Any provider the runtime offers, including inexpensive and open models | `~/.instrukt/agents.yaml` |
 | Code-graph engine | One shipped adapter, or a command of your own | `blueprint.engine` |
 | Tools for agents | MCP servers that speak Streamable HTTP at an `https` address or on this computer, declared for the computer or for one company | `mcp` |

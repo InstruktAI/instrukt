@@ -62,9 +62,16 @@ authorization and derived workflow state.
 : A capability that obtains an outside or runtime occurrence and translates
   it into instrukt's event vocabulary.
 
+<!-- planned-change:scoped-bearer-webhooks -->
 **External fact**
 : An event the ingress receiver publishes from a verified signed delivery;
   its source is the ingress computer and its subject an inbound source.
+<!-- change:scoped-bearer-webhooks -->
+**External fact**
+: An event the ingress receiver publishes from a verified signed or
+  bearer-authenticated delivery; its source is the ingress computer and its
+  subject an inbound source.
+<!-- /planned-change:scoped-bearer-webhooks -->
 
 **Reacting computer**
 : The one computer that activates procedures for external facts: the computer
