@@ -809,14 +809,8 @@ before it is not sent, and takes that version's place on GitHub or its refusal.
   Then a reference below the work entries identifies Sort and Save changes in GitHub's View menu
   And it shows the Board order as Needs you ascending (Yes first), then Updated descending (newest first)
   And it shows only Updated descending (newest first) for the Needs you table
-  When an unheld todo is drafting, being revised or awaiting independent review
-  Then its Needs you marker is absent
-  When a todo is held for something agents resolve without a person
-  Then it shows as held and its Needs you marker is absent
-  When a todo is held for a person's decision or act, or has reached its current human approval gate
-  Then its Needs you marker is set
-  When that wait ends
-  Then the marker is cleared unless another human wait remains
+  When a todo starts or stops waiting on a person
+  Then its Needs you marker is set or cleared, whatever its record status
   When an owned cockpit field or view is missing or its options, layout, filter or column field drift
   Then instrukt repairs it without requiring opt-in or leaving duplicate owned resources
   And views kept through repair retain the developer's chosen sort
