@@ -134,6 +134,7 @@ fn findings_in_scope(
             &effective,
             value,
             &super::SecretSource::Company(name.clone()),
+            Some(super::WebhookHome::Company(name.clone())),
         ));
     }
     if let Layer::Project(root) = layer {
@@ -152,11 +153,17 @@ fn findings_in_scope(
     }
     if let Layer::Project(_) = layer {
         let effective = effective_value(global.as_ref(), Some(value))?;
+        let current_home = value
+            .get("project")
+            .and_then(Value::as_str)
+            .and_then(|slug| crate::ids::ProjectSlug::parse(slug).ok())
+            .map(super::WebhookHome::Project);
         found.extend(ingress_signing(
             home,
             &effective,
             value,
             &super::SecretSource::Machine,
+            current_home,
         ));
     }
     if layer.kind() == LayerKind::Global {
@@ -314,13 +321,16 @@ fn build_computer_owner(home: &Home, value: &Value) -> Option<KeyFinding> {
     ))
 }
 
-/// On the ingress computer, every declared source's signing references
-/// resolve from the protected secrets file of the declaring home.
+/// On the ingress computer, every declared source's signing or bearer
+/// references resolve from the protected secrets file of the declaring home,
+/// and bearer sources additionally require a strict `https` `ingress.url` and
+/// a token value dedicated to that one source.
 fn ingress_signing(
     home: &Home,
     effective: &Value,
     value: &Value,
     secrets: &super::SecretSource,
+    current_home: Option<super::WebhookHome>,
 ) -> Vec<KeyFinding> {
     let mut found = Vec::new();
     if let Ok(ingress) = super::_webhooks::ingress(effective.get("ingress"))
@@ -331,13 +341,50 @@ fn ingress_signing(
             == Some(ingress.computer.as_str())
         && let Ok(sources) = super::_webhooks::parse(value.get("webhooks"))
     {
-        for source in sources.values() {
-            if let Err(error) = source.resolve(home, secrets) {
-                found.push(KeyFinding::new(
-                    "webhooks",
-                    FindingKind::UnresolvedReference,
-                    error.to_string(),
-                ));
+        let mut any_bearer = false;
+        for (domain, source) in &sources {
+            let is_bearer = source.protocol().ok() == Some(super::WebhookProtocol::Bearer);
+            any_bearer |= is_bearer;
+            match source.resolve(home, secrets) {
+                Ok(resolved) => {
+                    if is_bearer
+                        && super::_webhooks::bearer_secret_conflicts(
+                            home,
+                            current_home.as_ref(),
+                            domain,
+                            &resolved,
+                            Some((&sources, secrets)),
+                        )
+                    {
+                        found.push(KeyFinding::new(
+                            &format!("webhooks.{domain}"),
+                            FindingKind::InvalidValue,
+                            "bearer token matches another webhook source's secret; configure a dedicated secret",
+                        ));
+                    }
+                }
+                Err(error) => {
+                    let kind = match error {
+                        super::ConfigError::InvalidValue { .. } => FindingKind::InvalidValue,
+                        _ => FindingKind::UnresolvedReference,
+                    };
+                    found.push(KeyFinding::new("webhooks", kind, error.to_string()));
+                }
+            }
+        }
+        if any_bearer {
+            match ingress.url.as_deref() {
+                None => found.push(KeyFinding::new(
+                    "ingress.url",
+                    FindingKind::Missing,
+                    "bearer webhooks require an https ingress.url",
+                )),
+                Some(url) if !super::https_ingress_url_admitted(url) => found.push(KeyFinding::new(
+                    "ingress.url",
+                    FindingKind::InvalidValue,
+                    "bearer webhooks require an absolute https ingress.url without credentials, query, or fragment",
+                )),
+                Some(_) => {}
             }
         }
     }

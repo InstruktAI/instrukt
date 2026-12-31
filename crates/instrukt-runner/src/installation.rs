@@ -991,13 +991,46 @@ fn receiver(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyh
         if require_recorded_machine_id(request.home)? != ingress.computer {
             continue;
         }
-        for (domain, source) in config.webhooks()? {
+        let sources = config.webhooks()?;
+        let webhook_home = match record.kind {
+            "company" => instrukt_core::config::WebhookHome::Company(record.slug.clone()),
+            _ => instrukt_core::config::WebhookHome::Project(record.slug.clone()),
+        };
+        for (domain, source) in &sources {
             health_probe = Some(_launch::ReceiverProbe::SignedWebhook {
                 route: format!("/hooks/inbound/{}/{}/{domain}", record.kind, record.slug),
             });
-            source
+            let protocol = source
+                .protocol()
+                .map_err(|e| anyhow::anyhow!("{} source {domain}: {e}", record.label()))?;
+            if protocol == instrukt_core::config::WebhookProtocol::Bearer
+                && !ingress
+                    .url
+                    .as_deref()
+                    .is_some_and(instrukt_core::config::https_ingress_url_admitted)
+            {
+                anyhow::bail!(
+                    "{} source {domain}: bearer webhooks require an https ingress.url",
+                    record.label()
+                );
+            }
+            let resolved = source
                 .resolve(request.home, &record.secrets)
                 .map_err(|e| anyhow::anyhow!("{} source {domain}: {e}", record.label()))?;
+            if protocol == instrukt_core::config::WebhookProtocol::Bearer
+                && instrukt_core::config::bearer_secret_conflicts(
+                    request.home,
+                    Some(&webhook_home),
+                    domain,
+                    &resolved,
+                    Some((&sources, &record.secrets)),
+                )
+            {
+                anyhow::bail!(
+                    "{} source {domain}: bearer token is shared with another webhook source; configure a dedicated secret",
+                    record.label()
+                );
+            }
         }
         projects.push(match record.kind {
             "project" => record.slug.to_string(),

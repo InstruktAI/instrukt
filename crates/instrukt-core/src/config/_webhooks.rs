@@ -2,10 +2,13 @@
 //! material. No environment fallback.
 
 use crate::home::Home;
+use crate::ids::ProjectSlug;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::Value;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq as _;
 
 use super::ConfigError;
 use crate::machine::MachineId;
@@ -19,6 +22,7 @@ pub enum WebhookProtocol {
     Github,
     #[serde(rename = "hmac-sha256")]
     HmacSha256,
+    Bearer,
 }
 
 impl WebhookProtocol {
@@ -27,8 +31,28 @@ impl WebhookProtocol {
             Self::Native => "native",
             Self::Github => "github",
             Self::HmacSha256 => "hmac-sha256",
+            Self::Bearer => "bearer",
         }
     }
+}
+
+/// Identity of a home declaring a webhook source, used to check cross-source
+/// bearer token uniqueness on ingress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebhookHome {
+    Project(ProjectSlug),
+    Company(ProjectSlug),
+}
+
+/// Constant-time secret equality over SHA-256 digests so secret length is not
+/// disclosed via timing.
+pub fn constant_time_secret_eq(a: &str, b: &str) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let a_digest = Sha256::digest(a.as_bytes());
+    let b_digest = Sha256::digest(b.as_bytes());
+    bool::from(a_digest.as_slice().ct_eq(b_digest.as_slice()))
 }
 
 fn event_name_list_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -46,11 +70,13 @@ fn event_name_list_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema
     {"not": {"required": ["name", "name_from"]}},
     {"if": {"required": ["verify"], "properties": {"verify": {"const": "github"}}},
      "then": {"not": {"anyOf": [{"required": ["name"]}, {"required": ["name_from"]}]}}},
+    {"if": {"required": ["verify"], "properties": {"verify": {"const": "bearer"}}},
+     "then": {"required": ["name"], "not": {"required": ["name_from"]}}},
     {"if": {"required": ["verify"], "properties": {"verify": {"const": "hmac-sha256"}}},
      "then": {"required": ["header"]}, "else": {"not": {"required": ["header"]}}}
 ]))]
 pub struct WebhookSource {
-    /// The signing secret every delivery is verified against
+    /// The signing secret or bearer token every delivery is verified against
     secret: String,
     /// Event names, without the domain, that are external state rather than occurrences; requires `subject_from`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -60,7 +86,7 @@ pub struct WebhookSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     subject_from: Option<String>,
-    /// The verification scheme: `native` (`X-Hook-Signature`), `github` (`X-Hub-Signature-256` and GitHub's normalizer) or `hmac-sha256` (the declared `header`); never an unsigned fallback.
+    /// The verification scheme: `native` (`X-Hook-Signature`), `github` (`X-Hub-Signature-256` and GitHub's normalizer), `hmac-sha256` (the declared `header`) or `bearer` (`Authorization: Bearer <token>` over HTTPS, requiring fixed `name`); never an unauthenticated fallback.
     #[serde(default = "native", skip_serializing_if = "is_native")]
     #[schemars(with = "WebhookProtocol", extend("default" = "native"))]
     verify: String,
@@ -68,15 +94,15 @@ pub struct WebhookSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"))]
     header: Option<String>,
-    /// The top-level JSON field whose string value names each delivery's event, normalized to the event-name grammar; exclusive with `name` and with `verify: github`.
+    /// The top-level JSON field whose string value names each delivery's event, normalized to the event-name grammar; exclusive with `name`, `verify: github` and `verify: bearer`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     name_from: Option<String>,
-    /// A fixed event name for every delivery; exclusive with `name_from` and with `verify: github`.
+    /// A fixed event name for every delivery; required with `verify: bearer` and exclusive with `name_from` and `verify: github`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"))]
     name: Option<String>,
-    /// The signing secret being rotated out, which verifies too until it is removed
+    /// The signing secret or bearer token being rotated out, which verifies too until it is removed
     #[serde(default, skip_serializing_if = "Option::is_none")]
     previous_secret: Option<String>,
 }
@@ -226,6 +252,14 @@ pub(super) fn parse(raw: Option<&Value>) -> Result<WebhookSources, ConfigError> 
             ));
         }
         let protocol = source.protocol()?;
+        if protocol == WebhookProtocol::Bearer
+            && (source.name.is_none() || source.name_from.is_some())
+        {
+            return Err(invalid(
+                &key,
+                "verify: bearer requires a fixed name and does not admit name_from",
+            ));
+        }
         if source.name.is_some() && source.name_from.is_some()
             || protocol == WebhookProtocol::Github
                 && (source.name.is_some() || source.name_from.is_some())
@@ -257,7 +291,7 @@ pub(super) fn parse(raw: Option<&Value>) -> Result<WebhookSources, ConfigError> 
         {
             return Err(invalid(
                 &key,
-                "hmac-sha256 requires a valid HTTP header name; native and github use their built-in headers",
+                "hmac-sha256 requires a valid HTTP header name; native, github and bearer use their built-in headers",
             ));
         }
         for (field, text) in [
@@ -268,6 +302,29 @@ pub(super) fn parse(raw: Option<&Value>) -> Result<WebhookSources, ConfigError> 
                 return Err(invalid(
                     &format!("webhooks.{domain}.{field}"),
                     "expected an exact ${NAME} reference; literal signing material is forbidden",
+                ));
+            }
+        }
+    }
+    // A bearer source's secret references must stay dedicated to that one source
+    // within its declaring home so one credential cannot authenticate another
+    // webhook or sign requests for a sibling HMAC source.
+    for (domain, source) in &sources {
+        if source.protocol()? != WebhookProtocol::Bearer {
+            continue;
+        }
+        let bearer_refs: Vec<&str> = source.secret_references().collect();
+        for (other_domain, other) in &sources {
+            if other_domain == domain {
+                continue;
+            }
+            if other
+                .secret_references()
+                .any(|other_ref| bearer_refs.contains(&other_ref))
+            {
+                return Err(invalid(
+                    &format!("webhooks.{domain}"),
+                    "verify: bearer secret references cannot be shared with another webhook source",
                 ));
             }
         }
@@ -303,6 +360,7 @@ impl WebhookSource {
             "native" => Ok(WebhookProtocol::Native),
             "github" => Ok(WebhookProtocol::Github),
             "hmac-sha256" => Ok(WebhookProtocol::HmacSha256),
+            "bearer" => Ok(WebhookProtocol::Bearer),
             value
                 if !value.is_empty()
                     && value
@@ -316,17 +374,22 @@ impl WebhookSource {
             }
             _ => Err(invalid(
                 "webhooks.verify",
-                "unknown verification scheme (expected native, github or hmac-sha256)",
+                "unknown verification scheme (expected native, github, hmac-sha256 or bearer)",
             )),
         }
     }
 
-    pub fn signature_header(&self) -> &str {
-        match self.verify.as_str() {
-            "github" => "X-Hub-Signature-256",
-            "hmac-sha256" => self.header.as_deref().unwrap_or_default(),
-            _ => "X-Hook-Signature",
+    pub fn signature_header(&self) -> Option<&str> {
+        match self.protocol().ok()? {
+            WebhookProtocol::Native => Some("X-Hook-Signature"),
+            WebhookProtocol::Github => Some("X-Hub-Signature-256"),
+            WebhookProtocol::HmacSha256 => self.header.as_deref(),
+            WebhookProtocol::Bearer => None,
         }
+    }
+
+    fn secret_references(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.secret.as_str()).chain(self.previous_secret.as_deref())
     }
 
     pub fn name_from(&self) -> Option<&str> {
@@ -337,23 +400,134 @@ impl WebhookSource {
         self.name.as_deref()
     }
 
-    /// The signing values, resolved from the declaring home's protected
-    /// file alone: the machine's for a project source, the company home's
-    /// own for a company source.
+    /// The signing or bearer values, resolved from the declaring home's
+    /// protected file alone: the machine's for a project source, the company
+    /// home's own for a company source.
     pub fn resolve(
         &self,
         home: &Home,
         secrets: &super::SecretSource,
     ) -> Result<SigningSecrets, ConfigError> {
-        Ok(SigningSecrets {
-            current: super::resolve_secret_from(home, secrets, &self.secret)?,
-            previous: self
-                .previous_secret
-                .as_deref()
-                .map(|r| super::resolve_secret_from(home, secrets, r))
-                .transpose()?,
-        })
+        let protocol = self.protocol()?;
+        let current = super::resolve_secret_from(home, secrets, &self.secret)?;
+        let previous = self
+            .previous_secret
+            .as_deref()
+            .map(|r| super::resolve_secret_from(home, secrets, r))
+            .transpose()?;
+        if protocol == WebhookProtocol::Bearer {
+            if !super::_secrets::is_valid_bearer_token(&current) {
+                return Err(invalid(
+                    &self.secret,
+                    &format!(
+                        "{}: bearer token must be nonempty visible ASCII without whitespace or control characters",
+                        secrets.label()
+                    ),
+                ));
+            }
+            if let Some((ref_text, value)) =
+                self.previous_secret.as_deref().zip(previous.as_deref())
+                && !super::_secrets::is_valid_bearer_token(value)
+            {
+                return Err(invalid(
+                    ref_text,
+                    &format!(
+                        "{}: bearer token must be nonempty visible ASCII without whitespace or control characters",
+                        secrets.label()
+                    ),
+                ));
+            }
+        }
+        Ok(SigningSecrets { current, previous })
     }
+}
+
+impl SigningSecrets {
+    fn values(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.current.as_str()).chain(self.previous.as_deref())
+    }
+}
+
+fn secrets_overlap(a: &SigningSecrets, b: &SigningSecrets) -> bool {
+    let mut matched = false;
+    for left in a.values() {
+        for right in b.values() {
+            matched |= constant_time_secret_eq(left, right);
+        }
+    }
+    matched
+}
+
+/// Whether any resolved current or previous secret of `(target_home, target_domain)`
+/// equals any resolved current or previous secret of another readable webhook
+/// source in the same home or across registered projects and company homes on
+/// ingress.
+pub fn bearer_secret_conflicts(
+    home: &Home,
+    target_home: Option<&WebhookHome>,
+    target_domain: &str,
+    target_secrets: &SigningSecrets,
+    current_home_sources: Option<(&WebhookSources, &super::SecretSource)>,
+) -> bool {
+    let mut conflict = false;
+    if let Some((sources, secret_source)) = current_home_sources {
+        for (other_domain, other_source) in sources {
+            if other_domain == target_domain {
+                continue;
+            }
+            if let Ok(other_secrets) = other_source.resolve(home, secret_source) {
+                conflict |= secrets_overlap(target_secrets, &other_secrets);
+            }
+        }
+    }
+    let inspection = home.clone();
+    if let Ok(records) = crate::publication::PublishedRecord::load_all(home) {
+        for record in records {
+            let other_home = WebhookHome::Project(record.project.clone());
+            if current_home_sources.is_some() && target_home == Some(&other_home) {
+                continue;
+            }
+            let Ok(config) = super::Configuration::load(&inspection, Some(&record.checkout)) else {
+                continue;
+            };
+            let Ok(sources) = config.webhooks() else {
+                continue;
+            };
+            for (other_domain, other_source) in sources {
+                if target_home == Some(&other_home) && other_domain == target_domain {
+                    continue;
+                }
+                if let Ok(other_secrets) = other_source.resolve(home, &super::SecretSource::Machine)
+                {
+                    conflict |= secrets_overlap(target_secrets, &other_secrets);
+                }
+            }
+        }
+    }
+    if let Ok(companies) = super::company_homes(&inspection) {
+        for (company_name, config) in companies {
+            let other_home = WebhookHome::Company(company_name.clone());
+            if current_home_sources.is_some() && target_home == Some(&other_home) {
+                continue;
+            }
+            let Ok(config) = config else {
+                continue;
+            };
+            let Ok(sources) = config.webhooks() else {
+                continue;
+            };
+            let secret_source = super::SecretSource::Company(company_name);
+            for (other_domain, other_source) in sources {
+                if target_home == Some(&other_home) && other_domain == target_domain {
+                    continue;
+                }
+                if let Ok(other_secrets) = other_source.resolve(home, &secret_source) {
+                    conflict |= secrets_overlap(target_secrets, &other_secrets);
+                }
+            }
+        }
+    }
+    conflict
 }
 
 /// The editor schema of `layer`'s `webhooks`, a project layer's or a company
@@ -490,5 +664,104 @@ mod tests {
     #[test]
     fn declared_domains_must_be_single_valid_segments() {
         refuses("{er.p: {secret: '${HOOK_KEY}'}}", "webhooks");
+    }
+
+    #[test]
+    fn bearer_requires_a_fixed_event_name() {
+        refuses(
+            "{studio: {verify: bearer, secret: '${STUDIO_TOKEN}'}}",
+            "webhooks.studio",
+        );
+    }
+
+    #[test]
+    fn bearer_refuses_name_from() {
+        refuses(
+            "{studio: {verify: bearer, secret: '${STUDIO_TOKEN}', name_from: type}}",
+            "webhooks.studio",
+        );
+    }
+
+    #[test]
+    fn bearer_refuses_custom_header() {
+        refuses(
+            "{studio: {verify: bearer, header: X-Token, secret: '${STUDIO_TOKEN}', name: saved}}",
+            "webhooks.studio",
+        );
+    }
+
+    #[test]
+    fn bearer_accepts_fixed_name_and_optional_previous_secret() {
+        let raw = serde_yaml_ng::from_str(
+            "{studio: {verify: bearer, secret: '${STUDIO_TOKEN}', previous_secret: '${STUDIO_OLD}', name: document.saved}}",
+        )
+        .unwrap();
+        let parsed = parse(Some(&raw)).unwrap();
+        let source = &parsed["studio"];
+        assert_eq!(source.protocol().unwrap(), super::WebhookProtocol::Bearer);
+        assert_eq!(source.name(), Some("document.saved"));
+        assert_eq!(source.signature_header(), None);
+    }
+
+    #[test]
+    fn bearer_refuses_shared_secret_reference_with_sibling_sources() {
+        refuses(
+            "{studio: {verify: bearer, secret: '${SHARED}', name: saved}, other: {verify: bearer, secret: '${SHARED}', name: run}}",
+            "webhooks.other",
+        );
+        refuses(
+            "{studio: {verify: bearer, secret: '${SHARED}', name: saved}, erp: {secret: '${SHARED}'}}",
+            "webhooks.studio",
+        );
+        refuses(
+            "{studio: {verify: bearer, secret: '${NEW}', previous_secret: '${SHARED}', name: saved}, erp: {secret: '${SHARED}'}}",
+            "webhooks.studio",
+        );
+        // Signed sources continue to allow shared references.
+        let signed = serde_yaml_ng::from_str(
+            "{erp: {secret: '${SHARED}'}, github: {verify: github, secret: '${SHARED}'}}",
+        )
+        .unwrap();
+        assert!(parse(Some(&signed)).is_ok());
+    }
+
+    #[test]
+    fn bearer_resolve_rejects_whitespace_while_signed_allows_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::at_user_home(dir.path().to_path_buf());
+        let instrukt_dir = dir.path().join(".instrukt");
+        std::fs::create_dir_all(&instrukt_dir).unwrap();
+        let secrets_path = instrukt_dir.join("secrets.env");
+        std::fs::write(
+            &secrets_path,
+            "SPACED=\"has space\"\nCLEAN=\"tok-123_abc\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&secrets_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let bearer_bad: super::WebhookSource =
+            serde_yaml_ng::from_str("{verify: bearer, secret: '${SPACED}', name: saved}").unwrap();
+        assert!(
+            bearer_bad
+                .resolve(&home, &crate::config::SecretSource::Machine)
+                .is_err()
+        );
+
+        let bearer_ok: super::WebhookSource =
+            serde_yaml_ng::from_str("{verify: bearer, secret: '${CLEAN}', name: saved}").unwrap();
+        assert!(
+            bearer_ok
+                .resolve(&home, &crate::config::SecretSource::Machine)
+                .is_ok()
+        );
+
+        let signed: super::WebhookSource =
+            serde_yaml_ng::from_str("{secret: '${SPACED}'}").unwrap();
+        assert!(
+            signed
+                .resolve(&home, &crate::config::SecretSource::Machine)
+                .is_ok()
+        );
     }
 }

@@ -25,6 +25,7 @@ receive-only ingress, and so does `ingress.url` set there; an empty map or a
 non-runner, non-receive-only machine does not. Installation/withdrawal
 mechanisms belong to S7.
 
+<!-- planned-change:scoped-bearer-webhooks -->
 The standalone receiver serves HTTP on `127.0.0.1` at global-only `ingress.port`.
 A local operator-controlled edge terminates TLS, filters abuse and forwards only
 the inbound prefix. A local request to a source still needs a signature. The
@@ -45,6 +46,33 @@ with an admitted `admit: public_visitors` connector also supplies receiver
 demand on the ingress computer. The edge
 filters abuse of this path, its rate and size, as for sources. No
 session-control, work-command or general public API surface is exposed.
+<!-- change:scoped-bearer-webhooks -->
+The standalone receiver serves HTTP on `127.0.0.1` at global-only `ingress.port`.
+A local operator-controlled edge terminates TLS, filters abuse, forwards only
+the inbound prefix with any `Authorization` header and body intact, excludes
+authorization headers and payloads from access logs (`sdlc/policy/security-awareness`),
+and never relies on plaintext HTTP-to-HTTPS redirects for bearer-authenticated
+webhooks. A local request to a source still requires its declared signature or
+bearer token, and a `verify: bearer` source requires a strict `https`
+`ingress.url` on the ingress computer. The sign-in return under the same prefix
+is unsigned and knows no company: it takes a `GET`, or a form `POST` whose
+origin is that of `ingress.url`, checks only the request's method, origin,
+form, size and path, and hands a code or an error, with an ID token when the
+return carries one, on through the cluster NATS endpoint as a bounded,
+short-lived entry that is no event
+(`project/instrukt/spec/feature/runner/mcp-access`). Alongside it,
+`/hooks/inbound/helpdesk/verify/<token>` serves unsigned public visitor email
+verification clicks (rejecting `HEAD` and other methods with 405; `GET` renders
+a non-mutating HTML confirmation form so automated mail-security link scanners
+cannot complete verification; deliberate same-origin `POST` consumes the
+single-use expiring token against `state/helpdesk.db` and notifies the
+originating channel) without logging tokens or emails
+(`project/instrukt/spec/feature/company/visitor-assistance`). A company home
+with an admitted `admit: public_visitors` connector also supplies receiver
+demand on the ingress computer. The edge filters abuse of this path, its rate
+and size, as for sources. No session-control, work-command or general public
+API surface is exposed.
+<!-- /planned-change:scoped-bearer-webhooks -->
 
 The edge forwards a conversation POST only on its configured path, with
 the provider authorization header and body intact. Limit request size,

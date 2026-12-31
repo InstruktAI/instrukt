@@ -1,12 +1,32 @@
 //! Verification precedes decoding, always over original bytes.
 use hmac::{Hmac, KeyInit, Mac};
 use instrukt_core::config::{
-    SigningSecrets, WebhookProtocol, WebhookSource, webhook_domain, webhook_name,
+    SigningSecrets, WebhookProtocol, WebhookSource, constant_time_secret_eq, webhook_domain,
+    webhook_name,
 };
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::Sha256;
+
+/// Verify a static `Authorization: Bearer <token>` header against current and
+/// previous secrets in constant time without short-circuiting or exposing
+/// secret length.
+pub(super) fn verify_bearer(authorization: Option<&str>, secrets: &SigningSecrets) -> bool {
+    let Some((scheme, token)) = authorization.and_then(|raw| raw.split_once(' ')) else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("bearer") || token.is_empty() {
+        return false;
+    }
+    // Evaluate both during rotation, independent of which one matches.
+    let current = constant_time_secret_eq(token, &secrets.current);
+    let previous = secrets
+        .previous
+        .as_deref()
+        .is_some_and(|prev| constant_time_secret_eq(token, prev));
+    current | previous
+}
 
 pub(super) fn verify(
     body: &[u8],
@@ -15,9 +35,10 @@ pub(super) fn verify(
     protocol: WebhookProtocol,
 ) -> bool {
     let Some(signature) = signature
-        .and_then(|text| {
-            text.strip_prefix("sha256=")
-                .or_else(|| (protocol == WebhookProtocol::HmacSha256).then_some(text))
+        .and_then(|text| match protocol {
+            WebhookProtocol::Native | WebhookProtocol::Github => text.strip_prefix("sha256="),
+            WebhookProtocol::HmacSha256 => text.strip_prefix("sha256=").or(Some(text)),
+            WebhookProtocol::Bearer => None,
         })
         .and_then(|text| hex::decode(text).ok())
         .filter(|bytes| bytes.len() == 32)
@@ -52,6 +73,14 @@ pub(super) fn decode(
     github_type: Option<&str>,
 ) -> Result<(String, Map<String, Value>), ()> {
     let protocol = source.protocol().map_err(|_| ())?;
+    if protocol == WebhookProtocol::Bearer {
+        if source.name_from().is_some() {
+            return Err(());
+        }
+        let name = source.name().filter(|name| webhook_name(name)).ok_or(())?;
+        let data: Map<String, Value> = serde_json::from_slice(body).map_err(|_| ())?;
+        return Ok((format!("{domain}.{name}"), data));
+    }
     if protocol != WebhookProtocol::Github
         && (source.name().is_some() || source.name_from().is_some())
     {
@@ -106,6 +135,7 @@ pub(super) fn decode(
             };
             Ok((format!("{domain}.{name}"), data))
         }
+        WebhookProtocol::Bearer => Err(()),
     }
 }
 
@@ -157,7 +187,9 @@ pub(super) fn read_bounded_body(
 
 #[cfg(test)]
 mod tests {
-    use super::{SigningSecrets, WebhookProtocol, WebhookSource, decode, strict_form, verify};
+    use super::{
+        SigningSecrets, WebhookProtocol, WebhookSource, decode, strict_form, verify, verify_bearer,
+    };
 
     #[test]
     fn native_wrapper_rejects_unknown_fields() -> Result<(), serde_yaml_ng::Error> {
@@ -294,5 +326,106 @@ mod tests {
             super::read_bounded_body(None, &mut streamed_over, 8),
             Err((413, "payload too large\n".into()))
         );
+    }
+
+    #[test]
+    fn verify_bearer_accepts_case_insensitive_scheme_and_rotation_secrets() {
+        let keys = SigningSecrets {
+            current: "current-bearer-token".into(),
+            previous: Some("previous-bearer-token".into()),
+        };
+        assert!(verify_bearer(Some("Bearer current-bearer-token"), &keys));
+        assert!(verify_bearer(Some("bearer current-bearer-token"), &keys));
+        assert!(verify_bearer(Some("BEARER previous-bearer-token"), &keys));
+    }
+
+    #[test]
+    fn verify_bearer_rejects_missing_wrong_scheme_extra_space_and_empty_tokens() {
+        let keys = SigningSecrets {
+            current: "current-bearer-token".into(),
+            previous: None,
+        };
+        for header in [
+            None,
+            Some(""),
+            Some("Bearer"),
+            Some("Bearer "),
+            Some("Bearer  current-bearer-token"),
+            Some("Bearer current-bearer-token "),
+            Some("Basic current-bearer-token"),
+            Some("current-bearer-token"),
+            Some("Bearer wrong-token"),
+        ] {
+            assert!(
+                !verify_bearer(header, &keys),
+                "expected reject for {header:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn signed_verify_fails_closed_for_bearer_protocol() {
+        let keys = SigningSecrets {
+            current: "current-bearer-token".into(),
+            previous: None,
+        };
+        let digest = hex::encode([0; 32]);
+        assert!(!verify(
+            b"{}",
+            Some(&format!("sha256={digest}")),
+            &keys,
+            WebhookProtocol::Bearer
+        ));
+        assert!(!verify(
+            b"{}",
+            Some("Bearer current-bearer-token"),
+            &keys,
+            WebhookProtocol::Bearer
+        ));
+    }
+
+    #[test]
+    fn bearer_decode_enforces_fixed_name_and_preserves_payload_as_opaque_data()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source: WebhookSource = serde_yaml_ng::from_str(
+            "{verify: bearer, secret: '${STUDIO_TOKEN}', name: document_saved}",
+        )?;
+        let (event_type, data) = decode(
+            &source,
+            "studio",
+            br#"{"name":"other.event","domain":"other","file_id":"abc"}"#,
+            Some("text/plain"),
+            None,
+        )
+        .map_err(|()| "bearer document was rejected")?;
+        assert_eq!(event_type, "studio.document_saved");
+        assert_eq!(
+            serde_json::Value::Object(data),
+            serde_json::json!({"name":"other.event","domain":"other","file_id":"abc"})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn bearer_decode_fails_closed_without_fixed_name_or_with_nonobject_body()
+    -> Result<(), serde_yaml_ng::Error> {
+        let missing_name: WebhookSource =
+            serde_yaml_ng::from_str("{verify: bearer, secret: '${STUDIO_TOKEN}'}")?;
+        assert!(
+            decode(
+                &missing_name,
+                "studio",
+                br#"{"name":"paid","payload":{}}"#,
+                None,
+                None
+            )
+            .is_err()
+        );
+        let valid: WebhookSource = serde_yaml_ng::from_str(
+            "{verify: bearer, secret: '${STUDIO_TOKEN}', name: document_saved}",
+        )?;
+        assert!(decode(&valid, "studio", b"[]", None, None).is_err());
+        assert!(decode(&valid, "studio", b"{", None, None).is_err());
+        Ok(())
     }
 }

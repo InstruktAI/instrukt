@@ -200,8 +200,9 @@ pub use _validate::{
     validate, validate_local,
 };
 pub use _webhooks::{
-    Ingress, SigningSecrets, WebhookProtocol, WebhookSource, WebhookSources, ingress_url_admitted,
-    webhook_domain, webhook_name,
+    Ingress, SigningSecrets, WebhookHome, WebhookProtocol, WebhookSource, WebhookSources,
+    bearer_secret_conflicts, constant_time_secret_eq, ingress_url_admitted, webhook_domain,
+    webhook_name,
 };
 pub use instrukt_connector::{
     CONVERSATION_INGRESS_DEADLINE, CONVERSATION_INGRESS_MAX_BODY_BYTES,

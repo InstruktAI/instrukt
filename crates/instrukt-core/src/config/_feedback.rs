@@ -587,9 +587,7 @@ fn parse_secret_ref<'a>(
     Some(raw)
 }
 
-fn is_valid_bearer_token(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|b| (0x21..=0x7E).contains(&b))
-}
+use super::_secrets::is_valid_bearer_token;
 
 fn resolve_bearer(
     secrets: &SecretSnapshot,

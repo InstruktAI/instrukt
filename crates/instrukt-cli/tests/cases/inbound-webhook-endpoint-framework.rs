@@ -820,3 +820,356 @@ fn external_state_configuration_requires_the_payload_subject_declaration() {
         String::from_utf8_lossy(&shown.get_output().stdout)
     );
 }
+
+// spec: project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework UC-IF35
+#[test]
+fn scoped_bearer_webhook_raises_only_its_configured_event_and_isolates_credentials() {
+    let computer = Computer::new();
+    let nats = NatsServer::new();
+    for (name, value) in [
+        ("STUDIO_TOKEN", "studio-bearer-current-token"),
+        ("STUDIO_OLD", "studio-bearer-previous-token"),
+        ("OTHER_TOKEN", "other-bearer-dedicated-token"),
+    ] {
+        computer
+            .env
+            .instrukt(computer.project.path())
+            .args(["secrets", "set", name])
+            .write_stdin(value)
+            .assert()
+            .success();
+    }
+    declare(
+        &computer,
+        "{erp: {secret: '${HOOK_KEY}'}, studio: {verify: bearer, secret: '${STUDIO_TOKEN}', previous_secret: '${STUDIO_OLD}', name: document_saved}, other: {verify: bearer, secret: '${OTHER_TOKEN}', name: run_finished}}",
+    );
+    let receiver = Receiver::start_with_https_url(&computer, &nats);
+    let studio = "/hooks/inbound/project/fork/studio";
+    let other = "/hooks/inbound/project/fork/other";
+    let auth = "Bearer studio-bearer-current-token";
+
+    // Reject missing, wrong-scheme, malformed, duplicate, and wrong tokens before body parsing/sizing.
+    assert_eq!(receiver.request("POST", studio, b"{", &[]).0, 401);
+    assert_eq!(
+        receiver
+            .request(
+                "POST",
+                studio,
+                b"{",
+                &[("Authorization", "Basic studio-bearer-current-token")]
+            )
+            .0,
+        401
+    );
+    assert_eq!(
+        receiver
+            .request(
+                "POST",
+                studio,
+                b"{",
+                &[("Authorization", "Bearer  studio-bearer-current-token")]
+            )
+            .0,
+        401
+    );
+    assert_eq!(
+        receiver
+            .request(
+                "POST",
+                studio,
+                b"{}",
+                &[("Authorization", auth), ("Authorization", auth)]
+            )
+            .0,
+        401
+    );
+    // An oversized unauthenticated request is rejected with 401 before buffering the body,
+    // while an oversized authenticated request receives 413.
+    let oversized = vec![b'a'; 5 * 1024 * 1024 + 1];
+    assert_eq!(
+        receiver
+            .request(
+                "POST",
+                studio,
+                &oversized,
+                &[("Authorization", "Bearer wrong-token")]
+            )
+            .0,
+        401
+    );
+    assert_eq!(
+        receiver
+            .request("POST", studio, &oversized, &[("Authorization", auth)])
+            .0,
+        413
+    );
+    // Cross-scheme and cross-source credential isolation.
+    assert_eq!(
+        receiver
+            .request("POST", NATIVE, BODY, &[("Authorization", auth)])
+            .0,
+        401
+    );
+    assert_eq!(
+        receiver
+            .signed(studio, b"{}", "studio-bearer-current-token", &[])
+            .0,
+        401
+    );
+    assert_eq!(
+        receiver
+            .request("POST", other, b"{}", &[("Authorization", auth)])
+            .0,
+        401
+    );
+
+    // Valid bearer POST raises only studio.document_saved even when payload attempts to name another event.
+    let payload = serde_json::json!({
+        "name": "other.event",
+        "domain": "erp",
+        "message_id": "msg-001",
+        "drive_ref": "folder/invoice.pdf"
+    });
+    let bytes = serde_json::to_vec(&payload).unwrap();
+    assert_eq!(
+        receiver
+            .request(
+                "POST",
+                studio,
+                &bytes,
+                &[("Authorization", auth), ("Content-Type", "text/plain")]
+            )
+            .0,
+        202
+    );
+    // Exact repeat within the duplicate window is accepted without publishing a second event.
+    assert_eq!(
+        receiver
+            .request("POST", studio, &bytes, &[("Authorization", auth)])
+            .0,
+        202
+    );
+    // Malformed body after valid auth is a client error.
+    assert_eq!(
+        receiver
+            .request("POST", studio, b"{", &[("Authorization", auth)])
+            .0,
+        400
+    );
+
+    // Rotation: previous_secret accepts during overlap, then immediately stops after removal.
+    let rotated_payload = br#"{"message_id":"msg-002"}"#;
+    assert_eq!(
+        receiver
+            .request(
+                "POST",
+                studio,
+                rotated_payload,
+                &[("Authorization", "bearer studio-bearer-previous-token")]
+            )
+            .0,
+        202
+    );
+    declare(
+        &computer,
+        "{erp: {secret: '${HOOK_KEY}'}, studio: {verify: bearer, secret: '${STUDIO_TOKEN}', name: document_saved}, other: {verify: bearer, secret: '${OTHER_TOKEN}', name: run_finished}}",
+    );
+    assert_eq!(
+        receiver
+            .request(
+                "POST",
+                studio,
+                br#"{"message_id":"msg-003"}"#,
+                &[("Authorization", "Bearer studio-bearer-previous-token")]
+            )
+            .0,
+        401
+    );
+
+    let relayed = events(&nats);
+    assert_eq!(relayed.len(), 2);
+    assert_eq!(relayed[0].event_type, "studio.document_saved");
+    assert_eq!(relayed[0].data, payload.as_object().unwrap().clone());
+    assert_eq!(
+        relayed[0].extensions.get("inbound_verify"),
+        Some(&serde_json::json!("bearer"))
+    );
+    assert_eq!(relayed[1].event_type, "studio.document_saved");
+
+    computer.subscribe("studio.document_saved");
+    computer.tick();
+    assert_eq!(computer.accepted(), 2);
+
+    // Config output keeps raw ${NAME} references without exposing expanded token values.
+    let shown = computer
+        .env
+        .run(
+            computer.project.path(),
+            ["config", "get", "webhooks", "--json"],
+        )
+        .success();
+    let parsed: serde_json::Value = serde_json::from_slice(&shown.get_output().stdout).unwrap();
+    assert_eq!(parsed["studio"]["secret"], "${STUDIO_TOKEN}");
+    assert_eq!(parsed["studio"]["verify"], "bearer");
+    assert_eq!(parsed["studio"]["name"], "document_saved");
+}
+
+#[test]
+fn bearer_webhook_requires_https_ingress_url_without_affecting_signed_sources() {
+    let computer = Computer::new();
+    let nats = NatsServer::new();
+    computer
+        .env
+        .instrukt(computer.project.path())
+        .args(["secrets", "set", "STUDIO_TOKEN"])
+        .write_stdin("studio-only-token")
+        .assert()
+        .success();
+    declare(
+        &computer,
+        "{erp: {secret: '${HOOK_KEY}'}, studio: {verify: bearer, secret: '${STUDIO_TOKEN}', name: document_saved}}",
+    );
+    // Start with a non-HTTPS loopback ingress.url (and missing HTTPS).
+    let receiver = Receiver::start_with_url(&computer, &nats);
+    assert_eq!(
+        receiver
+            .request(
+                "POST",
+                "/hooks/inbound/project/fork/studio",
+                b"{}",
+                &[("Authorization", "Bearer studio-only-token")]
+            )
+            .0,
+        500
+    );
+    // Signed source in the same home continues working normally.
+    assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 202);
+    assert_eq!(events(&nats).len(), 1);
+    // Validation on ingress refuses missing/non-HTTPS ingress.url for bearer webhooks.
+    computer
+        .env
+        .run(computer.project.path(), ["config", "validate"])
+        .failure();
+}
+
+#[test]
+fn bearer_webhook_refuses_shared_token_values_across_references_and_homes() {
+    let computer = Computer::without_upstream(&[]);
+    let nats = NatsServer::new();
+    for (name, value) in [
+        ("STUDIO_TOKEN", "shared-secret-value"),
+        ("SIBLING_TOKEN", "shared-secret-value"),
+    ] {
+        computer
+            .env
+            .instrukt(computer.project.path())
+            .args(["secrets", "set", name])
+            .write_stdin(value)
+            .assert()
+            .success();
+    }
+    declare(
+        &computer,
+        "{erp: {secret: '${HOOK_KEY}'}, studio: {verify: bearer, secret: '${STUDIO_TOKEN}', name: document_saved}}",
+    );
+    let receiver = Receiver::start_with_https_url(&computer, &nats);
+
+    // Another registered project using a different ${NAME} holding the same token value.
+    let other = documented::project(&computer.env, "other", &[]);
+    documented::sync(&computer.env, &other);
+    other.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: other\nwebhooks: {{billing: {{verify: bearer, secret: '${{SIBLING_TOKEN}}', name: paid}}}}\n"
+        ),
+    );
+    let (status, diagnostic) = receiver.request(
+        "POST",
+        "/hooks/inbound/project/fork/studio",
+        b"{}",
+        &[("Authorization", "Bearer shared-secret-value")],
+    );
+    assert_eq!(status, 500);
+    insta::assert_snapshot!(
+        diagnostic,
+        @"project fork: bearer token is shared with another webhook source; configure a dedicated secret"
+    );
+    assert!(events(&nats).is_empty());
+    computer
+        .env
+        .run(computer.project.path(), ["config", "validate"])
+        .failure();
+
+    // Unauthenticated requests still get 401 without revealing the conflict.
+    assert_eq!(
+        receiver
+            .request(
+                "POST",
+                "/hooks/inbound/project/fork/studio",
+                b"{}",
+                &[("Authorization", "Bearer wrong-token")]
+            )
+            .0,
+        401
+    );
+}
+
+#[test]
+fn company_bearer_webhook_isolates_company_origin_and_secrets() {
+    let computer = Computer::new();
+    let nats = NatsServer::new();
+    declare(&computer, "{erp: {secret: '${HOOK_KEY}'}}");
+    let receiver = Receiver::start_with_https_url(&computer, &nats);
+
+    let dir = computer.env.instrukt_home().join("companies").join("acme");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("company.yaml"),
+        format!(
+            "schema_version: {}\ncompany: acme\nwebhooks: {{studio: {{verify: bearer, secret: '${{ACME_STUDIO}}', name: invoice_saved}}}}\n",
+            instrukt_core::config::COMPANY_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    computer
+        .env
+        .instrukt(&computer.env.path(""))
+        .args(["secrets", "set", "ACME_STUDIO", "--company", "acme"])
+        .write_stdin("acme-dedicated-bearer-token")
+        .assert()
+        .success();
+
+    // Machine-level secret cannot authenticate the company webhook.
+    assert_eq!(
+        receiver
+            .request(
+                "POST",
+                "/hooks/inbound/company/acme/studio",
+                b"{}",
+                &[("Authorization", &format!("Bearer {SECRET}"))]
+            )
+            .0,
+        401
+    );
+    assert_eq!(
+        receiver
+            .request(
+                "POST",
+                "/hooks/inbound/company/acme/studio",
+                br#"{"invoice":99}"#,
+                &[("Authorization", "Bearer acme-dedicated-bearer-token")]
+            )
+            .0,
+        202
+    );
+    let relayed = events(&nats);
+    assert_eq!(relayed.len(), 1);
+    let origin = EventHome::Company(ProjectSlug::parse("acme").unwrap());
+    assert_eq!(relayed[0].home, origin);
+    assert_eq!(relayed[0].home_owner, EventHomeOwner::None);
+    assert_eq!(relayed[0].event_type, "studio.invoice_saved");
+    assert_eq!(
+        relayed[0].extensions.get("inbound_verify"),
+        Some(&serde_json::json!("bearer"))
+    );
+}
