@@ -1449,6 +1449,7 @@ impl FeedbackCurationFixture {
             format!("schema_version: {GLOBAL_SCHEMA_VERSION}"),
             "runner:".into(),
             "  runtime: t3".into(),
+            "  disk_headroom_floor: 1".into(),
             format!("  notify: {notify_cmd:?}"),
             "ingress:".into(),
             format!("  computer: '{ingress_id}'"),

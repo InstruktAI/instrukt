@@ -19,8 +19,11 @@ Scope is producer transport policy, outside event facts. Shipped declarations
 have one code-owned scope classification: local by default; cluster when a
 cross-computer consumer requires it. The five retained runner/workflow source
 facts are local. Relayed native/GitHub events always use cluster, even when
-their names resemble a local platform type. Retired platform names remain
-local; undeclared external names are relayed types.
+their names resemble a local platform type. Operator alert facts emitted on a
+designated build computer without its own `runner.notify` route use cluster so
+the home computer's retained `operator-alert` consumer delivers them
+(`project/instrukt/spec/feature/runner/anomaly-notification`). Retired platform
+names remain local; undeclared external names are relayed types.
 
 A home reaches two messaging endpoints
 (`project/instrukt/spec/feature/runner/module-installation`, Local NATS

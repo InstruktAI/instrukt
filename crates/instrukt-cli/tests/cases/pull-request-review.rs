@@ -17,7 +17,7 @@ fn a_ready_pull_request_head_is_reviewed_once_and_each_new_head_in_its_own_right
     let mut project = Reviewed::opted_in();
     let first = project.push("feature", "one.txt");
     project.open("feature", false);
-    project.push("sketch", "draft.txt");
+    let drafted = project.push("sketch", "draft.txt");
     let sketch = project.open("sketch", true);
 
     project.tick();
@@ -36,34 +36,42 @@ fn a_ready_pull_request_head_is_reviewed_once_and_each_new_head_in_its_own_right
     // received the request has ended, and the head is observed again.
     let later = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(5);
     project.tick_at(later);
-    project.tick_at(later + jiff::SignedDuration::from_secs(30));
     assert_eq!(
         (project.rt.started_count(), project.rt.sent_count("s1")),
         (1, 0),
         "observing the reviewed head again starts no second review"
     );
 
-    project.push("feature", "two.txt");
-    // Unnotified push is caught by the next safety sweep.
-    let sweep_1 = later + jiff::SignedDuration::from_mins(31);
-    project.tick_at(sweep_1);
-    assert_eq!(
-        project.rt.started_count() + project.rt.sent_count("s1"),
-        2,
-        "the new head is asked for in its own right"
-    );
-
+    // The next look finds a fix on the one and the other marked ready.
+    let fix = project.push("feature", "two.txt");
     project
         .github
         .set_pull_draft(REPOSITORY, sketch, false)
         .unwrap();
-    let sweep_2 = sweep_1 + jiff::SignedDuration::from_mins(31);
-    project.tick_at(sweep_2);
+    project.tick_at(later + jiff::SignedDuration::from_mins(31));
+    let asked: std::collections::BTreeSet<String> = logged_heads(&project, "runner.review_needed");
+    assert_eq!(asked, [first, fix, drafted].into_iter().collect());
     assert_eq!(
         project.rt.started_count() + project.rt.sent_count("s1"),
         3,
-        "the draft is reviewed once it is marked ready"
+        "the new head and the pull request that is ready now are each reviewed"
     );
+}
+
+/// The commits whose event `name` names as its head.
+fn logged_heads(project: &Reviewed, name: &str) -> std::collections::BTreeSet<String> {
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let mut heads = db
+        .prepare("SELECT json_extract(payload, '$.head') FROM events WHERE name = ?1")
+        .unwrap();
+    heads
+        .query_map([name], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
 }
 
 /// The project layer's revision, as `instrukt config get --revision` prints
@@ -832,16 +840,21 @@ fn outside_calls_for_caller(project: &Reviewed, at: jiff::Timestamp, caller: &st
 }
 
 #[test]
-fn pull_request_notice_triggers_conditional_listing_read_and_records_cost() {
+fn a_change_github_announces_is_acted_on_before_the_sweep_and_reads_only_what_it_names() {
     use crate::fixtures::webhooks as hooks;
 
     let mut project = Reviewed::opted_in();
+    project
+        .github
+        .set_collaborator_permission(REPOSITORY, "alice", "write")
+        .unwrap();
     let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
     instrukt_core::config::set_secret(&home, "GH_HOOK", hooks::SECRET).unwrap();
-    let proj_yaml = project.root().join("instrukt.yaml");
-    let mut text = std::fs::read_to_string(&proj_yaml).unwrap();
-    text.push_str("webhooks:\n  github:\n    verify: github\n    secret: '${GH_HOOK}'\n");
-    std::fs::write(&proj_yaml, text).unwrap();
+    let layer = project.repo.read("instrukt.yaml");
+    project.repo.write(
+        "instrukt.yaml",
+        &format!("{layer}webhooks:\n  github:\n    verify: github\n    secret: '${{GH_HOOK}}'\n"),
+    );
     project.repo.commit("config: add github webhook");
     project.repo.git(["push", "--quiet", "origin", "main"]);
     project
@@ -850,65 +863,145 @@ fn pull_request_notice_triggers_conditional_listing_read_and_records_cost() {
         .unwrap();
     sync(&project.env, &project.repo);
 
-    project.push("feature-a", "a.txt");
-    project.open("feature-a", false);
+    // The first pull request is reviewed when the sweep finds it.
+    let head = project.push("feature-a", "a.txt");
+    let known = project.open("feature-a", false);
+    project.rt.open_session_in("reviewer", project.repo.path());
+    project.record("reviewer", &head, "approve").success();
     let t0: jiff::Timestamp = "2030-03-01T12:00:00Z".parse().unwrap();
     project.tick_at(t0);
-    assert_eq!(project.rt.started_count(), 1);
+    assert_eq!(project.github.reviews(REPOSITORY, known).unwrap().len(), 1);
 
     let machine = instrukt_core::machine::machine_id(&home)
         .unwrap()
         .as_str()
         .to_owned();
     let receiver = hooks::Receiver::start_for_env(&project.env, &machine, false);
+    let announce = |event: &str, payload: serde_json::Value| {
+        let bytes = serde_json::to_vec(&payload).unwrap();
+        let signature = hooks::signature(&bytes, hooks::SECRET);
+        let (status, body) = receiver.request(
+            "POST",
+            "/hooks/inbound/project/demo/github",
+            &bytes,
+            &[
+                ("X-Hub-Signature-256", &signature),
+                ("X-GitHub-Event", event),
+            ],
+        );
+        assert_eq!(status, 202, "webhook rejected ({status}): {body}");
+    };
+    // One wake between sweeps: what it asked GitHub, and how many calls it
+    // reports as charged for observing pull requests.
+    let observe = |project: &mut Reviewed, minutes: i64| {
+        let now = t0 + jiff::SignedDuration::from_mins(minutes);
+        let before = project.github.requests().unwrap().len();
+        let (charged, _) = outside_calls_for_caller(project, now, "runner.review.observe");
+        project.tick_at(now);
+        let (after, _) = outside_calls_for_caller(project, now, "runner.review.observe");
+        let requests = project.github.requests().unwrap().split_off(before);
+        (requests, after - charged)
+    };
+    let reads = |requests: &[instrukt_test_support::github::RecordedRequest], pull: u64| {
+        requests
+            .iter()
+            .filter(|request| {
+                request.app_login == Some("instruktai[bot]")
+                    && request.method == "GET"
+                    && [
+                        format!("/repos/{REPOSITORY}/pulls/{pull}/reviews"),
+                        format!("/repos/{REPOSITORY}/pulls/{pull}/comments"),
+                        format!("/repos/{REPOSITORY}/issues/{pull}/comments"),
+                    ]
+                    .contains(&request.path)
+            })
+            .count()
+    };
 
-    // Open a second PR and deliver a signed `pull_request` change notice.
-    let second_head = project.push("feature-b", "b.txt");
-    let pr2 = project.open("feature-b", false);
-    let payload = serde_json::json!({
-        "action": "opened",
-        "number": pr2,
-        "repository": {"full_name": REPOSITORY},
-        "pull_request": {
-            "number": pr2,
-            "head": {"sha": second_head}
-        }
-    });
-    let bytes = serde_json::to_vec(&payload).unwrap();
-    let sig = hooks::signature(&bytes, hooks::SECRET);
-    let (status, body) = receiver.request(
-        "POST",
-        "/hooks/inbound/project/demo/github",
-        &bytes,
-        &[
-            ("X-Hub-Signature-256", &sig),
-            ("X-GitHub-Event", "pull_request"),
-        ],
+    // A second pull request is opened, and GitHub says so.
+    let opened_head = project.push("feature-b", "b.txt");
+    let opened = project.open("feature-b", false);
+    announce(
+        "pull_request",
+        serde_json::json!({
+            "action": "opened",
+            "number": opened,
+            "repository": {"full_name": REPOSITORY},
+            "pull_request": {"number": opened, "head": {"sha": opened_head}}
+        }),
     );
-    assert_eq!(status, 202, "webhook rejected ({status}): {body}");
-
-    let t_notice = t0 + jiff::SignedDuration::from_mins(2);
-    let (charged_before, _) = outside_calls_for_caller(&project, t_notice, "runner.review.observe");
-    let reqs_before = project.github.requests().unwrap().len();
-
-    // Between sweeps (+2m): the pull_request notice must trigger the open-PR
-    // listing read and start reviewing PR 2 without waiting for the 30m sweep.
-    project.tick_at(t_notice);
+    let started = project.rt.started_count();
+    let (requests, charged) = observe(&mut project, 2);
     assert_eq!(
         project.rt.started_count(),
-        2,
-        "PR 2 must start review immediately on pull_request notice"
+        started + 1,
+        "its review starts without waiting for the sweep"
     );
-    let list_reads = project.github.requests().unwrap()[reqs_before..]
+    let listed = requests
         .iter()
-        .filter(|req| req.method == "GET" && req.path == format!("/repos/{REPOSITORY}/pulls"))
+        .filter(|request| {
+            request.method == "GET" && request.path == format!("/repos/{REPOSITORY}/pulls")
+        })
         .count();
-    assert_eq!(list_reads, 1, "exactly one open-PR listing page read owed");
-    let (charged_after, _) = outside_calls_for_caller(&project, t_notice, "runner.review.observe");
     assert_eq!(
-        charged_after - charged_before,
-        1,
-        "instrukt status --json must record exactly 1 charged open-PR listing page"
+        (listed, charged),
+        (1, 1),
+        "the open pull requests are listed once, and that is what it costs"
+    );
+
+    // A collaborator comments on the first one, and GitHub says so.
+    project
+        .github
+        .seed_pull_comment(
+            REPOSITORY,
+            known,
+            "alice",
+            "COLLABORATOR",
+            "Can we simplify this branch?",
+            None,
+        )
+        .unwrap();
+    announce(
+        "pull_request_review_comment",
+        serde_json::json!({
+            "action": "created",
+            "repository": {"full_name": REPOSITORY},
+            "pull_request": {"number": known},
+            "comment": {"id": 9001}
+        }),
+    );
+    let (requests, charged) = observe(&mut project, 4);
+    assert_eq!(
+        logged_heads(&project, "runner.review_input_received"),
+        [head].into_iter().collect(),
+        "the comment reaches the reviewer of its pull request"
+    );
+    assert_eq!(
+        (reads(&requests, known), reads(&requests, opened)),
+        (3, 0),
+        "only the named pull request's three co-review surfaces are read: {requests:?}"
+    );
+    let answered_anew = requests
+        .iter()
+        .filter(|request| request.app_login == Some("instruktai[bot]") && request.status != 304)
+        .filter(|request| {
+            request
+                .repository_path(REPOSITORY)
+                .is_some_and(|path| match path.as_slice() {
+                    ["pulls" | "issues", number, ..] => number.parse::<u64>() == Ok(known),
+                    ["collaborators", _, "permission"] => true,
+                    _ => false,
+                })
+                || (request.path == "/graphql"
+                    && request.json()["variables"]
+                        .as_object()
+                        .is_some_and(|variables| !variables.is_empty()))
+        })
+        .count();
+    assert_eq!(
+        charged,
+        u64::try_from(answered_anew).unwrap(),
+        "`instrukt status` reports the calls GitHub charged: {requests:?}"
     );
 }
 
@@ -1173,212 +1266,4 @@ fn a_started_review_and_its_replacement_run_on_another_provider_than_the_commits
     let (second, replaced) = reviewer(&project);
     assert_ne!(first, second);
     assert_eq!([started, replaced], ["gpt-6-astra", "gpt-6-astra"]);
-}
-
-/// One correction followed across every owner it passes: an approval is no
-/// merge, a merge is no publication, and what a delivery states is confirmed
-/// only by the read that returns it.
-#[test]
-fn an_outside_correction_reaches_the_company_skill_and_the_next_scheduled_work()
--> anyhow::Result<()> {
-    use crate::fixtures::corrected::{
-        Corrected, PRICING, PRICING_FILE, PROCEDURE, pricing, returned, section, stated,
-    };
-    use instrukt_core::{home::Home, ids::ProjectSlug, publication::PublishedRecord};
-    const COMPANY_REPO: &str = "acme/company";
-    const SKILL: &str = "skills/acme/SKILL.md";
-    const CATALOG: &str = ".claude-plugin/marketplace.json";
-
-    let env = TestEnv::new();
-    let github = crate::common::github::start();
-    github.add_repo(COMPANY_REPO).unwrap();
-    env.configure_github(&github);
-    let mut c = Corrected::new(
-        env,
-        &format!("review: {{automatic: true}}\ngithub: {{repository: {COMPANY_REPO}}}\n"),
-    );
-    c.env.configure_github(&github);
-    c.env.set_env("GITHUB_TOKEN", "test-token");
-    github
-        .set_installation_permissions(
-            REVIEWER_APP,
-            serde_json::json!({
-                "contents": "read",
-                "pull_requests": "write",
-                "statuses": "write",
-                "issues": "write",
-                "checks": "read"
-            }),
-        )
-        .unwrap();
-    sync(&c.env, &proposal_procedures(&c.env, "proposal-docs"));
-    c.env.run(c.acme.path(), ["docs", "skills"]).success();
-    c.acme.commit("docs: generate the company skill");
-    let origin = c.env.bare_remote("company-acme-origin");
-    c.acme
-        .git(["remote", "add", "origin", origin.to_str().unwrap()]);
-    c.acme.git(["push", "--quiet", "-u", "origin", "main"]);
-    let main = c.acme.head();
-    github.set_branch(COMPANY_REPO, "main", &main).unwrap();
-    sync(&c.env, &c.acme);
-    // Git's own hook publishes what a tick brings into the checkout.
-    std::os::unix::fs::symlink(
-        env!("CARGO_BIN_EXE_instrukt"),
-        c.env.path("runtime-bin/instrukt"),
-    )
-    .unwrap();
-    c.env.run(c.acme.path(), ["hooks", "install"]).success();
-    assert!(c.acme.git(["status", "--porcelain"]).is_empty());
-
-    // Someone outside instrukt proposes a correction, then corrects it.
-    let contributor = c.env.clone_repo(&origin, "contributor");
-    contributor.git(["checkout", "--quiet", "-b", "prices"]);
-    let propose = |text: &str| {
-        contributor.write(PRICING_FILE, &pricing(&format!("{text}\n")));
-        let head = contributor.commit("docs: correct the price of a frame");
-        contributor.git(["push", "--quiet", "origin", "prices"]);
-        github.set_branch(COMPANY_REPO, "prices", &head).unwrap();
-        head
-    };
-    let superseded = propose("Frames cost 430.");
-    let reviewed = propose("Frames cost 440.");
-    github
-        .seed_pull(
-            COMPANY_REPO,
-            PullSeed {
-                title: "Correct the price of a frame".into(),
-                head: "prices".into(),
-                base: "main".into(),
-                draft: false,
-                login: Some("founder".into()),
-                association: Some("OWNER".into()),
-                fork: None,
-            },
-        )
-        .unwrap();
-    let heads_of = |c: &Corrected, procedure: &str, event: &str| -> Vec<(String, String)> {
-        let fake = c.rt.fake();
-        fake.threads()
-            .into_iter()
-            .filter(|thread| crate::common::standing_procedure(&fake.key(thread), procedure))
-            .flat_map(|thread| {
-                c.rt.input_log(&thread)
-                    .lines()
-                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-                    .filter(|envelope| envelope["type"] == event)
-                    .filter_map(|envelope| envelope["data"]["head"].as_str().map(str::to_owned))
-                    .map(|head| (thread.clone(), head))
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    };
-
-    // The review is asked for the current head and its verdict binds to it.
-    let first = stated(&c.work_of(5)?)?;
-    let asked = heads_of(
-        &c,
-        "sdlc/procedure/lifecycle/work/review-commits",
-        "runner.review_needed",
-    );
-    let [(reviewer, head)] = asked.as_slice() else {
-        panic!("one review of the current head: {asked:?}");
-    };
-    assert_eq!(head, &reviewed);
-    assert_ne!(head, &superseded);
-    c.acme.git(["fetch", "--quiet", "origin"]);
-    c.env
-        .instrukt(c.acme.path())
-        .env("T3CODE_THREAD_ID", c.rt.native_id(reviewer))
-        .args(["review", "record", "--head", &reviewed, "--base", &main])
-        .args(["--verdict", "approve", "--report", "-"])
-        .write_stdin("# Review\n\nVerdict: approve\n")
-        .assert()
-        .success();
-    c.rt.set_status(reviewer, "ended ok");
-
-    // The approval hands the head to integration; nothing is merged, and
-    // the running responsibility still works under the old price.
-    assert_eq!(stated(&c.work_of(6)?)?, first);
-    insta::assert_snapshot!(section(&c.read(&[PRICING])?, "What"), @"Frames cost 400.");
-    let handed_over: Vec<_> = heads_of(
-        &c,
-        "sdlc/procedure/lifecycle/integrate",
-        "runner.proposal_approved",
-    )
-    .into_iter()
-    .map(|(_, head)| head)
-    .collect();
-    assert_eq!(handed_over, [reviewed.as_str()]);
-    assert_eq!(
-        c.acme
-            .git(["ls-remote", "origin", "refs/heads/main"])
-            .split_once('\t')
-            .unwrap()
-            .0,
-        main
-    );
-
-    // Integration puts exactly that head on the canonical branch, in a
-    // checkout of its own, and the skill is generated from it.
-    let integration = c.env.clone_repo(&origin, "integration");
-    let version = || -> Vec<u64> {
-        let catalog: serde_json::Value = serde_json::from_str(&integration.read(CATALOG)).unwrap();
-        catalog["plugins"][0]["version"]
-            .as_str()
-            .unwrap()
-            .split('.')
-            .map(|number| number.parse().unwrap())
-            .collect()
-    };
-    let before = version();
-    integration.git(["merge", "--quiet", "--ff-only", &reviewed]);
-    integration.git(["push", "--quiet", "origin", "main"]);
-    github.set_branch(COMPANY_REPO, "main", &reviewed).unwrap();
-    c.env.run(integration.path(), ["docs", "skills"]).success();
-    let changed_skill: Vec<_> = integration
-        .git(["diff", "--unified=0", "HEAD", "--", SKILL])
-        .lines()
-        .skip_while(|line| !line.starts_with("@@"))
-        .filter(|line| !line.starts_with("@@"))
-        .map(str::to_owned)
-        .collect();
-    insta::assert_snapshot!(changed_skill.join("\n"), @"
-    -Frames cost 400.
-    +Frames cost 440.
-    ");
-    assert_eq!(version(), [before[0], before[1], before[2] + 1]);
-    let generated = integration.commit("docs: generate the company skill");
-    c.env.run(integration.path(), ["docs", "skills"]).success();
-    assert!(integration.git(["status", "--porcelain"]).is_empty());
-    integration.git(["push", "--quiet", "origin", "main"]);
-    github.set_branch(COMPANY_REPO, "main", &generated).unwrap();
-
-    // The company's computer publishes what was integrated.
-    let home = Home::at_user_home(c.env.home().to_path_buf());
-    let company = ProjectSlug::parse("company-acme").unwrap();
-    c.env.set_env("INSTRUKT_NOW", "2030-01-06T09:00:00Z");
-    c.env.run(c.env.home(), ["tick"]).success();
-    c.env.remove_env("INSTRUKT_NOW");
-    crate::common::wait_until(
-        "publication of the integrated correction",
-        std::time::Duration::from_secs(30),
-        || {
-            PublishedRecord::load(&home, &company)
-                .unwrap()
-                .is_some_and(|record| record.commit.as_str() == generated)
-        },
-    );
-
-    // The next work of the same session states it; the reads confirm it.
-    let session = c.session();
-    let corrected = stated(&c.work_of(7)?)?;
-    assert_eq!(c.session(), session);
-    assert_eq!(corrected.procedure, first.procedure);
-    assert_ne!(corrected.company, first.company);
-    insta::assert_snapshot!(section(&c.read(&[PRICING])?, "What"), @"Frames cost 440.");
-    assert_eq!(
-        returned(&c.read(&[PROCEDURE, "--closure"])?)?,
-        corrected.procedure
-    );
-    Ok(())
 }

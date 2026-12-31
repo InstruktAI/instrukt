@@ -706,6 +706,7 @@ fn emit_outside_pr_attention(
             summary,
             run_id: None,
             deep_link: Some(esc.pr_url.clone()),
+            computer_name: None,
         })
         .envelope(&context)
         {

@@ -648,6 +648,18 @@ fn a_command_whose_answer_is_lost_on_the_way_is_recorded_once() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_question_to_a_computer_that_is_not_listening_is_not_waited_for() -> TestResult {
+    let laptop_key = KeyPair::new_user();
+    let server = NatsServer::granting(&[grant(&laptop_key, LAPTOP)?])?;
+    let laptop = connect(&server, &laptop_key, LAPTOP)?;
+
+    let answer = laptop.ask(&machine(HOME)?, b"anyone there?".to_vec(), PATIENCE);
+
+    assert!(matches!(answer, Err(PeerError::Away)), "{answer:?}");
+    Ok(())
+}
+
 impl HomeComputer {
     /// This record's answer to `operation` on `todo`, or on the list, from a
     /// session on the laptop that works on no todo there.

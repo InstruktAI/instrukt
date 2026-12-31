@@ -680,6 +680,34 @@ fn task_assignment_brief(
     )
 }
 
+/// Whether a refused task reservation leaves an eligible task obstructed
+/// rather than reflecting a concurrent hold, claim, withdrawal, or plan
+/// change between pickup selection and reservation commit.
+fn reservation_refusal_obstructs(
+    work: &WorkPorts,
+    workflow: &dyn WorkflowAssignments,
+    project: &ProjectRef,
+    todo: &TodoSlug,
+    occurrence: Timestamp,
+) -> bool {
+    let standing_eligible = match work
+        .firings
+        .task_occurrence_standing(project, todo, occurrence)
+    {
+        Ok(TaskOccurrenceStanding::Active) => true,
+        Ok(_) => false,
+        Err(_) => true,
+    };
+    if !standing_eligible {
+        return false;
+    }
+    match workflow.assignment(project, todo) {
+        Ok(Some(current)) => current.lane == Lane::TaskRun && !current.waits_on_person,
+        Ok(None) => false,
+        Err(_) => true,
+    }
+}
+
 /// Wakes an authorized task's preparing session in place via addressed delivery
 /// (`runtime_inputs` `kind = 'task'`) without role discovery, model selection,
 /// claim redirection, native launch, or succession.
@@ -942,6 +970,14 @@ pub(crate) fn dispatch_task(
         },
     ) {
         Ok(reserved) => reserved,
+        Err(WorkInterfaceError::Refused { reason }) => {
+            if reservation_refusal_obstructs(work, workflow, project, todo, occurrence) {
+                stall(Some(writer), StalledCause::NeverStarted, &reason);
+            } else {
+                tracing::warn!(event = "task_reservation_pending", todo = %todo, error = %reason);
+            }
+            return None;
+        }
         Err(error) => {
             tracing::warn!(event = "task_reservation_pending", todo = %todo, error = %error);
             return Some(Dispatched::StartUncertain { todo: todo.clone() });

@@ -612,6 +612,8 @@ pub struct OperatorAttentionNeeded {
     pub summary: String,
     pub run_id: Option<String>,
     pub deep_link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_name: Option<String>,
 }
 
 impl OperatorAttentionNeeded {
@@ -634,6 +636,7 @@ impl OperatorAttentionNeeded {
                 DataField::of::<String>("summary"),
                 DataField::of::<Option<String>>("run_id"),
                 DataField::of::<Option<String>>("deep_link"),
+                DataField::of::<Option<String>>("computer_name"),
             ],
             related_kinds: vec![ReferenceKind::Session],
             state: None,
@@ -664,6 +667,8 @@ pub struct OperatorAttentionRequested {
     pub summary: String,
     pub run_id: Option<String>,
     pub deep_link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_name: Option<String>,
 }
 
 impl OperatorAttentionRequested {
@@ -685,6 +690,7 @@ impl OperatorAttentionRequested {
                 DataField::of::<String>("summary"),
                 DataField::of::<Option<String>>("run_id"),
                 DataField::of::<Option<String>>("deep_link"),
+                DataField::of::<Option<String>>("computer_name"),
             ],
             related_kinds: vec![ReferenceKind::Session],
             state: None,
@@ -709,6 +715,59 @@ impl OperatorAttentionRequested {
             .as_ref()
             .map_or(EventHome::None, BindingHome::event_home);
         let mut producer = ProducerEvent::new(Self::declaration(), subject, home, data);
+        producer.id = Some(id);
+        producer.emit(context, String::new)
+    }
+}
+
+/// An unattended runner anomaly emitted on a build computer for delivery
+/// through the home computer's configured notification route. Carries only a
+/// bounded reference and optional validated deep link — never free-text
+/// summaries (`project/instrukt/spec/feature/runner/anomaly-notification`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperatorAnomalyReported {
+    pub reference: String,
+    pub deep_link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_name: Option<String>,
+}
+
+impl OperatorAnomalyReported {
+    pub const EVENT_TYPE: &'static str = "runner.operator_anomaly_reported";
+
+    pub fn declaration() -> EventDeclaration {
+        EventDeclaration {
+            name: Self::EVENT_TYPE.into(),
+            delivery_kind: instrukt_core::event_type::DeliveryKind::Occurrence,
+            version: 1,
+            description: "An unattended runner anomaly on a computer requires operator delivery."
+                .into(),
+            subject_kind: Some(ReferenceKind::Computer),
+            home_kinds: Vec::new(),
+            data_fields: vec![
+                DataField::of::<String>("reference"),
+                DataField::of::<Option<String>>("deep_link"),
+                DataField::of::<Option<String>>("computer_name"),
+            ],
+            related_kinds: Vec::new(),
+            state: None,
+        }
+    }
+
+    pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "operator_anomaly_reported facts must be an object".into(),
+            ));
+        };
+        let subject = EventRef::new(ReferenceKind::Computer, &context.source)?;
+        let id = occurrence_id(&[
+            Self::EVENT_TYPE,
+            &context.source,
+            &self.reference,
+            &context.time.to_string(),
+        ]);
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, EventHome::None, data);
         producer.id = Some(id);
         producer.emit(context, String::new)
     }
@@ -999,6 +1058,7 @@ mod tests {
             summary: "Host binary upgrade required".into(),
             run_id: Some("run-1".into()),
             deep_link: Some("https://example.test/threads/standing-1".into()),
+            computer_name: None,
         }
     }
 

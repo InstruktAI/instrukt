@@ -301,21 +301,27 @@ pub fn install_git_wrapper(
     extra_allowed_prefix: Option<&str>,
 ) -> Result<()> {
     let allow_extra = extra_allowed_prefix.unwrap_or("");
-    let script = format!(
-        r#"#!/bin/sh
+    // Read when it runs, so the wrapper's text is the same in every test:
+    // macOS assesses a program whose text it has not seen before running it.
+    let settings = format!(
+        "real_git='{real_git}'\ncanonical='{canonical}'\ncanonical_no_git='{canonical_no_git}'\n\
+         redirect='{redirect}'\nlog_file='{log_file}'\nextra_prefix='{extra_prefix}'\n",
+        real_git = real_git.display(),
+        canonical = CANONICAL_REMOTE_URL,
+        canonical_no_git = CANONICAL_REMOTE_URL.trim_end_matches(".git"),
+        redirect = redirect_target,
+        log_file = log_path.display(),
+        extra_prefix = allow_extra,
+    );
+    let script = r#"#!/bin/sh
 set -eu
-real_git='{real_git}'
-canonical='{canonical}'
-canonical_no_git='{canonical_no_git}'
-redirect='{redirect}'
-log_file='{log_file}'
-extra_prefix='{extra_prefix}'
+. "${0%/*}/../fixture-bin/git.settings"
 
 new_args=""
 subcmd=""
 rewrote=0
 # Use a shell function to rewrite positional parameters cleanly without eval.
-rewrite_and_exec() {{
+rewrite_and_exec() {
     count=$#
     i=0
     while [ "$i" -lt "$count" ]; do
@@ -351,7 +357,7 @@ rewrite_and_exec() {{
         set -- "$@" "$arg"
     done
     if [ "$rewrote" -eq 1 ]; then
-        printf '%s\n' "${{subcmd:-unknown}}" >> "$log_file"
+        printf '%s\n' "${subcmd:-unknown}" >> "$log_file"
         if [ "$subcmd" = "ls-remote" ] && [ -f "$log_file.advertised" ]; then
             cat "$log_file.advertised"
             rm "$log_file.advertised"
@@ -359,17 +365,11 @@ rewrite_and_exec() {{
         fi
     fi
     exec "$real_git" "$@"
-}}
+}
 rewrite_and_exec "$@"
-"#,
-        real_git = real_git.display(),
-        canonical = CANONICAL_REMOTE_URL,
-        canonical_no_git = CANONICAL_REMOTE_URL.trim_end_matches(".git"),
-        redirect = redirect_target,
-        log_file = log_path.display(),
-        extra_prefix = allow_extra,
-    );
+"#;
     let wrapper = bin_dir.join("git");
+    std::fs::write(bin_dir.join("git.settings"), settings)?;
     std::fs::write(&wrapper, script)?;
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
     Ok(())

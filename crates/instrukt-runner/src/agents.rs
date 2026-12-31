@@ -261,7 +261,7 @@ pub fn select(
 
 struct ProfileQuota {
     profile: ProfileName,
-    exhausted: std::collections::BTreeMap<String, (jiff::Timestamp, String)>,
+    exhausted: ExhaustedModels,
 }
 
 /// Makes `source='quota'` rows in `agent_availability` match a snapshot for
@@ -354,6 +354,62 @@ fn model_family(model: &str) -> String {
     segments.next().unwrap_or(first).to_lowercase()
 }
 
+/// The models that are out of quota, each until when and why.
+type ExhaustedModels = std::collections::BTreeMap<String, (jiff::Timestamp, String)>;
+
+/// Which of `models` the full windows of `usage`, observed at `observed_at`,
+/// restrict. Each keeps the latest active reset among the windows that apply
+/// to it: a window scoped to a model family applies to that family's models
+/// only.
+fn exhausted_models(
+    usage: &[crate::runtime::UsageWindow],
+    models: &std::collections::BTreeSet<&str>,
+    observed_at: jiff::Timestamp,
+) -> Result<ExhaustedModels, crate::sessions::SessionsError> {
+    let mut exhausted = ExhaustedModels::new();
+    for window in usage.iter().filter(|window| window.used_percent == 100.0) {
+        let (until, defaulted) = match window.resets_at {
+            Some(until) => (until, false),
+            None => (
+                observed_at
+                    .checked_add(jiff::SignedDuration::from_secs(QUOTA_DEFAULT_SECONDS))
+                    .map_err(|_| {
+                        crate::sessions::SessionsError::Refused(
+                            "cannot compute quota expiry".into(),
+                        )
+                    })?,
+                true,
+            ),
+        };
+        if until <= observed_at {
+            continue;
+        }
+        let cause = format!(
+            "quota: window {} at 100%{}",
+            window.id,
+            if defaulted {
+                "; one-hour default expiry (resetsAt missing)"
+            } else {
+                ""
+            }
+        );
+        for model in models.iter().copied().filter(|model| {
+            window
+                .model_family
+                .as_deref()
+                .is_none_or(|family| model_family(model) == family)
+        }) {
+            if exhausted
+                .get(model)
+                .is_none_or(|(latest, _)| until > *latest)
+            {
+                exhausted.insert(model.to_owned(), (until, cause.clone()));
+            }
+        }
+    }
+    Ok(exhausted)
+}
+
 /// Matches the automatic quota marks to the full usage windows of
 /// `snapshot`, observed at `observed_at`.
 fn apply_windows(
@@ -372,58 +428,9 @@ fn apply_windows(
         else {
             continue;
         };
-        // Each model keeps the latest active reset among the full windows
-        // that apply to it: a window scoped to a model family applies to
-        // that family's models only.
-        let mut exhausted: std::collections::BTreeMap<String, (jiff::Timestamp, String)> =
-            std::collections::BTreeMap::new();
-        for window in provider
-            .usage
-            .iter()
-            .filter(|window| window.used_percent == 100.0)
-        {
-            let (until, defaulted) = match window.resets_at {
-                Some(until) => (until, false),
-                None => (
-                    observed_at
-                        .checked_add(jiff::SignedDuration::from_secs(QUOTA_DEFAULT_SECONDS))
-                        .map_err(|_| {
-                            crate::sessions::SessionsError::Refused(
-                                "cannot compute quota expiry".into(),
-                            )
-                        })?,
-                    true,
-                ),
-            };
-            if until <= observed_at {
-                continue;
-            }
-            let cause = format!(
-                "quota: window {} at 100%{}",
-                window.id,
-                if defaulted {
-                    "; one-hour default expiry (resetsAt missing)"
-                } else {
-                    ""
-                }
-            );
-            for model in models.iter().copied().filter(|model| {
-                window
-                    .model_family
-                    .as_deref()
-                    .is_none_or(|family| model_family(model) == family)
-            }) {
-                if exhausted
-                    .get(model)
-                    .is_none_or(|(latest, _)| until > *latest)
-                {
-                    exhausted.insert(model.to_owned(), (until, cause.clone()));
-                }
-            }
-        }
         covered.push(ProfileQuota {
             profile: name.clone(),
-            exhausted,
+            exhausted: exhausted_models(&provider.usage, &models, observed_at)?,
         });
     }
     match_quota(home, &covered, observed_at)
@@ -458,7 +465,65 @@ pub(crate) fn prepare_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::UsageWindow;
     use instrukt_core::home::Home;
+
+    const MODELS: [&str; 2] = ["claude-opus-5-5", "claude-fable-5-2"];
+
+    fn window(used_percent: f64, resets_at: Option<&str>, family: Option<&str>) -> UsageWindow {
+        UsageWindow {
+            id: "weekly".into(),
+            used_percent,
+            resets_at: resets_at.map(|at| at.parse().unwrap()),
+            model_family: family.map(str::to_owned),
+        }
+    }
+
+    /// What `usage`, read at midnight, restricts, and until when.
+    fn restricted(usage: &[UsageWindow]) -> Vec<(String, String)> {
+        let midnight = "2030-01-01T00:00:00Z".parse().unwrap();
+        exhausted_models(usage, &MODELS.into(), midnight)
+            .unwrap()
+            .into_iter()
+            .map(|(model, (until, _))| (model, until.to_string()))
+            .collect()
+    }
+
+    fn until(model: &str, at: &str) -> (String, String) {
+        (model.to_owned(), at.to_owned())
+    }
+
+    #[test]
+    fn a_full_window_restricts_every_model_of_the_account_until_it_resets() {
+        assert_eq!(
+            restricted(&[window(100.0, Some("2030-01-08T00:00:00Z"), None)]),
+            [
+                until("claude-fable-5-2", "2030-01-08T00:00:00Z"),
+                until("claude-opus-5-5", "2030-01-08T00:00:00Z"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_window_with_room_restricts_nothing() {
+        assert!(restricted(&[window(99.9, Some("2030-01-08T00:00:00Z"), None)]).is_empty());
+    }
+
+    #[test]
+    fn a_full_window_of_one_model_family_restricts_that_family_only() {
+        assert_eq!(
+            restricted(&[window(100.0, Some("2030-01-08T00:00:00Z"), Some("fable"))]),
+            [until("claude-fable-5-2", "2030-01-08T00:00:00Z")]
+        );
+    }
+
+    #[test]
+    fn a_full_window_without_a_reset_restricts_for_an_hour_from_its_reading() {
+        assert_eq!(
+            restricted(&[window(100.0, None, Some("opus"))]),
+            [until("claude-opus-5-5", "2030-01-01T01:00:00Z")]
+        );
+    }
 
     #[test]
     fn manual_and_quota_marks_coexist_with_manual_precedence_and_available_clears_both() {

@@ -408,8 +408,8 @@ fn a_failed_park_blocks_later_work_then_parks_and_announces_the_original_failure
     assert!(logged(&computer, "instrukt.system.event.dead_lettered").is_empty());
 
     // Parking can now succeed, but the announcement endpoint is unavailable.
-    // Both cluster consumers (`procedure-activation` and `change-notices`)
-    // independently park the malformed cluster entry.
+    // All three cluster consumers (`procedure-activation`, `operator-alert`,
+    // and `change-notices`) independently park the malformed cluster entry.
     gate.set(Rule::Pass);
     local.stop();
     {
@@ -421,7 +421,11 @@ fn a_failed_park_blocks_later_work_then_parks_and_announces_the_original_failure
                 computer.accepted() == 1
                     && computer.reader(&cluster, EventScope::Cluster).in_flight == 0
                     && logged(&computer, "instrukt.system.event.dead_lettered")
-                        == [Some("pending".to_owned()), Some("pending".to_owned())]
+                        == [
+                            Some("pending".to_owned()),
+                            Some("pending".to_owned()),
+                            Some("pending".to_owned()),
+                        ]
             },
         );
     }
@@ -430,11 +434,15 @@ fn a_failed_park_blocks_later_work_then_parks_and_announces_the_original_failure
     computer.tick();
     assert_eq!(
         logged(&computer, "instrukt.system.event.dead_lettered"),
-        [Some("confirmed".to_owned()), Some("confirmed".to_owned())]
+        [
+            Some("confirmed".to_owned()),
+            Some("confirmed".to_owned()),
+            Some("confirmed".to_owned()),
+        ]
     );
     let records =
         inspect_malformed_dead_letters(&computer, &cluster, EventScope::Cluster, &gate.url);
-    assert_eq!(records.len(), 2);
+    assert_eq!(records.len(), 3);
     let activation_record = records
         .iter()
         .find(|record| record["consumer_id"] == json!(computer.group()))
@@ -449,7 +457,7 @@ fn a_failed_park_blocks_later_work_then_parks_and_announces_the_original_failure
         .filter_map(|message| serde_json::from_slice::<EventEnvelope>(message).ok())
         .filter(|event| event.event_type == "instrukt.system.event.dead_lettered")
         .collect();
-    assert_eq!(announcements.len(), 2);
+    assert_eq!(announcements.len(), 3);
     let announcement = announcements
         .iter()
         .find(|event| event.data["consumer_id"] == activation_record["consumer_id"])
@@ -744,7 +752,7 @@ fn keyed_delivery_runs_distinct_keys_concurrently_serializes_same_key_fifo_and_y
     std::fs::write(
         home.root().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n{nats_decl}",
+            "schema_version: {}\nrunner: {{runtime: t3, disk_headroom_floor: 1}}\nmodules: {{history: false}}\n{nats_decl}",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -962,7 +970,7 @@ fn keyed_consumer_controlled_clock_retry_anchors_due_time_to_handler_scheduled_a
     std::fs::write(
         home.root().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n{nats_decl}",
+            "schema_version: {}\nrunner: {{runtime: t3, disk_headroom_floor: 1}}\nmodules: {{history: false}}\n{nats_decl}",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )

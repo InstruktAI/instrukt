@@ -246,6 +246,18 @@ Scenario Outline: Evaluate a company's configured scheduled procedure in its tim
     | disabled | once   | at the scheduled minute in the company timezone                  | no scheduled due event is emitted while paused                                       |
 ```
 
+### UC-TT9: Run an authorized scheduled task prepared by a delivered todo's former owner and surface a refused reservation
+
+```gherkin
+Given a developer's conversation previously owned a todo that has since been delivered
+And that same conversation directly wrote and recorded human approval for a recurring task
+When the task's occurrence becomes due
+Then the runner reserves and wakes that conversation without conflicting with the delivered todo's retained binding
+And the conversation records the task outcome and continues on subsequent due occurrences
+But when a due task's reservation is refused because its preparer still holds a live conflicting assignment on another active todo
+Then the runner surfaces the obstruction through runner attention rather than failing silently in logs
+```
+
 ## Known caveats
 
 - A delivery receipt establishes no external effect. Reconcile an

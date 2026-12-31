@@ -126,6 +126,7 @@ pub(crate) fn consumer(
             if event.home == EventHome::Unknown
                 || event.event_type == crate::maintenance::UpkeepArea::DiskHeadroom.stalled_type()
                 || event.event_type == crate::maintenance::UpkeepArea::DiskHeadroom.recovered_type()
+                || event.event_type == crate::events::OperatorAnomalyReported::EVENT_TYPE
             {
                 return Ok(json!({"activations": 0}));
             }

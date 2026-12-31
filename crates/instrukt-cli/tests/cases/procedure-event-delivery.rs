@@ -2002,8 +2002,8 @@ fn a_running_responsibility_learns_of_a_correction_before_its_next_work() -> any
         Corrected, PROCEDURE, company, pricing, returned, section, stated,
     };
 
-    let mut c = Corrected::new(common::TestEnv::new(), "");
-    let bolt = company(&c.env, "bolt", "");
+    let mut c = Corrected::new(common::TestEnv::new());
+    let bolt = company(&c.env, "bolt");
     let first = c.work_of(5)?;
     let session = c.session();
     let closure = [PROCEDURE, "--closure"];
@@ -2035,6 +2035,52 @@ fn a_running_responsibility_learns_of_a_correction_before_its_next_work() -> any
     assert_eq!(stated(&unavailable)?.company, stated(&corrected)?.company);
     assert_eq!(c.session(), session);
     insta::assert_snapshot!("work-without-its-instructions", work::redact(&unavailable));
+    Ok(())
+}
+
+/// The company's own document, corrected on another computer: the wake that
+/// brings it into the checkout publishes it, and the next work states it.
+#[test]
+fn a_company_document_integrated_elsewhere_is_stated_with_the_next_work() -> anyhow::Result<()> {
+    use crate::fixtures::corrected::{Corrected, PRICING, PRICING_FILE, pricing, section, stated};
+    use instrukt_core::{home::Home, ids::ProjectSlug, publication::PublishedRecord};
+
+    let mut c = Corrected::new(common::TestEnv::new());
+    let origin = c.env.bare_remote("company-acme-origin");
+    c.acme
+        .git(["remote", "add", "origin", origin.to_str().unwrap()]);
+    c.acme.git(["push", "--quiet", "-u", "origin", "main"]);
+    // Git's own hook publishes what a tick brings into the checkout.
+    std::os::unix::fs::symlink(
+        env!("CARGO_BIN_EXE_instrukt"),
+        c.env.path("runtime-bin/instrukt"),
+    )?;
+    c.env.run(c.acme.path(), ["hooks", "install"]).success();
+    assert!(c.acme.git(["status", "--porcelain"]).is_empty());
+    let first = stated(&c.work_of(5)?)?;
+    insta::assert_snapshot!(section(&c.read(&[PRICING])?, "What"), @"Frames cost 400.");
+
+    let elsewhere = c.env.clone_repo(&origin, "elsewhere");
+    elsewhere.write(PRICING_FILE, &pricing("Frames cost 440.\n"));
+    let integrated = elsewhere.commit("docs: correct the price of a frame");
+    elsewhere.git(["push", "--quiet", "origin", "main"]);
+    c.work_of(6)?;
+    let home = Home::at_user_home(c.env.home().to_path_buf());
+    let company = ProjectSlug::parse("company-acme")?;
+    common::wait_until(
+        "publication of the integrated correction",
+        std::time::Duration::from_secs(30),
+        || {
+            PublishedRecord::load(&home, &company)
+                .unwrap()
+                .is_some_and(|record| record.commit.as_str() == integrated)
+        },
+    );
+
+    let corrected = stated(&c.work_of(7)?)?;
+    assert_eq!(corrected.procedure, first.procedure);
+    assert_ne!(corrected.company, first.company);
+    insta::assert_snapshot!(section(&c.read(&[PRICING])?, "What"), @"Frames cost 440.");
     Ok(())
 }
 

@@ -53,6 +53,9 @@ pub enum PeerError {
     /// The other computer may or may not have acted on it.
     #[error("no answer came in time; whether the other computer acted on it is unknown")]
     Unconfirmed,
+    /// Nobody listened there: the question reached no one.
+    #[error("the other computer is not listening")]
+    Away,
     #[error("{what} of {bytes} bytes is larger than the {MAX_BODY} one message holds")]
     TooLarge { what: &'static str, bytes: usize },
     #[error("the messaging server lets a computer speak or listen under another one's name")]
@@ -84,7 +87,8 @@ impl Peers {
         Self { client, computer }
     }
 
-    /// Asks `other` and waits up to `patience` for its answer.
+    /// Asks `other` and waits up to `patience` for its answer, no longer than
+    /// it takes the server to say that nobody listens there.
     pub fn ask(
         &self,
         other: &MachineId,
@@ -96,16 +100,19 @@ impl Peers {
         let name = fresh_name()?;
         let me = &self.computer;
         // Listening first: the server handles both in the order sent.
-        let mut answers = self
-            .client
-            .subscribe(&format!("{ANSWERS}.{me}.{other}.{name}"))?;
+        let place = format!("{ANSWERS}.{me}.{other}.{name}");
+        let mut answers = self.client.subscribe(&place)?;
         self.client
-            .send(&format!("{QUESTIONS}.{other}.{me}.{name}"), body)?;
+            .send_for_reply(&format!("{QUESTIONS}.{other}.{me}.{name}"), &place, body)?;
         let remaining = deadline.saturating_duration_since(Instant::now());
-        self.client
+        let answer = self
+            .client
             .receive(&mut answers, remaining)?
-            .map(|answer| answer.payload.into())
-            .ok_or(PeerError::Unconfirmed)
+            .ok_or(PeerError::Unconfirmed)?;
+        if answer.status == Some(async_nats::StatusCode::NO_RESPONDERS) {
+            return Err(PeerError::Away);
+        }
+        Ok(answer.payload.into())
     }
 
     /// Whether the messaging server says truly who speaks: it lets this

@@ -390,3 +390,41 @@ impl Hosting {
 }
 
 const NO_CODE: &str = "it does not have the project's code";
+
+#[cfg(test)]
+mod tests {
+    use instrukt_core::config::{Admitted, GLOBAL_SCHEMA_VERSION};
+    use instrukt_core::fsx;
+
+    use super::*;
+
+    #[test]
+    fn a_computer_its_developer_did_not_designate_takes_no_todo() {
+        let dir = fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        fsx::create_dir_all(home.root()).unwrap();
+        fsx::write(
+            home.global_config(),
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"),
+        )
+        .unwrap();
+        let hosting = Hosting::new(
+            &home,
+            &Env::default(),
+            &Current::new(Admitted::load(&home).unwrap().generation),
+            &RunnerWiring::default(),
+            Arc::default(),
+        );
+
+        let offer = hosting.offer(
+            &ProjectSlug::parse("demo").unwrap(),
+            &RoleName::parse("todo-owner").unwrap(),
+            Some("acme/demo"),
+            true,
+        );
+
+        let reason = "it is not a build computer".into();
+        assert_eq!(offer, Offer::Closed { reason });
+        assert!(!hosting.introduce().build_computer);
+    }
+}

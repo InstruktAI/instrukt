@@ -190,6 +190,7 @@ pub(in crate::mcp) fn request_company_sign_in_attention(
             ),
             run_id: None,
             deep_link: None,
+            computer_name: None,
         }
         .envelope(&context)
         .map_err(|error| crate::state::invalid(&path, error))?;

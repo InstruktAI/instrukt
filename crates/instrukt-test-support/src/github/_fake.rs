@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 
 use serde_json::{Value, json};
 
-use super::_apps::configure_apps_at;
+use super::_apps::{auth_time, configure_apps_at};
 use super::_front::{Front, Reach, accept, lock_front, serve_requests};
 use super::_model::{Canned, PausedRequest, Pull, Release, ReleaseAssetData, Repo, State, Status};
 
@@ -428,6 +428,18 @@ impl FakeGitHub {
             .installation_permissions
             .insert(app_id, permissions);
         Ok(self)
+    }
+
+    /// An installation token of App `app_id`, for a client under test whose
+    /// own way to credentials is not what the test is about.
+    pub fn issue_token(&self, app_id: u64) -> Result<String> {
+        let mut guard = self.lock()?;
+        let expires = auth_time(&guard.auth_clock)?
+            .checked_add(jiff::SignedDuration::from_hours(1))
+            .map_err(failure("calculate token expiry"))?;
+        let token = format!("app-token-{app_id}-{}", guard.tokens.len() + 1);
+        guard.tokens.insert(token.clone(), (app_id, expires, true));
+        Ok(token)
     }
 
     /// Every status posted for `sha`, newest first.

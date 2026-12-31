@@ -471,6 +471,28 @@ impl NatsClient {
         })
     }
 
+    /// As [`Self::send`], naming `reply` as the place for an answer. When nobody
+    /// listens at `subject`, the server says so there at once, with the
+    /// status `NO_RESPONDERS`.
+    pub fn send_for_reply(
+        &self,
+        subject: &str,
+        reply: &str,
+        payload: Vec<u8>,
+    ) -> Result<(), NatsError> {
+        let client = self.jetstream.client();
+        wait("send", async {
+            client
+                .publish_with_reply(subject.to_owned(), reply.to_owned(), payload.into())
+                .await
+                .map_err(|error| NatsError::failed("send", &error))?;
+            client
+                .flush()
+                .await
+                .map_err(|error| NatsError::failed("send", &error))
+        })
+    }
+
     /// Listens at `subject` outside any stream, for [`Self::receive`].
     pub fn subscribe(&self, subject: &str) -> Result<async_nats::Subscriber, NatsError> {
         let client = self.jetstream.client();

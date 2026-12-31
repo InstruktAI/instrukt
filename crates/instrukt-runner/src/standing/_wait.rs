@@ -88,16 +88,21 @@ fn validate_summary(raw: &str) -> Result<String, &'static str> {
     Ok(trimmed.to_owned())
 }
 
+struct ExplicitAlertFields {
+    episode: String,
+    summary: String,
+    run_id: Option<String>,
+    deep_link: Option<String>,
+    computer_name: Option<String>,
+}
+
 /// Choose the occurrence from the actual assignment. A work attempt may name
 /// a procedure too, but only a standing responsibility owns a standing wait.
 fn explicit_envelope(
     context: &EmissionContext,
     session: Option<&SessionRef>,
     assignment: Option<&Assignment>,
-    episode: String,
-    summary: String,
-    run_id: Option<String>,
-    deep_link: Option<String>,
+    fields: ExplicitAlertFields,
 ) -> Result<EventEnvelope, SessionsError> {
     let home = assignment
         .map(|a| {
@@ -124,10 +129,11 @@ fn explicit_envelope(
             role: a.role.clone(),
             procedure: Some(procedure.to_string()),
             home: home.clone(),
-            episode,
-            summary,
-            run_id,
-            deep_link,
+            episode: fields.episode,
+            summary: fields.summary,
+            run_id: fields.run_id,
+            deep_link: fields.deep_link,
+            computer_name: fields.computer_name,
         }
         .envelope(context)
     } else {
@@ -135,10 +141,11 @@ fn explicit_envelope(
             session: session.cloned(),
             role: assignment.map(|a| a.role.clone()),
             home,
-            episode,
-            summary,
-            run_id,
-            deep_link,
+            episode: fields.episode,
+            summary: fields.summary,
+            run_id: fields.run_id,
+            deep_link: fields.deep_link,
+            computer_name: fields.computer_name,
         }
         .envelope(context)
     };
@@ -148,6 +155,7 @@ fn explicit_envelope(
 fn record_attention_fact(
     state: &RunnerState,
     envelope: EventEnvelope,
+    scope: EventScope,
     now: Timestamp,
     automatic_run: Option<(&SessionRef, &str)>,
 ) -> Result<(String, AppendOutcome), SessionsError> {
@@ -157,7 +165,7 @@ fn record_attention_fact(
         {
             return Ok(AppendOutcome::AlreadyLogged);
         }
-        crate::event_log::record_on(tx, &envelope, EventScope::Local, now)
+        crate::event_log::record_on(tx, &envelope, scope, now)
     })?;
     Ok((envelope.id, outcome))
 }
@@ -229,6 +237,27 @@ pub fn alert(
             (episode, summary, deep_link, run_id)
         }
     };
+    let global = match Configuration::load_global(home) {
+        Ok(cfg) => Some(cfg),
+        Err(error) => {
+            tracing::warn!(
+                event = "alert_scope_config_load_failed",
+                %error,
+                "global configuration unreadable while choosing alert publication scope; defaulting to local"
+            );
+            None
+        }
+    };
+    let scope = global.as_ref().map_or(EventScope::Local, |cfg| {
+        crate::anomaly::alert_publication_scope(home, cfg)
+    });
+    let computer_name = if scope == EventScope::Cluster {
+        global
+            .as_ref()
+            .and_then(|cfg| best_effort_computer_name(home, cfg, env, runtimes))
+    } else {
+        None
+    };
     let context = EmissionContext {
         source: instrukt_core::machine::machine_id(home)
             .map_err(|error| SessionsError::Refused(error.to_string()))?
@@ -241,16 +270,68 @@ pub fn alert(
         &context,
         session,
         recorded.map(|(a, _)| a),
-        episode,
-        summary,
-        run_id,
-        deep_link,
+        ExplicitAlertFields {
+            episode,
+            summary,
+            run_id,
+            deep_link,
+            computer_name,
+        },
     )?;
-    let result = record_attention_fact(&RunnerState::new(home), envelope, now, None)?;
+    let result = record_attention_fact(&RunnerState::new(home), envelope, scope, now, None)?;
     if result.1 == AppendOutcome::Appended {
         crate::transport::announce(home, now);
     }
     Ok(result)
+}
+
+fn best_effort_computer_name(
+    home: &Home,
+    config: &Configuration,
+    env: &Env,
+    runtimes: &RuntimeRegistry,
+) -> Option<String> {
+    let selected = match config.runner_runtime() {
+        Ok(selected) => selected,
+        Err(error) => {
+            tracing::warn!(
+                event = "alert_computer_name_runtime_unconfigured",
+                %error,
+                "runtime selection unavailable for cluster alert attribution; falling back to machine id"
+            );
+            return None;
+        }
+    };
+    let adapter = match runtimes.adapter(selected.name(), env) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            tracing::warn!(
+                event = "alert_computer_name_adapter_unavailable",
+                runtime = selected.name(),
+                %error,
+                "runtime adapter unavailable for cluster alert attribution; falling back to machine id"
+            );
+            return None;
+        }
+    };
+    adapter_computer_name(adapter.as_ref(), home)
+}
+
+fn adapter_computer_name(adapter: &dyn RuntimeAdapter, home: &Home) -> Option<String> {
+    match adapter.environment(home) {
+        Ok(env) => env
+            .label
+            .as_deref()
+            .and_then(crate::anomaly::sanitize_computer_name),
+        Err(error) => {
+            tracing::warn!(
+                event = "alert_computer_name_unavailable",
+                %error,
+                "runtime environment label unavailable for cluster alert attribution; falling back to machine id"
+            );
+            None
+        }
+    }
 }
 
 fn enrich(
@@ -370,7 +451,8 @@ pub(crate) fn observe_waiting(
     }
     let selected = config.runner_runtime()?;
     let adapter = runtimes.adapter(selected.name(), env)?;
-    observe_waiting_with_adapter(home, adapter.as_ref(), state, now)
+    let scope = crate::anomaly::alert_publication_scope(home, &config);
+    observe_waiting_with_adapter(home, adapter.as_ref(), state, scope, now)
 }
 
 fn waiting_episode(run_id: Option<&str>) -> String {
@@ -381,6 +463,7 @@ fn observe_waiting_with_adapter(
     home: &Home,
     adapter: &dyn RuntimeAdapter,
     state: &RunnerState,
+    scope: EventScope,
     now: Timestamp,
 ) -> Result<usize, SessionsError> {
     let standings = bound_standings(state)?;
@@ -388,6 +471,11 @@ fn observe_waiting_with_adapter(
         return Ok(0);
     }
     let mut computer: Option<String> = None;
+    let computer_name = if scope == EventScope::Cluster {
+        adapter_computer_name(adapter, home)
+    } else {
+        None
+    };
     let mut appended = 0usize;
     for row in standings {
         // Proceeding past an unreadable session: one broken runtime query must
@@ -436,6 +524,7 @@ fn observe_waiting_with_adapter(
             summary: WAITING_SUMMARY.into(),
             run_id,
             deep_link,
+            computer_name: computer_name.clone(),
         };
         let context = EmissionContext {
             source,
@@ -449,6 +538,7 @@ fn observe_waiting_with_adapter(
         let (_, outcome) = record_attention_fact(
             state,
             envelope,
+            scope,
             now,
             fact.run_id.as_deref().map(|run| (&fact.session, run)),
         )?;
@@ -553,10 +643,13 @@ mod tests {
             &context,
             session.as_ref(),
             assignment,
-            "review".into(),
-            "Review required".into(),
-            None,
-            None,
+            super::ExplicitAlertFields {
+                episode: "review".into(),
+                summary: "Review required".into(),
+                run_id: None,
+                deep_link: None,
+                computer_name: None,
+            },
         )?)
     }
 

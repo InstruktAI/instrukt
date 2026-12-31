@@ -831,6 +831,7 @@ pub(crate) fn open_failure_episode(
             summary: summary.to_owned(),
             run_id: None,
             deep_link: None,
+            computer_name: None,
         })
         .envelope(&context)
         {
