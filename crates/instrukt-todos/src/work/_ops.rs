@@ -617,7 +617,9 @@ impl Work {
             delete_released_branch(&checkout, branch);
         }
         let id = &s.items[index].record.id;
-        let exchanged = github::tracked_remote(&checkout, &s.base)
+        let exchanged = s
+            .default_branch()
+            .and_then(|base| github::tracked_remote(&checkout, &base))
             .map_err(WorkError::from)
             .and_then(|remote| match remote {
                 Some(remote) => super::_handover::forget(&checkout, &remote, id),
@@ -966,7 +968,7 @@ impl Work {
         } else {
             None
         };
-        let base = s.base.clone();
+        let base = s.default_branch()?;
         // A hotfix deferral's follow-up resolves among the project's open
         // todos, which only the work session sees; resolution judges it.
         let follow_up = match request {
@@ -2055,7 +2057,7 @@ fn grounding_now(
         &project_root,
         &owned_root,
         &s.project.slug,
-        &s.base,
+        &s.default_branch()?,
         &slug,
         content,
         prior_owned,

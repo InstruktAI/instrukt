@@ -612,14 +612,10 @@ impl FlavorRoles for SelectedFlavorRoles {
     }
 }
 
-/// Whether `modules.todos` is on for a caller in `cwd`.
-pub fn todos_enabled(home: &Home, cwd: &Path) -> Result<bool, WorkflowError> {
-    let root = git::worktree_root(cwd)?;
-    Ok(config::module_enabled(
-        home,
-        root.as_deref(),
-        Module::Todos,
-    )?)
+/// Whether `modules.todos` is on for a caller in the working tree at `root`,
+/// or outside any.
+pub fn todos_enabled(home: &Home, root: Option<&Path>) -> Result<bool, WorkflowError> {
+    Ok(config::module_enabled(home, root, Module::Todos)?)
 }
 
 #[cfg(test)]
