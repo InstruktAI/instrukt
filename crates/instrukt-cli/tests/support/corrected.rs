@@ -28,9 +28,7 @@ pub struct Corrected {
 }
 
 impl Corrected {
-    /// `acme_layer` is what the company's project layer declares beyond its
-    /// identity.
-    pub fn new(env: TestEnv, acme_layer: &str) -> Self {
+    pub fn new(env: TestEnv) -> Self {
         let rt = FakeRuntime::new(&env, "rt", false);
         global_layer(&env, "history: false", &[&rt]);
         let craft = documented::project(
@@ -53,7 +51,7 @@ impl Corrected {
             ],
         );
         documented::sync(&env, &craft);
-        let acme = company(&env, "acme", acme_layer);
+        let acme = company(&env, "acme");
         Self {
             env,
             rt,
@@ -189,7 +187,7 @@ pub fn pricing(text: &str) -> String {
 
 /// The home of company `key`, a repository publishing its prices; Acme's
 /// also schedules the daily procedure.
-pub fn company(env: &TestEnv, key: &str, layer: &str) -> Repo {
+pub fn company(env: &TestEnv, key: &str) -> Repo {
     env.run(env.home(), ["config", "init", "--company", key])
         .success();
     if key == "acme" {
@@ -226,7 +224,7 @@ pub fn company(env: &TestEnv, key: &str, layer: &str) -> Repo {
     .write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {}\nproject: company-{key}\ncompany_repository: true\ncompany_name: Example\nmodules: {{todos: false}}\n{layer}",
+            "schema_version: {}\nproject: company-{key}\ncompany_repository: true\ncompany_name: Example\nmodules: {{todos: false}}\n",
             instrukt_core::config::PROJECT_SCHEMA_VERSION
         ),
     )
