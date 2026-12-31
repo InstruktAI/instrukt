@@ -89,7 +89,7 @@ pub(crate) fn notice(
     }
     if include_shared {
         text.push_str(&format!(
-            "`instrukt docs get {shared} --closure` and `instrukt docs get {procedure} --closure` each state the revision they return. Unless the last one you read in full stated the revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.\n"
+            "`instrukt docs get {shared} --closure` and `instrukt docs get {procedure} --closure` each state the revision they return. For each one, unless the last full read of it stated its revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.\n"
         ));
     } else {
         text.push_str(&format!(
@@ -295,7 +295,7 @@ mod tests {
         Published knowledge when this was composed
         Shared event handling `general/procedure/event-handling/interruptible`: revision <rev-interruptible>
         Procedure `reactions/procedure/respond`: revision <rev-respond>
-        `instrukt docs get general/procedure/event-handling/interruptible --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. Unless the last one you read in full stated the revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
+        `instrukt docs get general/procedure/event-handling/interruptible --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. For each one, unless the last full read of it stated its revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
         "#);
 
         let entry_only = normalize(notice(
@@ -308,7 +308,7 @@ mod tests {
         Published knowledge when this was composed
         Shared event handling `general/procedure/event-handling/overview`: revision <rev-overview>
         Procedure `reactions/procedure/respond`: revision <rev-respond>
-        `instrukt docs get general/procedure/event-handling/overview --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. Unless the last one you read in full stated the revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
+        `instrukt docs get general/procedure/event-handling/overview --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. For each one, unless the last full read of it stated its revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
         "#);
 
         let self_shared = normalize(notice(
@@ -344,7 +344,7 @@ mod tests {
         Published knowledge when this was composed
         Shared event handling `general/procedure/event-handling/overview`: revision unavailable
         Procedure `reactions/procedure/respond`: revision <rev-respond>
-        `instrukt docs get general/procedure/event-handling/overview --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. Unless the last one you read in full stated the revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
+        `instrukt docs get general/procedure/event-handling/overview --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. For each one, unless the last full read of it stated its revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
         Where a revision is unavailable, make that read yourself. Until it succeeds, leave the work that depends on it unfinished and report the read that failed.
         "#);
     }

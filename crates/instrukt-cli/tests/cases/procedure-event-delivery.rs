@@ -215,7 +215,7 @@ fn a_busy_runtime_accepts_one_message_and_combines_more_events_after_observed_co
         Published knowledge when this was composed
         Shared event handling `general/procedure/event-handling/interruptible`: revision unavailable
         Procedure `reactions/procedure/respond`: revision <revision 1>
-        `instrukt docs get general/procedure/event-handling/interruptible --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. Unless the last one you read in full stated the revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
+        `instrukt docs get general/procedure/event-handling/interruptible --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. For each one, unless the last full read of it stated its revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
         Where a revision is unavailable, make that read yourself. Until it succeeds, leave the work that depends on it unfinished and report the read that failed.
 
         Entry: event:after-unconfirmed:reactions/procedure/respond:project:fork
@@ -280,7 +280,7 @@ fn a_busy_runtime_accepts_one_message_and_combines_more_events_after_observed_co
         Published knowledge when this was composed
         Shared event handling `general/procedure/event-handling/interruptible`: revision unavailable
         Procedure `reactions/procedure/respond`: revision <revision 1>
-        `instrukt docs get general/procedure/event-handling/interruptible --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. Unless the last one you read in full stated the revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
+        `instrukt docs get general/procedure/event-handling/interruptible --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. For each one, unless the last full read of it stated its revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
         Where a revision is unavailable, make that read yourself. Until it succeeds, leave the work that depends on it unfinished and report the read that failed.
 
         Entry: event:after-terminal:reactions/procedure/respond:project:fork
@@ -531,7 +531,7 @@ fn a_renamed_standing_thread_keeps_receiving_events_by_id() {
         Published knowledge when this was composed
         Shared event handling `general/procedure/event-handling/interruptible`: revision unavailable
         Procedure `reactions/procedure/respond`: revision <revision 1>
-        `instrukt docs get general/procedure/event-handling/interruptible --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. Unless the last one you read in full stated the revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
+        `instrukt docs get general/procedure/event-handling/interruptible --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. For each one, unless the last full read of it stated its revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
         Where a revision is unavailable, make that read yourself. Until it succeeds, leave the work that depends on it unfinished and report the read that failed.
 
         Entry: event:initial:reactions/procedure/respond:project:fork
@@ -551,7 +551,7 @@ fn a_renamed_standing_thread_keeps_receiving_events_by_id() {
         Published knowledge when this was composed
         Shared event handling `general/procedure/event-handling/interruptible`: revision unavailable
         Procedure `reactions/procedure/respond`: revision <revision 1>
-        `instrukt docs get general/procedure/event-handling/interruptible --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. Unless the last one you read in full stated the revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
+        `instrukt docs get general/procedure/event-handling/interruptible --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. For each one, unless the last full read of it stated its revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
         Where a revision is unavailable, make that read yourself. Until it succeeds, leave the work that depends on it unfinished and report the read that failed.
 
         Entry: event:after-rename:reactions/procedure/respond:project:fork
@@ -787,7 +787,7 @@ fn a_large_backlog_is_bounded_and_its_remainder_follows_after_entry() {
         Published knowledge when this was composed
         Shared event handling `general/procedure/event-handling/interruptible`: revision unavailable
         Procedure `reactions/procedure/respond`: revision <revision 1>
-        `instrukt docs get general/procedure/event-handling/interruptible --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. Unless the last one you read in full stated the revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
+        `instrukt docs get general/procedure/event-handling/interruptible --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. For each one, unless the last full read of it stated its revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
         Where a revision is unavailable, make that read yourself. Until it succeeds, leave the work that depends on it unfinished and report the read that failed.
 
         Entry: event:after-oversized:reactions/procedure/respond:project:fork
@@ -1270,7 +1270,7 @@ fn an_unrelated_broken_entry_leaves_the_successor_and_its_reading_available() {
         Published knowledge when this was composed
         Shared event handling `general/procedure/event-handling/interruptible`: revision unavailable
         Procedure `reactions/procedure/respond`: revision <revision 1>
-        `instrukt docs get general/procedure/event-handling/interruptible --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. Unless the last one you read in full stated the revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
+        `instrukt docs get general/procedure/event-handling/interruptible --closure` and `instrukt docs get reactions/procedure/respond --closure` each state the revision they return. For each one, unless the last full read of it stated its revision above and is still in front of you, read it again before handling any entry, and with it each domain and system read it names as omitted.
         Where a revision is unavailable, make that read yourself. Until it succeeds, leave the work that depends on it unfinished and report the read that failed.
 
         Entry: event:next-generation:reactions/procedure/respond:project:fork
