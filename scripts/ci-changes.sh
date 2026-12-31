@@ -71,9 +71,7 @@ is_pipeline_override() {
         scripts/prepare-edge-release.sh | scripts/publish-edge-release.sh | \
         scripts/edge-release-state.sh | scripts/checkout-edge-commit.sh | \
         scripts/publish-release.sh | \
-        scripts/check-release-version.sh | scripts/release-commit.sh | \
-        scripts/plan-release.sh | scripts/route-release.sh | \
-        scripts/prepare-release-candidate.sh | \
+        scripts/plan-release.sh | \
         scripts/release-handoff.py)
         return 0 ;;
     *) return 1 ;;

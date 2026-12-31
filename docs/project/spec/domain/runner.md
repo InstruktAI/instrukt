@@ -1777,9 +1777,19 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   requests (`If-None-Match` carrying the persisted ETag scoped to
   `(channel, api_url)`, `Accept: application/vnd.github+json`,
   `X-GitHub-Api-Version: 2022-11-28`, `User-Agent: instrukt/<BUILD_VERSION>`):
+<!-- planned-change:numbered-release-per-platform -->
   - On `stable`: `GET {api_url}/repos/InstruktAI/instrukt/releases?per_page=30`,
     filtering to non-draft, non-prerelease valid `v<major>.<minor>.<patch>`
     SemVer tags.
+<!-- change:numbered-release-per-platform -->
+  - On `stable`: `GET {api_url}/repos/InstruktAI/instrukt/releases?per_page=100`
+    (following GitHub pagination while unresolved candidates may remain on later
+    pages, bounded and metered, withholding the page-1 ETag whenever later pages
+    were consulted so backfills on older releases are never hidden by `304`),
+    filtering to non-draft, non-prerelease valid `v<major>.<minor>.<patch>`
+    SemVer tags that carry both `SHA256SUMS` and an uploaded archive for this
+    host's target.
+<!-- /planned-change:numbered-release-per-platform -->
   - On `edge`: `GET {api_url}/repos/InstruktAI/instrukt/releases/tags/edge`,
     requiring non-draft tag `edge` and reading its `SHA256SUMS` asset (the
     single authoritative manifest of the current `edge` build per
@@ -1821,6 +1831,7 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     only for a settled comparison that still applies. Never acknowledge a
     deferred publication as installed. A local failure leaves an eligible
     publication first in line on the next due pass.
+<!-- planned-change:numbered-release-per-platform -->
   - On `stable`: by true SemVer ordering against the active binary's SemVer
     core, the runner selects the highest strictly newer compatible release
     within the active compatibility series (patch within `0.x.*` while
@@ -1832,6 +1843,28 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     channel switch while active SemVer equals or exceeds the latest `stable`
     release) produce no reinstall and no downgrade
     (`sdlc/policy/backward-compatibility-hygiene`).
+<!-- change:numbered-release-per-platform -->
+  - On `stable`: after filtering to published releases that carry both
+    `SHA256SUMS` and an uploaded archive for this host's target, by true SemVer
+    ordering against the active binary's SemVer core, the runner selects the
+    highest strictly newer compatible release within the active compatibility
+    series (patch within `0.x.*` while `major == 0`; same major from `1.0`
+    onward) and, independently, the highest strictly newer breaking release
+    crossing that series (`major == 0` with higher `minor` or `major >= 1`;
+    `major >= 1` with higher `major`). Releases lacking this host's target are
+    ignored for both auto-update and breaking-release holds until that target
+    joins. When both exist, the compatible release still applies while the
+    breaking release is held. Older or equal releases (including after an
+    `edge` → `stable` channel switch while active SemVer equals or exceeds the
+    latest `stable` release) produce no reinstall and no downgrade
+    (`sdlc/policy/backward-compatibility-hygiene`).
+  - On `edge` local builds: the compiled numeric SemVer core is the greater of
+    the checkout's workspace version and the highest canonical `v<version>`
+    release tag reachable from the pinned commit, fetched alongside canonical
+    `main` in the same private Git fetch, keeping local and published `edge`
+    builds aligned with numbered releases without writing `Cargo.toml` on
+    `main`.
+<!-- /planned-change:numbered-release-per-platform -->
 - **Preparing a local candidate** (`project/instrukt/policy/deployment-authority`,
   `general/policy/shared-machine-resources`):
   - A local install requires `edge`, an adopted checkout of this repository

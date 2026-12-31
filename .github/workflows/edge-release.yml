@@ -64,6 +64,7 @@ jobs:
       head_sha: ${{ steps.decide.outputs.head_sha }}
       tag_sha: ${{ steps.decide.outputs.tag_sha }}
       release_label: ${{ steps.decide.outputs.release_label }}
+      release_version: ${{ steps.decide.outputs.release_version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -81,6 +82,7 @@ jobs:
     with:
       targets: linux
       release_label: ${{ needs.prepare.outputs.release_label }}
+      release_version: ${{ needs.prepare.outputs.release_version }}
       edge_sha: ${{ needs.prepare.outputs.head_sha }}
 
   publish-linux:
@@ -129,6 +131,7 @@ jobs:
       head_sha: ${{ steps.decide.outputs.head_sha }}
       tag_sha: ${{ steps.decide.outputs.tag_sha }}
       release_label: ${{ steps.decide.outputs.release_label }}
+      release_version: ${{ steps.decide.outputs.release_version }}
     steps:
       - name: Check out trusted confirmation scripts
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -156,6 +159,7 @@ jobs:
     with:
       targets: macos
       release_label: ${{ needs.confirm.outputs.release_label }}
+      release_version: ${{ needs.confirm.outputs.release_version }}
       edge_sha: ${{ needs.confirm.outputs.head_sha }}
 
   publish-macos:

@@ -100,12 +100,23 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   that did less or did not run carry names that are not required, so GitHub
   refuses that commit on `main` until a pull request from another branch has
   checked it.
+<!-- planned-change:numbered-release-per-platform -->
 - A push to `main` still produces a `ci` result for that commit. It reuses
   successful pull-request verification only for the same commit, repository,
   integration base and check scope. Without that evidence it runs the checks
   itself. A live stable release run disables pull-request proof reuse and runs
   all Linux and macOS checks on the exact `main` commit being released before
   building and publishing.
+<!-- change:numbered-release-per-platform -->
+- A push to `main` still produces a `ci` result for that commit. It reuses
+  successful pull-request verification only for the same commit, repository,
+  integration base and check scope. Without that evidence it runs the checks
+  itself. A live stable release run disables pull-request proof reuse and runs
+  all Linux checks on the exact judged `main` commit before building and
+  publishing both Linux targets; the full hosted macOS suite runs on that same
+  tagged commit before building and attaching the macOS target to that release
+  (in the same run or an automatic later catch-up run).
+<!-- /planned-change:numbered-release-per-platform -->
 - `scripts/ci-changes.sh` selects checks from the union of changed inputs,
   counting both paths of a move and the old path of a deletion. A change to
   the pipeline, its selector or its tool pins runs everything. Unreadable

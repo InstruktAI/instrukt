@@ -94,7 +94,7 @@ impl CompanyBaseSource {
     }
 
     pub fn release_version(&self) -> &str {
-        env!("CARGO_PKG_VERSION")
+        crate::BUILD_VERSION
     }
 
     /// SHA-256 of the complete sorted, length-framed path-and-byte inventory.

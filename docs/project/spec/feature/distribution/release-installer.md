@@ -8,9 +8,17 @@ description: Tagged release assets, version validation and publication, with ver
 Instrukt distributes binaries through two release channels. The default,
 `stable`, carries SemVer releases. The rolling `edge` channel follows the
 verified builds selected by `project/instrukt/spec/domain/distribution`.
+<!-- planned-change:numbered-release-per-platform -->
 Each GitHub release carries a verified archive for every supported target. A
 `stable` release takes them all from one commit; on `edge` each target's archive
 comes from the newest commit published for that target.
+<!-- change:numbered-release-per-platform -->
+A `stable` release takes all of its target archives from one judged `main`
+commit, publishing its Linux builds as soon as Linux checks pass and adding
+its macOS build to that same release once macOS checks pass on that same
+commit; on `edge` each target's archive comes from the newest commit published
+for that target.
+<!-- /planned-change:numbered-release-per-platform -->
 
 A developer, an operator, or an agent acting for one gets the `instrukt` binary
 onto a computer with one command, and updates it the same way, from `stable`
@@ -29,6 +37,7 @@ installed, by a person and by the instrukt skill
 `InstruktAI/instrukt` publishes verified release asset sets to GitHub Releases
 across two channels — `stable` (default) and `edge`.
 
+<!-- planned-change:numbered-release-per-platform -->
 Every release — `stable` or rolling `edge` — publishes a complete asset set for
 all three supported targets (`aarch64-apple-darwin`,
 `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`):
@@ -74,6 +83,47 @@ all three supported targets (`aarch64-apple-darwin`,
   `<version>` equals the workspace version and the `metadata.version` of
   `skills/instrukt/SKILL.md` at that commit. A published `stable` release is
   never changed; a fix is a new version.
+<!-- change:numbered-release-per-platform -->
+Supported targets are `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, and
+`aarch64-unknown-linux-gnu`. Rolling `edge` publishes all three targets
+together before first creation; `stable` publishes both Linux targets first and
+attaches `aarch64-apple-darwin` to that same release once macOS verification
+passes on that same commit:
+
+| Asset | Content |
+| --- | --- |
+| per-target `.tar.gz` archive | per published target, a folder holding the `instrukt` binary and `README.md` (`instrukt-v<version>-<target>.tar.gz` for `stable`; rolling `edge` archives packaged the same way) |
+| `SHA256SUMS` | one line per published target on the release, for the archive of its current build, `<sha256 hex>  <archive name>`, in the format `sha256sum -c` reads |
+| `install.sh` | the POSIX release installer from the published commit; on `edge`, from the newest one |
+
+- **`stable` channel (default):** the release workflow on `main` composes
+  `InstruktAI/workflows`'s `judged-release` workflow to decide whether changes
+  since the last completed stable release warrant a release and at which SemVer
+  version (starting from the declared workspace version on the first release,
+  or accepting an explicit paired version and summary, or running as a dry run
+  without publishing). The pipeline completes every decided version step inside
+  the pipeline without writing `main` or waiting on the standing integrator:
+  full Linux checks (without pull-request proof reuse) run on that exact judged
+  `main` commit, both Linux targets build from it with the decided version
+  compiled in, the immutable tag `v<version>` is pushed directly on that `main`
+  commit, and the GitHub release is published with both Linux builds,
+  `SHA256SUMS`, `install.sh`, and the judged release notes (attaching
+  `release-notes.md` when the full commit list exceeds GitHub's release body
+  limit) as the repository's default (`latest`) release. Independently of Linux
+  publication, any published `stable` release on `origin/main` ancestry that
+  still lacks its `aarch64-apple-darwin` build runs the full hosted macOS suite
+  and macOS release build on its exact tagged commit and joins that same
+  release via an append-only update (uploading the macOS archive once without
+  replacing any published build and updating `SHA256SUMS` via
+  `SHA256SUMS.next`), both in the publishing run and automatically on
+  subsequent scheduled runs if macOS failed or lacked a runner. If Linux
+  publication was interrupted after pushing `v<version>` with a complete Linux
+  draft release on an ancestor of `origin/main`, a subsequent run finishes
+  publishing that draft at the tagged commit without moving the tag. Publication
+  is refused, and nothing is published, unless the target commit is an ancestor
+  of `origin/main`. A published target build is never replaced under the same
+  version; a fix is a new version.
+<!-- /planned-change:numbered-release-per-platform -->
 - **Rolling `edge` channel.** The installer offers the last verified build of
   the computer's target from the nightly refresh
   (`project/instrukt/spec/domain/distribution`).
@@ -84,11 +134,31 @@ all three supported targets (`aarch64-apple-darwin`,
 
 ### Where it gets binaries
 
+<!-- planned-change:numbered-release-per-platform -->
 - By default (when neither channel nor version is given), or when the `stable`
   channel is selected, the installer resolves the latest `stable` release from
   `https://github.com/InstruktAI/instrukt/releases/latest` (which never
   resolves to `edge`) and downloads its assets from
   `https://github.com/InstruktAI/instrukt/releases/download/<tag>/`.
+<!-- change:numbered-release-per-platform -->
+- By default (when neither channel nor version is given), or when the `stable`
+  channel is selected without a version pin, the installer first resolves
+  `https://github.com/InstruktAI/instrukt/releases/latest` (which never
+  resolves to `edge`) and reads its `SHA256SUMS`. When that release carries an
+  archive for the computer's target, the installer downloads and verifies that
+  release directly. When `releases/latest` has no build for the computer's
+  target yet (for example, macOS while the newest release has only Linux
+  builds), the installer queries published non-draft, non-prerelease `stable`
+  releases from GitHub Releases and selects the highest SemVer release that
+  carries both `SHA256SUMS` and an uploaded archive for the computer's target.
+  If no `stable` release carries a build for the computer's target yet, the
+  installer refuses cleanly without downloading an archive or altering any
+  installed binary.
+- When `--version <tag>` (or `INSTRUKT_VERSION=<tag>`) pins an explicit
+  `stable` release that has no build for the computer's target yet, the
+  installer refuses cleanly naming that release and target without falling back
+  to another version, leaving any installed binary untouched.
+<!-- /planned-change:numbered-release-per-platform -->
 - When the `edge` channel is selected, the installer resolves and downloads the
   current rolling `edge` release's assets over HTTPS from GitHub Releases.
 - `--version <tag>` (or `INSTRUKT_VERSION=<tag>`) pins an explicit `stable`
@@ -306,6 +376,20 @@ And each installation reports the signing authority fingerprint and whether it w
 But when signing or signature verification fails
 Then the previously active binary remains untouched and the failure is reported
 ```
+
+<!-- planned:numbered-release-per-platform -->
+### UC-RI8: A macOS developer installs when the newest stable release has only Linux builds
+
+```gherkin
+Given a developer on a supported macOS computer
+And the newest published stable release carries only Linux builds while an earlier published stable release carries a verified macOS build
+When they run instrukt's release installer without pinning a version
+Then the newest stable release carrying a macOS build is downloaded, verified against its checksums, and installed
+And the reported version and skill command name that installed release
+When they run the installer explicitly pinning the Linux-only release version
+Then it refuses, naming that release and macOS target, and leaves their installed binary unchanged
+```
+<!-- /planned:numbered-release-per-platform -->
 
 ## Known caveats
 

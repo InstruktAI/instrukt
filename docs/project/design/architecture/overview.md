@@ -485,7 +485,11 @@ the command-line parser's own text and exit status 2.
 | Homebrew | runner | on macOS, `brew install whisper-cpp ffmpeg` when the speech-to-text server program (`whisper-server`) or the audio converter (`ffmpeg`) is missing from `PATH`; a computer without `brew` has an unmet prerequisite naming it; the installed program keeps Homebrew's version and upgrades (`project/instrukt/spec/feature/runner/module-installation`) |
 | Hugging Face | runner | on macOS, one `https` download of the speech-to-text model at the revision installation pins, refused unless its sha256 matches the pinned checksum (`project/instrukt/spec/feature/runner/module-installation`) |
 | Slack | company, through its Slack connector | one Socket Mode connection opened outward per declared Slack connector (`connectors.<name>` with `kind: slack`, or `connectors.slack`), hosted in `instrukt run` by the runner with `(company, connector)`-isolated bot identity and rate limits; its history, curated working status, and explicit-reply posting calls with the bot token (`project/instrukt/spec/feature/company/slack-connector`) |
+<!-- planned-change:numbered-release-per-platform -->
 | GitHub Releases | distribution, runner | distribution publishes per-`stable`-tag releases and the rolling `edge` prerelease (never latest) with per-target archives, `SHA256SUMS` and `install.sh` (`project/instrukt/spec/domain/distribution`); runner self-update polls `{github.api_url}/repos/InstruktAI/instrukt/releases` (`?per_page=30` for `stable`, `/tags/edge` for `edge`) directly with conditional `ETag` requests, minimum poll cadence (`MIN_POLL_CADENCE`), and `instrukt-outside::Gate` cooldowns in `instrukt run`, downloading `SHA256SUMS` and target archives over `https` (or loopback `http` only when `github.api_url` targets loopback) (`project/instrukt/spec/domain/runner`) |
+<!-- change:numbered-release-per-platform -->
+| GitHub Releases | distribution, runner | distribution publishes per-`stable`-tag releases (Linux first, macOS joining once verified) and the rolling `edge` prerelease (never latest) with per-target archives, `SHA256SUMS` and `install.sh` (`project/instrukt/spec/domain/distribution`); runner self-update polls `{github.api_url}/repos/InstruktAI/instrukt/releases` (`?per_page=100` paginated for `stable`, filtering to releases carrying the host target; `/tags/edge` for `edge`) directly with conditional `ETag` requests, minimum poll cadence (`MIN_POLL_CADENCE`), and `instrukt-outside::Gate` cooldowns in `instrukt run`, downloading `SHA256SUMS` and target archives over `https` (or loopback `http` only when `github.api_url` targets loopback) (`project/instrukt/spec/domain/runner`) |
+<!-- /planned-change:numbered-release-per-platform -->
 | Agent Skills and the `skills` command (`skills.sh`) | distribution | the cockpit skill `skills/instrukt/SKILL.md`, installed into every agent CLI on the computer |
 | Claude's plugin, skill and plugin catalog formats | publication | files written in those formats into a company's repository: the company's skill under `skills/<key>/` and its plugin's entry, which is the plugin's manifest, in `.claude-plugin/marketplace.json`, created where the repository holds none (`project/instrukt/spec/feature/publication/company-plugin`); no Claude program is run |
 
@@ -544,10 +548,17 @@ flowchart LR
   E --> F["cockpit: instrukt status, then the interview"]
 ```
 
+<!-- planned-change:numbered-release-per-platform -->
 The release installer serves people and the cockpit
 (`project/instrukt/spec/feature/distribution/release-installer`). The skill
 carries no binary and upgrades none on its own. A `stable` skill and binary
 of the same release share one version. Setup goes through the CLI into the
+<!-- change:numbered-release-per-platform -->
+The release installer serves people and the cockpit
+(`project/instrukt/spec/feature/distribution/release-installer`). The skill
+carries no binary, stays version-neutral across direct release tags, and
+upgrades none on its own. Setup goes through the CLI into the
+<!-- /planned-change:numbered-release-per-platform -->
 configuration layers.
 
 For automatic updates, runner takes distribution's verified release assets

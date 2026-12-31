@@ -47,8 +47,8 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
     let root = manifest_dir.join("../..");
-    let source = build_version()?;
-    release_identity(&root, &source)?;
+    let (source, has_release_override) = build_version()?;
+    release_identity(&root, &source, has_release_override)?;
     let mut paths = Vec::new();
     inventory(&root, BASE, &mut paths)?;
     track(&root.join(BASE))?;
@@ -148,6 +148,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn release_identity(
     root: &Path,
     source: &SourceIdentity,
+    has_release_override: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     const RELEASE_BUILD: &str = "INSTRUKT_RELEASE_BUILD";
     const LOCAL_SOURCE_ROOT: &str = "INSTRUKT_LOCAL_SOURCE_ROOT";
@@ -185,6 +186,12 @@ fn release_identity(
     let Some(intent) = raw_intent.as_deref() else {
         if raw_source_root.is_some() {
             return Err(format!("{LOCAL_SOURCE_ROOT} requires {RELEASE_BUILD}=local").into());
+        }
+        if has_release_override && !matches!(source, SourceIdentity::Local(_)) {
+            return Err(format!(
+                "INSTRUKT_RELEASE_VERSION requires {RELEASE_BUILD}=1 outside local checkout builds"
+            )
+            .into());
         }
         return Ok(());
     };
@@ -376,21 +383,30 @@ fn run_clean_git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn std::error
     Ok(stdout)
 }
 
-/// Compiled version identity: workspace SemVer on stable builds,
+/// Compiled version identity: workspace SemVer (or validated
+/// `INSTRUKT_RELEASE_VERSION`) on stable builds,
 /// `<version>+edge.<sha12>` when `INSTRUKT_EDGE_SHA` is set, or
 /// `<version>+local.<sha40>` when `INSTRUKT_LOCAL_SHA` is set.
 /// Also emits `INSTRUKT_SOURCE_COMMIT` (40-char hex or empty) from
 /// `INSTRUKT_LOCAL_SHA`, `INSTRUKT_EDGE_SHA`, or optional `INSTRUKT_SOURCE_SHA`.
-fn build_version() -> Result<SourceIdentity, Box<dyn std::error::Error>> {
+fn build_version() -> Result<(SourceIdentity, bool), Box<dyn std::error::Error>> {
     const EDGE_SHA: &str = "INSTRUKT_EDGE_SHA";
     const LOCAL_SHA: &str = "INSTRUKT_LOCAL_SHA";
     const SOURCE_SHA: &str = "INSTRUKT_SOURCE_SHA";
+    const RELEASE_VERSION: &str = "INSTRUKT_RELEASE_VERSION";
     writeln!(io::stdout(), "cargo::rerun-if-env-changed={EDGE_SHA}")?;
     writeln!(io::stdout(), "cargo::rerun-if-env-changed={LOCAL_SHA}")?;
     writeln!(io::stdout(), "cargo::rerun-if-env-changed={SOURCE_SHA}")?;
+    writeln!(
+        io::stdout(),
+        "cargo::rerun-if-env-changed={RELEASE_VERSION}"
+    )?;
 
-    let version =
+    let pkg_version =
         env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned());
+    let release_override = read_optional_release_version(RELEASE_VERSION, &pkg_version)?;
+    let has_release_override = release_override.is_some();
+    let version = release_override.unwrap_or(pkg_version);
     let edge = read_optional_sha(EDGE_SHA)?;
     let local = read_optional_sha(LOCAL_SHA)?;
     let explicit_source = read_optional_sha(SOURCE_SHA)?;
@@ -421,7 +437,14 @@ fn build_version() -> Result<SourceIdentity, Box<dyn std::error::Error>> {
             let reported = format!("{version}+local.{sha}");
             (SourceIdentity::Local(sha.clone()), reported, Some(sha))
         }
-        (None, None) => (SourceIdentity::Stable, version, explicit_source),
+        (None, None) => {
+            if has_release_override && explicit_source.is_none() {
+                return Err(
+                    format!("{RELEASE_VERSION} for stable builds requires {SOURCE_SHA}").into(),
+                );
+            }
+            (SourceIdentity::Stable, version, explicit_source)
+        }
     };
 
     if reported.is_empty()
@@ -443,7 +466,55 @@ fn build_version() -> Result<SourceIdentity, Box<dyn std::error::Error>> {
         "cargo::rustc-env=INSTRUKT_SOURCE_COMMIT={}",
         commit.as_deref().unwrap_or("")
     )?;
-    Ok(source)
+    Ok((source, has_release_override))
+}
+
+fn read_optional_release_version(
+    name: &str,
+    pkg_version: &str,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let raw = match env::var_os(name) {
+        None => return Ok(None),
+        Some(value) if value == OsStr::new("") => return Ok(None),
+        Some(value) => value
+            .to_str()
+            .ok_or_else(|| format!("{name} must be valid UTF-8"))?
+            .to_owned(),
+    };
+    let parsed = parse_canonical_semver(&raw).ok_or_else(|| {
+        format!("{name} must be canonical stable SemVer `<major>.<minor>.<patch>` (got `{raw}`)")
+    })?;
+    let pkg = parse_canonical_semver(pkg_version).ok_or_else(|| {
+        format!("CARGO_PKG_VERSION `{pkg_version}` is not canonical stable SemVer")
+    })?;
+    if parsed < pkg {
+        return Err(format!(
+            "{name} (`{raw}`) cannot be lower than workspace version `{pkg_version}`"
+        )
+        .into());
+    }
+    Ok(Some(raw))
+}
+
+fn parse_canonical_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = raw.split('.');
+    let major = parse_canonical_semver_part(parts.next()?)?;
+    let minor = parse_canonical_semver_part(parts.next()?)?;
+    let patch = parse_canonical_semver_part(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn parse_canonical_semver_part(part: &str) -> Option<u64> {
+    if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if part.len() > 1 && part.starts_with('0') {
+        return None;
+    }
+    part.parse::<u64>().ok()
 }
 
 fn read_optional_sha(name: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {

@@ -27,6 +27,9 @@ pub const MIN_POLL_CADENCE: SignedDuration = SignedDuration::from_secs(300);
 /// Maximum JSON response body read from the GitHub Releases API.
 const MAX_RELEASES_JSON_BYTES: usize = 2 * 1024 * 1024;
 
+/// Maximum paginated `stable` release pages fetched in one poll pass.
+const MAX_STABLE_PAGES: usize = 10;
+
 /// Maximum `SHA256SUMS` manifest size accepted.
 pub(crate) const MAX_CHECKSUMS_BYTES: usize = 64 * 1024;
 
@@ -263,6 +266,25 @@ pub(crate) fn build_releases_client() -> Result<reqwest::Client, String> {
     .map_err(|err| format!("failed to build GitHub Releases HTTP client: {err}"))
 }
 
+fn parse_next_link_url(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get("link")?.to_str().ok()?;
+    for part in raw.split(',') {
+        let mut segments = part.split(';');
+        let url_seg = segments.next()?.trim();
+        let is_next = segments.any(|param| {
+            let trimmed = param.trim();
+            trimmed.eq_ignore_ascii_case("rel=\"next\"") || trimmed.eq_ignore_ascii_case("rel=next")
+        });
+        if is_next
+            && let Some(inner) = url_seg.strip_prefix('<').and_then(|s| s.strip_suffix('>'))
+            && !inner.is_empty()
+        {
+            return Some(inner.to_owned());
+        }
+    }
+    None
+}
+
 fn fetch_once(
     channel: ReleaseChannel,
     api_base: &str,
@@ -281,7 +303,7 @@ fn fetch_once(
     };
     let endpoint = match channel {
         ReleaseChannel::Stable => {
-            format!("{api_base}/repos/{RELEASE_REPOSITORY}/releases?per_page=30")
+            format!("{api_base}/repos/{RELEASE_REPOSITORY}/releases?per_page=100")
         }
         ReleaseChannel::Edge => {
             format!("{api_base}/repos/{RELEASE_REPOSITORY}/releases/tags/edge")
@@ -289,6 +311,130 @@ fn fetch_once(
     };
 
     let res = instrukt_outside::runtime::block_on(async {
+        let meta_key = CallKey::new(
+            "github",
+            redact_url(api_base).trim_end_matches('/').to_owned(),
+            "runner.self_update",
+        );
+
+        if channel == ReleaseChannel::Stable {
+            let mut all_releases = Vec::new();
+            let mut page_url = endpoint;
+            let mut page_etag: Option<String> = None;
+            let mut multipage = false;
+            let mut next_poll_at = now + MIN_POLL_CADENCE;
+
+            for page_idx in 0..MAX_STABLE_PAGES {
+                if page_idx > 0
+                    && let Err(reason) = check_download_url(&page_url, api_base)
+                {
+                    return PollResult::Failed {
+                        reason,
+                        next_poll_at,
+                    };
+                }
+                let mut req = client
+                    .get(&page_url)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28");
+                if page_idx == 0
+                    && let Some(tag) = etag
+                {
+                    req = req.header("If-None-Match", tag);
+                }
+                let response = match match meter {
+                    Some(meter) => {
+                        send_metered(req, meter, &meta_key, ChargeRule::GitHubUnauthenticated).await
+                    }
+                    None => req.send().await,
+                } {
+                    Ok(resp) => resp,
+                    Err(err) => {
+                        return PollResult::TemporaryUnavailable {
+                            reason: format!(
+                                "GitHub Releases poll transport failure: {}",
+                                err.without_url()
+                            ),
+                            next_poll_at,
+                        };
+                    }
+                };
+                let status = response.status();
+                let headers = response.headers().clone();
+                next_poll_at = next_poll_at.max(compute_next_poll_at(&headers, now));
+
+                if page_idx == 0 && status == reqwest::StatusCode::NOT_MODIFIED {
+                    return PollResult::NotModified { next_poll_at };
+                }
+                if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                    || status == reqwest::StatusCode::FORBIDDEN
+                    || status.is_server_error()
+                {
+                    return PollResult::TemporaryUnavailable {
+                        reason: format!("GitHub Releases returned HTTP {}", status.as_u16()),
+                        next_poll_at,
+                    };
+                }
+                if !status.is_success() {
+                    return PollResult::Failed {
+                        reason: format!(
+                            "GitHub Releases returned unexpected HTTP {}",
+                            status.as_u16()
+                        ),
+                        next_poll_at,
+                    };
+                }
+                if page_idx == 0 {
+                    page_etag = headers
+                        .get("etag")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                }
+
+                let body = match read_bounded_body(response, MAX_RELEASES_JSON_BYTES).await {
+                    Ok(bytes) => bytes,
+                    Err(err) => {
+                        return PollResult::TemporaryUnavailable {
+                            reason: format!("reading GitHub Releases body failed: {err}"),
+                            next_poll_at,
+                        };
+                    }
+                };
+                let page_items = match serde_json::from_slice::<Vec<ReleaseRecord>>(&body) {
+                    Ok(items) => items,
+                    Err(err) => {
+                        return PollResult::Failed {
+                            reason: format!("malformed GitHub Releases JSON: {err}"),
+                            next_poll_at,
+                        };
+                    }
+                };
+                all_releases.extend(page_items);
+
+                let Some(next_url) = parse_next_link_url(&headers) else {
+                    break;
+                };
+                multipage = true;
+                let remaining_zero = headers
+                    .get("x-ratelimit-remaining")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    == Some(0);
+                if remaining_zero || page_idx + 1 >= MAX_STABLE_PAGES {
+                    break;
+                }
+                page_url = next_url;
+            }
+
+            return PollResult::Stable {
+                releases: all_releases,
+                // Withhold page-1 ETag whenever pagination was present so a
+                // later-page macOS backfill is never hidden behind 304.
+                etag: if multipage { None } else { page_etag },
+                next_poll_at,
+            };
+        }
+
         let mut req = client
             .get(&endpoint)
             .header("Accept", "application/vnd.github+json")
@@ -296,11 +442,6 @@ fn fetch_once(
         if let Some(tag) = etag {
             req = req.header("If-None-Match", tag);
         }
-        let meta_key = CallKey::new(
-            "github",
-            redact_url(api_base).trim_end_matches('/').to_owned(),
-            "runner.self_update",
-        );
         let response = match match meter {
             Some(meter) => {
                 send_metered(req, meter, &meta_key, ChargeRule::GitHubUnauthenticated).await
@@ -338,7 +479,7 @@ fn fetch_once(
                 next_poll_at,
             };
         }
-        if channel == ReleaseChannel::Edge && status == reqwest::StatusCode::NOT_FOUND {
+        if status == reqwest::StatusCode::NOT_FOUND {
             return PollResult::TemporaryUnavailable {
                 reason: "rolling edge release temporarily absent (HTTP 404)".into(),
                 next_poll_at,
@@ -364,117 +505,96 @@ fn fetch_once(
             }
         };
 
-        match channel {
-            ReleaseChannel::Stable => match serde_json::from_slice::<Vec<ReleaseRecord>>(&body) {
-                Ok(releases) => PollResult::Stable {
-                    releases,
-                    etag: response_etag,
+        let release = match serde_json::from_slice::<ReleaseRecord>(&body) {
+            Ok(release) => release,
+            Err(err) => {
+                return PollResult::Failed {
+                    reason: format!("malformed edge release JSON: {err}"),
                     next_poll_at,
-                },
-                Err(err) => PollResult::Failed {
-                    reason: format!("malformed GitHub Releases JSON: {err}"),
-                    next_poll_at,
-                },
-            },
-            ReleaseChannel::Edge => {
-                let release = match serde_json::from_slice::<ReleaseRecord>(&body) {
-                    Ok(release) => release,
-                    Err(err) => {
-                        return PollResult::Failed {
-                            reason: format!("malformed edge release JSON: {err}"),
-                            next_poll_at,
-                        };
-                    }
                 };
-                if release.draft || release.tag_name != "edge" {
-                    return PollResult::TemporaryUnavailable {
-                        reason: "edge release is draft or does not match tag `edge`".into(),
-                        next_poll_at,
-                    };
-                }
-                let Some(sums_asset) = release.assets.iter().find(|a| a.name == "SHA256SUMS")
-                else {
-                    return PollResult::TemporaryUnavailable {
-                        reason: "edge release SHA256SUMS asset temporarily absent".into(),
-                        next_poll_at,
-                    };
-                };
-                if let Err(reason) = check_download_url(&sums_asset.download_url, api_base) {
-                    return PollResult::Failed {
-                        reason,
-                        next_poll_at,
-                    };
-                }
-                let sums_req = client.get(&sums_asset.download_url);
-                let sums_key = CallKey::new(
-                    "github",
-                    redact_url(&sums_asset.download_url)
-                        .trim_end_matches('/')
-                        .to_owned(),
-                    "runner.self_update",
-                );
-                let sums_resp = match match meter {
-                    Some(meter) => {
-                        send_metered(sums_req, meter, &sums_key, ChargeRule::AllCharged).await
-                    }
-                    None => sums_req.send().await,
-                } {
-                    Ok(resp) => resp,
-                    Err(err) => {
-                        return PollResult::TemporaryUnavailable {
-                            reason: format!(
-                                "downloading edge SHA256SUMS failed: {}",
-                                err.without_url()
-                            ),
-                            next_poll_at,
-                        };
-                    }
-                };
-                let sums_status = sums_resp.status();
-                if sums_status == reqwest::StatusCode::NOT_FOUND
-                    || sums_status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                    || sums_status.is_server_error()
-                {
-                    return PollResult::TemporaryUnavailable {
-                        reason: format!(
-                            "edge SHA256SUMS temporarily unavailable (HTTP {})",
-                            sums_status.as_u16()
-                        ),
-                        next_poll_at,
-                    };
-                }
-                if !sums_status.is_success() {
-                    return PollResult::Failed {
-                        reason: format!("edge SHA256SUMS returned HTTP {}", sums_status.as_u16()),
-                        next_poll_at,
-                    };
-                }
-                let sums_bytes = match read_bounded_body(sums_resp, MAX_CHECKSUMS_BYTES).await {
-                    Ok(bytes) => bytes,
-                    Err(err) => {
-                        return PollResult::TemporaryUnavailable {
-                            reason: format!("reading edge SHA256SUMS failed: {err}"),
-                            next_poll_at,
-                        };
-                    }
-                };
-                let checksums = match String::from_utf8(sums_bytes) {
-                    Ok(text) => text,
-                    Err(err) => {
-                        return PollResult::Failed {
-                            reason: format!("edge SHA256SUMS is not UTF-8: {err}"),
-                            next_poll_at,
-                        };
-                    }
-                };
-                PollResult::Edge {
-                    checksums_updated_at: sums_asset.updated_at.clone(),
-                    release,
-                    checksums,
-                    etag: response_etag,
-                    next_poll_at,
-                }
             }
+        };
+        if release.draft || release.tag_name != "edge" {
+            return PollResult::TemporaryUnavailable {
+                reason: "edge release is draft or does not match tag `edge`".into(),
+                next_poll_at,
+            };
+        }
+        let Some(sums_asset) = release.assets.iter().find(|a| a.name == "SHA256SUMS") else {
+            return PollResult::TemporaryUnavailable {
+                reason: "edge release SHA256SUMS asset temporarily absent".into(),
+                next_poll_at,
+            };
+        };
+        if let Err(reason) = check_download_url(&sums_asset.download_url, api_base) {
+            return PollResult::Failed {
+                reason,
+                next_poll_at,
+            };
+        }
+        let sums_req = client.get(&sums_asset.download_url);
+        let sums_key = CallKey::new(
+            "github",
+            redact_url(&sums_asset.download_url)
+                .trim_end_matches('/')
+                .to_owned(),
+            "runner.self_update",
+        );
+        let sums_resp = match match meter {
+            Some(meter) => send_metered(sums_req, meter, &sums_key, ChargeRule::AllCharged).await,
+            None => sums_req.send().await,
+        } {
+            Ok(resp) => resp,
+            Err(err) => {
+                return PollResult::TemporaryUnavailable {
+                    reason: format!("downloading edge SHA256SUMS failed: {}", err.without_url()),
+                    next_poll_at,
+                };
+            }
+        };
+        let sums_status = sums_resp.status();
+        if sums_status == reqwest::StatusCode::NOT_FOUND
+            || sums_status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || sums_status.is_server_error()
+        {
+            return PollResult::TemporaryUnavailable {
+                reason: format!(
+                    "edge SHA256SUMS temporarily unavailable (HTTP {})",
+                    sums_status.as_u16()
+                ),
+                next_poll_at,
+            };
+        }
+        if !sums_status.is_success() {
+            return PollResult::Failed {
+                reason: format!("edge SHA256SUMS returned HTTP {}", sums_status.as_u16()),
+                next_poll_at,
+            };
+        }
+        let sums_bytes = match read_bounded_body(sums_resp, MAX_CHECKSUMS_BYTES).await {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                return PollResult::TemporaryUnavailable {
+                    reason: format!("reading edge SHA256SUMS failed: {err}"),
+                    next_poll_at,
+                };
+            }
+        };
+        let checksums = match String::from_utf8(sums_bytes) {
+            Ok(text) => text,
+            Err(err) => {
+                return PollResult::Failed {
+                    reason: format!("edge SHA256SUMS is not UTF-8: {err}"),
+                    next_poll_at,
+                };
+            }
+        };
+        PollResult::Edge {
+            checksums_updated_at: sums_asset.updated_at.clone(),
+            release,
+            checksums,
+            etag: response_etag,
+            next_poll_at,
         }
     });
 
@@ -594,5 +714,30 @@ mod tests {
             "https://api.github.com",
             now + SignedDuration::from_secs(60),
         ));
+    }
+
+    #[test]
+    fn parse_next_link_url_extracts_next_relation_only() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(parse_next_link_url(&headers), None);
+
+        headers.insert(
+            "link",
+            r#"<https://api.github.com/repos/InstruktAI/instrukt/releases?per_page=100&page=2>; rel="next", <https://api.github.com/repos/InstruktAI/instrukt/releases?per_page=100&page=4>; rel="last""#
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(
+            parse_next_link_url(&headers).as_deref(),
+            Some("https://api.github.com/repos/InstruktAI/instrukt/releases?per_page=100&page=2")
+        );
+
+        headers.insert(
+            "link",
+            r#"<https://api.github.com/repos/InstruktAI/instrukt/releases?per_page=100&page=1>; rel="prev""#
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(parse_next_link_url(&headers), None);
     }
 }

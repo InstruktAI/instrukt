@@ -320,7 +320,7 @@ async fn probe_post_initialize_challenge(
             "capabilities": {},
             "clientInfo": {
                 "name": "instrukt",
-                "version": env!("CARGO_PKG_VERSION"),
+                "version": instrukt_core::BUILD_VERSION,
             }
         }
     });

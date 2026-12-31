@@ -59,6 +59,8 @@ pub struct ReleaseAsset {
     #[serde(rename = "browser_download_url")]
     pub download_url: String,
     #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
     pub updated_at: Option<String>,
     #[serde(default)]
     pub size: Option<u64>,
@@ -431,10 +433,35 @@ pub fn has_reached_held(active: &str, held_version: &str) -> bool {
     }
 }
 
-/// Evaluates published `stable` releases against `active` by true SemVer order.
+/// Whether a release asset is ready for download (`state` absent on older/fake
+/// servers or explicitly `"uploaded"`; excludes incomplete `"starter"` assets).
+fn asset_is_ready(asset: &ReleaseAsset) -> bool {
+    asset
+        .state
+        .as_deref()
+        .is_none_or(|state| state == "uploaded")
+}
+
+/// Whether `release` publishes both `SHA256SUMS` and a ready archive for `target`.
+pub fn has_target_release_assets(release: &ReleaseRecord, target: &str) -> bool {
+    let expected_archive = format!("instrukt-{}-{target}.tar.gz", release.tag_name);
+    let has_sums = release
+        .assets
+        .iter()
+        .any(|asset| asset.name == "SHA256SUMS" && asset_is_ready(asset));
+    let has_archive = release
+        .assets
+        .iter()
+        .any(|asset| asset.name == expected_archive && asset_is_ready(asset));
+    has_sums && has_archive
+}
+
+/// Evaluates published `stable` releases carrying `target` against `active` by
+/// true SemVer order.
 pub fn evaluate_stable(
     active: &str,
     releases: &[ReleaseRecord],
+    target: &str,
 ) -> Result<StableDecision, AdmissionError> {
     let active_core = parse_active_core(active)?;
     let mut decision = StableDecision::default();
@@ -447,6 +474,9 @@ pub fn evaluate_stable(
             continue;
         };
         if version <= active_core {
+            continue;
+        }
+        if !has_target_release_assets(release, target) {
             continue;
         }
         let candidate = StableRelease {
@@ -590,7 +620,28 @@ pub fn parse_checksum_for_target(
 mod tests {
     use super::*;
 
-    fn stable_release(tag: &str) -> ReleaseRecord {
+    fn stable_release_for(tag: &str, targets: &[&str]) -> ReleaseRecord {
+        let mut assets = vec![ReleaseAsset {
+            name: "SHA256SUMS".to_owned(),
+            download_url: format!(
+                "https://github.com/InstruktAI/instrukt/releases/download/{tag}/SHA256SUMS"
+            ),
+            state: Some("uploaded".to_owned()),
+            updated_at: None,
+            size: None,
+        }];
+        for target in targets {
+            let name = format!("instrukt-{tag}-{target}.tar.gz");
+            assets.push(ReleaseAsset {
+                download_url: format!(
+                    "https://github.com/InstruktAI/instrukt/releases/download/{tag}/{name}"
+                ),
+                name,
+                state: Some("uploaded".to_owned()),
+                updated_at: None,
+                size: None,
+            });
+        }
         ReleaseRecord {
             tag_name: tag.to_owned(),
             draft: false,
@@ -598,33 +649,39 @@ mod tests {
             html_url: Some(format!(
                 "https://github.com/InstruktAI/instrukt/releases/tag/{tag}"
             )),
-            assets: Vec::new(),
+            assets,
         }
+    }
+
+    fn stable_release(tag: &str) -> ReleaseRecord {
+        stable_release_for(tag, &SUPPORTED_TARGETS)
     }
 
     #[test]
     fn stable_admission_handles_0x_patch_and_breaking_minor_and_1x_minor_and_breaking_major() {
+        let target = "aarch64-apple-darwin";
         // 0.4.1 -> 0.4.2 compatible patch
         let d = evaluate_stable(
             "0.4.1",
             &[stable_release("v0.4.2"), stable_release("v0.4.1")],
+            target,
         )
         .unwrap();
         assert_eq!(d.compatible.unwrap().version, Version::new(0, 4, 2));
         assert!(d.breaking.is_none());
 
         // 0.4.2 -> 0.5.0 breaking hold
-        let d = evaluate_stable("0.4.2", &[stable_release("v0.5.0")]).unwrap();
+        let d = evaluate_stable("0.4.2", &[stable_release("v0.5.0")], target).unwrap();
         assert!(d.compatible.is_none());
         assert_eq!(d.breaking.unwrap().version, Version::new(0, 5, 0));
 
         // 1.2.0 -> 1.3.0 compatible 1.x minor
-        let d = evaluate_stable("1.2.0", &[stable_release("v1.3.0")]).unwrap();
+        let d = evaluate_stable("1.2.0", &[stable_release("v1.3.0")], target).unwrap();
         assert_eq!(d.compatible.unwrap().version, Version::new(1, 3, 0));
         assert!(d.breaking.is_none());
 
         // 1.3.0 -> 2.0.0 breaking major hold
-        let d = evaluate_stable("1.3.0", &[stable_release("v2.0.0")]).unwrap();
+        let d = evaluate_stable("1.3.0", &[stable_release("v2.0.0")], target).unwrap();
         assert!(d.compatible.is_none());
         assert_eq!(d.breaking.unwrap().version, Version::new(2, 0, 0));
 
@@ -644,6 +701,7 @@ mod tests {
                     ..stable_release("v0.4.8")
                 },
             ],
+            target,
         )
         .unwrap();
         assert_eq!(d.compatible.unwrap().version, Version::new(0, 4, 2));
@@ -651,17 +709,69 @@ mod tests {
     }
 
     #[test]
+    fn stable_admission_skips_releases_lacking_host_target_or_with_starter_assets() {
+        let mac = "aarch64-apple-darwin";
+        let linux_only = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
+
+        // Newer compatible v0.4.3 and breaking v0.6.0 have Linux only; macOS
+        // selects compatible v0.4.2 and holds breaking v0.5.0 without touching v0.4.3/v0.6.0.
+        let mut starter_mac = stable_release_for("v0.4.4", &linux_only);
+        starter_mac.assets.push(ReleaseAsset {
+            name: "instrukt-v0.4.4-aarch64-apple-darwin.tar.gz".to_owned(),
+            download_url: "https://github.com/InstruktAI/instrukt/releases/download/v0.4.4/instrukt-v0.4.4-aarch64-apple-darwin.tar.gz".to_owned(),
+            state: Some("starter".to_owned()),
+            updated_at: None,
+            size: Some(0),
+        });
+        let releases = [
+            stable_release_for("v0.6.0", &linux_only),
+            stable_release("v0.5.0"),
+            starter_mac,
+            stable_release_for("v0.4.3", &linux_only),
+            stable_release("v0.4.2"),
+        ];
+        let mac_decision = evaluate_stable("0.4.1", &releases, mac).unwrap();
+        assert_eq!(
+            mac_decision.compatible.unwrap().version,
+            Version::new(0, 4, 2)
+        );
+        assert_eq!(
+            mac_decision.breaking.unwrap().version,
+            Version::new(0, 5, 0)
+        );
+
+        // Linux sees v0.4.4 as compatible and v0.6.0 as breaking immediately.
+        let linux_decision =
+            evaluate_stable("0.4.1", &releases, "x86_64-unknown-linux-gnu").unwrap();
+        assert_eq!(
+            linux_decision.compatible.unwrap().version,
+            Version::new(0, 4, 4)
+        );
+        assert_eq!(
+            linux_decision.breaking.unwrap().version,
+            Version::new(0, 6, 0)
+        );
+    }
+
+    #[test]
     fn stable_admission_never_downgrades_from_edge_or_newer_version() {
+        let target = "aarch64-apple-darwin";
         let d = evaluate_stable(
             "0.4.0+edge.aaaaaaaaaaaa",
             &[stable_release("v0.4.0"), stable_release("v0.3.9")],
+            target,
         )
         .unwrap();
         assert!(d.compatible.is_none());
         assert!(d.breaking.is_none());
 
         // Switching edge -> stable still admits a strictly newer compatible stable release
-        let d = evaluate_stable("0.4.0+edge.aaaaaaaaaaaa", &[stable_release("v0.4.1")]).unwrap();
+        let d = evaluate_stable(
+            "0.4.0+edge.aaaaaaaaaaaa",
+            &[stable_release("v0.4.1")],
+            target,
+        )
+        .unwrap();
         assert_eq!(d.compatible.unwrap().version, Version::new(0, 4, 1));
     }
 

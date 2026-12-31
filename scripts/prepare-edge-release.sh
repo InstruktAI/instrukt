@@ -133,6 +133,7 @@ write_decision() {
         printf 'head_sha=%s\n' "$head_sha"
         printf 'tag_sha=%s\n' "$tag_sha"
         printf 'release_label=%s\n' "$label"
+        printf 'release_version=%s\n' "$release_version"
     } >> "$output"
 }
 
@@ -156,11 +157,43 @@ version_for_commit() {
     vdir="$tmp/version-$commit"
     mkdir -p "$vdir"
     git show "$commit:Cargo.toml" > "$vdir/Cargo.toml" 2>/dev/null || return 1
-    (cd "$vdir" && "$script_dir/workspace-version.sh")
+    ws_ver=$(cd "$vdir" && "$script_dir/workspace-version.sh")
+    [ -n "$ws_ver" ] || return 1
+    # Floor the edge numeric core at the highest canonical vX.Y.Z release tag
+    # reachable from commit so edge never stalls behind newer stable releases.
+    git tag --merged "$commit" --list 'v*' 2>/dev/null | awk -v base="$ws_ver" '
+        function parse(s, a) {
+            if (s !~ /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/) return 0
+            split(s, a, ".")
+            return 1
+        }
+        function gt(a, b) {
+            if (a[1] + 0 != b[1] + 0) return a[1] + 0 > b[1] + 0
+            if (a[2] + 0 != b[2] + 0) return a[2] + 0 > b[2] + 0
+            return a[3] + 0 > b[3] + 0
+        }
+        BEGIN {
+            best = base
+            parse(best, best_parts)
+        }
+        {
+            if (substr($0, 1, 1) != "v") next
+            cand = substr($0, 2)
+            if (!parse(cand, cand_parts)) next
+            if (gt(cand_parts, best_parts)) {
+                best = cand
+                best_parts[1] = cand_parts[1]
+                best_parts[2] = cand_parts[2]
+                best_parts[3] = cand_parts[3]
+            }
+        }
+        END { print best }
+    '
 }
 
-# Observe origin/main and refs/tags/edge once each.
-git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main || fail 'cannot fetch origin main'
+# Observe origin/main (with canonical v* release tags for version flooring)
+# and refs/tags/edge once each.
+git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main +refs/tags/v*:refs/tags/v* || fail 'cannot fetch origin main'
 git_observations=$((git_observations + 1))
 main_sha=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}') || fail 'cannot resolve origin/main'
 is_sha "$main_sha" || fail "unexpected origin/main revision: $main_sha"
@@ -229,10 +262,12 @@ if [ "$mode" = select ]; then
     fi
 
     label=
+    release_version=
     if [ -n "$head_sha" ]; then
         if version=$(version_for_commit "$head_sha") && [ -n "$version" ]; then
             short=$(printf '%s' "$head_sha" | cut -c1-12)
             label=v$version-edge.$short
+            release_version=$version
         elif [ "$publish" = true ]; then
             write_observation_summary edge_prepare 'missing-workspace-version'
             fail "no [workspace.package] version in Cargo.toml at $head_sha"
@@ -276,8 +311,10 @@ else
 fi
 
 label=
+release_version=
 if version=$(version_for_commit "$head_sha") && [ -n "$version" ]; then
     label=v$version-edge.$short
+    release_version=$version
 elif [ "$publish" = true ]; then
     write_observation_summary edge_confirm 'missing-workspace-version'
     fail "no [workspace.package] version in Cargo.toml at $head_sha"

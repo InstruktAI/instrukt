@@ -23,6 +23,7 @@ reads it.
 | --- | --- |
 | `skills/instrukt/SKILL.md` | the cockpit skill |
 
+<!-- planned-change:numbered-release-per-platform -->
 - Its frontmatter carries only fields the Agent Skills specification
   defines: `name: instrukt`, `description`, `license: FSL-1.1-ALv2`,
   `compatibility` (needs the `instrukt` binary, which the skill installs, and
@@ -31,6 +32,17 @@ reads it.
 - `metadata.version` changes only in a release commit, so a release tag pins
   the skill and the binary of one release together
   (`project/instrukt/spec/feature/distribution/release-installer`).
+<!-- change:numbered-release-per-platform -->
+- Its frontmatter carries only fields the Agent Skills specification
+  defines: `name: instrukt`, `description`, `license: FSL-1.1-ALv2`, and
+  `compatibility` (needs the `instrukt` binary, which the skill installs, and
+  a POSIX shell).
+- The release tag `v<version>` points directly to the released `main` commit
+  without mutating `main`, so the cockpit skill is version-neutral: it installs
+  the newest verified `stable` binary available for the computer's platform and
+  reads the installed version from `instrukt status --json`
+  (`project/instrukt/spec/feature/distribution/release-installer`).
+<!-- /planned-change:numbered-release-per-platform -->
 - The repository holds no plugin manifest, marketplace file or hook for any
   agent CLI.
 
@@ -60,11 +72,20 @@ doing on this computer, including when instrukt is not installed or not set
 up yet, and that `instrukt -h` lists the commands. Every visit runs the same
 way, whatever was done before:
 
+<!-- planned-change:numbered-release-per-platform -->
 1. **Read the state.** Run `instrukt status --json`
    (`project/instrukt/spec/feature/publication/instrukt-status`).
    When there is no binary, install it with the release installer pinned to
    the skill's `metadata.version`, then read the state. When the binary is
    older than the skill's release, say so and offer the same pinned install.
+<!-- change:numbered-release-per-platform -->
+1. **Read the state.** Run `instrukt status --json`
+   (`project/instrukt/spec/feature/publication/instrukt-status`).
+   When there is no binary, install the newest verified `stable` release for
+   the computer through the release installer, then read the state. For
+   reconfiguration, read the configuration skill matching the installed
+   binary's `v<version>` (or `main` when running `edge` or a development build).
+<!-- /planned-change:numbered-release-per-platform -->
 2. **Act on what the human asked**, against that state:
    - **Adopt this repository.** When status reports it adopted, say so and
      what it publishes. Otherwise run `instrukt init` and show what it wrote and
@@ -139,11 +160,19 @@ Once the computer is set up, the global agent files sync renders
 session about instrukt's documentation; the skill stays the way in for
 changing instrukt.
 
+<!-- planned-change:numbered-release-per-platform -->
 ### Updates
 
 `npx skills add InstruktAI/instrukt@v<version> --skill instrukt -g -y` with a
 newer release replaces the installed skill; its cockpit then offers the
 matching binary. The skill never upgrades the binary on its own.
+<!-- change:numbered-release-per-platform -->
+### Updates
+
+`npx skills add InstruktAI/instrukt@v<version> --skill instrukt -g -y` with a
+newer release replaces the installed skill. The skill never upgrades an already
+installed binary on its own.
+<!-- /planned-change:numbered-release-per-platform -->
 
 ## Use cases
 
@@ -192,6 +221,7 @@ Then the agent reads the current state, asks for the new choice and changes inst
 And the skill itself is unchanged, and opening it again shows the new state
 ```
 
+<!-- planned-change:numbered-release-per-platform -->
 ### UC-CP6: A developer who installed the skill first still gets the binary
 
 ```gherkin
@@ -199,6 +229,15 @@ Given a developer installed the instrukt skill but not the instrukt binary
 When they ask their agent anything about instrukt
 Then the agent installs the binary of the skill's release and reports instrukt's state
 ```
+<!-- change:numbered-release-per-platform -->
+### UC-CP6: A developer who installed the skill first still gets the binary
+
+```gherkin
+Given a developer installed the instrukt skill but not the instrukt binary
+When they ask their agent anything about instrukt
+Then the agent installs the newest verified stable binary for their platform and reports instrukt's state
+```
+<!-- /planned-change:numbered-release-per-platform -->
 
 ## Known caveats
 

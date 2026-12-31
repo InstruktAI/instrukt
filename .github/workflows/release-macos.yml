@@ -1,0 +1,65 @@
+# Reusable per-tag macOS verification, build, and append-only join workflow
+# called by release.yml for each published stable release lacking a verified
+# aarch64-apple-darwin archive (project/instrukt/spec/domain/distribution).
+name: release-macos
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Published stable release tag (v<version>)
+        required: true
+        type: string
+      version:
+        description: Canonical stable SemVer (<version>)
+        required: true
+        type: string
+      commit:
+        description: Exact 40-character tagged commit SHA on origin/main
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    uses: ./.github/workflows/macos.yml
+    with:
+      ref: ${{ inputs.commit }}
+
+  build-macos:
+    needs: [macos]
+    if: ${{ !cancelled() && needs.macos.result == 'success' }}
+    uses: ./.github/workflows/build-release.yml
+    with:
+      targets: macos
+      release_label: ${{ inputs.tag }}
+      release_version: ${{ inputs.version }}
+      source_sha: ${{ inputs.commit }}
+
+  publish-macos:
+    needs: [macos, build-macos]
+    if: ${{ !cancelled() && needs.macos.result == 'success' && needs.build-macos.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Always run publication scripts from the trusted triggering main commit,
+      # treating the historical release tag and downloaded archive strictly as data.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: instrukt-${{ inputs.tag }}-aarch64-apple-darwin
+          path: ${{ runner.temp }}/macos-asset
+      - name: join macOS build onto published stable release
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_COMMIT: ${{ inputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp "${RUNNER_TEMP}/macos-asset/instrukt-${RELEASE_TAG}-aarch64-apple-darwin.tar.gz" .
+          scripts/publish-release.sh --join-macos
