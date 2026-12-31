@@ -3000,20 +3000,13 @@ fn refresh_via_rmcp(
             ));
         }
     };
-    let stored_issuer = if auth.metadata.issuer.is_some() {
-        Some(registration.issuer.clone())
-    } else {
-        oauth2::TokenUrl::new(auth.metadata.token_endpoint.clone())
-            .ok()
-            .map(|url| url.to_string())
-    };
     let stored = StoredCredentials::new(
         registration.client_id.clone(),
         Some(seed_token),
         Vec::new(),
         None,
     )
-    .with_issuer(stored_issuer);
+    .with_issuer(Some(registration.issuer.clone()));
     manager.set_credential_store(cred_store.clone());
     if let Err(error) = manager.configure_client(oauth_client_config(registration, client_secret)) {
         return RefreshOutcome::Failed(format!(
