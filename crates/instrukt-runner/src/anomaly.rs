@@ -290,9 +290,17 @@ fn reference_and_link(alert: &OperatorAlert) -> (String, Option<String>) {
     )
 }
 
-/// Free text is for connector delivery only.
-fn shell_operands(alert: &OperatorAlert) -> Vec<String> {
+/// Free text is for connector delivery only. For alerts originating on another
+/// computer, prefixes the reference operand with `computer:<id> ` when the
+/// reference does not already carry that computer identity.
+fn shell_operands(alert: &OperatorAlert, origin: Option<&OriginComputer>) -> Vec<String> {
     let (reference, link) = reference_and_link(alert);
+    let reference = match origin {
+        Some(origin) if !reference.contains(&origin.id) => {
+            format!("computer:{} {reference}", origin.id)
+        }
+        _ => reference,
+    };
     let mut operands = vec![reference];
     if let Some(link) = link {
         operands.push(link);
@@ -317,7 +325,8 @@ pub fn deliver(
 }
 
 /// Deliver `alert` via global `runner.notify`, attributing `origin` in
-/// connector messages when the alert originated on another computer.
+/// connector messages and shell-command references when the alert originated
+/// on another computer.
 pub(crate) fn deliver_with_origin(
     home: &Home,
     config: &Configuration,
@@ -333,7 +342,7 @@ pub(crate) fn deliver_with_origin(
     {
         Notify::Off | Notify::RuntimeDefault => Ok(DeliveryOutcome::Unconfigured),
         Notify::Command(command) => {
-            let owned = shell_operands(alert);
+            let owned = shell_operands(alert, origin);
             let operands: Vec<&str> = owned.iter().map(String::as_str).collect();
             let expanded = config
                 .expand(&command, env)
@@ -734,8 +743,16 @@ mod tests {
             deep_link: Some("https://example.test/threads/s1".into()),
         };
         assert_eq!(
-            shell_operands(&alert),
+            shell_operands(&alert, None),
             vec!["t3:s1", "https://example.test/threads/s1"]
+        );
+        let origin = super::OriginComputer::new("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Some("Build"));
+        assert_eq!(
+            shell_operands(&alert, Some(&origin)),
+            vec![
+                "computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb t3:s1",
+                "https://example.test/threads/s1"
+            ]
         );
     }
 
@@ -749,7 +766,33 @@ mod tests {
             summary: "Review backup".into(),
             deep_link: None,
         };
-        assert_eq!(shell_operands(&alert), vec![reference]);
+        assert_eq!(shell_operands(&alert, None), vec![reference]);
+        let origin = super::OriginComputer::new("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Some("Build"));
+        let already_attributed = OperatorAlert::Explicit {
+            reference: "computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            role: None,
+            home: None,
+            summary: "Review backup".into(),
+            deep_link: None,
+        };
+        assert_eq!(
+            shell_operands(&already_attributed, Some(&origin)),
+            vec!["computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+        );
+        let remote_session_request = OperatorAlert::Explicit {
+            reference: "t3:s9".into(),
+            role: None,
+            home: None,
+            summary: "$(touch pwned)".into(),
+            deep_link: Some("https://example.test/threads/s9".into()),
+        };
+        assert_eq!(
+            shell_operands(&remote_session_request, Some(&origin)),
+            vec![
+                "computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb t3:s9",
+                "https://example.test/threads/s9"
+            ]
+        );
     }
     #[test]
     fn shell_operands_omit_unsafe_deep_link() {
@@ -757,7 +800,7 @@ mod tests {
             reference: "t3:s2".into(),
             deep_link: Some("javascript:alert(1)".into()),
         };
-        assert_eq!(shell_operands(&alert), vec!["t3:s2"]);
+        assert_eq!(shell_operands(&alert, None), vec!["t3:s2"]);
     }
 
     #[test]

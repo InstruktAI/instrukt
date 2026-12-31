@@ -271,11 +271,14 @@ an explicit `runner.notify` route ignore or decline foreign occurrences.
 Foreign `outside-pr:` episodes are ignored so remote events cannot mutate a
 home computer's pull-request tracking state.
 
-Connector deliveries for remote build-computer alerts include the originating
-computer identity (and optional sanitized runtime display name when supplied),
-while shell-command mode keeps its strict `[reference, optional_link]` operand
-contract without passing free text (`sdlc/policy/security-awareness`). Local
-alert formatting stays unchanged.
+Every supported `runner.notify` route identifies the originating build computer
+for remote alerts: connector deliveries include a `Computer:` line carrying the
+originating computer identity (and optional sanitized runtime display name when
+supplied), while shell-command deliveries keep their strict
+`[reference, optional_link]` operand contract with no free text and carry the
+originating `computer:<id>` identity in the reference operand when the
+reference does not already name that computer (`sdlc/policy/security-awareness`).
+Local alert formatting and operands stay unchanged.
 <!-- /planned:cluster-operator-alert-routing -->
 
 ## Use cases
