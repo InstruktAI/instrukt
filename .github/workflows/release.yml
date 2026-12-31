@@ -48,6 +48,9 @@ permissions:
 jobs:
   linux-release:
     if: ${{ github.event_name == 'schedule' || github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: write
+      actions: read
     concurrency:
       group: ${{ inputs.operation == 'dry-run' && format('release-dry-run-{0}', github.run_id) || 'release-linux' }}
       cancel-in-progress: false
@@ -81,6 +84,8 @@ jobs:
   macos-join:
     needs: [plan-macos]
     if: ${{ !cancelled() && needs.plan-macos.result == 'success' && needs.plan-macos.outputs.has_pending == 'true' }}
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       max-parallel: 2
