@@ -63,10 +63,18 @@ are listed as configured responsibilities with the patterns they answer, not
 as self-service triggered procedures. Publication does not activate them while
 events are off.
 
+<!-- planned-change:cluster-operator-alert-routing -->
 The consumer excludes both disk pressure transitions before consulting
 published subscriptions. Neither an exact pattern nor a wildcard activates
 a procedure for them. The retained operator alert consumer handles the
 stall under `project/instrukt/spec/feature/runner/anomaly-notification`.
+<!-- change:cluster-operator-alert-routing -->
+The consumer excludes both disk pressure transitions and
+`runner.operator_anomaly_reported` before consulting published subscriptions.
+Neither an exact pattern nor a wildcard activates a procedure for them. The
+retained operator alert consumer handles disk pressure stalls and reported
+runner anomalies under `project/instrukt/spec/feature/runner/anomaly-notification`.
+<!-- /planned-change:cluster-operator-alert-routing -->
 
 When a scheduled-procedure due `state` event emitted by task timing
 (`project/instrukt/spec/feature/runner/task-timing`, Scheduled procedures)
@@ -82,9 +90,16 @@ home (`project/instrukt/principle/one-home-per-concern`). If the referenced
 procedure is absent from the published index or pending-only, activation
 records a visible failure without substituting another procedure or home.
 
+<!-- planned-change:cluster-operator-alert-routing -->
 When any other admitted domain event (excluding `unknown` origin, disk
 headroom transitions, `runner.company_procedure_due`, and structurally
 excluding `INSTRUKT_CONVERSATIONS`) carries a `company:<name>` origin, the
+<!-- change:cluster-operator-alert-routing -->
+When any other admitted domain event (excluding `unknown` origin, disk
+headroom transitions, `runner.operator_anomaly_reported`,
+`runner.company_procedure_due`, and structurally excluding
+`INSTRUKT_CONVERSATIONS`) carries a `company:<name>` origin, the
+<!-- /planned-change:cluster-operator-alert-routing -->
 consumer also matches every enabled (`enabled: true` or omitted) entry
 declaring `subscriptions` in that company's admitted committed default-branch
 `company.yaml` `procedures` map
