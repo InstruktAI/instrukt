@@ -371,7 +371,7 @@ impl Committed {
                             &relative,
                             PublicationError::Io {
                                 path,
-                                source: error.into(),
+                                source: crate::fsx::walk_error_into_io(error),
                             },
                         )?;
                         continue;
@@ -651,7 +651,7 @@ fn links_inside(root: &Path, folder: &str) -> Result<Vec<String>, PublicationErr
     {
         let entry = entry.map_err(|err| PublicationError::Io {
             path: err.path().unwrap_or(&dir).to_path_buf(),
-            source: err.into(),
+            source: crate::fsx::walk_error_into_io(err),
         })?;
         if entry.file_type().is_symlink()
             && let Ok(rel) = entry.path().strip_prefix(root)

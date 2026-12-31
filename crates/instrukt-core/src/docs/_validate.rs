@@ -1013,7 +1013,7 @@ fn published_references(
         {
             let entry = entry.map_err(|err| DocsError::Walk {
                 path: err.path().unwrap_or(&dir).to_path_buf(),
-                message: err.to_string(),
+                message: crate::fsx::walk_error_message(&err),
             })?;
             if !entry.file_type().is_file() || entry.path().extension().is_none_or(|e| e != "md") {
                 continue;
@@ -1306,7 +1306,7 @@ fn home_procedure_states(corpus: &Corpus) -> Result<Vec<ProcedureState>, DocsErr
                 Err(err) => {
                     return Err(DocsError::Walk {
                         path: err.path().unwrap_or(&root).to_path_buf(),
-                        message: err.to_string(),
+                        message: crate::fsx::walk_error_message(&err),
                     });
                 }
             };

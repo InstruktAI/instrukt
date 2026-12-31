@@ -442,7 +442,7 @@ fn tree(root: &Path) -> Result<std::collections::BTreeMap<PathBuf, Entry>, Publi
     for entry in walkdir::WalkDir::new(root).min_depth(1) {
         let entry = entry.map_err(|err| PublicationError::Io {
             path: root.to_path_buf(),
-            source: err.into(),
+            source: crate::fsx::walk_error_into_io(err),
         })?;
         let io = |source| PublicationError::Io {
             path: entry.path().to_path_buf(),

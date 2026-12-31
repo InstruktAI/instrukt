@@ -173,7 +173,10 @@ impl<'a> Workspaces<'a> {
             let entry = entry.map_err(|error| {
                 Error::invalid(
                     &workspace.path,
-                    format!("file listing unavailable: {error}"),
+                    format!(
+                        "file listing unavailable: {}",
+                        crate::fsx::walk_error_message(&error)
+                    ),
                 )
             })?;
             let relative = entry

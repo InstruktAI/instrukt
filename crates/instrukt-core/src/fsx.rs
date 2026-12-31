@@ -589,6 +589,26 @@ fn open_lock_file(path: &Path) -> Result<File, FsError> {
     .map_err(wrap)
 }
 
+/// Formats a `walkdir::Error` including its underlying OS I/O cause.
+///
+/// `walkdir` 3's `Display` implementation omits the underlying `io::Error`,
+/// so callers rendering a walk failure as text format the cause explicitly.
+pub(crate) fn walk_error_message(err: &walkdir::Error) -> String {
+    match err.io_error() {
+        Some(io) => format!("{err}: {io}"),
+        None => err.to_string(),
+    }
+}
+
+/// Converts a `walkdir::Error` into an `io::Error` whose `Display` preserves
+/// the underlying OS cause (falling back to `io::Error::other` for symlink
+/// loop errors that carry no `io::Error`).
+pub(crate) fn walk_error_into_io(err: walkdir::Error) -> io::Error {
+    let fallback = err.to_string();
+    err.into_io_error()
+        .unwrap_or_else(|| io::Error::other(fallback))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -767,5 +787,30 @@ mod tests {
         let file = dir.path().join("not-a-dir");
         std::fs::write(&file, b"x").unwrap();
         assert!(!dir_writable(&file.join("child")));
+    }
+
+    #[test]
+    fn walk_error_helpers_preserve_underlying_os_cause() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("does-not-exist");
+
+        let err = walkdir::WalkDir::new(&missing)
+            .into_iter()
+            .next()
+            .unwrap()
+            .unwrap_err();
+        let expected_os = err.io_error().unwrap().to_string();
+        let message = walk_error_message(&err);
+        assert!(
+            message.contains(&expected_os),
+            "walk_error_message dropped OS cause `{expected_os}`: `{message}`"
+        );
+
+        let io = walk_error_into_io(err);
+        assert_eq!(io.kind(), io::ErrorKind::NotFound);
+        assert!(
+            io.to_string().contains(&expected_os),
+            "walk_error_into_io dropped OS cause `{expected_os}`: `{io}`"
+        );
     }
 }

@@ -131,7 +131,7 @@ fn index_files(repo_root: &Path) -> Result<Vec<(String, PathBuf)>, DocsError> {
     for entry in walker {
         let entry = entry.map_err(|err| DocsError::Walk {
             path: err.path().unwrap_or(&docs).to_path_buf(),
-            message: err.to_string(),
+            message: crate::fsx::walk_error_message(&err),
         })?;
         if !entry.file_type().is_file() || entry.file_name() != INDEX_FILE {
             continue;
