@@ -15,8 +15,9 @@ use instrukt_outside::{
 };
 use jiff::{SignedDuration, Timestamp};
 
-use super::_admit::ReleaseRecord;
+use super::_admit::{ReleaseRecord, has_target_release_assets, parse_stable_tag};
 use super::_state::SelfUpdateState;
+use super::host_target_triple;
 
 /// Canonical GitHub repository polled for official `instrukt` releases.
 pub const RELEASE_REPOSITORY: &str = "InstruktAI/instrukt";
@@ -318,10 +319,11 @@ fn fetch_once(
         );
 
         if channel == ReleaseChannel::Stable {
+            let host_target = host_target_triple().ok();
             let mut all_releases = Vec::new();
             let mut page_url = endpoint;
             let mut page_etag: Option<String> = None;
-            let mut multipage = false;
+            let mut pages_fetched = 0usize;
             let mut next_poll_at = now + MIN_POLL_CADENCE;
 
             for page_idx in 0..MAX_STABLE_PAGES {
@@ -409,12 +411,27 @@ fn fetch_once(
                         };
                     }
                 };
+                let page_has_host_target = host_target.is_some_and(|target| {
+                    page_items.iter().any(|rel| {
+                        !rel.draft
+                            && !rel.prerelease
+                            && parse_stable_tag(&rel.tag_name).is_some()
+                            && has_target_release_assets(rel, target)
+                    })
+                });
                 all_releases.extend(page_items);
+                pages_fetched += 1;
+
+                // Stop as soon as a page carries a ready published stable
+                // release for this host target, keeping single-page polls O(1)
+                // with full ETag caching even when >100 historical releases exist.
+                if page_has_host_target {
+                    break;
+                }
 
                 let Some(next_url) = parse_next_link_url(&headers) else {
                     break;
                 };
-                multipage = true;
                 let remaining_zero = headers
                     .get("x-ratelimit-remaining")
                     .and_then(|v| v.to_str().ok())
@@ -428,9 +445,10 @@ fn fetch_once(
 
             return PollResult::Stable {
                 releases: all_releases,
-                // Withhold page-1 ETag whenever pagination was present so a
-                // later-page macOS backfill is never hidden behind 304.
-                etag: if multipage { None } else { page_etag },
+                // Withhold page-1 ETag only when multiple pages were fetched
+                // so later-page macOS backfills are never hidden behind 304,
+                // while normal single-page polls keep 304 conditional caching.
+                etag: if pages_fetched > 1 { None } else { page_etag },
                 next_poll_at,
             };
         }

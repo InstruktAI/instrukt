@@ -733,6 +733,97 @@ fn publish_linux_refuses_off_main_commit_and_already_published_tag() {
 }
 
 #[test]
+fn plan_macos_bounds_per_run_count_and_skips_releases_past_age_window() {
+    let mut env = TestEnv::new();
+    let calls = env.path("gh-calls");
+    let (releases_file, _assets_store) = install_gh_stub(&mut env, &calls, "[]");
+    let remote = env.bare_remote("origin");
+    let (repo, head_sha) = seed_workspace_repo(&env, &remote, "macos-bounds", "0.1.0");
+
+    for tag in ["v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0"] {
+        env.git(
+            &remote,
+            ["update-ref", &format!("refs/tags/{tag}"), &head_sha],
+        );
+    }
+    let linux_only_assets = |tag: &str| {
+        serde_json::json!([
+            {"id": 1, "name": "SHA256SUMS", "state": "uploaded", "updated_at": "2026-12-30T00:00:00Z"},
+            {"id": 2, "name": format!("instrukt-{tag}-x86_64-unknown-linux-gnu.tar.gz"), "state": "uploaded", "updated_at": "2026-12-30T00:00:00Z"},
+            {"id": 3, "name": format!("instrukt-{tag}-aarch64-unknown-linux-gnu.tar.gz"), "state": "uploaded", "updated_at": "2026-12-30T00:00:00Z"}
+        ])
+    };
+    // v0.1.0 was published 20 days before RELEASE_NOW (> 14-day default window);
+    // v0.4.0, v0.3.0, v0.2.0 are within the window, capped to 2 by RELEASE_MAX_MACOS_PER_RUN=2.
+    std::fs::write(
+        &releases_file,
+        serde_json::json!([
+            {"id": 1, "tag_name": "v0.1.0", "draft": false, "prerelease": false, "published_at": "2026-12-10T00:00:00Z", "assets": linux_only_assets("v0.1.0")},
+            {"id": 2, "tag_name": "v0.2.0", "draft": false, "prerelease": false, "published_at": "2026-12-28T00:00:00Z", "assets": linux_only_assets("v0.2.0")},
+            {"id": 3, "tag_name": "v0.3.0", "draft": false, "prerelease": false, "published_at": "2026-12-29T00:00:00Z", "assets": linux_only_assets("v0.3.0")},
+            {"id": 4, "tag_name": "v0.4.0", "draft": false, "prerelease": false, "published_at": "2026-12-30T00:00:00Z", "assets": linux_only_assets("v0.4.0")}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let plan_out = env.path("plan-bounds.out");
+    let plan = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("plan-release.sh"))
+        .arg("--plan-macos")
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .env("GITHUB_OUTPUT", &plan_out)
+        .env("RELEASE_NOW", "2026-12-31T00:00:00Z")
+        .env("RELEASE_MAX_MACOS_PER_RUN", "2")
+        .output()
+        .unwrap();
+    assert!(
+        plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let kv = parse_github_output(&plan_out);
+    assert_eq!(kv["has_pending"], "true");
+    let matrix: serde_json::Value = serde_json::from_str(&kv["matrix"]).unwrap();
+    assert_eq!(
+        matrix,
+        serde_json::json!([
+            {"tag": "v0.4.0", "version": "0.4.0", "commit": head_sha},
+            {"tag": "v0.3.0", "version": "0.3.0", "commit": head_sha}
+        ])
+    );
+
+    // Raising the per-run cap to 5 still excludes 20-day-old v0.1.0 under the 14-day default window.
+    let plan_age_out = env.path("plan-age.out");
+    let plan_age = env
+        .command(Path::new("/bin/sh"), repo.path())
+        .arg(repo_script("plan-release.sh"))
+        .arg("--plan-macos")
+        .env("GITHUB_REPOSITORY", "fixture/project")
+        .env("GITHUB_OUTPUT", &plan_age_out)
+        .env("RELEASE_NOW", "2026-12-31T00:00:00Z")
+        .env("RELEASE_MAX_MACOS_PER_RUN", "5")
+        .output()
+        .unwrap();
+    assert!(
+        plan_age.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan_age.stderr)
+    );
+    let kv_age = parse_github_output(&plan_age_out);
+    let matrix_age: serde_json::Value = serde_json::from_str(&kv_age["matrix"]).unwrap();
+    assert_eq!(
+        matrix_age,
+        serde_json::json!([
+            {"tag": "v0.4.0", "version": "0.4.0", "commit": head_sha},
+            {"tag": "v0.3.0", "version": "0.3.0", "commit": head_sha},
+            {"tag": "v0.2.0", "version": "0.2.0", "commit": head_sha}
+        ])
+    );
+}
+
+#[test]
 fn prepare_edge_release_floors_version_at_highest_reachable_stable_tag() {
     let mut env = TestEnv::new();
     let remote = env.bare_remote("origin");

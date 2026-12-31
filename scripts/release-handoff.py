@@ -212,6 +212,8 @@ def _inspect_releases(releases_path: Path, ls_remote_tags_path: Path) -> int:
             and has_sums
             and (not sums_updated_at or not macos_updated_at or macos_updated_at > sums_updated_at)
         )
+        published_raw = item.get("published_at")
+        published_at = published_raw if isinstance(published_raw, str) else ""
         published_stable.append(
             (
                 parsed,
@@ -219,6 +221,7 @@ def _inspect_releases(releases_path: Path, ls_remote_tags_path: Path) -> int:
                     "tag": tag,
                     "version": tag[1:],
                     "commit": commit,
+                    "published_at": published_at,
                     "needs_macos": needs_macos,
                     "needs_sums_check": needs_sums_check,
                 },

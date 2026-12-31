@@ -2318,6 +2318,87 @@ fn stable_self_update_paginates_releases_beyond_first_page_and_withholds_page1_e
 }
 
 #[test]
+fn stable_self_update_stops_after_page1_when_host_target_present_and_keeps_etag() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
+    let call_log = env.path("install-calls.log");
+
+    let candidate = next_patch_version()?;
+    let tag = format!("v{candidate}");
+    let (archive_name, archive_bytes, sha256) =
+        build_release_archive(&candidate, &stub_binary(&candidate, &call_log))?;
+    publish_release(
+        &fake,
+        &tag,
+        archive_name.clone(),
+        archive_bytes,
+        format!("{sha256}  {archive_name}\n"),
+        Some("2030-01-01T10:00:00Z"),
+    )?;
+
+    let page2_url = format!(
+        "{}/repos/{RELEASE_REPOSITORY}/releases?per_page=100&page=2",
+        fake.url()
+    );
+    // Page 1 carries a ready host-target release AND a Link rel="next" header
+    // (simulating >100 historical releases). Polling must stop after page 1
+    // and retain page-1's ETag so subsequent idle polls stay 304 Not Modified.
+    fake.respond_once(
+        "GET",
+        &format!("/repos/{RELEASE_REPOSITORY}/releases"),
+        CannedResponse {
+            status: 200,
+            headers: vec![
+                ("ETag".into(), "\"page1-complete-etag\"".into()),
+                ("Link".into(), format!("<{page2_url}>; rel=\"next\"")),
+            ],
+            body: serde_json::json!([{
+                "tag_name": tag,
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {
+                        "name": "SHA256SUMS",
+                        "state": "uploaded",
+                        "browser_download_url": format!("{}/downloads/{RELEASE_REPOSITORY}/{tag}/SHA256SUMS", fake.url()),
+                    },
+                    {
+                        "name": archive_name,
+                        "state": "uploaded",
+                        "browser_download_url": format!("{}/downloads/{RELEASE_REPOSITORY}/{tag}/{archive_name}", fake.url()),
+                    }
+                ]
+            }]),
+        },
+    )?;
+
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+    env.run(env.home(), ["tick"]).success();
+    assert_eq!(run_version(&target_bin)?, format!("instrukt {candidate}"));
+
+    let release_requests: Vec<_> = fake
+        .requests()?
+        .into_iter()
+        .filter(|req| req.path.ends_with("/releases"))
+        .collect();
+    assert_eq!(
+        release_requests.len(),
+        1,
+        "poller must stop after page 1 when page 1 already carries a host-target release: {release_requests:?}"
+    );
+    let state: SelfUpdateState = serde_json::from_slice(&std::fs::read(
+        env.instrukt_home().join("state/self-update.json"),
+    )?)?;
+    assert_eq!(
+        state.etag.as_deref(),
+        Some("\"page1-complete-etag\""),
+        "page-1 ETag must be preserved when polling stops at page 1"
+    );
+    Ok(())
+}
+
+#[test]
 fn local_edge_build_floors_version_at_highest_reachable_stable_tag() -> Result<()> {
     let mut env = TestEnv::new();
     let fake = crate::common::github::start();

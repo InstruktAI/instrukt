@@ -251,6 +251,22 @@ the `skills` command installs.
     never changes release notes, `latest`, the tag, or published Linux builds.
     A run in which any check, build, or publication failed or never got a runner
     ends as a failed run even when Linux published.
+  - **Nightly `stable` macOS catch-up cost** (`sdlc/policy/outside-call-cost`).
+    When nothing is pending (idle), `plan-macos` makes `P` GitHub Releases list
+    requests (`per_page=100`, 1 request while `<= 100` releases exist), 1
+    `git ls-remote`, and 1 `git fetch` of `origin/main`, with 0 `SHA256SUMS`
+    downloads and 0 macOS suite or build runs. Per pending release, the run
+    executes 1 hosted macOS suite, 1 macOS release build, and 1 append-only
+    join (`P` list requests, 1 `SHA256SUMS` download, 1 archive upload, 2
+    checksum uploads, and 1 `SHA256SUMS.next` deletion), plus 1 planning
+    `SHA256SUMS` download only when `macos_updated_at > sums_updated_at`.
+    Growth is bounded per run by `RELEASE_MAX_MACOS_PER_RUN` (default `5`,
+    newest-first, `max-parallel: 2`) and bounded per release by the automatic
+    catch-up age window `RELEASE_MACOS_MAX_AGE_DAYS` (default `14` days from
+    `published_at`, `0` to disable on explicit backfill), so an immutable
+    release commit whose macOS suite fails permanently stops consuming nightly
+    runs after 14 days without extra durable state; a code fix ships as a newer
+    release.
 <!-- /planned-change:numbered-release-per-platform -->
   - The `edge` prerelease never becomes GitHub's latest release. A refresh,
     nightly or dispatched on `main`, selects at most one candidate; a

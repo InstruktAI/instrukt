@@ -38,6 +38,8 @@ input_version=${INPUT_VERSION:-}
 input_summary=${INPUT_SUMMARY:-}
 base_ref=${RELEASE_BASE_REF:-main}
 max_macos_per_run=${RELEASE_MAX_MACOS_PER_RUN:-5}
+max_macos_age_days=${RELEASE_MACOS_MAX_AGE_DAYS:-14}
+release_now=${RELEASE_NOW:-}
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 
@@ -123,10 +125,37 @@ git fetch --no-tags --quiet origin "refs/heads/$base_ref" \
     || fail "cannot fetch origin/$base_ref"
 main_sha=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || fail "cannot resolve origin/$base_ref"
 
-python3 -I -c '
+python3 -I - "$tmp/state.json" "$max_macos_age_days" "$release_now" > "$tmp/candidates.tsv" <<'PY'
+from datetime import datetime, timezone
 import json, sys
+
 state = json.load(open(sys.argv[1], encoding="utf-8"))
+try:
+    max_age_days = int(sys.argv[2])
+except ValueError as exc:
+    raise SystemExit(f"RELEASE_MACOS_MAX_AGE_DAYS must be an integer: {exc}") from exc
+if max_age_days < 0:
+    raise SystemExit("RELEASE_MACOS_MAX_AGE_DAYS must be >= 0")
+
+now_raw = sys.argv[3].strip()
+if now_raw:
+    now = datetime.fromisoformat(now_raw.replace("Z", "+00:00"))
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+else:
+    now = datetime.now(timezone.utc)
+
 for item in state["published_stable"]:
+    pub_raw = item.get("published_at") or ""
+    if max_age_days > 0 and isinstance(pub_raw, str) and pub_raw:
+        try:
+            pub_dt = datetime.fromisoformat(pub_raw.replace("Z", "+00:00"))
+            if pub_dt.tzinfo is None:
+                pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+            if (now - pub_dt).total_seconds() > max_age_days * 86400:
+                continue
+        except ValueError:
+            pass
     print("\t".join([
         item["tag"],
         item["version"],
@@ -134,7 +163,7 @@ for item in state["published_stable"]:
         "true" if item["needs_macos"] else "false",
         "true" if item["needs_sums_check"] else "false",
     ]))
-' "$tmp/state.json" > "$tmp/candidates.tsv"
+PY
 
 : > "$tmp/selected.tsv"
 selected_count=0

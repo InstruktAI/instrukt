@@ -1782,13 +1782,27 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     filtering to non-draft, non-prerelease valid `v<major>.<minor>.<patch>`
     SemVer tags.
 <!-- change:numbered-release-per-platform -->
-  - On `stable`: `GET {api_url}/repos/InstruktAI/instrukt/releases?per_page=100`
-    (following GitHub pagination while unresolved candidates may remain on later
-    pages, bounded and metered, withholding the page-1 ETag whenever later pages
-    were consulted so backfills on older releases are never hidden by `304`),
+  - On `stable`: `GET {api_url}/repos/InstruktAI/instrukt/releases?per_page=100`,
     filtering to non-draft, non-prerelease valid `v<major>.<minor>.<patch>`
     SemVer tags that carry both `SHA256SUMS` and an uploaded archive for this
-    host's target.
+    host's target. Pagination stops as soon as a page yields a ready published
+    release for this host's target (bounded at `MAX_STABLE_PAGES = 10`,
+    metered, and URL-confined).
+    - **Stable polling cost** (`sdlc/policy/outside-call-cost`): when idle and
+      page 1 carries a host-target release, each due poll sends 1 conditional
+      `GET /releases?per_page=100` with `If-None-Match` and receives
+      `304 Not Modified` (0 charged requests per GitHub REST API conditional
+      request documentation), bounded by `MIN_POLL_CADENCE` (300 s, at most 12
+      polls per hour) and server `Retry-After` / `X-Poll-Interval`. Per change
+      on page 1 (new release or macOS join), the poll makes 1 charged `200`
+      list request plus at most 1 `SHA256SUMS` download and 1 archive download
+      when an update is admitted. Growth is `O(1)` (1 page, preserving page-1
+      ETag) with total historical releases whenever any of the newest 100
+      releases carries the host target; only while all newest `100 * k`
+      releases lack the host target does a poll follow `Link: rel="next"` onto
+      later pages up to `MAX_STABLE_PAGES` (10), withholding page-1's ETag
+      only while `pages_fetched > 1` (at most `k <= 10` charged list requests
+      per due poll until a host-target release appears on page 1 again).
 <!-- /planned-change:numbered-release-per-platform -->
   - On `edge`: `GET {api_url}/repos/InstruktAI/instrukt/releases/tags/edge`,
     requiring non-draft tag `edge` and reading its `SHA256SUMS` asset (the
