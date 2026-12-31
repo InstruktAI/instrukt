@@ -934,7 +934,7 @@ fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -
     } else {
         None
     };
-    let identity = delivery.unwrap_or_else(|| format!("{:x}", Sha256::digest(&bytes)));
+    let identity = delivery.unwrap_or_else(|| hex::encode(Sha256::digest(&bytes)));
     let claim = occurrence_id(&[
         &domain,
         protocol.as_str(),

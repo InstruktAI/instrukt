@@ -213,8 +213,8 @@ pub(crate) enum FeedbackRetirementSeek<'a> {
 }
 
 fn time_hashed_seek_key(now: Timestamp) -> String {
-    let digest = Sha256::digest(now.as_second().to_be_bytes());
-    format!("{FEEDBACK_KEY_PREFIX}{digest:x}")
+    let digest = hex::encode(Sha256::digest(now.as_second().to_be_bytes()));
+    format!("{FEEDBACK_KEY_PREFIX}{digest}")
 }
 
 fn load_retirement_page(

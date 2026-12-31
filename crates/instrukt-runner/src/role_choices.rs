@@ -138,7 +138,7 @@ fn choices(agents: &Agents, order: Option<&[ProfileName]>) -> Result<Choices, Co
         // order, so whether it does is part of its choices.
         let checks_work = agents.checks_work(role.unwrap_or(AgentsReconfigured::DEFAULT_ROLE));
         let text = serde_json::json!([candidates, checks_work]).to_string();
-        Ok(format!("{:x}", Sha256::digest(text.as_bytes())))
+        Ok(hex::encode(Sha256::digest(text.as_bytes())))
     };
     let mut choices = agents
         .roles

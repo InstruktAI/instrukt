@@ -144,7 +144,7 @@ pub(crate) const INPUT_WAIT_BOUND: jiff::SignedDuration = jiff::SignedDuration::
 pub(crate) const OVERSIZED: &str = "entry exceeds the delivery size limit";
 pub(crate) fn digest(content: &str) -> String {
     use sha2::{Digest, Sha256};
-    format!("sha256:{:x}", Sha256::digest(content.as_bytes()))
+    format!("sha256:{}", hex::encode(Sha256::digest(content.as_bytes())))
 }
 pub(crate) const MAX_ENTRIES: usize = 32;
 pub(crate) const MAX_MESSAGE_BYTES: usize = 64 * 1024;
