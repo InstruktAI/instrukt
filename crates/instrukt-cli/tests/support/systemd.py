@@ -2,7 +2,8 @@
 `loginctl` at the process boundary. Unit files are read from the user unit
 folder on `daemon-reload`; enabled, loaded and active are kept apart; a
 service's ExecStart runs with its Environment lines; `Restart=` and
-`RestartSec=` decide whether and when an exited process starts again.
+`RestartSec=` decide whether and when an exited process starts again. After a
+test kills a process, the test and not the time brings that restart due.
 Enabling a unit wants it from the targets its [Install] section names, and
 nothing else: a service without `WantedBy=default.target` is not enabled,
 and a timer is enabled when `timers.target` wants it. A started timer is
@@ -31,6 +32,8 @@ class Unit:
     pid: int | None = None
     enabled: bool = False
     due: float | None = None
+    # Between a test kill and the final step, only the test advances `due`.
+    controlled_restart: bool = False
     starts: int = 0
     wanted_by: list[str] = field(default_factory=list)
     timer: bool = False
@@ -62,6 +65,7 @@ def parse(path: str) -> Unit:
 
 def stop(unit: Unit) -> None:
     unit.due = None
+    unit.controlled_restart = False
     unit.armed = False
     if unit.pid is not None:
         try:
@@ -104,8 +108,15 @@ def supervise(units: dict[str, Unit]) -> None:
                 unit.pid = None
                 if unit.restart == "always":
                     unit.due = now + unit.restart_sec
-        elif unit.due is not None and now >= unit.due:
-            start(unit)
+        elif not unit.controlled_restart:
+            restart_if_due(unit, now)
+
+
+def restart_if_due(unit: Unit, now: float) -> bool:
+    if unit.due is None or now < unit.due:
+        return False
+    start(unit)
+    return True
 
 
 def reload(folder: str, units: dict[str, Unit]) -> None:
@@ -218,8 +229,20 @@ def handle(args: list[str], folder: str, units: dict[str, Unit], state: dict[str
             if each.enabled and ("timers.target" if each.timer else "default.target") in each.wanted_by:
                 start(each)
     elif operation == "kill-process":
+        result["ok"] = unit is not None and unit.pid is not None
         if unit is not None and unit.pid is not None:
+            unit.controlled_restart = True
             os.kill(unit.pid, signal.SIGKILL)
+    elif operation in ("step-restart", "step-and-resume"):
+        # Only supervise schedules a restart, after reaping the process.
+        result["ok"] = (
+            unit is not None
+            and unit.controlled_restart
+            and unit.due is not None
+            and restart_if_due(unit, unit.due)
+        )
+        if unit is not None and result["ok"]:
+            unit.controlled_restart = operation == "step-restart"
     elif operation == "inspect":
         result["pid"] = unit.pid if unit is not None else None
         result["enabled"] = unit is not None and unit.enabled

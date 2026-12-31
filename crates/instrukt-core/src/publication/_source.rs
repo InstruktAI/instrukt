@@ -13,7 +13,6 @@ use std::path::{Component, Path, PathBuf};
 use super::{_company_base, PublicationError};
 use crate::config::{self, COMPANY_DOCUMENT, CONFIG_FILE_NAME};
 use crate::docs::SourceFile;
-use crate::fsx::atomic_write;
 use crate::git;
 use crate::ids::{CommitSha, ProjectSlug};
 
@@ -563,13 +562,15 @@ impl Committed {
     }
 
     /// Writes every file below `dir`, which is empty and owned by the
-    /// caller.
+    /// caller, as [`super::_tree::stage_files`] does: the checkout ends with
+    /// the command that reads it, so nothing of it has to reach the disk.
     pub(super) fn materialize(&self, dir: &Path) -> Result<(), PublicationError> {
-        for (path, bytes) in &self.files {
-            let target = dir.join(safe_relative(path)?);
-            atomic_write(&target, bytes)?;
-        }
-        Ok(())
+        super::_tree::stage_files(
+            self.files
+                .iter()
+                .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
+            dir,
+        )
     }
 }
 

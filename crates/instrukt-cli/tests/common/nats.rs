@@ -322,6 +322,41 @@ impl NatsServer {
         });
     }
 
+    /// Has the server offer again, now, what reader `name` of `stream` has in
+    /// flight, as it does by itself once the reader's acknowledgement wait has
+    /// passed. For a reader whose runner died; the next runner restores the
+    /// wait. Each message counts one delivery more.
+    pub fn offer_again(&self, stream: &str, name: &str) {
+        self.run(async move |js| {
+            use futures_util::StreamExt;
+            let stream = js.get_stream(stream).await.unwrap();
+            let info = stream.consumer_info(name).await.unwrap();
+            let mut config = info.config;
+            config.ack_wait = Duration::from_millis(100);
+            stream.update_consumer(config).await.unwrap();
+            let reader: jetstream::consumer::PullConsumer =
+                stream.get_consumer(name).await.unwrap();
+            let offered: Vec<_> = reader
+                .batch()
+                .max_messages(info.num_ack_pending)
+                .expires(Duration::from_secs(5))
+                .messages()
+                .await
+                .unwrap()
+                .collect()
+                .await;
+            assert_eq!(offered.len(), info.num_ack_pending);
+            for message in offered {
+                message
+                    .unwrap()
+                    .ack_with(jetstream::AckKind::Nak(None))
+                    .await
+                    .unwrap();
+            }
+            js.client().flush().await.unwrap();
+        });
+    }
+
     /// The messages `stream` holds, oldest first; none when it does not exist.
     pub fn messages(&self, stream: &str) -> Vec<Vec<u8>> {
         self.run(async move |js| {

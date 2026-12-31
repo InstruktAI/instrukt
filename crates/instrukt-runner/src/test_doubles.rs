@@ -87,7 +87,12 @@ impl CompanyPorts for FakeCompanyPorts {
         Err(CompanyError("unused in test".into()))
     }
 
-    fn status(&self, _: &Home, _: Timestamp) -> Result<serde_json::Value, CompanyError> {
+    fn status(
+        &self,
+        _: &Home,
+        _: Timestamp,
+        _: Option<&instrukt_core::config::Admitted>,
+    ) -> Result<serde_json::Value, CompanyError> {
         Ok(serde_json::json!({}))
     }
 

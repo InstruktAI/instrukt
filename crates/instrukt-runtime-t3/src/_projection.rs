@@ -1215,8 +1215,23 @@ mod tests {
         let mut proj = base_projection();
         proj["runs"][0]["userMessageId"] = json!("typed-1");
         proj["runs"][1]["restartContinuationOfRunId"] = json!("run-1");
+        // The first run continues an earlier one: the work went on twice.
+        proj["runs"][0]["restartContinuationOfRunId"] = json!("run-0");
+        let mut earliest = proj["runs"][0].clone();
+        for (field, value) in [
+            ("id", json!("run-0")),
+            ("ordinal", json!(0)),
+            ("userMessageId", json!("cmd-0")),
+            ("restartContinuationOfRunId", Value::Null),
+        ] {
+            earliest[field] = value;
+        }
+        proj["runs"].as_array_mut().unwrap().insert(0, earliest);
         proj["messages"] = json!([
-            sent("cmd-1", "first turn", "run-1", "2026-11-28T09:50:00Z"),
+            sent("cmd-0", "first turn", "run-0", "2026-11-28T09:40:00Z"),
+            {"id": "cmd-1", "role": "user", "text": "continue", "runId": "run-1",
+             "createdAt": "2026-11-28T09:50:00Z", "createdBy": "system",
+             "creationSource": "server"},
             typed("typed-1", "check it", "run-1", "2026-11-28T09:50:30Z"),
             {"id": "cmd-2", "role": "user", "text": "continue", "runId": "run-2",
              "createdAt": "2026-11-28T10:00:00Z", "createdBy": "system",
@@ -1225,7 +1240,7 @@ mod tests {
         ]);
         let thread = decode_pair(proj, base_family("running")).unwrap();
         let active = thread.active_turn().unwrap();
-        assert_eq!(active.origin().map(InputId::as_str), Some("cmd-1"));
+        assert_eq!(active.origin().map(InputId::as_str), Some("cmd-0"));
         assert_eq!(typed_ids(active), ["typed-1", "typed-2"]);
     }
 

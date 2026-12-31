@@ -8,9 +8,10 @@ use instrukt_core::home::Home;
 use instrukt_core::ids::SessionRef;
 use instrukt_core::interfaces::CallerIdentityLookup;
 use instrukt_runtime::{
-    Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
-    InputObservation, InputState, ObservedTurn, Presence, ProviderSnapshot, RuntimeAdapter,
-    RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread, TurnState,
+    ActiveTurn, Capability, DeliveryRealization, DispatchError, ExecutionRootMode,
+    ExecutionRootStatus, InputObservation, InputState, ObservedTurn, Presence, ProviderSnapshot,
+    RuntimeAdapter, RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread,
+    TurnState,
 };
 use jiff::Timestamp;
 
@@ -28,6 +29,8 @@ pub(crate) struct StubAdapter {
     observe: Mutex<Result<InputState, ()>>,
     pub(crate) sent: Mutex<Vec<String>>,
     pub(crate) turns: Mutex<Vec<ObservedTurn>>,
+    /// The turn a running thread is in, when it says which.
+    pub(crate) active: Mutex<Option<ActiveTurn>>,
     /// The deep link the runtime gives for every thread.
     pub(crate) link: Mutex<Option<String>>,
     /// The state the thread is in from the second read on.
@@ -50,6 +53,7 @@ impl StubAdapter {
             observe: Mutex::new(observe),
             sent: Mutex::new(Vec::new()),
             turns: Mutex::new(Vec::new()),
+            active: Mutex::new(None),
             link: Mutex::new(None),
             after_first_read: Mutex::new(None),
             lose_next_acknowledgement: Mutex::new(false),
@@ -273,7 +277,11 @@ impl RuntimeAdapter for StubAdapter {
             session: session.clone(),
             project_id: created.then(|| PROJECT.into()),
             title: None,
-            lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(state, presence, None)?,
+            lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(
+                state,
+                presence,
+                locked(&self.active)?.clone(),
+            )?,
             branch: None,
             worktree: None,
             provider: None,

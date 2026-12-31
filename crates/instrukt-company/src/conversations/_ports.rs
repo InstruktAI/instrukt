@@ -507,7 +507,12 @@ impl CompanyPorts for AlertPorts {
             "handlers are not served by alert ports".into(),
         ))
     }
-    fn status(&self, _: &Home, _: Timestamp) -> Result<serde_json::Value, CompanyError> {
+    fn status(
+        &self,
+        _: &Home,
+        _: Timestamp,
+        _: Option<&Admitted>,
+    ) -> Result<serde_json::Value, CompanyError> {
         Err(CompanyError("status is not served by alert ports".into()))
     }
     fn role_sessions(
@@ -786,8 +791,13 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         ))
     }
 
-    fn status(&self, home: &Home, now: Timestamp) -> Result<serde_json::Value, CompanyError> {
-        let status = status_at(home, now).map_err(company_error)?;
+    fn status(
+        &self,
+        home: &Home,
+        now: Timestamp,
+        admitted: Option<&Admitted>,
+    ) -> Result<serde_json::Value, CompanyError> {
+        let status = status_at(home, now, admitted).map_err(company_error)?;
         serde_json::to_value(status).map_err(company_error)
     }
 

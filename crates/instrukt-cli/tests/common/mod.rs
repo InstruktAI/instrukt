@@ -244,6 +244,9 @@ pub struct TestEnv {
     vars: BTreeMap<String, String>,
     nats: std::sync::Mutex<Option<nats::NatsServer>>,
     readiness: std::sync::Mutex<Option<t3_readiness::Server>>,
+    /// The processes that ran before the fixture directory had a name.
+    #[cfg(target_os = "macos")]
+    older: std::collections::BTreeSet<Process>,
     /// Last, so any servers above are stopped before the directory they write
     /// into is removed; taken explicitly in [`Drop`] so removal errors surface.
     root: Option<TempDir>,
@@ -297,6 +300,8 @@ impl TestEnv {
     /// The test machine of `session`; `also_fenced` is appended to the
     /// session's own live fence.
     fn in_session(session: &Session, also_fenced: Vec<PathBuf>) -> Self {
+        #[cfg(target_os = "macos")]
+        let older = processes().unwrap();
         let root = tempfile::Builder::new()
             .prefix("instrukt-test-")
             .tempdir_in(&session.temp_dir)
@@ -429,6 +434,8 @@ impl TestEnv {
             vars,
             nats: std::sync::Mutex::new(None),
             readiness: std::sync::Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            older,
         }
     }
 
@@ -974,12 +981,39 @@ fn processes_busy(root: &Path, deadline: Instant) -> ProbeResult<Option<BusyReas
     Ok(None)
 }
 
+/// A process by its id and, where the system tells it, its start time: an id
+/// the system gives to another process later is another entry. The start time
+/// of another user's process is not told, a setuid program's included.
 #[cfg(target_os = "macos")]
-fn processes_busy(root: &Path, deadline: Instant) -> ProbeResult<Option<BusyReason>> {
+type Process = (i32, Option<(u64, u64)>);
+
+/// Every process on this computer.
+#[cfg(target_os = "macos")]
+fn processes() -> std::io::Result<std::collections::BTreeSet<Process>> {
+    Ok(darwin_libproc::all_pids()?
+        .into_iter()
+        .map(|pid| {
+            let started = darwin_libproc::task_all_info(pid)
+                .ok()
+                .map(|info| (info.pbsd.pbi_start_tvsec, info.pbsd.pbi_start_tvusec));
+            (pid, started)
+        })
+        .collect())
+}
+
+#[cfg(target_os = "macos")]
+fn processes_busy(
+    root: &Path,
+    older: &std::collections::BTreeSet<Process>,
+    deadline: Instant,
+) -> ProbeResult<Option<BusyReason>> {
     // Check working directories via darwin-libproc (covers SIP-protected system
     // binaries whose environment `ps -E` hides, as well as cleared-env helpers)
-    // and check argv + environment via `ps -axwwE` (covers processes whose cwd
+    // and check argv + environment via `ps -E` (covers processes whose cwd
     // lies outside the fixture or that reference the fixture only via env/argv).
+    // A process gets both as its program starts, and the fixture's name is made
+    // up when the fixture is, so `ps` is asked about the processes started since:
+    // listing every process of the computer takes it most of a test's ending.
     let this = std::process::id();
     let uid = rustix::process::getuid().as_raw();
     let gone_or_private = |e: &std::io::Error| {
@@ -1017,16 +1051,30 @@ fn processes_busy(root: &Path, deadline: Instant) -> ProbeResult<Option<BusyReas
             Err(error) => return Err(error).with_context(|| format!("read cwd of pid {pid}")),
         }
     }
-    ps_processes_busy(root, deadline, this)
+    let younger: Vec<String> = processes()
+        .context("enumerate processes")?
+        .difference(older)
+        .filter(|(pid, _)| *pid != 0 && u32::try_from(*pid) != Ok(this))
+        .map(|(pid, _)| pid.to_string())
+        .collect();
+    if younger.is_empty() {
+        return Ok(None);
+    }
+    ps_processes_busy(root, deadline, this, &["-p", &younger.join(",")])
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn processes_busy(root: &Path, deadline: Instant) -> ProbeResult<Option<BusyReason>> {
-    ps_processes_busy(root, deadline, std::process::id())
+    ps_processes_busy(root, deadline, std::process::id(), &["-ax"])
 }
 
 #[cfg(not(target_os = "linux"))]
-fn ps_processes_busy(root: &Path, deadline: Instant, this: u32) -> ProbeResult<Option<BusyReason>> {
+fn ps_processes_busy(
+    root: &Path,
+    deadline: Instant,
+    this: u32,
+    which: &[&str],
+) -> ProbeResult<Option<BusyReason>> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Ok(Some(BusyReason::Deadline));
@@ -1034,7 +1082,8 @@ fn ps_processes_busy(root: &Path, deadline: Instant, this: u32) -> ProbeResult<O
     // Clear `ps`'s own environment so it can never match its own process line.
     let output = Command::new(tool_executable("ps"))
         .env_clear()
-        .args(["-axwwE", "-o", "pid=,command="])
+        .args(["-wwE", "-o", "pid=,command="])
+        .args(which)
         .timeout(remaining)
         .output();
     let table = match output {
@@ -1047,7 +1096,13 @@ fn ps_processes_busy(root: &Path, deadline: Instant, this: u32) -> ProbeResult<O
     if Instant::now() >= deadline {
         return Ok(Some(BusyReason::Deadline));
     }
-    anyhow::ensure!(table.status.success(), "ps failed with {}", table.status);
+    // Asked about processes that have all ended, `ps` fails and says nothing.
+    let none_left = table.stdout.is_empty() && table.stderr.is_empty();
+    anyhow::ensure!(
+        table.status.success() || none_left && table.status.code() == Some(1),
+        "ps failed with {}",
+        table.status
+    );
     let name = root
         .file_name()
         .context("fixture root has no name")?
@@ -1084,7 +1139,11 @@ impl TestEnv {
         let mut quiet = false;
         let mut last_busy: Option<BusyReason> = None;
         while Instant::now() < deadline {
-            let busy = match processes_busy(&root, deadline)? {
+            #[cfg(target_os = "macos")]
+            let running = processes_busy(&root, &self.older, deadline)?;
+            #[cfg(not(target_os = "macos"))]
+            let running = processes_busy(&root, deadline)?;
+            let busy = match running {
                 Some(reason) => Some(reason),
                 None => hooks_busy(&hooks, deadline)?,
             };

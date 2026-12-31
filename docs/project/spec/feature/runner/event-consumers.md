@@ -99,7 +99,9 @@ kept by the endpoint's advisory stream, and the consumer parks that message with
 the failure "attempts ran out without an outcome". Under serialized
 single-in-flight mode, a message whose attempts ran out unparked (because its
 last attempt was cut off or the park of its final failure failed) is parked
-with that failure before the reader handles any later message; under
+with that failure before the reader handles any later message. A message whose
+park failed is handed back to the server at once, so its park is retried at the
+reader's next opportunity and not only after the 30,000 ms wait. Under
 keyed-concurrency mode, parking an unparked exhausted message is isolated to
 that message's own delivery path and never blocks unrelated keys. One that no
 later message follows is parked from the server's notice. Each park carries one

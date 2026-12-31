@@ -377,7 +377,6 @@ struct OAuthState {
     total_token_requests: usize,
     reject_refresh_result: bool,
     rejected_bearers: usize,
-    refresh_delay_ms: u64,
     expires_in: i64,
     omit_refresh_token: bool,
     userinfo_status: Option<u16>,
@@ -451,7 +450,6 @@ impl FakeOAuthMcp {
             total_token_requests: 0,
             reject_refresh_result: false,
             rejected_bearers: 0,
-            refresh_delay_ms: 0,
             expires_in: 3600,
             omit_refresh_token: false,
             userinfo_status: None,
@@ -811,13 +809,10 @@ impl FakeOAuthMcp {
                                     .unwrap();
                                 continue;
                             }
-                            let (delay_ms, forced_err, expires_in) = {
+                            let (forced_err, expires_in) = {
                                 let s = state.lock().unwrap();
-                                (s.refresh_delay_ms, s.refresh_error.clone(), s.expires_in)
+                                (s.refresh_error.clone(), s.expires_in)
                             };
-                            if delay_ms > 0 {
-                                std::thread::sleep(Duration::from_millis(delay_ms));
-                            }
                             if let Some((status_code, err_code)) = forced_err {
                                 let resp = json!({"error": err_code}).to_string();
                                 request
@@ -1231,10 +1226,6 @@ impl FakeOAuthMcp {
         g.hold_next = false;
         g.released = true;
         self.exchange_gate.cond.notify_all();
-    }
-
-    pub fn set_refresh_delay_ms(&self, ms: u64) {
-        self.state.lock().unwrap().refresh_delay_ms = ms;
     }
 
     pub fn set_expires_in(&self, secs: i64) {

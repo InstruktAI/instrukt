@@ -162,21 +162,6 @@ fn causes(report: &Report) -> BTreeMap<Subject, String> {
     causes
 }
 
-#[derive(Serialize)]
-pub struct Status {
-    pub enabled: Option<bool>,
-}
-pub fn status(home: &Home) -> Status {
-    let enabled = match Admitted::load(home) {
-        Ok(candidate) => Some(candidate.generation.thread_retention().is_some()),
-        Err(error) => {
-            tracing::warn!(event="thread_retention_admission_unavailable",%error);
-            None
-        }
-    };
-    Status { enabled }
-}
-
 pub struct Pass {
     home: Home,
     env: Env,

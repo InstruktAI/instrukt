@@ -406,7 +406,8 @@ async fn a_company_none_of_whose_profiles_fits_the_role_keeps_its_question_waiti
     assert_eq!(waiting.command, None);
     // The status that the operator's command prints names the waiting question
     // and why it waits.
-    let shown = instrukt_company::conversations::status_at(&company.home, AT)?
+    let admitted = instrukt_core::config::Admitted::load(&company.home)?.generation;
+    let shown = instrukt_company::conversations::status_at(&company.home, AT, Some(&admitted))?
         .conversations
         .ok_or("the state database is not readable")?;
     assert_eq!(shown.len(), 1);

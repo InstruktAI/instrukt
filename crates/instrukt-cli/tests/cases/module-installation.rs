@@ -2548,43 +2548,38 @@ impl ServiceManager {
             .as_u64()
             .unwrap()
     }
-    /// The service's process dies; the manager's own policy restarts it.
+    /// The service's process dies. The manager's own policy schedules its
+    /// restart, which the test brings due instead of waiting for it.
     fn kill(&self) {
         assert_eq!(self.request(&["kill-process", &self.unit])["ok"], true);
-        if cfg!(target_os = "macos") {
-            crate::fixtures::conversing::wait("launchd to reap the killed runner", || {
-                self.pid().is_none()
-            });
-        }
+        crate::fixtures::conversing::wait("the manager to reap the killed runner", || {
+            self.pid().is_none()
+        });
     }
     fn wait_for_failed_starts(&self, starts: u64) {
-        if cfg!(target_os = "macos") {
-            let step = || {
-                assert_eq!(
-                    self.request(&["step-restart", &self.unit])["ok"],
-                    true,
-                    "no pending KeepAlive restart with invalid configuration"
-                );
-            };
-            step();
-            crate::fixtures::conversing::wait("the first failed runner to exit", || {
-                self.pid().is_none()
-            });
-            step();
-        }
-        // Starts count before exec. Keep the invalid file until launchd reaps both.
+        let step = || {
+            assert_eq!(
+                self.request(&["step-restart", &self.unit])["ok"],
+                true,
+                "no pending restart with invalid configuration"
+            );
+        };
+        step();
+        crate::fixtures::conversing::wait("the first failed runner to exit", || {
+            self.pid().is_none()
+        });
+        step();
+        // Starts count before exec. Keep the invalid file until the manager reaps both.
         crate::fixtures::conversing::wait("two failed starts", || {
-            self.starts() >= starts + 2 && (!cfg!(target_os = "macos") || self.pid().is_none())
+            self.starts() >= starts + 2 && self.pid().is_none()
         });
     }
     fn resume_restarts(&self) {
-        if cfg!(target_os = "macos") {
-            assert_eq!(
-                self.request(&["step-and-resume", &self.unit])["ok"],
-                true,
-                "no pending KeepAlive restart to resume"
-            );
-        }
+        assert_eq!(
+            self.request(&["step-and-resume", &self.unit])["ok"],
+            true,
+            "no pending restart to resume"
+        );
     }
     /// The service stays registered with no process.
     fn hold(&self) {

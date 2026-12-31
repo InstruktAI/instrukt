@@ -1141,7 +1141,7 @@ async fn retain_pending_drops_expired_updates_with_anomaly_and_advances_to_fresh
 
     // Only the fresh message (update 801) was published; expired update 800 was NOT answered
     let msgs = publisher.messages();
-    let hosted = instrukt_company::conversations::status_at(&fx.home, fx.now()).ok();
+    let hosted = instrukt_company::conversations::status_at(&fx.home, fx.now(), None).ok();
     assert_eq!(
         msgs.len(),
         1,

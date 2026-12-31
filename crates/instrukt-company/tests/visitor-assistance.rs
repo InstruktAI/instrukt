@@ -2091,7 +2091,8 @@ email:
     let _ = h.current.offer(reloaded);
 
     // Operator status surfaces the missing prerequisite without disclosing secrets.
-    let st = status_at(&h.home, h.now())?;
+    let admitted = instrukt_core::config::Admitted::load(&h.home)?.generation;
+    let st = status_at(&h.home, h.now(), Some(&admitted))?;
     let chat_a_status = st
         .connectors
         .iter()

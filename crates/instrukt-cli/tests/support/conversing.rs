@@ -981,7 +981,13 @@ impl Company {
     /// installation each time. It proves nothing of what the operator sees.
     pub fn recorded_conversations(&self) -> Conversations {
         let home = Home::at_user_home(self.env.home().into());
-        let status = instrukt_company::conversations::status_at(&home, self.now()).unwrap();
+        let admitted = instrukt_core::config::Admitted::load(&home).ok();
+        let status = instrukt_company::conversations::status_at(
+            &home,
+            self.now(),
+            admitted.as_ref().map(|candidate| &candidate.generation),
+        )
+        .unwrap();
         Conversations {
             connectors: status.connectors,
             conversations: status.conversations.unwrap(),
