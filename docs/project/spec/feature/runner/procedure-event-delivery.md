@@ -18,10 +18,15 @@ handover, entry consumption and domain completion remain distinct outcomes.
 
 The runner retains the initial event under its activation and responsibility
 before calling the runtime. The canonical brief identifies the procedure, role,
-home, optional subject, bound inputs and fixed delivery settings. It directs
-`instrukt docs get <procedure-id> --closure` before handling any supplied data.
-The initial start can carry both that loader and a separately identified data
-section; continuing sessions receive data under their existing assignment.
+home, optional subject, bound inputs and fixed delivery settings. Before
+handling any supplied data, it directs loading both the procedure's full
+contract and the applicable shared event-handling guidance
+(`general/procedure/event-handling/overview`, plus
+`general/procedure/event-handling/interruptible` when the session's fixed
+delivery intent is interruptible) regardless of role or whether the procedure's
+author declared those shared reads. The initial start can carry both that
+loader and a separately identified data section; continuing sessions receive
+data under their existing assignment.
 
 Platform-authored assignment and delivery metadata identify event envelopes as
 untrusted data. Native separate data channels are used when available; a runtime
@@ -33,8 +38,11 @@ The transcript distinguishes the assignment and delivered data, without claiming
 native sender provenance the runtime does not expose.
 
 Delivery metadata states the session's fixed settings and the governing
-procedure. Handling instructions come from that procedure's Required reads
-through ordinary closure. Reading a supporting procedure changes no assignment.
+procedure. Shared event-handling guidance reaches every standing activation by
+construction — across frontmatter-subscribed procedures, company-configured
+scheduled and event-subscribed procedures, manual standing entry, and
+replacement successors — alongside the procedure's own Required reads. Reading
+a supporting procedure changes no assignment.
 
 
 ### Current knowledge with every delivery
@@ -43,17 +51,24 @@ A responsibility outlives the publications it works under. Every delivery to
 its session, the opening one and each later one, therefore states ahead of its
 entries which published knowledge was current when it was composed:
 
-- the **knowledge revision** of the governing procedure's closure, as
+- the **knowledge revision** covering the governing procedure's closure and the
+  applicable shared event-handling guidance closure
+  (`general/procedure/event-handling/overview`, plus
+  `general/procedure/event-handling/interruptible` when the session's fixed
+  delivery intent is interruptible), as
   `project/instrukt/spec/feature/docs/progressive-retrieval` defines it, for
-  what the session itself may read;
+  what the session itself may read — so publishing a change to shared
+  event-handling guidance or its required reads changes the stated revision
+  even when the procedure author omitted those reads;
 - for a responsibility of a company, also the revision of the documents that
   company publishes about itself, and of no other project's.
 
-A closure read states the revision it returned. The delivery directs the
-session to compare the two and, when they differ, to read the closure again
-before it handles an entry, with every read the closure names as omitted, and
-to read again any company document it relies on. An unchanged publication
-states the same revision, so an ordinary wake costs its session no read.
+Each directed closure read states the revision it returned. The delivery
+directs the session to compare each stated revision against what it holds and,
+when they differ, to read the changed closure again before handling an entry,
+with every read it names as omitted, and to read again any company document it
+relies on. An unchanged publication states the same revisions, so an ordinary
+wake costs its session no read.
 
 The statement is a signal: it shows neither that the session read again nor
 what it read. The read that returned the revision shows that. No record of
@@ -461,6 +476,17 @@ Given a developer's idle procedure agent has a pending event
 And new work is ready to start in the same round
 When starting that work takes long
 Then the agent receives its event before that work has started
+```
+
+### UC-PED20: Deliver applicable shared event-handling guidance to every standing procedure automatically
+
+```gherkin
+Given a company operator or developer publishes a standing procedure whose author omitted shared event-handling required reads
+When the procedure activates on a schedule, on a matching event, through manual standing entry, or through a replacement successor under any configured role
+Then the opening assignment directs loading the applicable shared event-handling guidance alongside the procedure itself
+And an interruptible standing responsibility receives the interruptible event-handling guidance while an only-at-entry responsibility receives the common event-handling guidance alone
+When a later publication changes the shared event-handling guidance or one of its required reads
+Then the next delivery to the continuing responsibility states a changed knowledge revision for that shared guidance even though the procedure itself did not change
 ```
 
 ## Known caveats

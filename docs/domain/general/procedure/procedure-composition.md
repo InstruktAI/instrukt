@@ -27,7 +27,7 @@ Keep every launch-root procedure (`role` and `subscriptions`) unambiguously owne
 4. **Factor large routes into on-demand sub-procedures.** Handling too large to stay a step in the entry procedure becomes a sub-procedure in the group folder the entry procedure heads, carrying none of the root frontmatter (`role`, `subscriptions`, `activation_trigger`).
    - The entry procedure's route instructs its agent to read the sub-procedure by ID only when that route is taken.
    - **Never list a sub-procedure in the entry procedure's `## Required reads`** (Required reads are inlined into every activation and validation rejects an entry procedure requiring its own sub-procedure).
-   - Shared handling that other procedures also use (such as event-handling instructions) stays a `Required read`. One agent then holds the shared focus of its role while event-specific handling enters awareness only when that event arrives (`general/principle/priming`).
+   - Shared handling that specific procedures opt into (such as `general/procedure/working-tools` or shared domain policies) stays a `Required read`, while standing activation delivers the applicable shared event-handling instructions automatically (`general/spec/snippet-authoring-schema`). One agent then holds the shared focus of its role while event-specific handling enters awareness only when that event arrives (`general/principle/priming`).
 
 ## Outputs
 

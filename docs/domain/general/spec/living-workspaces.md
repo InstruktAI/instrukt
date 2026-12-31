@@ -6,9 +6,14 @@ description: Route durable evolving work to scoped living workspaces, native wor
 
 ## What it is
 
-A living workspace holds evolving research, brainstorms, designs, comparisons
-and handoffs across sessions and checkouts. Its material is non-authoritative;
-canonical documentation carries the agreed contract
+A living workspace holds evolving research, brainstorms, designs, comparisons,
+and handoffs across sessions and checkouts, and — for procedures that opt in
+via `## Required reads` (primarily company procedures handling recurring
+external formats) — reusable on-demand working tools in a home's shared `tools`
+workspace (`general/procedure/working-tools`). In software projects, durable
+project automation belongs in the project's Git repository rather than a local
+workspace. Workspace material is non-authoritative; canonical documentation
+carries the agreed contract
 (`general/principle/documentation-first-development`).
 
 ## Canonical fields
@@ -59,3 +64,4 @@ extraction, rather than a workspace path as current truth
 ## See Also
 
 - [general/procedure/living-workspace](../procedure/living-workspace.md)
+- [general/procedure/working-tools](../procedure/working-tools.md)

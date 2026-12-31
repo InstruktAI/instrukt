@@ -213,12 +213,16 @@ thread. Newly initialized successor sessions
 use the current declaration. Publication changes do not reconfigure a running
 agent beneath its assignment (`general/principle/trust-and-guardrails`).
 
-A subscribed procedure explicitly declares its applicable shared event-handling
-instructions in Required reads. Publication and retrieval resolve those authored
-references through the ordinary dependency graph; delivery metadata supplies
-runtime settings rather than injecting documentation dependencies. Shared
-handling duties are conditional on the actual invocation and its fixed settings,
-including when the procedure is read inline
+Standing activation automatically delivers the applicable shared event-handling
+instructions (`general/procedure/event-handling/overview`, plus
+`general/procedure/event-handling/interruptible` when fixed delivery intent is
+interruptible) alongside the procedure itself and tracks their knowledge
+revision across deliveries, so authors of standing procedures do not need to
+repeat those reads in Required reads. Publication and plain `instrukt docs get`
+retrieval still resolve authored Required reads through the ordinary dependency
+graph without injecting documentation dependencies. Shared handling duties
+remain conditional on the actual invocation and its fixed settings, including
+when a procedure is read inline
 (`general/policy/referencing-doc-snippets`, `general/principle/priming`).
 
 ### Document structure

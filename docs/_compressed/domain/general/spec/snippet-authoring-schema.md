@@ -1,5 +1,5 @@
 ---
-source_sha256: 04a91d94e6d6f0fc2a64123cc5feb747150517415a579d70be8686393ad87eb0
+source_sha256: d57762699a0aba2342bf6578fce3c3433b2a0ff30b1638c734b668d3fc14822b
 model: gemini-4-neon
 ---
 - Feature specs MAY carry `binding_reservations: {UC-id: todo-slug}`; each entry owns one scenario binding independent of pending visibility; fold clears only delivered test bindings, retains others until attached tests deliver.
@@ -55,7 +55,7 @@ model: gemini-4-neon
 - `interruptible` = optional boolean subscribed procedures only, default `true`: ASAP next safe steering point where supported, else queued input now | earliest idle entry; false only-at-entry, finish undisturbed; shipped integrator/upstream-watch explicitly false.
 - delivery = always bounded batch, intent controls arrival; missing steering supported degradation not finding; adapter realizes intent via runtime capabilities; pending wakes/messages combine preserving distinct identities and bounded selection; queue-only max one waiting instrukt message/session, later input pending next combined message.
 - MUST fix delivery settings at initialization incl continuation after human settling standing thread; successors use current declaration, publication never reconfigures live assignment (`general/principle/trust-and-guardrails`).
-- MUST subscribed procedure explicitly declare applicable shared handling instructions in Required reads; publication/retrieval resolve ordinary dependency graph, delivery metadata runtime settings not injected dependencies; duties conditional on actual invocation/fixed settings incl inline read (`general/policy/referencing-doc-snippets`, `general/principle/priming`).
+- standing activation automatically delivers applicable shared event-handling instructions (`general/procedure/event-handling/overview`, plus `general/procedure/event-handling/interruptible` when fixed delivery intent is interruptible) alongside the procedure and tracks their knowledge revision across deliveries so authors of standing procedures do not repeat those reads in Required reads; publication and plain `instrukt docs get` still resolve authored Required reads through ordinary dependency graph without injecting doc dependencies; shared handling duties remain conditional on actual invocation and fixed settings incl inline read (`general/policy/referencing-doc-snippets`, `general/principle/priming`).
 ## Structure
 - MUST use H1 title with type suffix; effective sections via `instrukt docs schema <folder>`; H2 names constrained, internal subordinate headings free.
 - MUST put `## Required reads` immediately after H1, one reference/item: snippet id | bare domain (`- <domain>` = domain `expanded` set); same repo `- [<id>](<relative path>)` exact id text, referring-file-relative path naming working-tree file; other repo `- <id>`; resolution/hygiene id only, plain ids also accepted, validation checks link text/existence/confinement/id-file match; rendering strips links to `- <id>`; snippet path elsewhere = reference-by-path finding; `instrukt docs get <id>` names required reads, `--closure` renders them.

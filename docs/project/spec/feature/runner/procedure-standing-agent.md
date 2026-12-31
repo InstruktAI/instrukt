@@ -104,9 +104,11 @@ assignment facts. The durable native-ID binding, fixed-key launch replay and
 project/placement verification follow
 `project/instrukt/spec/feature/runner/session-continuity`. A failed send or
 observation retains pending work and the same target. Titles never select an
-actor or repair lost identity. The opening loader directs
-`instrukt docs get <procedure-id> --closure` before handling events; continuation
-retains its initialized role, home, subject, attendance and delivery facts.
+actor or repair lost identity. The opening loader directs loading the procedure
+and its applicable shared event-handling guidance under
+`project/instrukt/spec/feature/runner/procedure-event-delivery` before handling
+events; continuation retains its initialized role, home, subject, attendance
+and delivery facts.
 
 The thread title names its actor (`sdlc/principle/domain-driven-design`): the
 assignment's effective role alone for home identity, or `{role} · {subject}`

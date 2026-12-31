@@ -28,7 +28,10 @@ use crate::state::RunnerState;
 use crate::transport::{EventScope, EventTransport, TransportError};
 
 pub(crate) use _activation::consumer as activation_consumer;
-pub(crate) use _activation::{ACTIVATION_CONSUMER, REPLACEABLE, end_replaceable, subscriptions};
+pub(crate) use _activation::{
+    ACTIVATION_CONSUMER, REPLACEABLE, company_configured_declaration, end_replaceable,
+    subscriptions,
+};
 pub(crate) use _agents_reconfigured::consumer as agents_reconfigured_consumer;
 pub(crate) use _change_notices::{
     ChangeNoticeBox, ProjectNotices, consumer as change_notices_consumer,
