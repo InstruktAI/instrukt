@@ -646,8 +646,7 @@ impl OctocrabBuildError {
 
 fn octocrab_builder(base_uri: &str) -> octocrab::Result<BaseOctocrabBuilder> {
     // octocrab already sends `X-GitHub-Api-Version: 2022-11-28` via its built-in
-    // request headers; appending another via `add_header` creates a duplicate
-    // comma-joined header that GitHub rejects with 400 Bad Request.
+    // request headers, so it does not need to be set again here.
     octocrab::Octocrab::builder()
         .base_uri(base_uri)
         .map(|builder| {
