@@ -36,6 +36,9 @@ pub enum SectionChange {
     /// The file is a script for another interpreter, which cannot run the
     /// section; nothing was written.
     NotShell { interpreter: String },
+    /// The file is a shell script whose syntax could not be parsed safely, so
+    /// nothing was written.
+    Unparseable { reason: String },
 }
 
 /// One hook file and what happened to its section.
@@ -70,6 +73,11 @@ pub enum SectionStatus {
         line: usize,
         kind: EarlyExit,
     },
+    /// Shell syntax before the section could not be parsed, so reachability
+    /// cannot be verified.
+    Unparseable {
+        reason: String,
+    },
     Absent,
     /// The file's markers do not delimit one section.
     Damaged {
@@ -103,8 +111,8 @@ pub struct HooksStatus {
 
 impl HooksStatus {
     /// Whether every hook in use has a current, reachable, executable instrukt
-    /// section. Empty, absent, outdated, shadowed, damaged, or non-executable
-    /// sections fail this check.
+    /// section. Empty, absent, outdated, shadowed, unparseable, damaged, or
+    /// non-executable sections fail this check.
     pub fn all_current_and_executable(&self) -> bool {
         !self.hooks.is_empty()
             && self
@@ -280,6 +288,7 @@ pub fn hooks_status(home: &Home, cwd: &Path) -> Result<HooksStatus, RepositoryEr
                     line: site.line,
                     kind: site.kind,
                 },
+                Ok(SectionState::Unparseable { reason }) => SectionStatus::Unparseable { reason },
                 Ok(SectionState::Absent) => SectionStatus::Absent,
                 Err(err) => SectionStatus::Damaged {
                     reason: err.to_string(),
@@ -356,6 +365,11 @@ fn plan_install(file: &HookFile, hook: Hook) -> Result<Plan, RepositoryError> {
             text: Some(text),
             change: SectionChange::Written,
             before_early_exit: Some(before),
+        },
+        Installed::Unparseable { reason } => Plan {
+            text: None,
+            change: SectionChange::Unparseable { reason },
+            before_early_exit: None,
         },
     })
 }
@@ -498,6 +512,15 @@ mod tests {
                 SectionStatus::Shadowed {
                     line: 3,
                     kind: EarlyExit::Exit,
+                },
+                false
+            )])
+            .all_current_and_executable()
+        );
+        assert!(
+            !status_with(vec![hook(
+                SectionStatus::Unparseable {
+                    reason: "unexpected EOF".into(),
                 },
                 false
             )])

@@ -80,17 +80,22 @@ lint or test hooks; projects keep their own tooling.
   differs; otherwise changes nothing. Reinstalling is idempotent.
 <!-- change:hook-early-exit-shadowing -->
 - **A file without the section:** appends the section, leaving every existing
-  line as it was. When the file contains a top-level line that runs `exec`
-  (excluding redirection-only `exec`) or an unconditional top-level `exit`,
-  the section is inserted before the first such line — at the enclosing
-  top-level statement boundary so it is never placed inside a conditional
-  branch, loop, `case` arm, function, subshell, heredoc or multi-line string —
-  and install reports that it did so.
+  line as it was. When a shell hook file contains a top-level statement that
+  runs `exec` (excluding redirection-only `exec`, functions and subshells) or
+  unconditionally ends the hook along every path (top-level `exit`, `exec`
+  command, or an exhaustive compound statement such as `if`/`elif`/`else` or
+  `case` with a catch-all arm where every branch terminates), the section is
+  inserted before that enclosing top-level statement — never inside a
+  conditional branch, loop, `case` arm, function, subshell, heredoc or
+  multi-line string — and install reports that it did so. A shell hook file
+  whose syntax cannot be parsed is left untouched and reported with the
+  hook-run line to add.
 - **A file with the section:** replaces the section's content when it differs,
-  and when an unconditional top-level `exit` or `exec` command precedes it in
-  a shell hook file, relocates the section before the first such line and
-  reports that it did so; otherwise changes nothing. Reinstalling is
-  idempotent.
+  and when an earlier top-level statement unconditionally ends or replaces the
+  shell along every path — or the existing section sits inside a nested block
+  of a valid shell file — relocates the section before the first top-level
+  barrier and reports that it did so; otherwise changes nothing. Reinstalling
+  is idempotent.
 <!-- /planned-change:hook-early-exit-shadowing -->
 - Never overwrites a file and never touches a line outside its section, except
   a damaged instrukt marker line, kept as a comment as the repository context's
@@ -113,9 +118,11 @@ lint or test hooks; projects keep their own tooling.
 <!-- change:hook-early-exit-shadowing -->
 - Per hook of the table above: the hooks directory in use (and that
   `core.hooksPath` chose it), and whether the section is current, outdated,
-  shadowed (preceded by an unconditional top-level `exit` or `exec` command
-  in the shell hook file, naming that line and that `instrukt hooks install`
-  moves it before that line), or absent.
+  shadowed (preceded by a top-level statement that unconditionally ends or
+  replaces the shell along every path — `exit`, `exec` command, or an
+  exhaustive compound statement — naming that line and that
+  `instrukt hooks install` moves it before that line), unparseable (shell
+  syntax before the section could not be parsed), or absent.
 <!-- /planned-change:hook-early-exit-shadowing -->
 - Reports each section's last run outcome, including a refused sync. The
   outcome belongs to the repository and all its worktrees, and is read

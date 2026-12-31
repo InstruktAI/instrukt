@@ -317,8 +317,8 @@ enum HooksCommand {
     /// the files themselves remain.
     Remove,
     /// Per hook: the hooks directory, whether the section is current,
-    /// outdated, shadowed or absent (with the line to give a hook manager),
-    /// and the last run's outcome.
+    /// outdated, shadowed, unparseable or absent (with the line to give a
+    /// hook manager), and the last run's outcome.
     Status,
     /// What a section calls: pre-commit stages the repository's generated
     /// root `AGENTS.md`, the removal of renderings left below it, and a
@@ -454,6 +454,9 @@ fn status(ctx: &mut Ctx) -> anyhow::Result<()> {
                     "shadowed: line {line} {what} before the instrukt section; `instrukt hooks install` moves it before that line"
                 )
             }
+            SectionStatus::Unparseable { reason } => format!(
+                "unparseable: shell syntax before the instrukt section could not be parsed ({reason})"
+            ),
             SectionStatus::Absent => "absent".to_owned(),
             SectionStatus::Damaged { reason } => format!("damaged: {reason}"),
         };
@@ -596,6 +599,11 @@ fn hook_change_line(change: &HookChange) -> String {
         (SectionChange::Absent, _) => "absent".to_owned(),
         (SectionChange::NotShell { interpreter }, _) => format!(
             "not written: {} runs with {interpreter}; add this line to it: {}",
+            change.file.display(),
+            repository::hook_run_line(change.hook)
+        ),
+        (SectionChange::Unparseable { reason }, _) => format!(
+            "not written: {} could not be parsed as shell ({reason}); add this line to it: {}",
             change.file.display(),
             repository::hook_run_line(change.hook)
         ),

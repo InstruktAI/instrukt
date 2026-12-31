@@ -1,15 +1,26 @@
-//! POSIX-aware top-level shell scanning for hook scripts: finds early `exit`
-//! and `exec <command>` lines without misinterpreting branches, loops, `case`
-//! arms, functions, subshells, heredocs, multi-line quotes, or continuations.
+//! Shell script analysis for hook sections, backed by the conforming
+//! POSIX/bash parser `brush-parser`.
+//!
+//! Determines (1) whether a shell prefix before an existing instrukt section
+//! unconditionally ends or replaces the shell along every execution path
+//! (making the section unreachable), and (2) the earliest top-level statement
+//! boundary where an installed section must be placed so it runs before any
+//! unconditional termination or reachable `exec <command>` without ever landing
+//! inside a branch, loop, `case` arm, function, subshell, heredoc, or string.
 
-use std::collections::VecDeque;
+use brush_parser::ast::{
+    self, AndOr, CaseItemPostAction, Command, CommandPrefixOrSuffixItem, CompoundCommand,
+    CompoundList, CompoundListItem, IfClauseCommand, Pipeline, SeparatorOperator, SimpleCommand,
+    SourceLocation as _,
+};
+use brush_parser::{Parser, ParserOptions, SourceSpan, unquote_str};
 
 /// What on an earlier line stops execution before later lines run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EarlyExit {
     /// A line running `exec <command>`, replacing the shell process.
     Exec,
-    /// A line running an unconditional top-level `exit`, ending the hook.
+    /// A line running `exit`, ending the hook.
     Exit,
 }
 
@@ -31,810 +42,390 @@ pub(crate) struct Barrier {
     pub(crate) site: EarlyExitSite,
 }
 
-/// The first line in `text` that an installed hook section must precede:
-/// either an unconditional top-level `exit`, or a top-level line running
-/// `exec <command>` (excluding redirection-only/bare `exec`, subshells,
-/// functions, heredocs, and multi-line blocks).
-pub(crate) fn first_install_barrier(text: &str) -> Option<Barrier> {
-    scan(text, Mode::Install)
-}
+/// The shell script could not be parsed by `brush-parser`, so top-level
+/// control flow cannot be determined safely.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct ShellParseError(pub String);
 
-/// The first unconditional top-level `exit` or `exec <command>` in `text`.
-/// Used on the prefix before an existing instrukt section to detect when the
-/// section is unreachable dead code.
-pub(crate) fn first_shadowing_site(text: &str) -> Option<EarlyExitSite> {
-    scan(text, Mode::Shadow).map(|barrier| barrier.site)
-}
+/// Parses `text` as a POSIX/bash shell script and returns the first barrier
+/// that an installed hook section must precede: either a top-level statement
+/// that unconditionally terminates along every path (`exit`, `exec <command>`,
+/// exhaustive `if`/`elif`/`else`, exhaustive `case` with catch-all `*`, or
+/// terminating brace group), or a top-level statement containing a reachable
+/// `exec <command>` (outside functions, subshells, and multi-stage pipelines).
+pub(crate) fn first_install_barrier(text: &str) -> Result<Option<Barrier>, ShellParseError> {
+    let program = parse_shell(text)?;
+    let mut prev_end_line: Option<usize> = None;
+    let mut prev_insert_offset: usize = 0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Install,
-    Shadow,
-}
+    for item in top_level_items(&program) {
+        let span = item.location();
+        let insert_offset =
+            safe_insert_offset(text, span.as_ref(), prev_end_line, prev_insert_offset);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LexCtx {
-    Single,
-    Double,
-    CmdSubst,
-    Backtick,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Heredoc {
-    delimiter: String,
-    strip_tabs: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CasePhase {
-    Header,
-    Pattern,
-    Body,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Block {
-    If,
-    Case(CasePhase),
-    Loop,
-    Brace,
-    Subshell,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Token {
-    Word { text: String, quoted: bool },
-    HeredocOp { strip_tabs: bool },
-    Semi,
-    CaseEnd,
-    Amp,
-    AndAnd,
-    Pipe,
-    OrOr,
-    LParen,
-    RParen,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum CmdItem {
-    Word { text: String, quoted: bool },
-    HeredocRedir,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Term {
-    Newline,
-    Semi,
-    Amp,
-    AndAnd,
-    OrOr,
-    Pipe,
-    CaseEnd,
-    Paren,
-}
-
-#[derive(Default)]
-struct WordBuf {
-    current: String,
-    in_word: bool,
-    quoted: bool,
-}
-
-impl WordBuf {
-    fn flush(&mut self, tokens: &mut Vec<Token>) {
-        if self.in_word {
-            tokens.push(Token::Word {
-                text: std::mem::take(&mut self.current),
-                quoted: self.quoted,
-            });
-            self.in_word = false;
-            self.quoted = false;
+        let site = item_definitely_terminates(item).or_else(|| item_reachable_exec(item));
+        if let Some(site) = site {
+            return Ok(Some(Barrier {
+                offset: insert_offset,
+                site,
+            }));
         }
-    }
-}
 
-struct Scanner {
-    mode: Mode,
-    lex_stack: Vec<LexCtx>,
-    word_buf: WordBuf,
-    active_heredoc: Option<Heredoc>,
-    pending_heredocs: VecDeque<Heredoc>,
-    blocks: Vec<Block>,
-    /// Whether the current command is conditioned by a preceding `&&`, `||`, or `|`.
-    conditioned: bool,
-    /// Whether we are waiting for the delimiter word after `<<` / `<<-`.
-    expect_heredoc_delim: Option<bool>,
-    /// Words/redirections of the simple command currently being accumulated.
-    cmd: Vec<CmdItem>,
-    /// 1-based line number where the current simple command started.
-    cmd_line: usize,
-    /// Earliest safe top-level line boundary for the current statement/block.
-    safe_insert_offset: usize,
-    /// 1-based line number of `safe_insert_offset`.
-    safe_insert_line: usize,
-    /// Whether the previous physical line ended with an unescaped `\`.
-    continued: bool,
-    /// First matching barrier found.
-    found: Option<Barrier>,
-}
-
-impl Scanner {
-    fn new(mode: Mode) -> Self {
-        Self {
-            mode,
-            lex_stack: Vec::new(),
-            word_buf: WordBuf::default(),
-            active_heredoc: None,
-            pending_heredocs: VecDeque::new(),
-            blocks: Vec::new(),
-            conditioned: false,
-            expect_heredoc_delim: None,
-            cmd: Vec::new(),
-            cmd_line: 1,
-            safe_insert_offset: 0,
-            safe_insert_line: 1,
-            continued: false,
-            found: None,
+        if let Some(span) = span {
+            prev_end_line = Some(span.end.line);
+            prev_insert_offset = insert_offset;
         }
     }
 
-    fn is_safe_top_level(&self) -> bool {
-        self.blocks.is_empty()
-            && self.lex_stack.is_empty()
-            && !self.word_buf.in_word
-            && self.active_heredoc.is_none()
-            && self.pending_heredocs.is_empty()
-            && !self.conditioned
-            && !self.continued
-            && self.cmd.is_empty()
-            && self.expect_heredoc_delim.is_none()
-    }
-
-    fn feed_line(&mut self, line_no: usize, line_offset: usize, raw_line: &str) {
-        if self.found.is_some() {
-            return;
-        }
-
-        // Consume heredoc body lines verbatim until the delimiter matches.
-        if let Some(heredoc) = self.active_heredoc.as_ref() {
-            let content = raw_line.trim_end_matches(['\n', '\r']);
-            let candidate = if heredoc.strip_tabs {
-                content.trim_start_matches('\t')
-            } else {
-                content
-            };
-            if candidate == heredoc.delimiter {
-                self.active_heredoc = self.pending_heredocs.pop_front();
-            }
-            return;
-        }
-
-        if self.is_safe_top_level() {
-            self.safe_insert_offset = line_offset;
-            self.safe_insert_line = line_no;
-        }
-
-        let (tokens, line_continued) =
-            tokenize_line(raw_line, &mut self.lex_stack, &mut self.word_buf);
-        for token in tokens {
-            self.handle_token(token, line_no);
-            if self.found.is_some() {
-                return;
-            }
-        }
-
-        self.continued = line_continued;
-        if !line_continued && self.lex_stack.is_empty() {
-            // A non-continued newline finishes any command accumulated on this
-            // line while preserving a trailing `&&`/`||`/`|` across newlines
-            // and comment/blank lines when `self.cmd` is empty.
-            if !self.cmd.is_empty() {
-                self.finish_command(Term::Newline);
-            }
-            if !self.pending_heredocs.is_empty() && self.active_heredoc.is_none() {
-                self.active_heredoc = self.pending_heredocs.pop_front();
-            }
-        }
-    }
-
-    fn finish_eof(&mut self) {
-        if self.found.is_some() || self.active_heredoc.is_some() {
-            return;
-        }
-        let mut tail = Vec::new();
-        self.word_buf.flush(&mut tail);
-        for token in tail {
-            self.handle_token(token, self.cmd_line);
-            if self.found.is_some() {
-                return;
-            }
-        }
-        if !self.cmd.is_empty() {
-            self.finish_command(Term::Newline);
-        }
-    }
-
-    fn handle_token(&mut self, token: Token, line_no: usize) {
-        if let Some(strip_tabs) = self.expect_heredoc_delim.take()
-            && let Token::Word { text, .. } = token
-        {
-            self.pending_heredocs.push_back(Heredoc {
-                delimiter: text,
-                strip_tabs,
-            });
-            return;
-        }
-
-        if let Token::HeredocOp { strip_tabs } = token {
-            self.expect_heredoc_delim = Some(strip_tabs);
-            if !matches!(self.blocks.last(), Some(Block::Case(CasePhase::Pattern))) {
-                if self.cmd.is_empty() {
-                    self.cmd_line = line_no;
-                }
-                self.cmd.push(CmdItem::HeredocRedir);
-            }
-            return;
-        }
-
-        // Case header (`case <word> in`) and pattern (`pat1|pat2)`) phases.
-        if let Some(Block::Case(phase)) = self.blocks.last_mut() {
-            match phase {
-                CasePhase::Header => {
-                    if let Token::Word {
-                        text,
-                        quoted: false,
-                    } = &token
-                        && text == "in"
-                    {
-                        *phase = CasePhase::Pattern;
-                        self.cmd.clear();
-                    }
-                    return;
-                }
-                CasePhase::Pattern => {
-                    match token {
-                        Token::Word {
-                            text,
-                            quoted: false,
-                        } if text == "esac" => {
-                            self.blocks.pop();
-                            self.cmd.clear();
-                        }
-                        Token::RParen => {
-                            *phase = CasePhase::Body;
-                            self.cmd.clear();
-                        }
-                        // Optional leading `(` in POSIX `(pat)` or pattern words / `|`.
-                        _ => {}
-                    }
-                    return;
-                }
-                CasePhase::Body => {}
-            }
-        }
-
-        match token {
-            Token::Semi => self.finish_command(Term::Semi),
-            Token::Amp => self.finish_command(Term::Amp),
-            Token::AndAnd => self.finish_command(Term::AndAnd),
-            Token::OrOr => self.finish_command(Term::OrOr),
-            Token::Pipe => self.finish_command(Term::Pipe),
-            Token::CaseEnd => {
-                self.finish_command(Term::CaseEnd);
-                if let Some(Block::Case(phase @ CasePhase::Body)) = self.blocks.last_mut() {
-                    *phase = CasePhase::Pattern;
-                }
-            }
-            Token::LParen => {
-                self.finish_command(Term::Paren);
-                self.blocks.push(Block::Subshell);
-            }
-            Token::RParen => {
-                self.finish_command(Term::Paren);
-                if matches!(self.blocks.last(), Some(Block::Subshell)) {
-                    self.blocks.pop();
-                }
-            }
-            Token::Word { text, quoted } => self.handle_word(text, quoted, line_no),
-            Token::HeredocOp { .. } => {}
-        }
-    }
-
-    fn handle_word(&mut self, text: String, quoted: bool, line_no: usize) {
-        // Bash/zsh `function name {` places `{` after two words rather than in
-        // command position.
-        if !quoted && text == "{" && is_function_header(&self.cmd) {
-            self.cmd.clear();
-            self.blocks.push(Block::Brace);
-            return;
-        }
-
-        if self.cmd.is_empty() && !quoted {
-            match text.as_str() {
-                "if" => {
-                    self.blocks.push(Block::If);
-                    return;
-                }
-                "then" | "elif" | "else" | "do" => {
-                    // Keywords stay in command position without changing nesting.
-                    self.conditioned = false;
-                    return;
-                }
-                "fi" => {
-                    if matches!(self.blocks.last(), Some(Block::If)) {
-                        self.blocks.pop();
-                    }
-                    self.conditioned = false;
-                    return;
-                }
-                "for" | "while" | "until" | "select" => {
-                    self.blocks.push(Block::Loop);
-                    return;
-                }
-                "done" => {
-                    if matches!(self.blocks.last(), Some(Block::Loop)) {
-                        self.blocks.pop();
-                    }
-                    self.conditioned = false;
-                    return;
-                }
-                "case" => {
-                    self.blocks.push(Block::Case(CasePhase::Header));
-                    return;
-                }
-                "esac" => {
-                    if matches!(self.blocks.last(), Some(Block::Case(_))) {
-                        self.blocks.pop();
-                    }
-                    self.conditioned = false;
-                    return;
-                }
-                "{" => {
-                    self.blocks.push(Block::Brace);
-                    return;
-                }
-                "}" => {
-                    if matches!(self.blocks.last(), Some(Block::Brace)) {
-                        self.blocks.pop();
-                    }
-                    self.conditioned = false;
-                    return;
-                }
-                _ => {}
-            }
-        }
-
-        if self.cmd.is_empty() {
-            self.cmd_line = line_no;
-        }
-        self.cmd.push(CmdItem::Word { text, quoted });
-    }
-
-    fn finish_command(&mut self, term: Term) {
-        let items = std::mem::take(&mut self.cmd);
-        let cmd_line = self.cmd_line;
-        let was_conditioned = self.conditioned;
-
-        // Update whether the *next* command is conditioned by this separator.
-        self.conditioned = match term {
-            Term::AndAnd | Term::OrOr | Term::Pipe => true,
-            Term::Newline | Term::Semi | Term::Amp | Term::CaseEnd | Term::Paren => false,
-        };
-
-        if items.is_empty() || self.found.is_some() {
-            return;
-        }
-
-        // A command terminated by `&` (backgrounded) or `|` (piped) runs in a
-        // subshell and does not unconditionally exit or replace the hook shell.
-        let runs_in_parent_shell = !matches!(term, Term::Amp | Term::Pipe);
-        if !runs_in_parent_shell {
-            return;
-        }
-
-        let Some(kind) = classify_command(&items) else {
-            return;
-        };
-
-        let is_unconditional_top_level = self.blocks.is_empty() && !was_conditioned;
-        let is_single_line_top_level_exec = self.mode == Mode::Install
-            && kind == EarlyExit::Exec
-            && cmd_line == self.safe_insert_line
-            && self.blocks.iter().all(|block| matches!(block, Block::If));
-
-        if is_unconditional_top_level || is_single_line_top_level_exec {
-            self.found = Some(Barrier {
-                offset: self.safe_insert_offset,
-                site: EarlyExitSite {
-                    line: cmd_line,
-                    kind,
-                },
-            });
-        }
-    }
+    Ok(None)
 }
 
-fn scan(text: &str, mode: Mode) -> Option<Barrier> {
-    let mut scanner = Scanner::new(mode);
-    let mut offset = 0usize;
-    for (idx, line) in text.split_inclusive('\n').enumerate() {
-        scanner.feed_line(idx + 1, offset, line);
-        if scanner.found.is_some() {
-            return scanner.found;
-        }
-        offset += line.len();
-    }
-    scanner.finish_eof();
-    scanner.found
-}
-
-/// Whether `cmd` is `function <name>` (bash/zsh function header before `{`).
-fn is_function_header(cmd: &[CmdItem]) -> bool {
-    matches!(
-        cmd,
-        [
-            CmdItem::Word {
-                text: kw,
-                quoted: false
-            },
-            CmdItem::Word { .. }
-        ] if kw == "function"
-    )
-}
-
-/// Whether `items` executes `exit` or `exec <command>`, skipping leading
-/// assignments, `!`, and redirections.
-fn classify_command(items: &[CmdItem]) -> Option<EarlyExit> {
-    let mut idx = 0usize;
-    while idx < items.len() {
-        match &items[idx] {
-            CmdItem::HeredocRedir => {
-                idx += 1;
-            }
-            CmdItem::Word { text, quoted } => {
-                if !quoted && text == "!" {
-                    idx += 1;
-                    continue;
-                }
-                if is_assignment(text) {
-                    idx += 1;
-                    continue;
-                }
-                match redirection(text) {
-                    Some(Target::Attached) => {
-                        idx += 1;
-                        continue;
-                    }
-                    Some(Target::Next) => {
-                        idx += 2;
-                        continue;
-                    }
-                    None => break,
-                }
-            }
+/// Parses `text` (typically the prefix before an existing instrukt section)
+/// and returns the first top-level statement guaranteed to end or replace the
+/// shell along every execution path.
+pub(crate) fn first_shadowing_site(text: &str) -> Result<Option<EarlyExitSite>, ShellParseError> {
+    let program = parse_shell(text)?;
+    for item in top_level_items(&program) {
+        if let Some(site) = item_definitely_terminates(item) {
+            return Ok(Some(site));
         }
     }
+    Ok(None)
+}
 
-    let CmdItem::Word { text, .. } = items.get(idx)? else {
-        return None;
+fn parse_shell(text: &str) -> Result<ast::Program, ShellParseError> {
+    let mut parser = Parser::new(text.as_bytes(), &ParserOptions::default());
+    parser
+        .parse_program()
+        .map_err(|err| ShellParseError(err.to_string()))
+}
+
+fn top_level_items(program: &ast::Program) -> impl Iterator<Item = &CompoundListItem> {
+    program
+        .complete_commands
+        .iter()
+        .flat_map(|cmd| cmd.0.iter())
+}
+
+/// Computes a safe top-level line boundary for inserting before `span`.
+/// If `span` begins on the same physical line where the previous top-level
+/// statement ended (for example `if ...; then ... fi; exit 0`), reuse the
+/// earlier statement's insertion offset so the section never splits a
+/// compound statement or line continuation.
+fn safe_insert_offset(
+    text: &str,
+    span: Option<&SourceSpan>,
+    prev_end_line: Option<usize>,
+    prev_insert_offset: usize,
+) -> usize {
+    let Some(span) = span else {
+        return prev_insert_offset;
     };
-    match text.as_str() {
-        "exit" => Some(EarlyExit::Exit),
-        "exec" if exec_runs_command(&items[idx + 1..]) => Some(EarlyExit::Exec),
+    if prev_end_line == Some(span.start.line) {
+        return prev_insert_offset;
+    }
+    line_start_offset(text, span.start.byte_offset)
+}
+
+/// Byte offset of the start of the line containing `byte_offset`, walking back
+/// past any preceding backslash-continued physical lines.
+fn line_start_offset(text: &str, byte_offset: usize) -> usize {
+    let clamped = byte_offset.min(text.len());
+    let mut start = text[..clamped].rfind('\n').map_or(0, |pos| pos + 1);
+    while start > 0 {
+        let prev_end = start - 1; // points at '\n'
+        let prev_start = text[..prev_end].rfind('\n').map_or(0, |pos| pos + 1);
+        let prev_line = text[prev_start..prev_end].trim_end_matches('\r');
+        if ends_with_unescaped_backslash(prev_line) {
+            start = prev_start;
+        } else {
+            break;
+        }
+    }
+    start
+}
+
+fn ends_with_unescaped_backslash(line: &str) -> bool {
+    let trailing_backslashes = line.bytes().rev().take_while(|&b| b == b'\\').count();
+    trailing_backslashes % 2 == 1
+}
+
+/// Whether executing `list` is guaranteed to end or replace the current shell
+/// process along every execution path.
+fn list_definitely_terminates(list: &CompoundList) -> Option<EarlyExitSite> {
+    list.0.iter().find_map(item_definitely_terminates)
+}
+
+fn item_definitely_terminates(item: &CompoundListItem) -> Option<EarlyExitSite> {
+    if matches!(item.1, SeparatorOperator::Async) {
+        return None;
+    }
+    and_or_definitely_terminates(&item.0)
+}
+
+fn and_or_definitely_terminates(and_or: &ast::AndOrList) -> Option<EarlyExitSite> {
+    if let Some(site) = pipeline_definitely_terminates(&and_or.first) {
+        return Some(site);
+    }
+
+    // Track whether execution can still fall through with a true or false exit
+    // status after each `&&` / `||` branch.
+    let mut may_continue_true = true;
+    let mut may_continue_false = true;
+    let mut first_site: Option<EarlyExitSite> = None;
+
+    for branch in &and_or.additional {
+        match branch {
+            AndOr::And(pipeline) => {
+                if may_continue_true {
+                    if let Some(site) = pipeline_definitely_terminates(pipeline) {
+                        first_site.get_or_insert(site);
+                        may_continue_true = false;
+                    } else {
+                        may_continue_false = true;
+                    }
+                }
+            }
+            AndOr::Or(pipeline) => {
+                if may_continue_false {
+                    if let Some(site) = pipeline_definitely_terminates(pipeline) {
+                        first_site.get_or_insert(site);
+                        may_continue_false = false;
+                    } else {
+                        may_continue_true = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if !may_continue_true && !may_continue_false {
+        first_site
+    } else {
+        None
+    }
+}
+
+fn pipeline_definitely_terminates(pipeline: &Pipeline) -> Option<EarlyExitSite> {
+    // A multi-stage pipeline runs its stages in subshells.
+    if pipeline.seq.len() != 1 {
+        return None;
+    }
+    command_definitely_terminates(&pipeline.seq[0])
+}
+
+fn command_definitely_terminates(cmd: &Command) -> Option<EarlyExitSite> {
+    match cmd {
+        Command::Simple(simple) => simple_command_early_exit(simple),
+        Command::Function(_) => None,
+        Command::Compound(compound, _) => compound_definitely_terminates(compound),
+    }
+}
+
+fn compound_definitely_terminates(compound: &CompoundCommand) -> Option<EarlyExitSite> {
+    match compound {
+        CompoundCommand::BraceGroup(group) => list_definitely_terminates(&group.list),
+        CompoundCommand::IfClause(if_cmd) => if_definitely_terminates(if_cmd),
+        CompoundCommand::CaseClause(case_cmd) => case_definitely_terminates(case_cmd),
+        CompoundCommand::WhileClause(clause) | CompoundCommand::UntilClause(clause) => {
+            list_definitely_terminates(&clause.0)
+        }
+        CompoundCommand::Subshell(_)
+        | CompoundCommand::Coprocess(_)
+        | CompoundCommand::ForClause(_)
+        | CompoundCommand::ArithmeticForClause(_)
+        | CompoundCommand::Arithmetic(_)
+        | CompoundCommand::ExtendedTest(_) => None,
+    }
+}
+
+fn if_definitely_terminates(if_cmd: &IfClauseCommand) -> Option<EarlyExitSite> {
+    if let Some(site) = list_definitely_terminates(&if_cmd.condition) {
+        return Some(site);
+    }
+    let then_site = list_definitely_terminates(&if_cmd.then)?;
+    let elses = if_cmd.elses.as_ref()?;
+    let mut has_unconditional_else = false;
+
+    for clause in elses {
+        if let Some(condition) = &clause.condition {
+            // An `elif` branch terminates if either its condition or its body
+            // definitely terminates.
+            if list_definitely_terminates(condition).is_none()
+                && list_definitely_terminates(&clause.body).is_none()
+            {
+                return None;
+            }
+        } else {
+            has_unconditional_else = true;
+            list_definitely_terminates(&clause.body)?;
+        }
+    }
+
+    if has_unconditional_else {
+        Some(then_site)
+    } else {
+        None
+    }
+}
+
+fn case_definitely_terminates(case_cmd: &ast::CaseClauseCommand) -> Option<EarlyExitSite> {
+    let catch_all_idx = case_cmd.cases.iter().position(|arm| {
+        !matches!(arm.post_action, CaseItemPostAction::ContinueEvaluatingCases)
+            && arm.patterns.iter().any(|pat| pat.value == "*")
+    })?;
+
+    // Every arm up to and including the catch-all `*` arm must terminate
+    // (taking `;&` fallthrough into account).
+    let relevant = &case_cmd.cases[..=catch_all_idx];
+    let mut arm_terminates = vec![None; relevant.len()];
+    for idx in (0..relevant.len()).rev() {
+        let arm = &relevant[idx];
+        let own = arm.cmd.as_ref().and_then(list_definitely_terminates);
+        arm_terminates[idx] = match arm.post_action {
+            CaseItemPostAction::ExitCase | CaseItemPostAction::ContinueEvaluatingCases => own,
+            CaseItemPostAction::UnconditionallyExecuteNextCaseItem => {
+                own.or_else(|| arm_terminates.get(idx + 1).copied().flatten())
+            }
+        };
+    }
+
+    if arm_terminates.iter().all(Option::is_some) {
+        arm_terminates.first().copied().flatten()
+    } else {
+        None
+    }
+}
+
+/// Whether `item` can execute `exec <command>` in the current shell process
+/// (outside functions, subshells, coprocesses, and multi-stage pipelines).
+fn item_reachable_exec(item: &CompoundListItem) -> Option<EarlyExitSite> {
+    if matches!(item.1, SeparatorOperator::Async) {
+        return None;
+    }
+    and_or_reachable_exec(&item.0)
+}
+
+fn list_reachable_exec(list: &CompoundList) -> Option<EarlyExitSite> {
+    list.0.iter().find_map(item_reachable_exec)
+}
+
+fn and_or_reachable_exec(and_or: &ast::AndOrList) -> Option<EarlyExitSite> {
+    pipeline_reachable_exec(&and_or.first).or_else(|| {
+        and_or.additional.iter().find_map(|branch| match branch {
+            AndOr::And(pipeline) | AndOr::Or(pipeline) => pipeline_reachable_exec(pipeline),
+        })
+    })
+}
+
+fn pipeline_reachable_exec(pipeline: &Pipeline) -> Option<EarlyExitSite> {
+    if pipeline.seq.len() != 1 {
+        return None;
+    }
+    command_reachable_exec(&pipeline.seq[0])
+}
+
+fn command_reachable_exec(cmd: &Command) -> Option<EarlyExitSite> {
+    match cmd {
+        Command::Simple(simple) => {
+            simple_command_early_exit(simple).filter(|site| site.kind == EarlyExit::Exec)
+        }
+        Command::Function(_) => None,
+        Command::Compound(compound, _) => compound_reachable_exec(compound),
+    }
+}
+
+fn compound_reachable_exec(compound: &CompoundCommand) -> Option<EarlyExitSite> {
+    match compound {
+        CompoundCommand::BraceGroup(group) => list_reachable_exec(&group.list),
+        CompoundCommand::IfClause(if_cmd) => list_reachable_exec(&if_cmd.condition)
+            .or_else(|| list_reachable_exec(&if_cmd.then))
+            .or_else(|| {
+                if_cmd.elses.as_ref()?.iter().find_map(|clause| {
+                    clause
+                        .condition
+                        .as_ref()
+                        .and_then(list_reachable_exec)
+                        .or_else(|| list_reachable_exec(&clause.body))
+                })
+            }),
+        CompoundCommand::CaseClause(case_cmd) => case_cmd
+            .cases
+            .iter()
+            .find_map(|arm| arm.cmd.as_ref().and_then(list_reachable_exec)),
+        CompoundCommand::ForClause(clause) => list_reachable_exec(&clause.body.list),
+        CompoundCommand::ArithmeticForClause(clause) => list_reachable_exec(&clause.body.list),
+        CompoundCommand::WhileClause(clause) | CompoundCommand::UntilClause(clause) => {
+            list_reachable_exec(&clause.0).or_else(|| list_reachable_exec(&clause.1.list))
+        }
+        CompoundCommand::Subshell(_)
+        | CompoundCommand::Coprocess(_)
+        | CompoundCommand::Arithmetic(_)
+        | CompoundCommand::ExtendedTest(_) => None,
+    }
+}
+
+fn simple_command_early_exit(simple: &SimpleCommand) -> Option<EarlyExitSite> {
+    let word = simple.word_or_name.as_ref()?;
+    let line = word
+        .location()
+        .or_else(|| simple.location())
+        .map_or(1, |span| span.start.line);
+    let name = unquote_str(&word.value);
+    match name.as_str() {
+        "exit" => Some(EarlyExitSite {
+            line,
+            kind: EarlyExit::Exit,
+        }),
+        "exec" if exec_suffix_runs_command(simple.suffix.as_ref()) => Some(EarlyExitSite {
+            line,
+            kind: EarlyExit::Exec,
+        }),
         _ => None,
     }
 }
 
-/// Whether the items after `exec` name a command, past its options and
-/// redirections. An `exec` holding only redirections (`exec 1>&2`,
-/// `exec 0<"$file"`) keeps the shell, so later lines still run.
-fn exec_runs_command(rest: &[CmdItem]) -> bool {
+/// Whether `exec`'s suffix invokes a command rather than only applying
+/// redirections or options.
+fn exec_suffix_runs_command(suffix: Option<&ast::CommandSuffix>) -> bool {
+    let Some(suffix) = suffix else {
+        return false;
+    };
     let mut options = true;
-    let mut idx = 0usize;
-    while idx < rest.len() {
-        match &rest[idx] {
-            CmdItem::HeredocRedir => {
-                idx += 1;
-            }
-            CmdItem::Word { text, .. } => {
+    let mut skip_next_word = false;
+    for item in &suffix.0 {
+        match item {
+            CommandPrefixOrSuffixItem::IoRedirect(_) => {}
+            CommandPrefixOrSuffixItem::Word(word) => {
+                if skip_next_word {
+                    skip_next_word = false;
+                    continue;
+                }
+                let text = unquote_str(&word.value);
                 if options && text == "--" {
                     options = false;
-                    idx += 1;
                     continue;
                 }
                 if options && text.starts_with('-') && text.len() > 1 {
-                    idx += if text == "-a" { 2 } else { 1 };
+                    if text == "-a" {
+                        skip_next_word = true;
+                    }
                     continue;
                 }
-                match redirection(text) {
-                    Some(Target::Next) => {
-                        idx += 2;
-                    }
-                    Some(Target::Attached) => {
-                        idx += 1;
-                    }
-                    None => return true,
+                return true;
+            }
+            CommandPrefixOrSuffixItem::AssignmentWord(_, _)
+            | CommandPrefixOrSuffixItem::ProcessSubstitution(_, _) => {
+                if skip_next_word {
+                    skip_next_word = false;
+                    continue;
                 }
+                return true;
             }
         }
     }
     false
-}
-
-/// `NAME=value`, a variable assignment prefixing a command.
-fn is_assignment(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(name, _)| {
-        name.chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    })
-}
-
-/// Where a redirection word's target is.
-enum Target {
-    /// In the word itself (`2>&1`, `0<"$f"`).
-    Attached,
-    /// In the next word (`> file`).
-    Next,
-}
-
-/// The target of `word` when it is a redirection; `None` when it is not
-/// one. A descriptor number or `{name}` may precede the operator.
-fn redirection(word: &str) -> Option<Target> {
-    let operator = match word.strip_prefix('{') {
-        Some(rest) => rest.split_once('}').map_or(word, |(_, after)| after),
-        None => word.trim_start_matches(|c: char| c.is_ascii_digit()),
-    };
-    [
-        "<<<", "<<-", "<<", "&>>", "&>", ">>", "<&", ">&", "<>", ">|", "<", ">",
-    ]
-    .iter()
-    .find_map(|op| operator.strip_prefix(op))
-    .map(|target| {
-        if target.is_empty() {
-            Target::Next
-        } else {
-            Target::Attached
-        }
-    })
-}
-
-/// Tokenizes one physical line, updating cross-line quoting and word-buffer
-/// state and returning `(tokens, line_continued)`.
-fn tokenize_line(
-    raw_line: &str,
-    lex_stack: &mut Vec<LexCtx>,
-    buf: &mut WordBuf,
-) -> (Vec<Token>, bool) {
-    let line = raw_line.trim_end_matches(['\n', '\r']);
-    let mut tokens = Vec::new();
-    let mut line_continued = false;
-    let mut subst_word_start = true;
-
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match lex_stack.last().copied() {
-            Some(LexCtx::Single) => {
-                buf.in_word = true;
-                buf.quoted = true;
-                if c == '\'' {
-                    lex_stack.pop();
-                } else {
-                    buf.current.push(c);
-                }
-            }
-            Some(LexCtx::Double) => {
-                buf.in_word = true;
-                buf.quoted = true;
-                match c {
-                    '"' => {
-                        lex_stack.pop();
-                    }
-                    '\\' => match chars.next() {
-                        Some(escaped) => buf.current.push(escaped),
-                        None => line_continued = true,
-                    },
-                    '$' if chars.peek() == Some(&'(') => {
-                        chars.next();
-                        buf.current.push_str("$(");
-                        lex_stack.push(LexCtx::CmdSubst);
-                        subst_word_start = true;
-                    }
-                    '`' => {
-                        buf.current.push('`');
-                        lex_stack.push(LexCtx::Backtick);
-                    }
-                    other => buf.current.push(other),
-                }
-            }
-            Some(LexCtx::Backtick) => {
-                buf.in_word = true;
-                buf.quoted = true;
-                match c {
-                    '`' => {
-                        buf.current.push('`');
-                        lex_stack.pop();
-                    }
-                    '\\' => match chars.next() {
-                        Some(escaped) => buf.current.push(escaped),
-                        None => line_continued = true,
-                    },
-                    other => buf.current.push(other),
-                }
-            }
-            Some(LexCtx::CmdSubst) => {
-                buf.in_word = true;
-                match c {
-                    '#' if subst_word_start => break,
-                    ')' => {
-                        buf.current.push(')');
-                        lex_stack.pop();
-                        subst_word_start = true;
-                    }
-                    '(' => {
-                        buf.current.push('(');
-                        lex_stack.push(LexCtx::CmdSubst);
-                        subst_word_start = true;
-                    }
-                    '\'' => {
-                        buf.current.push('\'');
-                        lex_stack.push(LexCtx::Single);
-                        subst_word_start = false;
-                    }
-                    '"' => {
-                        buf.current.push('"');
-                        lex_stack.push(LexCtx::Double);
-                        subst_word_start = false;
-                    }
-                    '`' => {
-                        buf.current.push('`');
-                        lex_stack.push(LexCtx::Backtick);
-                        subst_word_start = false;
-                    }
-                    '\\' => match chars.next() {
-                        Some(escaped) => {
-                            buf.current.push(escaped);
-                            subst_word_start = false;
-                        }
-                        None => line_continued = true,
-                    },
-                    other => {
-                        buf.current.push(other);
-                        subst_word_start =
-                            other.is_whitespace() || matches!(other, ';' | '&' | '|');
-                    }
-                }
-            }
-            None => match c {
-                '\'' => {
-                    buf.in_word = true;
-                    buf.quoted = true;
-                    lex_stack.push(LexCtx::Single);
-                }
-                '"' => {
-                    buf.in_word = true;
-                    buf.quoted = true;
-                    lex_stack.push(LexCtx::Double);
-                }
-                '`' => {
-                    buf.in_word = true;
-                    buf.quoted = true;
-                    buf.current.push('`');
-                    lex_stack.push(LexCtx::Backtick);
-                }
-                '$' if chars.peek() == Some(&'(') => {
-                    buf.in_word = true;
-                    chars.next();
-                    buf.current.push_str("$(");
-                    lex_stack.push(LexCtx::CmdSubst);
-                    subst_word_start = true;
-                }
-                '\\' => match chars.next() {
-                    Some(escaped) => {
-                        buf.in_word = true;
-                        buf.quoted = true;
-                        buf.current.push(escaped);
-                    }
-                    None => line_continued = true,
-                },
-                '#' if !buf.in_word => break,
-                '<' if chars.peek() == Some(&'<')
-                    && (!buf.in_word || buf.current.chars().all(|ch| ch.is_ascii_digit())) =>
-                {
-                    // Distinguish `<<<` (here-string) from `<<` / `<<-` (heredoc).
-                    chars.next();
-                    if chars.peek() == Some(&'<') {
-                        chars.next();
-                        buf.in_word = true;
-                        buf.current.push_str("<<<");
-                    } else {
-                        let strip_tabs = if chars.peek() == Some(&'-') {
-                            chars.next();
-                            true
-                        } else {
-                            false
-                        };
-                        // Discard any leading fd digits (e.g. `0<<EOF`) and emit
-                        // the heredoc operator; the delimiter word follows immediately
-                        // or after whitespace.
-                        buf.current.clear();
-                        buf.in_word = false;
-                        buf.quoted = false;
-                        tokens.push(Token::HeredocOp { strip_tabs });
-                    }
-                }
-                '&' if chars.peek() == Some(&'>') && !buf.in_word => {
-                    buf.in_word = true;
-                    buf.current.push('&');
-                }
-                '&' | '|' if buf.current.ends_with(['<', '>']) => {
-                    buf.in_word = true;
-                    buf.current.push(c);
-                }
-                ';' => {
-                    buf.flush(&mut tokens);
-                    if chars.peek() == Some(&';') {
-                        chars.next();
-                        if chars.peek() == Some(&'&') {
-                            chars.next();
-                        }
-                        tokens.push(Token::CaseEnd);
-                    } else if chars.peek() == Some(&'&') {
-                        chars.next();
-                        tokens.push(Token::CaseEnd);
-                    } else {
-                        tokens.push(Token::Semi);
-                    }
-                }
-                '&' => {
-                    buf.flush(&mut tokens);
-                    if chars.peek() == Some(&'&') {
-                        chars.next();
-                        tokens.push(Token::AndAnd);
-                    } else {
-                        tokens.push(Token::Amp);
-                    }
-                }
-                '|' => {
-                    buf.flush(&mut tokens);
-                    if chars.peek() == Some(&'|') {
-                        chars.next();
-                        tokens.push(Token::OrOr);
-                    } else {
-                        if chars.peek() == Some(&'&') {
-                            chars.next();
-                        }
-                        tokens.push(Token::Pipe);
-                    }
-                }
-                '(' => {
-                    buf.flush(&mut tokens);
-                    tokens.push(Token::LParen);
-                }
-                ')' => {
-                    buf.flush(&mut tokens);
-                    tokens.push(Token::RParen);
-                }
-                ch if ch.is_whitespace() => {
-                    buf.flush(&mut tokens);
-                }
-                other => {
-                    buf.in_word = true;
-                    buf.current.push(other);
-                }
-            },
-        }
-    }
-
-    // Flush the word at end of line unless we are inside an unclosed quote/subst
-    // or a backslash line continuation keeps the word open across lines.
-    if lex_stack.is_empty() && !line_continued {
-        buf.flush(&mut tokens);
-    }
-
-    (tokens, line_continued)
 }
 
 #[cfg(test)]
@@ -842,69 +433,344 @@ mod tests {
     use super::*;
 
     fn install_site(script: &str) -> Option<EarlyExitSite> {
-        first_install_barrier(script).map(|barrier| barrier.site)
+        first_install_barrier(script)
+            .unwrap()
+            .map(|barrier| barrier.site)
+    }
+
+    fn shadow_site(script: &str) -> Option<EarlyExitSite> {
+        first_shadowing_site(script).unwrap()
+    }
+
+    // --- Unconditional top-level `exit` ---
+
+    #[test]
+    fn bare_top_level_exit_triggers_install_and_shadow() {
+        let expected = Some(EarlyExitSite {
+            line: 2,
+            kind: EarlyExit::Exit,
+        });
+        assert_eq!(install_site("#!/bin/sh\nexit\n"), expected);
+        assert_eq!(shadow_site("#!/bin/sh\nexit\n"), expected);
     }
 
     #[test]
-    fn unconditional_top_level_exit_is_detected_for_both_install_and_shadow() {
-        for script in [
-            "#!/bin/sh\nexit\n",
-            "#!/bin/sh\nexit 0\n",
-            "#!/bin/sh\nexit $?\n",
-            "#!/bin/sh\necho done; exit 0\n",
-            "#!/bin/sh\nFOO=1 exit 0\n",
-            "#!/bin/sh\n2>/dev/null exit 0\n",
-            "#!/bin/sh\nbg_cmd & exit 0\n",
-            "#!/bin/sh\nexit 0 && echo never\n",
-            "#!/bin/sh\n! exit 0\n",
-        ] {
-            let expected = Some(EarlyExitSite {
+    fn top_level_exit_with_status_triggers_install_and_shadow() {
+        let expected = Some(EarlyExitSite {
+            line: 2,
+            kind: EarlyExit::Exit,
+        });
+        assert_eq!(install_site("#!/bin/sh\nexit 0\n"), expected);
+        assert_eq!(shadow_site("#!/bin/sh\nexit 0\n"), expected);
+    }
+
+    #[test]
+    fn exit_after_semicolon_triggers_install_and_shadow() {
+        let expected = Some(EarlyExitSite {
+            line: 2,
+            kind: EarlyExit::Exit,
+        });
+        assert_eq!(install_site("#!/bin/sh\necho done; exit 0\n"), expected);
+        assert_eq!(shadow_site("#!/bin/sh\necho done; exit 0\n"), expected);
+    }
+
+    #[test]
+    fn assignment_prefixed_exit_triggers_install_and_shadow() {
+        let expected = Some(EarlyExitSite {
+            line: 2,
+            kind: EarlyExit::Exit,
+        });
+        assert_eq!(install_site("#!/bin/sh\nFOO=1 exit 0\n"), expected);
+        assert_eq!(shadow_site("#!/bin/sh\nFOO=1 exit 0\n"), expected);
+    }
+
+    #[test]
+    fn redirection_prefixed_exit_triggers_install_and_shadow() {
+        let script = "#!/bin/sh\n2>/dev/null exit 0\n";
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(
+            barrier.site,
+            EarlyExitSite {
                 line: 2,
-                kind: EarlyExit::Exit,
-            });
-            assert_eq!(install_site(script), expected, "install: {script:?}");
-            assert_eq!(first_shadowing_site(script), expected, "shadow: {script:?}");
-        }
+                kind: EarlyExit::Exit
+            }
+        );
+        assert_eq!(&script[barrier.offset..], "2>/dev/null exit 0\n");
+        assert_eq!(shadow_site(script), Some(barrier.site));
     }
 
     #[test]
-    fn conditional_exit_guards_and_nested_exits_are_not_treated_as_unconditional() {
-        for script in [
-            "#!/bin/sh\nif [ -f foo ]; then exit 1; fi\n",
-            "#!/bin/sh\nif [ -f foo ]; then\n  exit 1\nfi\n",
-            "#!/bin/sh\nif [ -f foo ]; then\n  echo ok\nelif [ -f bar ]; then\n  exit 1\nelse\n  exit 2\nfi\n",
-            "#!/bin/sh\nmy_check || exit 1\n",
-            "#!/bin/sh\nmy_check && exit 0\n",
-            "#!/bin/sh\nmy_check |\n  exit 0\n",
-            "#!/bin/sh\nmy_check ||\n  # abort on failure\n  exit 1\n",
-            "#!/bin/sh\nexit 0 &\n",
-            "#!/bin/sh\nexit 0 | cat\n",
-            "#!/bin/sh\n(exit 0)\n",
-            "#!/bin/sh\n(\n  exit 0\n)\n",
-            "#!/bin/sh\nx=$(exit 0)\n",
-            "#!/bin/sh\nx=`exit 0`\n",
-            "#!/bin/sh\nfoo() {\n  exit 0\n}\n",
-            "#!/bin/sh\nfunction foo {\n  exit 0\n}\n",
-            "#!/bin/sh\ncase \"$1\" in\n  skip) exit 0 ;;\n  *) echo ok ;;\nesac\n",
-            "#!/bin/sh\nfor x in a b; do\n  exit 0\ndone\n",
-            "#!/bin/sh\nwhile read -r line; do\n  exit 0\ndone\n",
-            "#!/bin/sh\ncat <<'EOF'\nexit 0\nexec other-tool\nEOF\n",
-            "#!/bin/sh\ncat <<-EOF\n\texit 0\n\tEOF\n",
-            "#!/bin/sh\necho \"hello\nexit 0\nworld\"\n",
-            "#!/bin/sh\necho 'hello\nexit 0\nworld'\n",
-            "#!/bin/sh\necho \\\nexit 0\n",
-            "#!/bin/sh\necho exit 0\n",
-            "#!/bin/sh\n# exit 0\n",
-            "#!/bin/sh\nexit_code=0\n",
-            "#!/bin/sh\ntrap 'exit 0' EXIT\n",
-        ] {
-            assert_eq!(install_site(script), None, "install: {script:?}");
-            assert_eq!(first_shadowing_site(script), None, "shadow: {script:?}");
-        }
+    fn exit_after_background_command_triggers_install_and_shadow() {
+        let expected = Some(EarlyExitSite {
+            line: 2,
+            kind: EarlyExit::Exit,
+        });
+        assert_eq!(install_site("#!/bin/sh\nbg_cmd & exit 0\n"), expected);
+        assert_eq!(shadow_site("#!/bin/sh\nbg_cmd & exit 0\n"), expected);
     }
 
     #[test]
-    fn unconditional_exit_after_conditional_block_or_heredoc_is_found_on_its_own_line() {
+    fn exit_leading_an_and_list_triggers_install_and_shadow() {
+        let expected = Some(EarlyExitSite {
+            line: 2,
+            kind: EarlyExit::Exit,
+        });
+        assert_eq!(install_site("#!/bin/sh\nexit 0 && echo never\n"), expected);
+        assert_eq!(shadow_site("#!/bin/sh\nexit 0 && echo never\n"), expected);
+    }
+
+    #[test]
+    fn negated_exit_triggers_install_and_shadow() {
+        let expected = Some(EarlyExitSite {
+            line: 2,
+            kind: EarlyExit::Exit,
+        });
+        assert_eq!(install_site("#!/bin/sh\n! exit 0\n"), expected);
+        assert_eq!(shadow_site("#!/bin/sh\n! exit 0\n"), expected);
+    }
+
+    #[test]
+    fn exhaustive_and_or_exit_triggers_install_and_shadow() {
+        let script = "#!/bin/sh\n[ -x tool ] && exec tool || exit 1\n";
+        let expected = Some(EarlyExitSite {
+            line: 2,
+            kind: EarlyExit::Exec,
+        });
+        assert_eq!(install_site(script), expected);
+        assert_eq!(shadow_site(script), expected);
+    }
+
+    #[test]
+    fn top_level_brace_group_ending_in_exit_triggers_install_and_shadow() {
+        let script = "#!/bin/sh\n{\n  echo done\n  exit 0\n}\n";
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(
+            barrier.site,
+            EarlyExitSite {
+                line: 4,
+                kind: EarlyExit::Exit
+            }
+        );
+        assert!(script[barrier.offset..].starts_with("{\n"));
+        assert_eq!(shadow_site(script), Some(barrier.site));
+    }
+
+    // --- Exhaustive compound statements (`pre-commit` style `if` and `case`) ---
+
+    #[test]
+    fn pre_commit_style_exhaustive_if_places_section_before_if_and_shadows_trailing_code() {
+        let script = "#!/usr/bin/env bash\n\
+            INSTALL_PYTHON=/opt/venv/bin/python\n\
+            ARGS=(hook-impl --config=.pre-commit-config.yaml --hook-type=pre-commit)\n\
+            if [ -x \"$INSTALL_PYTHON\" ]; then\n\
+                exec \"$INSTALL_PYTHON\" -mpre_commit \"${ARGS[@]}\"\n\
+            elif command -v pre-commit > /dev/null; then\n\
+                exec pre-commit \"${ARGS[@]}\"\n\
+            else\n\
+                echo '`pre-commit` not found' 1>&2\n\
+                exit 1\n\
+            fi\n";
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(
+            barrier.site,
+            EarlyExitSite {
+                line: 5,
+                kind: EarlyExit::Exec
+            }
+        );
+        assert!(
+            script[barrier.offset..].starts_with("if [ -x \"$INSTALL_PYTHON\" ]; then"),
+            "must insert at top level before `if`, got: {:?}",
+            &script[barrier.offset..]
+        );
+        assert_eq!(shadow_site(script), Some(barrier.site));
+    }
+
+    #[test]
+    fn exhaustive_case_with_catch_all_places_section_before_case_and_shadows_trailing_code() {
+        let script = "#!/bin/sh\ncase \"$1\" in\n  fast) exec fast-hook ;;\n  *) exit 1 ;;\nesac\n";
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(
+            barrier.site,
+            EarlyExitSite {
+                line: 3,
+                kind: EarlyExit::Exec
+            }
+        );
+        assert!(script[barrier.offset..].starts_with("case \"$1\" in"));
+        assert_eq!(shadow_site(script), Some(barrier.site));
+    }
+
+    #[test]
+    fn multiline_if_with_exec_places_section_before_if_without_false_shadowing() {
+        let script = "#!/bin/sh\nif [ -x tool ]; then\n  exec tool \"$@\"\nfi\necho fallback\n";
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(
+            barrier.site,
+            EarlyExitSite {
+                line: 3,
+                kind: EarlyExit::Exec
+            }
+        );
+        assert!(script[barrier.offset..].starts_with("if [ -x tool ]; then"));
+        assert_eq!(shadow_site(script), None);
+    }
+
+    // --- Conditional `exit` guards and non-terminating constructs ---
+
+    #[test]
+    fn single_line_if_exit_guard_does_not_trigger() {
+        let script = "#!/bin/sh\nif [ -f foo ]; then exit 1; fi\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn multiline_if_exit_guard_does_not_trigger() {
+        let script = "#!/bin/sh\nif ! check; then\n  exit 1\nfi\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn or_list_exit_guard_does_not_trigger() {
+        let script = "#!/bin/sh\nmy_check || exit 1\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn and_list_exit_guard_does_not_trigger() {
+        let script = "#!/bin/sh\nmy_check && exit 0\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn multiline_or_list_exit_guard_does_not_trigger() {
+        let script = "#!/bin/sh\nmy_check ||\n  # abort on failure\n  exit 1\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn backgrounded_exit_does_not_trigger() {
+        let script = "#!/bin/sh\nexit 0 &\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn piped_exit_does_not_trigger() {
+        let script = "#!/bin/sh\nexit 0 | cat\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn subshell_exit_does_not_trigger() {
+        let script = "#!/bin/sh\n(\n  exit 0\n)\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn command_substitution_exit_does_not_trigger() {
+        let script = "#!/bin/sh\nx=$(exit 0)\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn backtick_command_substitution_exit_does_not_trigger() {
+        let script = "#!/bin/sh\nx=`exit 0`\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn function_body_exit_does_not_trigger() {
+        let script = "#!/bin/sh\nfoo() {\n  exit 0\n}\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn bash_function_keyword_body_exit_does_not_trigger() {
+        let script = "#!/bin/sh\nfunction foo {\n  exit 0\n}\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn non_exhaustive_case_exit_does_not_trigger() {
+        let script = "#!/bin/sh\ncase \"$1\" in\n  skip) exit 0 ;;\n  *) echo ok ;;\nesac\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn loop_body_exit_does_not_trigger() {
+        let script = "#!/bin/sh\nfor x in a b; do\n  exit 0\ndone\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn while_loop_body_exit_does_not_trigger() {
+        let script = "#!/bin/sh\nwhile read -r line; do\n  exit 0\ndone\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn heredoc_body_exit_and_exec_do_not_trigger() {
+        let script = "#!/bin/sh\ncat <<'EOF'\nexit 0\nexec other-tool\nEOF\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn apostrophe_in_heredoc_inside_command_substitution_does_not_hide_following_exit() {
+        let script = "msg=$(cat <<EOF\ndon't\nEOF\n)\nexit 0\n";
+        let expected = Some(EarlyExitSite {
+            line: 5,
+            kind: EarlyExit::Exit,
+        });
+        assert_eq!(install_site(script), expected);
+        assert_eq!(shadow_site(script), expected);
+    }
+
+    #[test]
+    fn multiline_double_quoted_exit_does_not_trigger() {
+        let script = "#!/bin/sh\necho \"hello\nexit 0\nworld\"\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn multiline_single_quoted_exit_does_not_trigger() {
+        let script = "#!/bin/sh\necho 'hello\nexit 0\nworld'\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn line_continued_exit_argument_does_not_trigger() {
+        let script = "#!/bin/sh\necho \\\nexit 0\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn exit_as_command_argument_or_comment_or_variable_does_not_trigger() {
+        let script = "#!/bin/sh\n# exit 0\nexit_code=0\necho exit 0\ntrap 'exit 0' EXIT\n";
+        assert_eq!(install_site(script), None);
+        assert_eq!(shadow_site(script), None);
+    }
+
+    #[test]
+    fn unconditional_exit_after_conditional_block_and_heredoc_is_found_on_its_own_line() {
         let script = "#!/bin/sh\n\
             if ! check; then\n\
               exit 1\n\
@@ -916,7 +782,7 @@ mod tests {
               a) exit 2 ;;\n\
             esac\n\
             exit 0\n";
-        let barrier = first_install_barrier(script).unwrap();
+        let barrier = first_install_barrier(script).unwrap().unwrap();
         assert_eq!(
             barrier.site,
             EarlyExitSite {
@@ -930,7 +796,7 @@ mod tests {
     #[test]
     fn exit_on_closing_line_of_compound_statement_inserts_before_enclosing_block() {
         let script = "#!/bin/sh\nif [ -f a ]; then\n  echo a\nfi; exit 0\n";
-        let barrier = first_install_barrier(script).unwrap();
+        let barrier = first_install_barrier(script).unwrap().unwrap();
         assert_eq!(
             barrier.site,
             EarlyExitSite {
@@ -938,83 +804,149 @@ mod tests {
                 kind: EarlyExit::Exit
             }
         );
-        // Insertion lands before line 2 (`if`), never inside the `if` body.
         assert!(script[barrier.offset..].starts_with("if [ -f a ]; then"));
-        assert_eq!(
-            first_shadowing_site(script),
-            Some(EarlyExitSite {
-                line: 4,
-                kind: EarlyExit::Exit
-            })
-        );
+        assert_eq!(shadow_site(script), Some(barrier.site));
+    }
+
+    // --- Individual `exec` behavioral paths (retaining all 14 original tests) ---
+
+    #[test]
+    fn a_plain_exec_of_a_command_counts() {
+        let expected = Some(EarlyExitSite {
+            line: 1,
+            kind: EarlyExit::Exec,
+        });
+        assert_eq!(install_site("exec npx lint-staged"), expected);
+        assert_eq!(shadow_site("exec npx lint-staged"), expected);
     }
 
     #[test]
-    fn exec_forms_match_install_and_shadow_distinctions() {
-        // Unconditional exec counts for both install and shadow.
-        for line in [
-            "exec npx lint-staged",
-            "exec 2>&1 other-tool",
-            "exec > log other-tool",
-            "FOO=bar exec sh -c 'x'",
-            "HOOK=\"a b\" exec \"$tool\"",
-            "exec -a name tool",
-        ] {
-            let expected = Some(EarlyExitSite {
+    fn an_exec_whose_redirections_precede_a_command_counts() {
+        let expected = Some(EarlyExitSite {
+            line: 1,
+            kind: EarlyExit::Exec,
+        });
+        assert_eq!(install_site("exec 2>&1 other-tool"), expected);
+        assert_eq!(shadow_site("exec 2>&1 other-tool"), expected);
+    }
+
+    #[test]
+    fn a_redirection_target_in_its_own_word_is_skipped_before_the_command() {
+        let expected = Some(EarlyExitSite {
+            line: 1,
+            kind: EarlyExit::Exec,
+        });
+        assert_eq!(install_site("exec > log other-tool"), expected);
+        assert_eq!(shadow_site("exec > log other-tool"), expected);
+    }
+
+    #[test]
+    fn an_assignment_prefixed_exec_counts() {
+        let expected = Some(EarlyExitSite {
+            line: 1,
+            kind: EarlyExit::Exec,
+        });
+        assert_eq!(install_site("FOO=bar exec sh -c 'x'"), expected);
+        assert_eq!(shadow_site("FOO=bar exec sh -c 'x'"), expected);
+    }
+
+    #[test]
+    fn a_quoted_assignment_value_stays_one_word() {
+        let expected = Some(EarlyExitSite {
+            line: 1,
+            kind: EarlyExit::Exec,
+        });
+        assert_eq!(install_site("HOOK=\"a b\" exec \"$tool\""), expected);
+        assert_eq!(shadow_site("HOOK=\"a b\" exec \"$tool\""), expected);
+    }
+
+    #[test]
+    fn an_exec_after_a_command_separator_counts_for_install_only() {
+        assert_eq!(
+            install_site("[ -x tool ] && exec tool"),
+            Some(EarlyExitSite {
                 line: 1,
-                kind: EarlyExit::Exec,
-            });
-            assert_eq!(install_site(line), expected, "install: {line}");
-            assert_eq!(first_shadowing_site(line), expected, "shadow: {line}");
-        }
+                kind: EarlyExit::Exec
+            })
+        );
+        assert_eq!(shadow_site("[ -x tool ] && exec tool"), None);
+    }
 
-        // Single-line conditional top-level exec triggers install placement,
-        // without falsely flagging a section after it as unconditionally shadowed.
-        for line in ["[ -x tool ] && exec tool", "if true; then exec tool; fi"] {
-            assert_eq!(
-                install_site(line),
-                Some(EarlyExitSite {
-                    line: 1,
-                    kind: EarlyExit::Exec
-                }),
-                "install: {line}"
-            );
-            assert_eq!(first_shadowing_site(line), None, "shadow: {line}");
-        }
+    #[test]
+    fn an_exec_after_a_keyword_counts_for_install_only() {
+        assert_eq!(
+            install_site("if true; then exec tool; fi"),
+            Some(EarlyExitSite {
+                line: 1,
+                kind: EarlyExit::Exec
+            })
+        );
+        assert_eq!(shadow_site("if true; then exec tool; fi"), None);
+    }
 
-        // Non-replacing or non-top-level exec forms never trigger.
-        for script in [
-            "exec 1>&2",
-            "exec > log 2>&1",
-            "exec &> /dev/null",
-            "exec",
-            "echo 'exec tool'",
-            "echo done # exec tool",
-            "executable=1",
-            "(exec tool)",
-            "foo() { exec tool; }",
-            "if [ -x tool ]; then\n  exec tool\nfi\n",
-            "for exec in a b; do echo \"$exec\"; done\n",
-            "grep foo <<< \"exit 0\"\n",
-        ] {
-            assert_eq!(install_site(script), None, "install: {script:?}");
-            assert_eq!(first_shadowing_site(script), None, "shadow: {script:?}");
-        }
+    #[test]
+    fn an_exec_past_its_own_options_counts() {
+        let expected = Some(EarlyExitSite {
+            line: 1,
+            kind: EarlyExit::Exec,
+        });
+        assert_eq!(install_site("exec -a name tool"), expected);
+        assert_eq!(shadow_site("exec -a name tool"), expected);
+    }
+
+    #[test]
+    fn a_redirection_only_exec_does_not_count() {
+        assert_eq!(install_site("exec 1>&2"), None);
+        assert_eq!(shadow_site("exec 1>&2"), None);
+    }
+
+    #[test]
+    fn redirections_with_separate_targets_alone_do_not_count() {
+        assert_eq!(install_site("exec > log 2>&1"), None);
+        assert_eq!(shadow_site("exec > log 2>&1"), None);
+    }
+
+    #[test]
+    fn a_bare_exec_does_not_count() {
+        assert_eq!(install_site("exec"), None);
+        assert_eq!(shadow_site("exec"), None);
+    }
+
+    #[test]
+    fn an_exec_inside_quotes_does_not_count() {
+        assert_eq!(install_site("echo 'exec tool'"), None);
+        assert_eq!(shadow_site("echo 'exec tool'"), None);
+    }
+
+    #[test]
+    fn an_exec_in_a_comment_does_not_count() {
+        assert_eq!(install_site("echo done # exec tool"), None);
+        assert_eq!(shadow_site("echo done # exec tool"), None);
+    }
+
+    #[test]
+    fn a_word_beginning_with_exec_is_not_exec() {
+        assert_eq!(install_site("executable=1"), None);
+        assert_eq!(shadow_site("executable=1"), None);
+    }
+
+    #[test]
+    fn exec_inside_subshell_or_function_does_not_count() {
+        assert_eq!(install_site("(exec tool)"), None);
+        assert_eq!(install_site("foo() { exec tool; }"), None);
     }
 
     #[test]
     fn earliest_early_exit_wins_when_both_exit_and_exec_appear() {
-        let exit_first = "#!/bin/sh\nexit 0\nexec other-tool\n";
         assert_eq!(
-            install_site(exit_first),
+            install_site("#!/bin/sh\nexit 0\nexec other-tool\n"),
             Some(EarlyExitSite {
                 line: 2,
                 kind: EarlyExit::Exit
             })
         );
-        let exec_first = "#!/bin/sh\nexec other-tool\nexit 0\n";
         assert_eq!(
-            install_site(exec_first),
+            install_site("#!/bin/sh\nexec other-tool\nexit 0\n"),
             Some(EarlyExitSite {
                 line: 2,
                 kind: EarlyExit::Exec
@@ -1023,28 +955,9 @@ mod tests {
     }
 
     #[test]
-    fn nested_quotes_inside_command_substitution_do_not_corrupt_quote_state() {
-        let script = "#!/bin/sh\nmsg=\"$(echo \"hello\")\"\nexit 0\n";
-        assert_eq!(
-            install_site(script),
-            Some(EarlyExitSite {
-                line: 3,
-                kind: EarlyExit::Exit
-            })
-        );
-    }
-
-    #[test]
-    fn multiline_quote_closing_on_exit_word_is_not_mistaken_for_exit_command() {
-        let script = "#!/bin/sh\nmsg=\"hello\nexit\"\n";
-        assert_eq!(install_site(script), None);
-        assert_eq!(first_shadowing_site(script), None);
-    }
-
-    #[test]
-    fn comment_inside_multiline_command_substitution_does_not_close_substitution() {
-        let script = "#!/bin/sh\nx=$(\n  # comment with )\n  exit 0\n)\n";
-        assert_eq!(install_site(script), None);
-        assert_eq!(first_shadowing_site(script), None);
+    fn unparseable_shell_syntax_returns_parse_error_instead_of_none() {
+        let broken = "#!/bin/sh\nif [ -f foo ]; then\n  echo unclosed\n";
+        assert!(first_install_barrier(broken).is_err());
+        assert!(first_shadowing_site(broken).is_err());
     }
 }

@@ -70,6 +70,7 @@ standing `installation-inspector` agent on that machine.
   running, the failure is surfaced in local update standing, and newer
   published `edge` releases (not older than the active binary) remain eligible
   as fallback.
+<!-- planned-change:hook-early-exit-shadowing -->
 - **Present checkout with ineligible hooks:** on an `edge` host with a Rust
   toolchain and a present registered local `instrukt` checkout that fails
   local-build eligibility solely because one or more required hook sections
@@ -82,6 +83,21 @@ standing `installation-inspector` agent on that machine.
   a Rust toolchain or without a present matching checkout remain cleanly
   published-only. Once the hooks are current and executable again, a later due
   pass admits the checkout normally and clears the obstruction.
+<!-- change:hook-early-exit-shadowing -->
+- **Present checkout with ineligible hooks:** on an `edge` host with a Rust
+  toolchain and a present registered local `instrukt` checkout that fails
+  local-build eligibility solely because one or more required hook sections
+  are absent, outdated, shadowed, unparseable, damaged, or non-executable,
+  self-update does not silently treat the host as checkout-less. It makes no
+  canonical Git fetch, leaves the checkout working tree untouched, surfaces
+  the condition as a local `install` obstruction in local update standing
+  (naming the affected hooks, their state, and the repair remedy including
+  `instrukt hooks install`), and keeps newer published `edge` releases eligible
+  as fallback. Hosts without a Rust toolchain or without a present matching
+  checkout remain cleanly published-only. Once the hooks are current and
+  executable again, a later due pass admits the checkout normally and clears
+  the obstruction.
+<!-- /planned-change:hook-early-exit-shadowing -->
 - **`stable` channel (default):** every published SemVer release strictly newer
   than the active release within the active release's compatibility series —
   patch releases within `0.x.*` while the active release is below `1.0`, and

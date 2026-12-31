@@ -135,6 +135,7 @@ pub(crate) fn format_ineligible_hooks_reason(slug: &ProjectSlug, status: &HooksS
     let mut issues = Vec::new();
     let mut needs_install = false;
     let mut has_damaged = false;
+    let mut has_unparseable = false;
     let mut has_not_executable = false;
 
     for hook in &status.hooks {
@@ -152,6 +153,10 @@ pub(crate) fn format_ineligible_hooks_reason(slug: &ProjectSlug, status: &HooksS
             SectionStatus::Shadowed { .. } => {
                 states.push("shadowed");
                 needs_install = true;
+            }
+            SectionStatus::Unparseable { .. } => {
+                states.push("unparseable");
+                has_unparseable = true;
             }
             SectionStatus::Damaged { .. } => {
                 states.push("damaged");
@@ -178,10 +183,13 @@ pub(crate) fn format_ineligible_hooks_reason(slug: &ProjectSlug, status: &HooksS
     if has_damaged {
         actions.push("inspect `instrukt hooks status`, repair damaged hook markers");
     }
+    if has_unparseable {
+        actions.push("inspect `instrukt hooks status`, fix unparseable hook shell syntax");
+    }
     if has_not_executable {
         actions.push("restore execute permissions (`chmod +x`)");
     }
-    if needs_install || has_damaged {
+    if needs_install || has_damaged || has_unparseable {
         actions.push("run `instrukt hooks install` in the checkout");
     }
     let remedy = if actions.is_empty() {
@@ -800,5 +808,32 @@ mod tests {
         assert!(shadowed.contains("pre-push: shadowed"), "{shadowed}");
         assert!(shadowed.contains("instrukt hooks install"), "{shadowed}");
         assert!(!shadowed.contains("/private/machine"), "{shadowed}");
+
+        let unparseable = format_ineligible_hooks_reason(
+            &slug,
+            &make_status(
+                false,
+                vec![make_hook(
+                    Hook::PrePush,
+                    SectionStatus::Unparseable {
+                        reason: "secret syntax text".into(),
+                    },
+                    false,
+                )],
+            ),
+        );
+        assert!(
+            unparseable.contains("pre-push: unparseable"),
+            "{unparseable}"
+        );
+        assert!(
+            unparseable.contains("fix unparseable hook shell syntax"),
+            "{unparseable}"
+        );
+        assert!(
+            unparseable.contains("instrukt hooks install"),
+            "{unparseable}"
+        );
+        assert!(!unparseable.contains("secret syntax text"), "{unparseable}");
     }
 }
