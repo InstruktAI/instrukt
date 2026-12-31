@@ -1,8 +1,8 @@
 ---
 source: crates/instrukt-cli/tests/cases/thread-retention.rs
-expression: pass2
+expression: before_capture
 ---
-level=INFO logger=instrukt_runner::thread_retention msg="" command=None event=thread_retention_outcome outcome="Deferred { cause: ExtractionPending }" session="Some(SessionRef { runtime: RuntimeName(\"t3\"), id: SessionId(\"<plain>\") })"
+level=INFO logger=instrukt_runner::thread_retention msg="" command=None event=thread_retention_outcome outcome="Deferred { cause: CaptureAbsent }" session="Some(SessionRef { runtime: RuntimeName(\"t3\"), id: SessionId(\"<plain>\") })"
 level=INFO logger=instrukt_runner::thread_retention msg="" command=None event=thread_retention_outcome outcome="Deferred { cause: Pinned }" session="Some(SessionRef { runtime: RuntimeName(\"t3\"), id: SessionId(\"<pinned>\") })"
 level=INFO logger=instrukt_runner::thread_retention msg="" command=None event=thread_retention_outcome outcome="Deferred { cause: Protected }" session="Some(SessionRef { runtime: RuntimeName(\"t3\"), id: SessionId(\"<creator>\") })"
 level=INFO logger=instrukt_runner::thread_retention msg="" command=None event=thread_retention_outcome outcome="Deferred { cause: Protected }" session="Some(SessionRef { runtime: RuntimeName(\"t3\"), id: SessionId(\"<open>\") })"

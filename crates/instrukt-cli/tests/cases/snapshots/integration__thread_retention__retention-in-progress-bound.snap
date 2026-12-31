@@ -1,6 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/thread-retention.rs
-expression: pass7
+expression: bounded
 ---
 level=INFO logger=instrukt_runner::thread_retention msg="" command="Some(PurgeCommandId(\"instrukt-retention-purge-v1-0000000000000000000000000000000000000000000000000000000000000000\"))" event=thread_retention_outcome outcome="Deleted { cleanup: InProgress }" session="Some(SessionRef { runtime: RuntimeName(\"t3\"), id: SessionId(\"fixture-cleanup-0\") })"
 level=INFO logger=instrukt_runner::thread_retention msg="" command="Some(PurgeCommandId(\"instrukt-retention-purge-v1-0000000000000000000000000000000000000000000000000000000000000001\"))" event=thread_retention_outcome outcome="Deleted { cleanup: InProgress }" session="Some(SessionRef { runtime: RuntimeName(\"t3\"), id: SessionId(\"fixture-cleanup-1\") })"

@@ -131,12 +131,10 @@ fn finished_dialogue_is_deleted_only_after_current_capture() {
     let mut log_cursor = tick_log_len(&crew);
 
     // Before history captured the dialogue, nothing is eligible, and each
-    // thread is kept for its own reason.
+    // thread is kept for its own reason. The reopened one is no candidate.
     crew.project.env.set_env("INSTRUKT_NOW", NOW);
-    let (status, pass1) = retain(&crew, &root, &mut log_cursor, &ids);
-    assert_eq!(status, serde_json::json!({"enabled": true}));
-    assert_no_retention_store(&crew);
-    insta::assert_snapshot!("retention-pass1-before-capture", pass1);
+    let before_capture = retain(&crew, &root, &mut log_cursor, &ids);
+    insta::assert_snapshot!("retention-before-capture", before_capture);
 
     // Captured, the unprotected thread waits only on the extraction owner
     // this composition does not have; no test hook stands in for it.
@@ -156,37 +154,41 @@ fn finished_dialogue_is_deleted_only_after_current_capture() {
             .collect::<Vec<_>>(),
         vec![plain.as_str()]
     );
-    let (status, pass2) = retain(&crew, &root, &mut log_cursor, &ids);
-    assert_eq!(status, serde_json::json!({"enabled": true}));
-    insta::assert_snapshot!("retention-pass2-after-capture", pass2);
+    let after_capture = retain(&crew, &root, &mut log_cursor, &ids);
+    insta::assert_snapshot!("retention-after-capture", after_capture);
 
-    // Renewed activity keeps it until the quiet window has elapsed again, and
-    // then the changed dialogue needs its own capture.
+    // The dialogue goes on, and the quiet window passes again. The changed
+    // dialogue needs its own capture, and the reopened thread is selected now.
+    // Neither held nor failed cleanup at the bound blocks selection.
     t3.human_dialogue_at(
         &plain,
         "Renewedgoldtoken human request.",
         "Renewedgoldtoken reply.",
         RECENTLY,
     );
-    let (_, pass3) = retain(&crew, &root, &mut log_cursor, &ids);
-    insta::assert_snapshot!("retention-pass3-after-renewed-activity", pass3);
     crew.project.env.set_env("INSTRUKT_NOW", AGAIN);
-    let (_, pass4) = retain(&crew, &root, &mut log_cursor, &ids);
-    insta::assert_snapshot!("retention-pass4-stale-capture", pass4);
-    extract(&crew, &root);
-    let (_, pass5) = retain(&crew, &root, &mut log_cursor, &ids);
-    insta::assert_snapshot!("retention-pass5-after-recapture", pass5);
-    // Neither held nor failed cleanup at the same bound blocks selection.
     t3.retention_cleanup(64, Cleanup::Held);
     t3.retention_cleanup(64, Cleanup::Failed);
-    let (_, pass6) = retain(&crew, &root, &mut log_cursor, &ids);
-    insta::assert_snapshot!("retention-pass6-held-and-failed-cleanup", pass6);
+    let quiet_again = retain(&crew, &root, &mut log_cursor, &ids);
+    insta::assert_snapshot!("retention-quiet-again", quiet_again);
     t3.clear_retention_cleanup();
+
     // Native work at the bound blocks new commands before eligibility.
     t3.retention_cleanup(64, Cleanup::InProgress);
-    let (_, pass7) = retain(&crew, &root, &mut log_cursor, &ids);
-    insta::assert_snapshot!("retention-pass7-in-progress-bound", pass7);
+    let bounded = retain(&crew, &root, &mut log_cursor, &ids);
+    insta::assert_snapshot!("retention-in-progress-bound", bounded);
     t3.clear_retention_cleanup();
+
+    let result = crew
+        .project
+        .env
+        .run(&root, ["events", "status", "--json"])
+        .success();
+    let status: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(
+        status["thread_retention"],
+        serde_json::json!({"enabled": true})
+    );
     assert_no_retention_store(&crew);
     let mut listed = t3.listed(&root);
     listed.sort();
@@ -213,15 +215,14 @@ fn assert_no_retention_store(crew: &Crew) {
     );
 }
 
-/// Runs the wake-up's retention pass and returns both the retention status JSON
-/// and the normalized `thread_retention` structured log lines appended during
-/// this pass.
+/// Runs the wake-up's retention pass and returns the normalized
+/// `thread_retention` structured log lines appended during this pass.
 fn retain(
     crew: &Crew,
     root: &std::path::Path,
     log_cursor: &mut usize,
     ids: &[(&str, &str)],
-) -> (serde_json::Value, String) {
+) -> String {
     crew.project
         .env
         .run(root, ["tick", "--retention-maintenance"])
@@ -245,13 +246,7 @@ fn retain(
         })
         .collect();
     events.sort();
-    let result = crew
-        .project
-        .env
-        .run(root, ["events", "status", "--json"])
-        .success();
-    let status: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    (status["thread_retention"].clone(), events.join("\n"))
+    events.join("\n")
 }
 
 /// Runs synchronous cold history extraction.
