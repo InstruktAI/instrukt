@@ -286,7 +286,7 @@ impl<'a> Reader<'a> {
             return Ok(false);
         }
         // Only this attempt knows its failure: it parks the message itself.
-        self.park(
+        if let Err(unparked) = self.park(
             client,
             &Exhausted {
                 sequence,
@@ -297,7 +297,16 @@ impl<'a> Reader<'a> {
                 failure,
             },
             now,
-        )?;
+        ) {
+            // Handed back, the message has no attempt left: the server gives
+            // up on it at the next read, which parks it before any later one.
+            // Unsettled, it would hold back every later one, and the wake that
+            // asks for them, until STALE_PENDING has passed.
+            if let Err(error) = settle(message, AckKind::Nak(None)) {
+                tracing::warn!(event = "consumer_unparked_entry_kept", consumer = %self.consumer.name, entry_id = %coordinate.entry_id, %error);
+            }
+            return Err(unparked);
+        }
         settle(message, AckKind::Term)?;
         Ok(true)
     }
