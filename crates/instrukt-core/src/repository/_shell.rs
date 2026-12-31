@@ -1274,6 +1274,27 @@ mod tests {
     }
 
     #[test]
+    fn exit_trap_calling_function_reading_pipestatus_with_bare_exit_places_before_first_command() {
+        let script = concat!(
+            "#!/usr/bin/env bash\n",
+            "finish() { rc=${PIPESTATUS[0]}; rm -f check.log; exit \"$rc\"; }\n",
+            "trap finish EXIT\n",
+            "check 2>&1 | tee check.log\n",
+            "exit\n",
+        );
+        assert_eq!(
+            install_placement(script).unwrap(),
+            InstallPlacement::BeforePipeStatus {
+                offset: script.find("finish()").unwrap(),
+                early_exit: Some(EarlyExitSite {
+                    line: 5,
+                    kind: EarlyExit::Exit
+                }),
+            }
+        );
+    }
+
+    #[test]
     fn zsh_extended_test_between_pipeline_and_pipestatus_places_before_first_command() {
         let script = concat!(
             "#!/usr/bin/env zsh\n",
