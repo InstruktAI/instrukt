@@ -111,7 +111,7 @@ subtle = "=2.6.1"
 tempfile = "=3.27.0"
 thiserror = "=2.0.27"
 tracing = "=0.1.45"
-walkdir = "=2.5.1"
+walkdir = "=3.1.1"
 
 # test-only
 aws-lc-rs = "=1.20.0"
