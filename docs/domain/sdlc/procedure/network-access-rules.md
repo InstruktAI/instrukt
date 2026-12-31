@@ -24,7 +24,11 @@ the identity half is `sdlc/procedure/macos-stable-code-signing`.
   - **None of these** — nothing to declare and nothing to apply. That is a
     no-op, not a skipped step.
 - Whether Little Snitch asks there is known. In silent mode that allows, it
-  records and asks nothing, and no program needs a rule to connect.
+  records every connection and lets through what no rule matches, so no program
+  needs a rule to connect. An allow rule can still make it ask there: when the
+  rule matches a program by its path, by its parent application or as any
+  process with a valid signature, and the program's signature does not satisfy
+  the rule, Little Snitch 6.6 raises an alert and holds the program back.
 
 ## Steps
 
@@ -64,7 +68,9 @@ What a rule for a program can rest on is its signature:
 Where agents work with such tools all day, a firewall that asks interrupts them
 after every update, and a list of those tools needs renewal without end. Put the
 choice to the computer's owner: answer after updates, or have Little Snitch
-allow and record (silent mode) and have the record read. Do not build a list for
+allow and record (silent mode) and have the record read. Silent mode is quiet
+for those tools once the allow rules that match them are switched off, including
+the rules for the applications that start them. Do not build a list for
 it. Programs of the first two kinds can go into the computer's one rule file,
 allowed to connect to any server.
 
@@ -130,11 +136,16 @@ in use: a service and an agent are different programs to the firewall.
 - **A connection neither completes nor fails, while another program on the same
   computer reaches the same server:** a firewall is waiting for an answer. Read
   in its alert which program it judges, and continue at step 2.
-- **A program cannot connect, no alert appears, and Little Snitch is in silent
-  mode:** an old rule names the program and its stored fingerprint no longer
-  fits. `littlesnitch export-model` shows both. Once the rule and the
-  fingerprint are gone, silent mode allows the program again. The rules are the
-  owner's: change them only on their word, after a backup.
+- **Little Snitch is in silent mode, and still asks about a program or holds it
+  back:** an allow rule matches the program, and the program's signature or the
+  fingerprint stored for it does not satisfy that rule.
+  `littlesnitch export-model` shows the rules and the fingerprints. Once the
+  allow rules that match the program are switched off, silent mode lets it
+  through; a rule that is switched off can be switched on again. Removing only
+  the rule for the program itself leaves the one for its application, which then
+  asks. An alert answered for good adds such a rule again; one answered once
+  does not. The rules are the owner's: change them only on their word, after a
+  backup.
 - **A person is asked again after a rebuild:** the path or the signed identity
   changed. Restore it per `sdlc/procedure/macos-stable-code-signing`; an ad-hoc
   or unsigned program presents a new identity on every build.
