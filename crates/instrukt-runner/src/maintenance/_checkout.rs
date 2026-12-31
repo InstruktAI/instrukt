@@ -11,7 +11,7 @@ use instrukt_core::ids::ProjectSlug;
 
 use crate::self_update::_state::redact_error;
 use crate::sources::{
-    CANONICAL_REMOTE, MainObservation, PorcelainEntry, SourceError, SyncRefusal, blocking_entries,
+    CANONICAL_REMOTE, MainObservation, PorcelainEntry, SourceError, SyncRefusal,
     read_porcelain_status,
 };
 
@@ -86,52 +86,18 @@ pub fn observe_checkout_sync_error(
         SyncRefusal::LocalChanges => {
             match read_porcelain_status(root) {
                 Ok(status) => {
-                    let has_malformed = status.has_malformed_record;
-                    let entries = match (local_head.as_deref(), remote_main.as_deref()) {
-                        (Some(lh), Some(rm)) => match blocking_entries(root, status, lh, rm) {
-                            Ok(entries) => Some(entries),
-                            Err(err) => {
-                                tracing::warn!(
-                                    event = "maintenance_checkout_inspection_failed",
-                                    project = %project,
-                                    step = "blocking_local_changes",
-                                    error = %err
-                                );
-                                failure = Some(redact_error(&format!(
-                                    "blocking local-changes inspection failed: {err}"
-                                )));
-                                inspection_failed = true;
-                                None
-                            }
-                        },
-                        _ => {
-                            if status.entries.iter().any(PorcelainEntry::is_untracked) {
-                                inspection_failed = true;
-                                failure = Some(
-                                    "blocking local-changes inspection failed: missing local or remote head"
-                                        .to_owned(),
-                                );
-                            }
-                            Some(status.entries)
-                        }
-                    };
-                    if has_malformed {
+                    changed_paths = sorted_changed_paths(&status.entries);
+                    if status.has_malformed_record {
                         inspection_failed = true;
-                        if failure.is_none() {
-                            failure = Some(
-                                "working-tree status inspection found malformed porcelain record"
-                                    .to_owned(),
-                            );
-                        }
-                    }
-                    if let Some(entries) = entries {
-                        changed_paths = sorted_changed_paths(&entries);
-                        if !has_malformed {
-                            remote_holds_changes = remote_main
-                                .as_deref()
-                                .filter(|_| !entries.is_empty())
-                                .map(|rm| remote_holds_all_changes(root, rm, &entries));
-                        }
+                        failure = Some(
+                            "working-tree status inspection found malformed porcelain record"
+                                .to_owned(),
+                        );
+                    } else {
+                        remote_holds_changes = remote_main
+                            .as_deref()
+                            .filter(|_| !status.entries.is_empty())
+                            .map(|rm| remote_holds_all_changes(root, rm, &status.entries));
                     }
                 }
                 Err(err) => {

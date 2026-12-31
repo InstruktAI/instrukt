@@ -147,11 +147,14 @@ A receiver or wake-up another enabled project needs stays installed.
 ### Canonical checkout synchronization
 
 Before dispatch on each tick, the runner observes and fetches remote canonical
-main and fast-forwards a clean canonical project checkout when it is behind.
-Its post-merge hook publishes docs and hands the revision to enabled blueprint.
-Dirty, misplaced or diverged checkouts are preserved untouched — no force, stash
-or branch switch is used — and persistent refusals or remote observation defects
-become maintenance obstructions (`project/instrukt/spec/feature/runner/maintenance-attention`).
+main and fast-forwards a canonical project checkout when it is behind with no
+tracked, staged, or colliding local changes, leaving non-colliding untracked
+files untouched (`project/instrukt/spec/domain/runner`). Its post-merge hook
+publishes docs and hands the revision to enabled blueprint. Checkouts with
+blocking local changes, a non-canonical branch, or diverged history are
+preserved untouched — no force, stash or branch switch is used — and persistent
+refusals or remote observation defects become maintenance obstructions
+(`project/instrukt/spec/feature/runner/maintenance-attention`).
 The operation runs for considered todo/event projects
 with events independently switchable and consumes no GitHub API quota.
 Every new phase branch starts only after a fresh origin fetch, from origin/main;

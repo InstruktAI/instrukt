@@ -8,7 +8,7 @@
 //! - The active integrate candidate: the fetched `origin/integrate` head
 //!   while remote canonical main does not contain it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -569,27 +569,10 @@ pub fn synchronize_main(
         ))),
         other => SourceError::Git(other),
     })?;
-    if status.has_malformed_record
-        || status
-            .entries
-            .iter()
-            .any(|entry| !entry.is_untracked() || !entry.utf8_valid)
-    {
+    if status.has_malformed_record || status.entries.iter().any(|entry| !entry.is_untracked()) {
         return Err(refused(SyncRefusal::LocalChanges));
     }
-    if !status.entries.is_empty() {
-        let blocking = blocking_entries(root, status, &local, remote.as_str()).map_err(
-            |error| match error {
-                GitError::Failed { status, .. } => refused(SyncRefusal::FastForwardFailed(
-                    format!("incoming-path diff check refused by git ({status})"),
-                )),
-                other => SourceError::Git(other),
-            },
-        )?;
-        if !blocking.is_empty() {
-            return Err(refused(SyncRefusal::LocalChanges));
-        }
-    }
+    let has_untracked = !status.entries.is_empty();
     git::run(
         root,
         [
@@ -599,7 +582,13 @@ pub fn synchronize_main(
             remote.as_str(),
         ],
     )
-    .map_err(|error| refused(SyncRefusal::FastForwardFailed(error.to_string())))?;
+    .map_err(|error| {
+        if has_untracked {
+            refused(SyncRefusal::LocalChanges)
+        } else {
+            refused(SyncRefusal::FastForwardFailed(error.to_string()))
+        }
+    })?;
     tracing::info!(event = "canonical_checkout_advanced", dir = %root.display(), commit = %remote);
     Ok(MainSyncOutcome::Advanced {
         previous,
@@ -684,149 +673,6 @@ pub(crate) fn parse_porcelain_z(bytes: &[u8]) -> PorcelainStatus {
     PorcelainStatus {
         entries,
         has_malformed_record,
-    }
-}
-
-/// Returns the subset of `status.entries` that block fast-forwarding
-/// `local_head` to `remote_main`: all tracked, staged, unmerged, or
-/// non-UTF-8 entries, plus untracked entries that collide (exact path or
-/// directory/file prefix) with incoming paths in `local_head..remote_main`.
-pub(crate) fn blocking_entries(
-    root: &Path,
-    status: PorcelainStatus,
-    local_head: &str,
-    remote_main: &str,
-) -> Result<Vec<PorcelainEntry>, GitError> {
-    let mut blocking = Vec::new();
-    let mut untracked = Vec::new();
-    for entry in status.entries {
-        if entry.is_untracked() && entry.utf8_valid {
-            untracked.push(entry);
-        } else {
-            blocking.push(entry);
-        }
-    }
-    if untracked.is_empty() {
-        return Ok(blocking);
-    }
-    let Some(incoming) = incoming_diff_paths(root, local_head, remote_main)? else {
-        // Non-UTF-8 incoming path: fail closed by treating all untracked
-        // entries as blocking.
-        blocking.extend(untracked);
-        return Ok(blocking);
-    };
-    let index = IncomingPathIndex::new(&incoming, repo_ignores_case(root));
-    for entry in untracked {
-        if index.collides(&entry.path) {
-            blocking.push(entry);
-        }
-    }
-    Ok(blocking)
-}
-
-/// Paths present in `remote_main` that differ from `local_head` (added,
-/// modified, or type-changed — excluding purely deleted paths, which cannot
-/// collide with untracked files when no tracked changes are present).
-/// Returns `Ok(None)` if any incoming path is not valid UTF-8.
-fn incoming_diff_paths(
-    root: &Path,
-    local_head: &str,
-    remote_main: &str,
-) -> Result<Option<Vec<String>>, GitError> {
-    let bytes = git::run_bytes(
-        root,
-        [
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--diff-filter=d",
-            local_head,
-            remote_main,
-        ],
-    )?;
-    let mut paths = Vec::new();
-    for rec in bytes.split(|b| *b == 0) {
-        if rec.is_empty() {
-            continue;
-        }
-        let Ok(path) = std::str::from_utf8(rec) else {
-            return Ok(None);
-        };
-        paths.push(path.to_owned());
-    }
-    Ok(Some(paths))
-}
-
-/// Whether the repository configures case-insensitive path matching
-/// (`core.ignorecase = true`, e.g., on APFS/HFS+ macOS filesystems).
-/// Fails closed to `true` if the config value cannot be read cleanly.
-fn repo_ignores_case(root: &Path) -> bool {
-    match git::run_output(root, ["config", "--type=bool", "--get", "core.ignorecase"]) {
-        Ok(out) => match out.status.code() {
-            Some(0) => String::from_utf8_lossy(&out.stdout).trim() == "true",
-            // Exit 1 means the key is unset; Git defaults core.ignorecase to false.
-            Some(1) => false,
-            _ => true,
-        },
-        Err(_) => true,
-    }
-}
-
-/// Index of incoming committed paths for exact and directory/file prefix
-/// collision checks against untracked working-tree paths.
-struct IncomingPathIndex {
-    exact: HashSet<String>,
-    ancestors: HashSet<String>,
-    ignore_case: bool,
-}
-
-impl IncomingPathIndex {
-    fn new(incoming: &[String], ignore_case: bool) -> Self {
-        let mut exact = HashSet::with_capacity(incoming.len());
-        let mut ancestors = HashSet::new();
-        for raw in incoming {
-            let normalized = normalize_path(raw, ignore_case);
-            if normalized.is_empty() {
-                continue;
-            }
-            for (idx, byte) in normalized.bytes().enumerate() {
-                if byte == b'/' {
-                    ancestors.insert(normalized[..idx].to_owned());
-                }
-            }
-            exact.insert(normalized);
-        }
-        Self {
-            exact,
-            ancestors,
-            ignore_case,
-        }
-    }
-
-    fn collides(&self, untracked: &str) -> bool {
-        let normalized = normalize_path(untracked, self.ignore_case);
-        if normalized.is_empty() {
-            return true;
-        }
-        if self.exact.contains(&normalized) || self.ancestors.contains(&normalized) {
-            return true;
-        }
-        for (idx, byte) in normalized.bytes().enumerate() {
-            if byte == b'/' && self.exact.contains(&normalized[..idx]) {
-                return true;
-            }
-        }
-        false
-    }
-}
-
-fn normalize_path(path: &str, ignore_case: bool) -> String {
-    let trimmed = path.trim_end_matches('/');
-    if ignore_case {
-        trimmed.to_lowercase()
-    } else {
-        trimmed.to_owned()
     }
 }
 
@@ -1096,37 +942,6 @@ mod tests {
         assert!(!is_moved_ref_stderr(
             "fatal: unable to access 'http://127.0.0.1:9/repo.git/': Connection refused"
         ));
-    }
-
-    #[test]
-    fn incoming_path_index_detects_exact_prefix_trailing_slash_and_case_collisions() {
-        let incoming = vec![
-            "README.md".to_owned(),
-            "docs/global/README.md".to_owned(),
-            "dir/nested/file.txt".to_owned(),
-            "replaced_dir".to_owned(),
-        ];
-
-        let sensitive = IncomingPathIndex::new(&incoming, false);
-        assert!(!sensitive.collides("docs/global/index.yaml"));
-        assert!(!sensitive.collides("docs/local/index.yaml"));
-        assert!(!sensitive.collides("replaced_dir_sibling.txt"));
-        assert!(!sensitive.collides("readme.md"));
-        assert!(sensitive.collides("README.md"));
-        assert!(sensitive.collides("dir"));
-        assert!(sensitive.collides("dir/"));
-        assert!(sensitive.collides("dir/nested"));
-        assert!(sensitive.collides("dir/nested/"));
-        assert!(sensitive.collides("replaced_dir/child.txt"));
-        assert!(sensitive.collides("replaced_dir/a/b.txt"));
-        assert!(sensitive.collides(""));
-
-        let insensitive = IncomingPathIndex::new(&incoming, true);
-        assert!(insensitive.collides("readme.md"));
-        assert!(insensitive.collides("Docs/Global/readme.md"));
-        assert!(insensitive.collides("DIR/Nested/"));
-        assert!(insensitive.collides("REPLACED_DIR/child.txt"));
-        assert!(!insensitive.collides("Docs/Global/index.yaml"));
     }
 
     #[test]

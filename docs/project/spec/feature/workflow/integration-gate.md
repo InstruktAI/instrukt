@@ -350,19 +350,22 @@ failures do not imply red main or trigger a revert of main.
 
 On each tick, before dispatch, the runner observes remote main with Git and
 fetches the observed commits without a GitHub API call. When remote main is
-ahead, it fast-forwards the clean project checkout's local main to that exact
-commit with `git merge --ff-only --no-overwrite-ignore`. The existing post-merge
-hook publishes documentation and, whenever `modules.todos` is enabled
+ahead, it fast-forwards a canonical project checkout on canonical main with no
+tracked or staged changes to that exact commit with
+`git merge --ff-only --no-overwrite-ignore`, leaving non-colliding untracked
+files untouched on disk (`project/instrukt/spec/domain/runner`). The existing
+post-merge hook publishes documentation and, whenever `modules.todos` is enabled
 (blueprint implicitly active), hands the revision to blueprint. This runs for
 considered projects whenever `modules.todos` is enabled or the host has
-`runner.runtime` configured. Equal heads require no merge. Dirty checkouts, a
-checkout on another branch, non-fast-forward history and remote observation
-defects are preserved untouched — no checkout is forced, switched, stashed or
-discarded — and persistent obstructions wake the project's standing integrator
-through `project/instrukt/spec/feature/runner/maintenance-attention`. A later
-tick retries. Routine synchronization stays with the runner; the integrator
-promotes remote main and clears only provably zero-loss checkout obstructions,
-preserving unique work for the host operator.
+`runner.runtime` configured. Equal heads require no merge. Checkouts with
+tracked or staged changes, colliding untracked or ignored files, a checkout on
+another branch, non-fast-forward history and remote observation defects are
+preserved untouched — no checkout is forced, switched, stashed or discarded —
+and persistent obstructions wake the project's standing integrator through
+`project/instrukt/spec/feature/runner/maintenance-attention`. A later tick
+retries. Routine synchronization stays with the runner; the integrator promotes
+remote main and resolves zero-value or lossless checkout obstructions while
+preserving doubtful or unique work for the host operator.
 
 `runner.main_failing` wakes the integrator for revert-first recovery. The
 existing recovery obligation keeps subsequent deliveries from building on the
@@ -407,9 +410,9 @@ Retired: main has a single writer and no direct-main authoring pickup.
 Given another computer's integrator has pushed reviewed and verified documentation to canonical main
 And this computer's published project checkout still has the previous main
 When this computer's runner ticks
-Then it fetches and fast-forwards the clean canonical checkout
+Then it fetches and fast-forwards the canonical checkout when it has no tracked, staged, or colliding local changes
 And the post-merge hook publishes the new documentation for this computer's agents
-But a dirty checkout or non-fast-forward history is reported and preserved for retry
+But blocking local changes or non-fast-forward history are reported and preserved for retry
 ```
 
 ### UC-IG5: Build after preparation contracts are published (retired)

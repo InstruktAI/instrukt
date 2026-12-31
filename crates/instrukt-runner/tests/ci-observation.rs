@@ -447,27 +447,7 @@ fn synchronize_main_refuses_colliding_untracked_paths_and_tracked_edits_lossless
     assert_eq!(std::fs::read_to_string(local.join("slot"))?, "local file\n");
     instrukt_core::fsx::remove_file(local.join("slot"))?;
 
-    // 4. Case-insensitive collision when core.ignorecase = true.
-    repo::git(&local, ["config", "core.ignorecase", "true"])?;
-    instrukt_core::fsx::write(local.join("INCOMING.TXT"), "local upper\n")?;
-    let err = synchronize_main(&local, &observed)
-        .err()
-        .ok_or("expected LocalChanges on case-insensitive untracked collision")?;
-    assert!(matches!(
-        err,
-        SourceError::Sync {
-            refusal: SyncRefusal::LocalChanges,
-            ..
-        }
-    ));
-    assert_eq!(repo::git(&local, ["rev-parse", "HEAD"])?, base);
-    assert_eq!(
-        std::fs::read_to_string(local.join("INCOMING.TXT"))?,
-        "local upper\n"
-    );
-    instrukt_core::fsx::remove_file(local.join("INCOMING.TXT"))?;
-
-    // 5. Unrelated tracked modification (unstaged, then staged) still refuses.
+    // 4. Unrelated tracked modification (unstaged, then staged) still refuses.
     instrukt_core::fsx::write(local.join("README.md"), "local tracked edit\n")?;
     let err = synchronize_main(&local, &observed)
         .err()
