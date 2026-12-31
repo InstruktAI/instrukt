@@ -21,7 +21,7 @@ anyhow.workspace = true
 async-nats.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
-service-binding = "=3.0.0"
+service-binding = "=3.0.1"
 notify.workspace = true
 base64.workspace = true
 http.workspace = true
