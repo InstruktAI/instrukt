@@ -434,9 +434,14 @@ they do not refuse an otherwise valid action outside the usual surface. The
 shipped event-handler and default show the complete surface. A focused role's
 help shows only permitted commands/forms, their action and scope, with object
 constraints named. Briefs carry the resolved role, class, grants and assignment
-scope. Help and execution use the same code-owned action mapping. Every class
-and the roleless caller still pass claim, phase, shared-workspace admission,
-publication ownership and single-writer-on-main checks.
+scope; on assignment headers for `standing` and `agent` roles, an explicit line
+immediately beneath the resolved capabilities line states that grants are
+awareness-only rather than enforced fences so callers do not refuse authorized
+human direction on grant scope while object invariants and external identity
+boundaries remain enforced (omitted for `focused` roles). Help and execution
+use the same code-owned action mapping. Every class and the roleless caller
+still pass claim, phase, shared-workspace admission, publication ownership and
+single-writer-on-main checks.
 
 Configuration validation rejects unknown classes, action names, bundle names,
 scopes and malformed grants; it reports configured role entries that no

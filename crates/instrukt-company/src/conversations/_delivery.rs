@@ -102,7 +102,10 @@ pub(super) fn assignment(
     procedure: &SnippetId,
 ) -> Result<String, ConversationError> {
     let role = c.role.as_str();
-    let capabilities = admitted.agents().capabilities(role)?.describe();
+    let capabilities = admitted
+        .agents()
+        .capabilities(role)?
+        .describe_for_assignment();
     let scope_line = match c.session_scope {
         BindingScope::Conversation => {
             format!("Conversation: {}", provider_conversation(&c.conversation))
@@ -128,7 +131,7 @@ pub(super) fn assignment(
         }
     };
     Ok(instrukt_runner::control::Control::Assignment.frame(&format!(
-        "instrukt conversation assignment\nProcedure: {procedure}\nRole: {role}\nResolved role capabilities: {capabilities}\nCompany: {}\nConnector: {}\n{scope_line}{reply_line}\nLoad `instrukt docs get {procedure} --closure` before handling the member's message.\n",
+        "instrukt conversation assignment\nProcedure: {procedure}\nRole: {role}\n{capabilities}\nCompany: {}\nConnector: {}\n{scope_line}{reply_line}\nLoad `instrukt docs get {procedure} --closure` before handling the member's message.\n",
         c.company, c.connector
     )))
 }
