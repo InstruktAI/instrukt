@@ -1866,7 +1866,10 @@ fn the_notice_minute_starts_when_a_slow_start_fails() {
         .slack
         .mention(channel, "USTEVEN", "<@UAGENT> Who signs it off?", None);
     wait("the start under way", || c.runtime.start_held());
-    assert_eq!(c.slack.status(channel, &late).as_deref(), Some(WORKING));
+    // The status is shown apart from the start, which never waits for it.
+    wait("the working text during the start", || {
+        c.slack.status(channel, &late).as_deref() == Some(WORKING)
+    });
     let refused_at = asked_at + jiff::SignedDuration::from_secs(90);
     set_clock(&clock, refused_at);
     c.runtime.flag("start-failure", true);
