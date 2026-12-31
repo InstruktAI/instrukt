@@ -1,5 +1,5 @@
 ---
-description: Deterministic release checks of instrukt's consumed T3 surfaces and its test double, with a verified stable pin and unattended nightly warning.
+description: Deterministic checks of instrukt's T3 adapter and its test double against the pinned stable T3 release.
 visibility: internal
 ---
 # T3 Contract — Spec
@@ -9,8 +9,16 @@ visibility: internal
 The T3 runtime adapter has a deterministic compatibility check against a real
 headless T3 release. Maintainers receive a reproducible result for instrukt's
 consumed interfaces, including the agreement of its test double with those
-interfaces. CI checks the supported stable release on every change and the
-newest nightly on an hourly schedule. Successful checks require no agent.
+interfaces. CI runs the check against the supported stable release. Successful
+checks require no agent.
+
+The check proves instrukt's side of the boundary: the adapter understands what
+the pinned release really answers, and the test double answers the same. The
+other tests that need T3 run against that double, so a mistaken expectation
+that the adapter and the double share passes all of them and shows only against
+the real release. A new release is checked for that same reason when the pin
+moves to it. T3's own promises are T3's to test
+(`project/instrukt/policy/test-design`).
 
 This contract applies the external-boundary discipline of `sdlc/policy/testing`
 and the repository's bounded T3 exception in `project/instrukt/policy/testing`.
@@ -186,7 +194,7 @@ under Known caveats. Passing the check never labels an unexercised success path
 as verified. This is verification of this T3 fake, not a repository-wide fake
 framework or a change to other test levels.
 
-### Pinned and nightly CI
+### Pinned CI
 
 The `pinned T3 contract` job in `.github/workflows/ci.yml` runs the contract
 suite on every push and pull request admitted by that workflow, including
@@ -197,38 +205,6 @@ skip it. The ordinary hook and test commands retain their existing scope.
 
 A todo's own pull request defers the job to its integration candidate
 (`project/instrukt/policy/testing`).
-
-`.github/workflows/t3-nightly.yml` runs hourly on the default branch. It
-resolves the newest version-ordered `v*-nightly.*` tag and its commit using
-`git ls-remote --tags --refs`, without the releases API for discovery. It
-compares that version with the pin recorded on the workflow-owned
-`upstream/t3-nightly` branch. An unchanged nightly skips the update; the check
-is dispatched again when no contract run exists for the recorded head, so a
-dispatch that failed or was interrupted is repaired at the next run. A missing
-branch or changed nightly produces a pin-bump commit on that branch, using the
-current default-branch source with `crates/instrukt-runtime-t3/t3.version` set
-to the nightly version. The default branch's stable pin and the person's
-installation stay unchanged. The nightly branch is retained for
-dependency-head observation and is not promoted or automatically merged into
-the default branch.
-
-After pushing the new head with `GITHUB_TOKEN`, the scheduled job explicitly
-dispatches `.github/workflows/t3-contract.yml` with `ref: upstream/t3-nightly`.
-That workflow is present on the default branch, declares `workflow_dispatch`,
-and runs the same UC-TC1 suite using the dispatched branch's pin and source.
-Its check belongs to the dependency commit, not the default-branch scheduler
-commit. The workflow-owned branch uses the `upstream/` namespace, separate from
-Renovate's branches. Concurrent nightly updates serialize; a changed branch
-head is not overwritten without checking the expected previous head.
-
-The scheduled job requires repository-token permissions to write the pin-bump
-commit and dispatch Actions workflows (`contents: write`, `actions: write`).
-It does not rely on a push trigger: GitHub suppresses push-workflow recursion
-for pushes made with `GITHUB_TOKEN`, while `workflow_dispatch` is an explicit
-exception. A failed push or dispatch fails the scheduled job visibly. A
-recorded pin is not a claim that its check completed or passed; the contract
-workflow also supports redispatch against the recorded branch after a failed
-dispatch.
 
 The existing `release.json` and contract result correlate the evaluated
 Instrukt revision and candidate pin with the checksummed archive identity,
@@ -243,24 +219,17 @@ claim. The workflow retains the result and diagnostic output on failure as well
 as success. Credentials and conversation bodies are not diagnostics;
 acquisition/harness failure remains distinct from native incompatibility.
 
-### Existing dependency-failure route and prerequisites
+### Failed pin updates
 
-Instrukt's own project selects both `renovate/` and `upstream/` in
-`ci.dependency_branch_prefixes`, with an empty watch list. On a runner-enabled
-host (`runner.runtime` configured), event observation and delivery are active
-automatically; the route needs its installed event infrastructure, observation
-credentials, and integrator participant.
-
-`project/instrukt/spec/feature/runner/event-activation` owns observation of the
-current selected branch heads. Each new nightly pin produces a new commit, so
-its failed contract check enters the existing `runner.dependency_update_waiting`
-route (`reason: failing`) with that branch, head, and failed check name and
-conclusion. State supersession per branch coalesces superseded heads before
-delivery. The branch's pin and retained contract result identify the upstream
-release for the integrator's settlement and warranted, deduplicated bug filing
-under `project/instrukt/spec/feature/workflow/integration-gate`. A nightly
-failure belongs to the dependency branch and does not report a broken canonical
-delivery. Successful checks wake no T3 watcher.
+A new stable T3 release reaches this check as Renovate's update of the pin. An
+update that fails it does not merge, and reaches the integrator as a failing
+dependency update (`runner.dependency_update_waiting`,
+`project/instrukt/spec/feature/runner/event-activation`) naming the branch,
+head and failed check. The branch's pin and retained contract result identify
+the release for settlement and warranted bug filing under
+`project/instrukt/spec/feature/workflow/integration-gate`. The route needs a
+runner-enabled host with its event infrastructure, observation credentials and
+integrator participant.
 
 ## Use cases
 
@@ -289,16 +258,8 @@ And it leaves the maintainer's runtime and home untouched
   contract; neither this result nor a version string asserts compatibility of
   a different running server.
 
-- This supplies warning, not a gate on T3's own updater. A nightly promoted
-  within the hour can reach stable before its check finishes. Only the newest
-  nightly at each observation is selected; intervening nightlies are not all
-  enumerated. Scheduler delay and unavailable CI can lengthen the warning gap.
-- Dependency observation sees current selected branch heads. A failure on a
-  head replaced by a newer nightly before observation may be missed; retained
-  Actions diagnostics do not provide catch-up through this route.
-- A pin commit records the selected nightly, not completed verification. A
-  dispatch that never produced a run is repeated by the next hourly run; a run
-  that completed and failed is not repeated for an unchanged nightly.
+- A T3 release newer than the pin is unchecked until Renovate proposes it, and a
+  person can already run it by then. The check does not gate T3's own updater.
 - Provider-free checks cover migration shape and payloads actually produced by
   management and deferred-input operations. Successful model execution,
   assistant streaming/completion, reasoning/tool/diff payload generation,
@@ -329,5 +290,3 @@ And it leaves the maintainer's runtime and home untouched
 - [project/instrukt/spec/feature/publication/agent-entrypoints](../publication/agent-entrypoints.md)
 - [project/instrukt/policy/testing](../../../policy/testing.md)
 - https://github.com/pingdotgg/t3code/tree/bf469bb19669671d0df2efda74ed73867a7137c0 — inspected v0.1.8 source; CLI, RPC, migrations and projection writer are the upstream evidence.
-- https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow — repository-token recursion rules, the dispatch exception and default-branch workflow registration.
-- https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event — dispatch trigger declaration, branch/tag ref and Actions write capability.

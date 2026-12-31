@@ -84,7 +84,6 @@ is_known_non_rust() {
     case "$1" in
     .pre-commit-config.yaml | .githooks/* | ratchet-baseline.json | deny.toml | \
         scripts/enable-hooks.sh | scripts/lint.sh | scripts/check-contracts.sh | \
-        scripts/t3-nightly.sh | \
         renovate.json | .gitignore | Makefile | assets/* | schemas/* | \
         docs/* | skills/* | *.md | instrukt.yaml | instrukt-coverage-baseline.json)
         return 0 ;;

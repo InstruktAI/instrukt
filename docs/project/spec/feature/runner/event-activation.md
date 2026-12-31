@@ -81,9 +81,9 @@ same branch:
 - **`failing`:** the commit's CI is red (any failed check run or failed commit
   status) and no check run is still running, skipping commits whose matching
   open repository pull request is a draft. Works both with and without an open
-  pull request (including PR-less `upstream/` branches). Includes the sorted
-  list of failed check runs and commit statuses (`kind`, `id`, `name`,
-  `conclusion`) and the matching pull request number when present. Repeated
+  pull request. Includes the sorted list of failed check runs and commit
+  statuses (`kind`, `id`, `name`, `conclusion`) and the matching pull request
+  number when present. Repeated
   observation of the same head and failed run/status set is idempotent; a new
   head or a failed rerun on the unchanged head is fresh evidence.
 - **`held`:** an open, non-draft pull request in the project's repository
