@@ -1463,3 +1463,143 @@ fn company_scheduled_procedures_evaluate_in_company_timezone_independently_of_to
     tick_at(&mut env, "2030-01-12T08:00:15Z");
     assert_eq!(due_events(&env).len(), 2);
 }
+
+// spec: project/instrukt/spec/feature/runner/task-timing UC-TT9
+#[test]
+fn a_delivered_todo_owner_runs_its_prepared_scheduled_task_and_live_conflicts_surface_attention() {
+    let mut project = Tracked::new(true);
+
+    // 1. Runner dispatches a change todo and binds its todo-owner conversation.
+    project.todo([
+        "create",
+        "build-pipeline",
+        "Build the maintenance pipeline.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    project.tick_at("2030-01-06T08:00:00Z");
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    let owner = project.rt.native_id("s1");
+
+    // 2. While `build-pipeline` is still active, that same conversation directly
+    //    writes and approves two tasks: one immediately due (which must fail
+    //    reservation and surface runner attention because `build-pipeline` is
+    //    still live) and one gated on `build-pipeline` delivery.
+    project.todo_as(
+        &owner,
+        [
+            "create",
+            "live-conflict-task",
+            "Should refuse while todo-owner holds an active todo.",
+            "--kind",
+            "task",
+            "--schedule",
+            "2030-01-06T08:10:00Z",
+            "--approved",
+        ],
+    );
+    project.todo_as(
+        &owner,
+        [
+            "artifacts",
+            "write",
+            "live-conflict-task",
+            "task-plan",
+            "Run while conflicting.",
+        ],
+    );
+    project.todo([
+        "stamp",
+        "live-conflict-task",
+        "--task-approved",
+        "--by",
+        "human",
+    ]);
+
+    project.todo_as(
+        &owner,
+        [
+            "create",
+            "nightly-round",
+            "Run nightly image maintenance.",
+            "--kind",
+            "task",
+            "--schedule",
+            "cron:*/15 * * * *",
+            "--catch-up",
+            "once",
+            "--after",
+            "build-pipeline",
+            "--approved",
+        ],
+    );
+    project.todo_as(
+        &owner,
+        [
+            "artifacts",
+            "write",
+            "nightly-round",
+            "task-plan",
+            "Check updates and verify rollout.",
+        ],
+    );
+    project.todo_as(
+        &owner,
+        ["stamp", "nightly-round", "--task-approved", "--by", "human"],
+    );
+
+    // Due while `build-pipeline` is still active: reservation is refused and
+    // surfaces runner.attention.execution_stalled rather than failing silently.
+    project.tick_at("2030-01-06T08:10:20Z");
+    assert_eq!(project.rt.sent_count(&owner), 0);
+    assert_eq!(
+        stalled_attention_count(&project, "live-conflict-task"),
+        1,
+        "refused task reservation must surface runner.attention.execution_stalled"
+    );
+    project.todo(["remove", "live-conflict-task"]);
+
+    // 3. Unclaim and deliver `build-pipeline`, keeping its retained todo-owner:1
+    //    binding in state/instrukt.db, and settle the owner conversation.
+    project.todo_as(&owner, ["update", "build-pipeline", "--unclaim"]);
+    let head = project.env.git(project.repo.path(), ["rev-parse", "HEAD"]);
+    project.todo(["deliver", "build-pipeline", "--commit", head.trim()]);
+    project.rt.fake().settle_at(&owner, "2030-01-06T08:12:00Z");
+
+    // 4. First catch-up occurrence wakes the former todo-owner in place without
+    //    starting another thread, and the session stamps the outcome cleanly.
+    project.tick_at("2030-01-06T08:32:00Z");
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    assert_eq!(project.rt.sent_count(&owner), 1);
+    assert_eq!(
+        task_firing_occurrences(&project, "nightly-round"),
+        vec!["2030-01-06T08:30:00Z"]
+    );
+    assert_eq!(stalled_attention_count(&project, "nightly-round"), 0);
+
+    project.todo_in_session(
+        &owner,
+        ["stamp", "nightly-round", "--task-outcome", "success"],
+    );
+    // Between occurrences, the session still resolves cleanly without conflict.
+    let between: serde_json::Value =
+        serde_json::from_str(&project.todo_in_session(&owner, ["show", "nightly-round", "--json"]))
+            .unwrap();
+    assert_eq!(between["record"]["status"], "active");
+    assert_eq!(between["ledger"]["claimed"], false);
+
+    // 5. Subsequent due occurrence wakes the same conversation again and succeeds.
+    project.rt.fake().settle_at(&owner, "2030-01-06T08:35:00Z");
+    project.tick_at("2030-01-06T08:47:00Z");
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    assert_eq!(project.rt.sent_count(&owner), 2);
+    assert_eq!(
+        task_firing_occurrences(&project, "nightly-round"),
+        vec!["2030-01-06T08:30:00Z", "2030-01-06T08:45:00Z"]
+    );
+    project.todo_in_session(
+        &owner,
+        ["stamp", "nightly-round", "--task-outcome", "success"],
+    );
+}

@@ -332,11 +332,25 @@ evidence. No second session registry or login identity is introduced.
 A recognized session with no instrukt assignment is roleless; an unreadable,
 contradictory or partially lost known assignment is a resolution failure, not a
 roleless fallback. Recovery names the affected binding/attempt or standing key.
+<!-- planned-change:fix-task-run-refused-for-former-todo-owner -->
 When one native session is reused across sequential attempts of the same
 project, todo, role and worker class, an active unreleased attempt supersedes
 earlier released attempts and released history resolves to the highest attempt;
 contradictory binding facts or attempts spanning different active assignments
 or scopes remain resolution failures.
+<!-- change:fix-task-run-refused-for-former-todo-owner -->
+When one native session is reused across sequential attempts of the same
+project, todo, role and worker class, an active unreleased attempt supersedes
+earlier released attempts and released history resolves to the highest attempt.
+Retained bindings on delivered or withdrawn todos stay in the work record for
+audit without blocking live work: live bindings take precedence over terminal
+todo history, and when only terminal todos remain each internally consistent
+todo resolves to the most recent terminal binding. Sequential authorized task
+occurrences on a conversation resolve to the active occurrence (refusing
+concurrent active occurrences) or, when all are released, to the most recently
+released occurrence. Contradictory binding facts or live non-task assignments
+spanning different scopes remain resolution failures.
+<!-- /planned-change:fix-task-run-refused-for-former-todo-owner -->
 Assignment facts remain fixed for that assignment; reading another procedure
 inline changes none. Current role configuration supplies its grants and model
 preferences; configuration edits do not rewrite an assignment's recorded role,
