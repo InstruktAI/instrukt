@@ -313,7 +313,7 @@ impl CallMeter {
 
 /// Formats `ts` as RFC 3339 UTC truncated to the hour (`YYYY-MM-DDTHH:00:00Z`).
 pub fn format_hour_utc(ts: Timestamp) -> String {
-    let dt = ts.to_zoned(TimeZone::UTC);
+    let dt = ts.to_zoned_datetime(TimeZone::UTC);
     format!(
         "{:04}-{:02}-{:02}T{:02}:00:00Z",
         dt.year(),

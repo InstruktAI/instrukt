@@ -492,7 +492,7 @@ pub fn segment(text: &str) -> Vec<Span<'_>> {
 
 fn minute(at: Option<jiff::Timestamp>) -> String {
     at.map(|at| {
-        at.to_zoned(jiff::tz::TimeZone::UTC)
+        at.to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .strftime("%Y-%m-%d %H:%M UTC")
             .to_string()
     })

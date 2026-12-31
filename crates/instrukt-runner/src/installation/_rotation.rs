@@ -91,7 +91,7 @@ impl BackupGeneration {
         )
         .ok()?;
         let generation = Self {
-            timestamp: dt.to_zoned(TimeZone::UTC).ok()?.timestamp(),
+            timestamp: dt.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp(),
             attempt,
         };
         (generation.dir_name() == name).then_some(generation)

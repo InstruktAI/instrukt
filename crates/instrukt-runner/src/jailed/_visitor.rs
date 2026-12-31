@@ -213,7 +213,9 @@ pub struct VisitorChannelInput<'a> {
 
 /// Formats `ts` as a canonical UTC calendar day `YYYY-MM-DD`.
 pub fn utc_day_string(ts: Timestamp) -> String {
-    ts.to_zoned(jiff::tz::TimeZone::UTC).date().to_string()
+    ts.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .date()
+        .to_string()
 }
 
 /// Whether `raw_token` has the exact fixed syntax of a minted 256-bit hex token.

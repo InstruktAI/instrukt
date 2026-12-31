@@ -91,7 +91,7 @@ fn since(text: &str) -> Result<Timestamp, String> {
     }
     text.parse::<jiff::civil::Date>()
         .ok()
-        .and_then(|date| date.to_zoned(jiff::tz::TimeZone::UTC).ok())
+        .and_then(|date| date.to_zoned_datetime(jiff::tz::TimeZone::UTC).ok())
         .map(|zoned| zoned.timestamp())
         .ok_or_else(|| format!("`{text}` is neither a date (YYYY-MM-DD) nor an RFC 3339 date-time"))
 }

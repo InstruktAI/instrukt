@@ -23,7 +23,7 @@ pub const ARCHIVE_EXTENSION: &str = ".tar.zst.age";
 /// Formats the canonical archive filename for timestamp `now` (`UTC`):
 /// `instrukt-home.<YYYYMMDDTHHMMSSZ>.tar.zst.age`.
 pub fn archive_filename(now: Timestamp) -> String {
-    let dt = now.to_zoned(jiff::tz::TimeZone::UTC);
+    let dt = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
     format!(
         "instrukt-home.{:04}{:02}{:02}T{:02}{:02}{:02}Z{ARCHIVE_EXTENSION}",
         dt.year(),

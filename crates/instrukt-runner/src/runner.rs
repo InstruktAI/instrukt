@@ -1793,7 +1793,7 @@ fn scheduled_company_procedure_envelopes(
             ) else {
                 continue;
             };
-            let local_time = occurrence.to_zoned(tz.clone()).to_string();
+            let local_time = occurrence.to_zoned_datetime(tz.clone()).to_string();
             let fact = crate::events::CompanyProcedureDue {
                 company: company.name.clone(),
                 entry_key: entry.key.clone(),

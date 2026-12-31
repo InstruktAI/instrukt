@@ -2,7 +2,7 @@
 //! signing-algorithm vocabulary for MCP speaker sign-in (`mcp-access`).
 //!
 //! Serves both the token-endpoint ID token and (in the signed-return profile)
-//! the front-channel authorization-response ID token on `jsonwebtoken` 10.4.0
+//! the front-channel authorization-response ID token on `jsonwebtoken` 12.0.0
 //! (`aws_lc_rs`). Every failure maps to a closed static cause string containing
 //! no token, claim, key, or URL text.
 
@@ -21,14 +21,14 @@ use subtle::ConstantTimeEq as _;
 use super::_http;
 
 /// Small clock-skew allowance for ID-token `exp`, `nbf`, and `iat` checks
-/// (OpenID Connect Core 1.0 §3.1.3.7; matches `jsonwebtoken` 10.4.0 default).
+/// (OpenID Connect Core 1.0 §3.1.3.7; matches `jsonwebtoken` 12.0.0 default).
 pub(crate) const ID_TOKEN_CLOCK_SKEW_SECS: u64 = 60;
 
 /// Single-owner closed set of supported asymmetric ID-token signing algorithms.
 ///
 /// Explicitly excludes symmetric `HS*` algorithms as well as `EdDSA` (whose
 /// `c_hash` digest depends on curve) and `ES512` (absent from `jsonwebtoken`
-/// 10.4.0). Every discovery, pinning, and verification path consumes this set.
+/// 12.0.0). Every discovery, pinning, and verification path consumes this set.
 const SUPPORTED_ASYMMETRIC_ALGS: &[(&str, Algorithm)] = &[
     ("RS256", Algorithm::RS256),
     ("RS384", Algorithm::RS384),
@@ -870,7 +870,7 @@ g4JoLMbCV58vgEuvphdo2Y6tZA==
         let hs_tok = encode(
             &Header::new(Algorithm::HS256),
             &claims,
-            &EncodingKey::from_secret(b"01234567890123456789012345678901"),
+            &EncodingKey::from_secret(b"01234567890123456789012345678901").unwrap(),
         )
         .unwrap();
 

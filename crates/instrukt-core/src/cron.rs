@@ -145,7 +145,7 @@ impl CronSpec {
 
     /// Whether the minute starting at `at`, read in `tz`, is an occurrence.
     pub fn matches(&self, at: Timestamp, tz: &TimeZone) -> bool {
-        let local = at.to_zoned(tz.clone());
+        let local = at.to_zoned_datetime(tz.clone());
         let bit = |set: u64, value: i64| {
             u64::try_from(value).is_ok_and(|v| v < 64 && set & (1 << v) != 0)
         };
