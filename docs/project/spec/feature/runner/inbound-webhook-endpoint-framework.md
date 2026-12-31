@@ -127,7 +127,7 @@ without restarting ingress. HMAC-SHA256 verification uses constant-time comparis
 over the exact original body bytes. For `verify: bearer`, resolved token values
 must consist solely of nonempty visible ASCII without whitespace or control
 characters; verification compares cryptographic digests of the presented token
-and stored secret in constant time (preventing length-oracle timing leaks).
+and stored secret in constant time.
 Current and previous secrets both verify during overlap, without reporting which
 matched; removing previous immediately ends its acceptance. Verification always
 precedes structured body parsing (and for `verify: bearer`, precedes reading the
@@ -459,7 +459,7 @@ And the bearer token cannot authenticate a signed webhook or another webhook sou
 - A person home declares no source and has no endpoint.
 - WhatsApp handshakes and multi-message delivery (UC-IF3, UC-IF4, UC-IF12) are outside this port and their IDs are not repurposed.
 - Ingress needs the declaring home's declaration and secret values locally; the reacting computer needs the home its procedures run in. Producer registration, TLS and edge abuse protection are operator prerequisites.
-- Retransmission is protected only within the cluster stream's duplicate window (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`); consumers own business idempotency. Because bearer deliveries use the SHA-256 digest of the raw body as their claim identity, senders must include a per-delivery unique value in the JSON payload to avoid seven-day duplicate suppression on distinct runs.
+- Retransmission is protected only within the cluster stream's duplicate window (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`); consumers own business idempotency. Senders without a provider delivery ID must include a per-delivery unique value in the JSON payload so distinct runs are not suppressed as repeats within that duplicate window.
 - On a `verify: bearer` source with `state` and `subject_from`, possession of the token allows choosing the payload subject only within that source's own `inbound_source:<domain>:<kind>:<slug>/…` prefix.
 <!-- /planned-change:scoped-bearer-webhooks -->
 
