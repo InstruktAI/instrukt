@@ -75,7 +75,7 @@ tokio-tungstenite = { version = "=0.30.0", features = ["rustls-tls-native-roots"
 lettre = { version = "=0.11.27", default-features = false }
 minijinja = { version = "=3.1.0", default-features = false, features = ["builtins", "fuel", "std_collections"] }
 futures-util = "=0.3.34"
-tungstenite = { version = "=0.28.0", features = ["rustls-tls-webpki-roots"] }
+tungstenite = { version = "=0.30.0", features = ["rustls-tls-webpki-roots"] }
 url = "=2.5.9"
 percent-encoding = "=2.3.2"
 uuid = { version = "=1.29.3", default-features = false }
