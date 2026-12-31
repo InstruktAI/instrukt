@@ -43,18 +43,22 @@ fn hook_run_call(hook: Hook) -> String {
 /// hook may need. When stdin is already a terminal (`[ -t 0 ]`, for example
 /// after `exec < /dev/tty`), the pre-push section skips copying stdin and
 /// feeds `/dev/null` to the hook run so it neither hangs waiting for terminal
-/// input nor consumes input meant for later prompts. Otherwise it copies
-/// stdin to a temporary file using POSIX clobber (`>|`, so `set -C` /
-/// `noclobber` never breaks the copy), feeds that file to the hook run, then
-/// restores the hook's stdin from the file with a redirection-only `exec` and
-/// removes the file: the open descriptor keeps the list readable for the
-/// sections after it, and nothing stays in the temporary directory. If
-/// copying fails for any reason, the section leaves the hook's stdin
-/// untouched and still removes the temporary file. No step can end the hook
-/// or change git's result, under `set -e`, `set -u`, or `set -C` alike: a
-/// temporary file that cannot be made skips the section, a failed copy or
-/// removal is ignored, and the `exec` runs only while its file is readable —
-/// a redirection error on `exec` would end a POSIX shell whatever guards it.
+/// input nor consumes input meant for later prompts. Otherwise it creates a
+/// temporary file, probes that the file is readable (`[ -r ... ]`, catching
+/// restrictive masks such as `umask 0400`) and writable with POSIX clobber
+/// (`printf 'x\n' | cat >|...`, catching full disks, `ulimit -f 0`, and
+/// `set -C` / `noclobber`) *before* reading a single byte from stdin, then
+/// copies stdin into the file, feeds it to the hook run, restores the hook's
+/// stdin with a redirection-only `exec`, and removes the file: the open
+/// descriptor keeps the list readable for later sections and nothing stays
+/// behind in the temporary directory. If creating or probing the temporary
+/// file fails, stdin is never read so later sections still receive git's
+/// full ref list; if copying fails partway after stdin has already been
+/// read from the pipe (for example when a large ref list exceeds remaining
+/// free space after the probe succeeded), the section skips `exec 0<` rather
+/// than replacing stdin with a truncated copy, though bytes already drained
+/// from the pipe cannot be returned to it. No step can end the hook or
+/// change git's result, under `set -e`, `set -u`, `set -C`, or `pipefail`.
 pub(crate) fn section(hook: Hook) -> String {
     let body = match hook {
         Hook::PrePush => [
@@ -62,7 +66,8 @@ pub(crate) fn section(hook: Hook) -> String {
             format!("  {} </dev/null || true", hook_run_call(hook)),
             "elif instrukt_refs=\"$(mktemp \"${TMPDIR:-/tmp}/instrukt-pre-push.XXXXXX\" 2>/dev/null)\"; then"
                 .to_owned(),
-            "  if { cat >|\"$instrukt_refs\"; } 2>/dev/null; then".to_owned(),
+            "  if [ -r \"$instrukt_refs\" ] && { printf 'x\\n' | cat >|\"$instrukt_refs\"; } 2>/dev/null && { cat >|\"$instrukt_refs\"; } 2>/dev/null; then"
+                .to_owned(),
             format!("    {} <\"$instrukt_refs\" || true", hook_run_call(hook)),
             "    if [ -r \"$instrukt_refs\" ]; then exec 0<\"$instrukt_refs\"; fi".to_owned(),
             "  fi".to_owned(),

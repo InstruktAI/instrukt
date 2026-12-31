@@ -1871,7 +1871,9 @@ const PTY_PUSH_DRIVER: &str = concat!(
     "            os.write(master, answer)\n",
     "            sent = True\n",
     "os.close(master)\n",
-    "if proc.poll() is None:\n",
+    "try:\n",
+    "    proc.wait(timeout=max(0.0, deadline - time.monotonic()))\n",
+    "except subprocess.TimeoutExpired:\n",
     "    proc.kill()\n",
     "    proc.wait()\n",
     "    sys.stderr.write('timed out waiting for interactive pre-push\\n')\n",
@@ -2103,4 +2105,146 @@ fn section_as_sole_content_of_if_block_is_reported_misplaced_not_unparseable() {
         &["commit", "-m", "commit with sole-block hook"],
     );
     env.finished_hook_run(repo.path(), Hook::PreCommit);
+}
+
+#[test]
+fn pre_push_umask_0400_unreadable_temp_file_preserves_full_refs_for_guard() {
+    let env = machine();
+    let remote = env.bare_remote("umask-0400");
+    let repo = project(&env, "demo");
+    repo.git([
+        std::ffi::OsStr::new("remote"),
+        std::ffi::OsStr::new("add"),
+        std::ffi::OsStr::new("origin"),
+        remote.as_os_str(),
+    ]);
+    repo.write(
+        "instrukt.yaml",
+        &format!("{}modules:\n  todos: true\n", repo.read("instrukt.yaml")),
+    );
+    repo.commit("enable todos for pre-push umask 0400 check");
+    git_returns(&env, &repo, &["push", "--quiet", "origin", "main"]);
+
+    let guard_path = repo.path().join(".git/guard.sh");
+    write_hook(
+        &guard_path,
+        concat!(
+            "#!/bin/sh\n",
+            "refs=\"$(cat)\"\n",
+            "printf '%s\\n' \"$refs\" | grep -q 'refs/heads/blocked' && exit 1\n",
+            "printf '%s\\n' \"$refs\" | grep -q 'refs/heads/main' && exit 0\n",
+            "exit 2\n",
+        ),
+        0o755,
+    );
+
+    let pre_push = hook_path(&repo, "pre-push");
+    let own_hook = concat!(
+        "#!/bin/sh\n",
+        "umask 0400\n",
+        "if \"$(git rev-parse --git-dir)/guard.sh\"; then\n",
+        "  exit 0\n",
+        "else\n",
+        "  exit 1\n",
+        "fi\n",
+    );
+    write_hook(&pre_push, own_hook, 0o755);
+    env.run(repo.path(), ["hooks", "install"]).success();
+
+    repo.git(["checkout", "-b", "blocked"]);
+    repo.write("blocked.txt", "do not push\n");
+    repo.commit("commit on blocked branch under umask 0400");
+    env.git_command(repo.path())
+        .args(["push", "origin", "blocked"])
+        .assert()
+        .failure();
+    assert!(
+        env.git(&remote, ["branch", "--list", "blocked"])
+            .trim()
+            .is_empty(),
+        "refused push under umask 0400 must not create remote branch"
+    );
+
+    repo.git(["checkout", "main"]);
+    repo.write("allowed.txt", "ok\n");
+    repo.commit("commit on main under umask 0400");
+    git_returns(&env, &repo, &["push", "origin", "main"]);
+    assert_eq!(
+        env.git(&remote, ["rev-parse", "refs/heads/main"]).trim(),
+        repo.head()
+    );
+
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_push).unwrap(), own_hook);
+}
+
+#[test]
+fn pre_push_ulimit_f_zero_unwritable_temp_file_preserves_full_refs_for_guard() {
+    let env = machine();
+    let remote = env.bare_remote("ulimit-f-zero");
+    let repo = project(&env, "demo");
+    repo.git([
+        std::ffi::OsStr::new("remote"),
+        std::ffi::OsStr::new("add"),
+        std::ffi::OsStr::new("origin"),
+        remote.as_os_str(),
+    ]);
+    repo.write(
+        "instrukt.yaml",
+        &format!("{}modules:\n  todos: true\n", repo.read("instrukt.yaml")),
+    );
+    repo.commit("enable todos for pre-push ulimit -f 0 check");
+    git_returns(&env, &repo, &["push", "--quiet", "origin", "main"]);
+
+    let guard_path = repo.path().join(".git/guard.sh");
+    write_hook(
+        &guard_path,
+        concat!(
+            "#!/bin/sh\n",
+            "refs=\"$(cat)\"\n",
+            "printf '%s\\n' \"$refs\" | grep -q 'refs/heads/blocked' && exit 1\n",
+            "printf '%s\\n' \"$refs\" | grep -q 'refs/heads/main' && exit 0\n",
+            "exit 2\n",
+        ),
+        0o755,
+    );
+
+    let pre_push = hook_path(&repo, "pre-push");
+    let own_hook = concat!(
+        "#!/bin/sh\n",
+        "ulimit -f 0\n",
+        "if \"$(git rev-parse --git-dir)/guard.sh\"; then\n",
+        "  exit 0\n",
+        "else\n",
+        "  exit 1\n",
+        "fi\n",
+    );
+    write_hook(&pre_push, own_hook, 0o755);
+    env.run(repo.path(), ["hooks", "install"]).success();
+
+    repo.git(["checkout", "-b", "blocked"]);
+    repo.write("blocked.txt", "do not push\n");
+    repo.commit("commit on blocked branch under ulimit -f 0");
+    env.git_command(repo.path())
+        .args(["push", "origin", "blocked"])
+        .assert()
+        .failure();
+    assert!(
+        env.git(&remote, ["branch", "--list", "blocked"])
+            .trim()
+            .is_empty(),
+        "refused push under ulimit -f 0 must not create remote branch"
+    );
+
+    repo.git(["checkout", "main"]);
+    repo.write("allowed.txt", "ok\n");
+    repo.commit("commit on main under ulimit -f 0");
+    git_returns(&env, &repo, &["push", "origin", "main"]);
+    assert_eq!(
+        env.git(&remote, ["rev-parse", "refs/heads/main"]).trim(),
+        repo.head()
+    );
+
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_push).unwrap(), own_hook);
 }

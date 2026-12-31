@@ -61,6 +61,10 @@ lint or test hooks; projects keep their own tooling.
   without ending the hook under `set -e` or `set -u`, so an ending or guard
   that reads `$?` (`exit $?`, bare `exit`, conditional branches on `$?`, or an
   implicit final exit) keeps the exact result of the developer's own commands.
+  (This applies to top-level sections; a hand-edited section misplaced as the
+  sole command of a trailing `else` or `||` block propagates the preceding
+  branch condition's non-zero status until moved out of the block, and
+  `instrukt hooks status` reports it as misplaced.)
 <!-- /planned:hook-early-exit-shadowing -->
 <!-- planned-change:hook-early-exit-shadowing -->
 - **Pre-push stdin.** Git passes pre-push its ref list on stdin, which every
@@ -76,13 +80,21 @@ lint or test hooks; projects keep their own tooling.
   after `exec < /dev/tty`), the pre-push section skips copying stdin and runs
   `instrukt hooks run pre-push` with `/dev/null` on its stdin so it neither
   hangs waiting for terminal input nor consumes terminal input meant for later
-  lines. Otherwise, the pre-push section copies stdin to a temporary file using
-  POSIX clobber (`>|`) so `set -C` (`noclobber`) does not break the copy, runs
+  lines. Otherwise, the pre-push section creates a temporary file and probes
+  that it is readable (`[ -r ... ]`, catching restrictive masks such as
+  `umask 0400`) and writable using POSIX clobber (`>|`, catching full
+  temporary filesystems, `ulimit -f 0`, and `set -C` / `noclobber`) before
+  reading stdin. If creating or probing the temporary file fails, the section
+  skips reading stdin so later sections still receive git's full ref list.
+  Once the probe succeeds, it copies stdin into the temporary file, runs
   `instrukt hooks run pre-push` with that file on its stdin, restores the
   hook's stdin from the file (`exec 0<"$tmp"`) only when the copy succeeded,
   and removes the file. The open descriptor keeps the list readable, so every
   section after it reads the full ref list and nothing stays behind in the
-  temporary directory.
+  temporary directory. (If writing fails partway through copying a large ref
+  list that exceeds remaining free space after the probe succeeded, the
+  section skips restoring stdin from the truncated file, though bytes already
+  read from git's pipe cannot be returned to it.)
 <!-- /planned-change:hook-early-exit-shadowing -->
 
 ### `instrukt hooks install`
