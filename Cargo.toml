@@ -92,7 +92,7 @@ jiff = { version = "=0.2.46", features = ["serde"] }
 notify = { version = "=8.2.2", default-features = false, features = ["macos_kqueue"] }
 rustix = { version = "=1.1.7", features = ["event", "fs", "process"] }
 nix = { version = "=0.31.4", default-features = false, features = ["event", "fs", "poll"] }
-signal-hook = "=0.3.18"
+signal-hook = "=0.4.7"
 rusqlite = { version = "=0.44.0", features = ["bundled", "serialize", "fallible_uint", "backup"] }
 age = "=0.11.5"
 aws-sdk-s3 = { version = "=1.167.0", default-features = false, features = ["http-1x", "rt-tokio", "behavior-version-latest"] }
