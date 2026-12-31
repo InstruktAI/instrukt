@@ -2071,17 +2071,7 @@ fn section_as_sole_content_of_if_block_is_reported_misplaced_not_unparseable() {
         String::from_utf8_lossy(&syntax_check.stderr)
     );
 
-    let status_text = hooks_status(&env, &repo);
-    assert!(
-        status_text.contains(
-            "pre-commit: misplaced: the instrukt section is the only command inside a nested shell block"
-        ),
-        "expected truthful misplaced status, got:\n{status_text}"
-    );
-    assert!(
-        !status_text.contains("unparseable") && !status_text.contains("syntax error"),
-        "valid hook must not be called unparseable:\n{status_text}"
-    );
+    insta::assert_snapshot!("status-misplaced-sole-block", hooks_status(&env, &repo));
 
     let status_json_out = env.run(repo.path(), ["status", "--json"]);
     let status_json: serde_json::Value =
@@ -2095,16 +2085,9 @@ fn section_as_sole_content_of_if_block_is_reported_misplaced_not_unparseable() {
     assert_eq!(pre_commit_json["current"], serde_json::Value::Bool(false));
 
     let install_out = env.run(repo.path(), ["hooks", "install"]).success();
-    let install_stdout = String::from_utf8_lossy(&install_out.get_output().stdout);
-    assert!(
-        install_stdout.contains("pre-commit: not written:")
-            && install_stdout.contains("only command inside a nested shell block"),
-        "expected truthful sole-block install message, got:\n{install_stdout}"
-    );
-    assert!(
-        !install_stdout.contains("could not be parsed")
-            && !install_stdout.contains("add this line to it"),
-        "install must not claim broken syntax or repeat hook-run line:\n{install_stdout}"
+    insta::assert_snapshot!(
+        "install-misplaced-sole-block",
+        env.normalized_stdout(&install_out)
     );
     assert_eq!(
         std::fs::read_to_string(&pre_commit).unwrap(),

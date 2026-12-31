@@ -195,7 +195,9 @@ pub(crate) fn format_ineligible_hooks_reason(slug: &ProjectSlug, status: &HooksS
         actions.push("inspect `instrukt hooks status`, repair damaged hook markers");
     }
     if has_sole_block {
-        actions.push("inspect `instrukt hooks status`, move the instrukt section out of its empty shell block");
+        actions.push(
+            "inspect `instrukt hooks status`, remove or fill the empty shell block around the instrukt section",
+        );
     }
     if has_unparseable {
         actions.push("inspect `instrukt hooks status`, fix unparseable hook shell syntax");
@@ -856,7 +858,11 @@ mod tests {
         );
         assert!(sole_block.contains("pre-commit: misplaced"), "{sole_block}");
         assert!(
-            sole_block.contains("move the instrukt section out of its empty shell block"),
+            sole_block.contains("remove or fill the empty shell block around the instrukt section"),
+            "{sole_block}"
+        );
+        assert!(
+            !sole_block.contains("move the instrukt section out"),
             "{sole_block}"
         );
         assert!(
