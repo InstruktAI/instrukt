@@ -1484,3 +1484,77 @@ fn existing_section_splitting_pipestatus_without_early_exit_is_misplaced_and_rel
     env.run(repo.path(), ["hooks", "remove"]).success();
     assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), own_hook);
 }
+
+const PIPESTATUS_LEADING_REDIR_BASH: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "> \"$(git rev-parse --git-dir)/pipe.log\"\n",
+    "check() { [ ! -f \"$(git rev-parse --git-dir)/fail-pipe\" ]; }\n",
+    "check 2>&1 | tee -a \"$(git rev-parse --git-dir)/pipe.log\"\n",
+    "exit \"${PIPESTATUS[0]}\"\n",
+);
+
+#[test]
+fn pre_commit_leading_redirection_pipestatus_keeps_shebang_on_line_one() {
+    assert_pre_commit_pipestatus_hook_preserved(PIPESTATUS_LEADING_REDIR_BASH);
+    let env = machine();
+    let repo = project(&env, "demo");
+    let pre_commit = hook_path(&repo, "pre-commit");
+    write_hook(&pre_commit, PIPESTATUS_LEADING_REDIR_BASH, 0o755);
+    env.run(repo.path(), ["hooks", "install"]).success();
+    let installed = std::fs::read_to_string(&pre_commit).unwrap();
+    assert!(
+        installed.starts_with("#!/usr/bin/env bash\n# >>> instrukt >>>\n"),
+        "shebang must remain on line 1:\n{installed}"
+    );
+}
+
+#[test]
+fn pre_push_leading_redirection_pipestatus_keeps_shebang_on_line_one() {
+    assert_pre_push_pipestatus_hook_preserved(PIPESTATUS_LEADING_REDIR_BASH);
+}
+
+#[test]
+fn pre_commit_barrier_starting_with_redirection_keeps_shebang_on_line_one() {
+    let env = machine();
+    let repo = project(&env, "demo");
+    let pre_commit = hook_path(&repo, "pre-commit");
+    let own_hook = concat!(
+        "#!/usr/bin/env bash\n",
+        "[ ! -f \"$(git rev-parse --git-dir)/fail-guard\" ] || exit 1\n",
+        "> \"$(git rev-parse --git-dir)/done.log\"; exit 0\n",
+    );
+    write_hook(&pre_commit, own_hook, 0o755);
+
+    env.run(repo.path(), ["hooks", "install"]).success();
+    let installed = std::fs::read_to_string(&pre_commit).unwrap();
+    assert!(
+        installed.starts_with("#!/usr/bin/env bash\n[ ! -f "),
+        "shebang and guard must remain ahead of section:\n{installed}"
+    );
+    assert!(
+        installed.find("# <<< instrukt <<<").unwrap() < installed.find("> \"").unwrap(),
+        "section must precede redirection-led exit line:\n{installed}"
+    );
+
+    std::fs::write(repo.path().join(".git/fail-guard"), "block\n").unwrap();
+    repo.write("redir-barrier.txt", "blocked\n");
+    repo.git(["add", "redir-barrier.txt"]);
+    let head_before = repo.head();
+    env.git_command(repo.path())
+        .args(["commit", "-m", "must fail before redirection barrier"])
+        .assert()
+        .failure();
+    assert_eq!(repo.head(), head_before);
+
+    std::fs::remove_file(repo.path().join(".git/fail-guard")).unwrap();
+    git_returns(
+        &env,
+        &repo,
+        &["commit", "-m", "passes with redirection barrier"],
+    );
+    assert_ne!(repo.head(), head_before);
+    env.finished_hook_run(repo.path(), Hook::PreCommit);
+
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), own_hook);
+}

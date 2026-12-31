@@ -13,7 +13,7 @@ use brush_parser::ast::{
     CompoundList, CompoundListItem, IfClauseCommand, Pipeline, SeparatorOperator, SimpleCommand,
     SourceLocation as _,
 };
-use brush_parser::{Parser, ParserOptions, unquote_str};
+use brush_parser::{Parser, ParserOptions, SourceSpan, unquote_str};
 
 /// What on an earlier line stops execution before later lines run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,14 +75,14 @@ pub(crate) fn install_placement(text: &str) -> Result<InstallPlacement, ShellPar
 
     if !cmds.is_empty() && program_mentions_pipe_status(&program) {
         return Ok(InstallPlacement::BeforePipeStatus {
-            offset: complete_command_offset(text, &cmds[0]),
+            offset: complete_command_offset(text, cmds, 0),
             early_exit: early_exit.map(|(_, site)| site),
         });
     }
 
     if let Some((idx, site)) = early_exit {
         return Ok(InstallPlacement::BeforeEarlyExit {
-            offset: complete_command_offset(text, &cmds[idx]),
+            offset: complete_command_offset(text, cmds, idx),
             site,
         });
     }
@@ -129,9 +129,96 @@ fn parse_shell(text: &str) -> Result<ast::Program, ShellParseError> {
         .map_err(|err| ShellParseError(err.to_string()))
 }
 
-fn complete_command_offset(text: &str, cmd: &CompoundList) -> usize {
-    cmd.location()
-        .map_or(0, |span| line_start_offset(text, span.start.byte_offset))
+/// Byte offset right after a leading `#!` interpreter line, or 0 when the
+/// file has no `#!` line. No section insertion may precede this offset.
+fn after_shebang_offset(text: &str) -> usize {
+    if text.starts_with("#!") {
+        text.find('\n').map_or(text.len(), |nl| nl + 1)
+    } else {
+        0
+    }
+}
+
+/// Earliest `SourceSpan` anywhere in `list`, inspecting inner items and
+/// pipelines so a leading or trailing redirection whose own `location()` is
+/// `None` in `brush-parser` does not hide the rest of the command line.
+fn first_span_in_list(list: &CompoundList) -> Option<SourceSpan> {
+    if let Some(span) = list.location() {
+        return Some(span);
+    }
+    for item in &list.0 {
+        if let Some(span) = first_span_in_and_or(&item.0) {
+            return Some(span);
+        }
+    }
+    None
+}
+
+fn first_span_in_and_or(and_or: &ast::AndOrList) -> Option<SourceSpan> {
+    if let Some(span) = and_or.location() {
+        return Some(span);
+    }
+    if let Some(span) = first_span_in_pipeline(&and_or.first) {
+        return Some(span);
+    }
+    for branch in &and_or.additional {
+        let pipeline = match branch {
+            AndOr::And(p) | AndOr::Or(p) => p,
+        };
+        if let Some(span) = first_span_in_pipeline(pipeline) {
+            return Some(span);
+        }
+    }
+    None
+}
+
+fn first_span_in_pipeline(pipeline: &Pipeline) -> Option<SourceSpan> {
+    if let Some(span) = pipeline.location() {
+        return Some(span);
+    }
+    pipeline.seq.iter().find_map(|cmd| cmd.location())
+}
+
+/// Computes a safe line-start byte offset for `cmds[target_idx]`, strictly at
+/// or after any `#!` interpreter line.
+fn complete_command_offset(text: &str, cmds: &[CompoundList], target_idx: usize) -> usize {
+    let min_offset = after_shebang_offset(text);
+    if let Some(span) = first_span_in_list(&cmds[target_idx]) {
+        return line_start_offset(text, span.start.byte_offset).max(min_offset);
+    }
+    // `brush-parser` omits source spans for bare redirections (such as
+    // `> check.log`) and process-substitution-led commands (`<(cmd) arg`).
+    // Advance from the end of the nearest preceding located command (or the
+    // end of the `#!` line) past blank and comment lines to the command's own
+    // line so the interpreter line and header comments remain above the section.
+    let search_from = (0..target_idx)
+        .rev()
+        .find_map(|i| first_span_in_list(&cmds[i]))
+        .map_or(min_offset, |prev| {
+            line_end_offset(text, prev.end.byte_offset).max(min_offset)
+        });
+    skip_blank_and_comment_lines(text, search_from)
+}
+
+fn line_end_offset(text: &str, byte_offset: usize) -> usize {
+    let clamped = byte_offset.min(text.len());
+    text[clamped..]
+        .find('\n')
+        .map_or(text.len(), |rel| clamped + rel + 1)
+}
+
+fn skip_blank_and_comment_lines(text: &str, mut offset: usize) -> usize {
+    while offset < text.len() {
+        let rest = &text[offset..];
+        let line_len = rest.find('\n').map_or(rest.len(), |nl| nl + 1);
+        let trimmed = rest[..line_len].trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            offset += line_len;
+        } else {
+            break;
+        }
+    }
+    offset
 }
 
 /// Byte offset of the start of the line containing `byte_offset`, walking back
@@ -1217,6 +1304,80 @@ mod tests {
             install_placement(script).unwrap(),
             InstallPlacement::BeforePipeStatus {
                 offset: script.find("check 2>&1 | tee log").unwrap(),
+                early_exit: Some(EarlyExitSite {
+                    line: 4,
+                    kind: EarlyExit::Exit
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn leading_bare_redirection_in_zsh_pipestatus_hook_stays_below_shebang() {
+        let script = concat!(
+            "#!/usr/bin/env zsh\n",
+            "# header comment\n",
+            "> check.log\n",
+            "check 2>&1 | tee -a check.log\n",
+            "if [ $pipestatus[1] -ne 0 ]; then exit 1; fi\n",
+        );
+        assert_eq!(
+            install_placement(script).unwrap(),
+            InstallPlacement::BeforePipeStatus {
+                offset: script.find("> check.log").unwrap(),
+                early_exit: None,
+            }
+        );
+    }
+
+    #[test]
+    fn leading_bare_redirection_in_zsh_arithmetic_pipestatus_hook_stays_below_shebang() {
+        let script = concat!(
+            "#!/usr/bin/env zsh\n",
+            "> check.log\n",
+            "check 2>&1 | tee -a check.log\n",
+            "(( pipestatus[1] == 0 )) || exit 1\n",
+        );
+        assert_eq!(
+            install_placement(script).unwrap(),
+            InstallPlacement::BeforePipeStatus {
+                offset: script.find("> check.log").unwrap(),
+                early_exit: None,
+            }
+        );
+    }
+
+    #[test]
+    fn barrier_line_starting_with_bare_redirection_places_at_barrier_line_not_above_shebang() {
+        let script = concat!(
+            "#!/usr/bin/env bash\n",
+            "echo before\n",
+            "> check.log; exit 0\n",
+        );
+        assert_eq!(
+            install_placement(script).unwrap(),
+            InstallPlacement::BeforeEarlyExit {
+                offset: script.find("> check.log; exit 0").unwrap(),
+                site: EarlyExitSite {
+                    line: 3,
+                    kind: EarlyExit::Exit
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn trailing_bare_redirection_on_first_line_stays_below_shebang() {
+        let script = concat!(
+            "#!/usr/bin/env bash\n",
+            "rm -f old.log; > check.log\n",
+            "check 2>&1 | tee -a check.log\n",
+            "exit \"${PIPESTATUS[0]}\"\n",
+        );
+        assert_eq!(
+            install_placement(script).unwrap(),
+            InstallPlacement::BeforePipeStatus {
+                offset: script.find("rm -f old.log").unwrap(),
                 early_exit: Some(EarlyExitSite {
                     line: 4,
                     kind: EarlyExit::Exit
