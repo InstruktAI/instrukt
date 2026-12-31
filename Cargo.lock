@@ -2430,6 +2430,7 @@ dependencies = [
  "instrukt-connector",
  "jiff 0.2.46",
  "lettre",
+ "nix",
  "proptest",
  "regress",
  "ring",
