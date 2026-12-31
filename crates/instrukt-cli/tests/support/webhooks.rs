@@ -61,6 +61,32 @@ impl Receiver {
         Self::start_for_env(&computer.env, &machine, true)
     }
 
+    pub fn start_with_https_url(computer: &Computer, cluster: &NatsServer) -> Self {
+        computer.config(cluster, None);
+        computer.tick();
+        let machine = computer.computer();
+        let global = computer.env.instrukt_home().join("instrukt.yaml");
+        let base = std::fs::read_to_string(&global).unwrap();
+        for _ in 0..10 {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::fs::write(
+                &global,
+                format!(
+                    "{base}ingress: {{computer: '{machine}', port: {port}, url: 'https://hooks.example.test'}}\n"
+                ),
+            )
+            .unwrap();
+            drop(listener);
+            match Self::spawn(computer, port) {
+                Ok(receiver) => return receiver,
+                Err(detail) if detail.contains("Address already in use") => continue,
+                Err(detail) => panic!("receiver did not start: {detail}"),
+            }
+        }
+        panic!("could not reserve a loopback port after ten bind collisions");
+    }
+
     pub fn start_for_env(env: &crate::common::TestEnv, machine: &str, set_url: bool) -> Self {
         let global = env.instrukt_home().join("instrukt.yaml");
         let base = std::fs::read_to_string(&global).unwrap();

@@ -63,8 +63,9 @@ authorization and derived workflow state.
   it into instrukt's event vocabulary.
 
 **External fact**
-: An event the ingress receiver publishes from a verified signed delivery;
-  its source is the ingress computer and its subject an inbound source.
+: An event the ingress receiver publishes from a verified signed or
+  bearer-authenticated delivery; its source is the ingress computer and its
+  subject an inbound source.
 
 **Reacting computer**
 : The one computer that activates procedures for external facts: the computer

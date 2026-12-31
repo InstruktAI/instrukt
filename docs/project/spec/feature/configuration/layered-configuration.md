@@ -441,7 +441,7 @@ unrelated settings, and the generated editor schema declares the key.
 | `modules: {blueprint, todos, events, history}` (booleans; history defaults on; todos defaults on for adopted project repositories and off outside one; blueprint and events default off; core has no switch) | both (project overrides global; either overrides defaults) | each module |
 | `ci.dependency_branch_prefixes` (list of nonempty strings; `[]` disables dependency-branch observation) | project only | runner CI observation |
 | `events.watch: [{remote, ref}]` | project only | runner |
-| `webhooks.<domain>` | project layer or company home; required `secret`, optional `previous_secret` references, `verify` (native default, github, hmac-sha256), generic `header`, exclusive `name_from` or `name` | runner intake |
+| `webhooks.<domain>` | project layer or company home; required `secret`, optional `previous_secret` references, `verify` (native default, github, hmac-sha256, bearer), generic `header` (`hmac-sha256` only), exclusive `name_from` or `name` (`name` required for `bearer`) | runner intake |
 | `company` | company home only; equals the home folder's name | configuration |
 | `members.<member>` (`name`, `email`, `credentials.<tool>` references) | company home only | configuration stores and validates; runner resolves a speaker's tool logins |
 | `profiles` (ordered list of profile names the machine's `agents.yaml` declares) | company home only | configuration validates the names; agent selection uses the order for sessions in that home |

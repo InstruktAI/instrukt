@@ -2745,6 +2745,7 @@ dependencies = [
  "serde_yaml_ng",
  "sha2 0.11.3",
  "signal-hook",
+ "subtle",
  "tempfile",
  "thiserror 2.0.27",
  "tracing",

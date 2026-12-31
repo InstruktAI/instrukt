@@ -1001,12 +1001,24 @@ fn receiver(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyh
         if require_recorded_machine_id(request.home)? != ingress.computer {
             continue;
         }
-        for (domain, source) in config.webhooks()? {
+        let sources = config.webhooks()?;
+        let webhook_home = match record.kind {
+            "company" => instrukt_core::config::WebhookHome::Company(record.slug.clone()),
+            _ => instrukt_core::config::WebhookHome::Project(record.slug.clone()),
+        };
+        for (domain, source) in &sources {
             health_probe = Some(_launch::ReceiverProbe::SignedWebhook {
                 route: format!("/hooks/inbound/{}/{}/{domain}", record.kind, record.slug),
             });
             source
-                .resolve(request.home, &record.secrets)
+                .admit_on_ingress(
+                    request.home,
+                    &ingress,
+                    Some(&webhook_home),
+                    domain,
+                    &record.secrets,
+                    Some((&sources, &record.secrets)),
+                )
                 .map_err(|e| anyhow::anyhow!("{} source {domain}: {e}", record.label()))?;
         }
         projects.push(match record.kind {

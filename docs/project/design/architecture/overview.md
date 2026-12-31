@@ -864,11 +864,12 @@ flowchart LR
 Ingress addresses `/hooks/inbound/project/<slug>/<domain>` and
 `/hooks/inbound/company/<name>/<domain>`. The declaring home's
 `webhooks.<domain>` declaration selects secret references, verification
-(native, GitHub or generic HMAC-SHA256) and exactly one event-name source:
-native `{name, payload}`, `name_from`, fixed `name` or GitHub normalization.
-The event type is `<domain>.<name>` and its subject identifies that domain and
-home; `inbound_verify` retains protocol provenance. Undeclared domains have
-no endpoint. Person intake remains unavailable.
+(native, GitHub, generic HMAC-SHA256 or opt-in HTTPS-backed static bearer) and
+exactly one event-name source: native `{name, payload}`, `name_from`, fixed
+`name` (required for `bearer`) or GitHub normalization. The event type is
+`<domain>.<name>` and its subject identifies that domain and home;
+`inbound_verify` retains protocol provenance. Undeclared domains have no
+endpoint. Person intake remains unavailable.
 
 Local commit and stream acceptance are separate. Existing event rows supply a
 retryable publication handover; ingress accepts only after cluster append or a

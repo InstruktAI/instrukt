@@ -117,7 +117,7 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
         "properties": {
           "secret": {
             "type": "string",
-            "description": "The signing secret every delivery is verified against; an exact ${NAME} reference into the machine's secrets file `~/.instrukt/secrets.env`, its value written with `instrukt secrets set <NAME>`",
+            "description": "The signing secret or bearer token every delivery is verified against; an exact ${NAME} reference into the machine's secrets file `~/.instrukt/secrets.env`, its value written with `instrukt secrets set <NAME>`",
             "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$"
           },
           "state": {
@@ -138,9 +138,10 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
             "enum": [
               "native",
               "github",
-              "hmac-sha256"
+              "hmac-sha256",
+              "bearer"
             ],
-            "description": "The verification scheme: `native` (`X-Hook-Signature`), `github` (`X-Hub-Signature-256` and GitHub's normalizer) or `hmac-sha256` (the declared `header`); never an unsigned fallback.",
+            "description": "The verification scheme: `native` (`X-Hook-Signature`), `github` (`X-Hub-Signature-256` and GitHub's normalizer), `hmac-sha256` (the declared `header`) or `bearer` (`Authorization: Bearer <token>` over HTTPS, requiring fixed `name`); never an unauthenticated fallback.",
             "default": "native"
           },
           "header": {
@@ -150,17 +151,17 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
           },
           "name_from": {
             "type": "string",
-            "description": "The top-level JSON field whose string value names each delivery's event, normalized to the event-name grammar; exclusive with `name` and with `verify: github`.",
+            "description": "The top-level JSON field whose string value names each delivery's event, normalized to the event-name grammar; exclusive with `name`, `verify: github` and `verify: bearer`.",
             "minLength": 1
           },
           "name": {
             "type": "string",
-            "description": "A fixed event name for every delivery; exclusive with `name_from` and with `verify: github`.",
+            "description": "A fixed event name for every delivery; required with `verify: bearer` and exclusive with `name_from` and `verify: github`.",
             "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
           },
           "previous_secret": {
             "type": "string",
-            "description": "The signing secret being rotated out, which verifies too until it is removed; an exact ${NAME} reference into the machine's secrets file `~/.instrukt/secrets.env`, its value written with `instrukt secrets set <NAME>`",
+            "description": "The signing secret or bearer token being rotated out, which verifies too until it is removed; an exact ${NAME} reference into the machine's secrets file `~/.instrukt/secrets.env`, its value written with `instrukt secrets set <NAME>`",
             "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$"
           }
         },
@@ -218,6 +219,28 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
                       "name_from"
                     ]
                   }
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "verify"
+              ],
+              "properties": {
+                "verify": {
+                  "const": "bearer"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "name"
+              ],
+              "not": {
+                "required": [
+                  "name_from"
                 ]
               }
             }

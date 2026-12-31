@@ -20,6 +20,7 @@ webhooks:
   github: {verify: github, secret: ${GITHUB_HOOK_SECRET}}
   billing: {verify: hmac-sha256, header: Billing-Signature, secret: ${BILLING_SECRET}, name_from: type}
   sentry: {verify: hmac-sha256, header: Sentry-Hook-Signature, secret: ${SENTRY_SECRET}, name: issue_alert}
+  studio: {verify: bearer, secret: ${STUDIO_WEBHOOK_TOKEN}, name: document_saved}
 ```
 
 Sources sit directly under `webhooks`, keyed by the event domain, with no
@@ -67,13 +68,17 @@ on plain non-runner CLI machines without `runner.runtime` or ingress placement,
 source declarations validate as static configuration and create no NATS or
 receiver demand.
 
-`verify` defaults to `native`; supported values are `native`, `github` and
-`hmac-sha256`. An unknown scheme such as `stripe` is a validation finding naming
-the scheme, never an unsigned fallback. Generic HMAC requires a declared valid
-HTTP `header` name; native and GitHub use their built-in headers and reject a
-header override. Missing secrets, invalid domains, unknown source fields,
-conflicting name sources, invalid fixed names and empty `name_from` fields are
-validation findings. Optional fields cannot be null.
+`verify` defaults to `native`; supported values are `native`, `github`,
+`hmac-sha256` and `bearer`. An unknown scheme such as `stripe` is a validation
+finding naming the scheme, never an unauthenticated fallback. Generic HMAC
+requires a declared valid HTTP `header` name; `native`, `github` and `bearer`
+use their built-in headers and reject a header override. Static `bearer`
+authentication is strictly opt-in: it requires a fixed `name:` matching the
+event-name grammar and refuses `name_from:`, ensuring each bearer-authenticated
+webhook can raise only its one configured event type. Missing secrets, invalid
+domains, unknown source fields, conflicting name sources, invalid fixed names,
+empty `name_from` fields and bearer declarations without `name` are validation
+findings. Optional fields cannot be null.
 
 ### Secrets and per-request resolution
 
@@ -91,17 +96,37 @@ reference names and the declaring home, never expanded values.
 
 Added, changed, removed and rotated declarations take effect on the next request,
 without restarting ingress. HMAC-SHA256 verification uses constant-time comparison
-over the exact original body bytes. Current and previous secrets both verify
-during overlap, without reporting which matched; removing previous immediately
-ends its acceptance. The signature is verified before any structured body parse.
-No request header naming a session supplies caller attribution.
+over the exact original body bytes. For `verify: bearer`, resolved token values
+must consist solely of nonempty visible ASCII without whitespace or control
+characters; verification compares cryptographic digests of the presented token
+and stored secret in constant time.
+Current and previous secrets both verify during overlap, without reporting which
+matched; removing previous immediately ends its acceptance. Verification always
+precedes structured body parsing (and for `verify: bearer`, precedes reading the
+request body). No request header naming a session supplies caller attribution.
+
+A `verify: bearer` source's credential is scoped exclusively to that one webhook
+and fixed event type: its `secret` and `previous_secret` references cannot be
+reused by any other source in the same home's `webhooks:` map (whether bearer or
+signed), and on ingress any bearer source whose resolved current or previous
+token value matches another readable source's resolved current or previous
+secret across registered projects or company homes fails closed without
+disclosing values or sibling homes. A `verify: bearer` source on ingress also
+requires a strict `https` `ingress.url` (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`);
+missing or non-HTTPS `ingress.url` fails closed for that bearer source without
+affecting signed sources.
 
 ### Verification and event names
 
 Native verification requires `X-Hook-Signature: sha256=<hex digest>` over raw
 bytes. Generic `hmac-sha256` reads its declared header and accepts a hex digest
-with or without the `sha256=` prefix. Both use the same current/previous-secret
-overlap. All sources require verification before decoding.
+with or without the `sha256=` prefix. Static `bearer` verification requires a
+single `Authorization` header whose scheme matches `Bearer` case-insensitively
+followed by a single ASCII space and the exact token (no query-string tokens,
+duplicate headers or alternative headers); a bearer token never satisfies a
+signed source, and an HMAC signature never satisfies a bearer source. All
+schemes use the same current/previous-secret overlap and require verification
+before decoding.
 
 Exactly one name source applies:
 
@@ -113,7 +138,9 @@ Exactly one name source applies:
   underscore or dot with underscore. The result must match the name grammar;
   absent/nonstring fields and invalid results are client errors. The whole
   object, including the original name field, is data.
-- Fixed `name:` must already match the name grammar. The whole JSON object is data.
+- Fixed `name:` must already match the name grammar. The whole JSON object is data,
+  and any `name`, `type` or `domain` field inside it is preserved as opaque data
+  without affecting the event type. Required for `verify: bearer`.
 - `verify: github` selects the built-in normalizer and admits neither name setting.
 
 Every event type is `<domain>.<name>`, with domain solely from the path and
@@ -136,17 +163,17 @@ extraction. Neither native nor GitHub implements a subscription handshake.
 | Condition | Response and effect |
 | --- | --- |
 | Endpoint absent | 404, no relay |
-| Missing/invalid signature | 401, no parse or relay |
+| Missing/invalid signature or bearer token | 401, no parse or relay (for bearer, before body read) |
 | Malformed verified body | 400, no relay |
 | Unsupported handshake method | Method refusal, no handshake or relay |
-| Declaring configuration/secret unreadable | 500, no relay; diagnostic names home/reference safely |
+| Declaring configuration/secret unreadable, shared bearer token conflict, or missing/non-HTTPS `ingress.url` for bearer | 500, no relay; diagnostic names home/reference safely |
 | Cluster claim/publication fails | Transient 502; sender must retry, no local acceptance buffer |
 | Appended or recognized duplicate claim | Successful accepted response |
 
 Acceptance requires stream append or recognition of an already published
 source-scoped delivery. It is independent of subscription matches or runtime
-availability. Signature validity authenticates a source; event content remains
-untrusted data, not authorization to mutate work.
+availability. Signature or bearer-token validity authenticates a source; event
+content remains untrusted data, not authorization to mutate work (`system/policy/information-boundaries`).
 
 ### External state declarations
 
@@ -343,12 +370,23 @@ And other names remain occurrences
 But a missing subject value is refused without relay
 ```
 
+### UC-IF35: Receive a single-event bearer-authenticated webhook
+
+```gherkin
+Given an operator configures an HTTPS-backed inbound webhook source for static bearer authentication bound to one fixed event type with its own dedicated token
+When a sender posts a valid JSON object carrying that bearer token, even if the body attempts to name another event
+Then ingress accepts the delivery and relays only the configured event type with the payload as opaque data
+And a request with a missing, malformed, wrong, or rotated-out bearer token is rejected before payload processing
+And the bearer token cannot authenticate a signed webhook or another webhook source
+```
+
 ## Known caveats
 
 - A person home declares no source and has no endpoint.
 - WhatsApp handshakes and multi-message delivery (UC-IF3, UC-IF4, UC-IF12) are outside this port and their IDs are not repurposed.
 - Ingress needs the declaring home's declaration and secret values locally; the reacting computer needs the home its procedures run in. Producer registration, TLS and edge abuse protection are operator prerequisites.
-- Retransmission is protected only within the cluster stream's duplicate window (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`); consumers own business idempotency.
+- Retransmission is protected only within the cluster stream's duplicate window (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`); consumers own business idempotency. Senders without a provider delivery ID must include a per-delivery unique value in the JSON payload so distinct runs are not suppressed as repeats within that duplicate window.
+- On a `verify: bearer` source with `state` and `subject_from`, possession of the token allows choosing the payload subject only within that source's own `inbound_source:<domain>:<kind>:<slug>/…` prefix.
 
 ## See Also
 

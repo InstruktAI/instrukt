@@ -70,7 +70,7 @@ impl SecretSource {
     }
 
     /// The home whose file it is, as diagnostics name it.
-    fn label(&self) -> String {
+    pub(super) fn label(&self) -> String {
         match self {
             SecretSource::Machine => "machine-local secrets.env".into(),
             SecretSource::Company(name) => format!("company {name} secrets.env"),
@@ -166,6 +166,12 @@ impl SecretSnapshot {
                 )
             })
     }
+}
+
+/// Whether `value` is a nonempty bearer token composed solely of visible ASCII
+/// (`0x21..=0x7E`, no whitespace or control characters).
+pub(super) fn is_valid_bearer_token(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| (0x21..=0x7E).contains(&b))
 }
 
 /// Resolve a reference from the machine's protected secrets file.
