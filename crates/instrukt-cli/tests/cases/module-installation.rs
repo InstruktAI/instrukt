@@ -5,72 +5,87 @@ use common::{Repo, TestEnv};
 use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use std::os::unix::fs::PermissionsExt;
 
-fn manager(env: &mut TestEnv) {
-    env.set_env("SERVICE_PID", &std::process::id().to_string());
-    let dir = env.path("runtime-bin");
-    for name in ["launchctl", "systemctl", "crontab"] {
-        let text = format!(
-            r#"#!/bin/sh
-printf '%s\n' '{name}' "$@" >> '{dir}/calls'
+/// Every service manager in one: it answers under the name it is called by and
+/// keeps its state beside itself. Stand-ins hold no path of their test: macOS
+/// assesses a program it has not seen before it runs it, far longer than the
+/// program takes.
+const SERVICE_MANAGER: &str = r#"#!/bin/sh
+dir=${0%/*}
+printf '%s\n' "${0##*/}" "$@" >> "$dir/calls"
 if [ "$1" = --user ]; then shift; fi
 operation=$1
-case $operation in load|unload|remove|start|stop|enable|disable|restart|daemon-reload|debug) printf '%s\n' "$operation" >> '{dir}/mutations';; esac
+case $operation in load|unload|remove|start|stop|enable|disable|restart|daemon-reload|debug) printf '%s\n' "$operation" >> "$dir/mutations";; esac
 if [ "$operation" = list-units ]; then
-    for path in '{dir}'/unit-*; do
+    for path in "$dir"/unit-*; do
         [ -f "$path" ] || continue
-        printf '%s loaded active running\n' "${{path##*/unit-}}"
+        printf '%s loaded active running\n' "${path##*/unit-}"
     done
     exit 0
 fi
 if [ "$operation" = list ] && [ "$#" -eq 1 ]; then
     printf 'PID\tStatus\tLabel\n'
-    for path in '{dir}'/unit-*; do
+    for path in "$dir"/unit-*; do
         [ -f "$path" ] || continue
-        unit=${{path##*/unit-}}
+        unit=${path##*/unit-}
         printf '%s\t0\t%s\n' "$SERVICE_PID" "$unit"
     done
     exit 0
 fi
-if [ "$operation" = show ] && [ "${{2:-}}" = --property=UnitPath ]; then printf '"%s"\n' "$SYSTEMD_UNIT_PATH"; exit 0; fi
-if [ "$operation" = show ] && [ "$3" = --property=MainPID ]; then unit=$2; if [ -f '{dir}/unit-'"$unit" ] || [ -f '{dir}/unit-'"${{unit%.service}}.socket" ]; then echo "$SERVICE_PID"; else echo 0; fi; exit 0; fi
-if [ "$operation" = show ]; then unit=$2; if [ -f '{dir}/unit-'"$unit" ]; then echo loaded; else echo not-found; fi; exit 0; fi
+if [ "$operation" = show ] && [ "${2:-}" = --property=UnitPath ]; then printf '"%s"\n' "$SYSTEMD_UNIT_PATH"; exit 0; fi
+if [ "$operation" = show ] && [ "$3" = --property=MainPID ]; then unit=$2; if [ -f "$dir/unit-$unit" ] || [ -f "$dir/unit-${unit%.service}.socket" ]; then echo "$SERVICE_PID"; else echo 0; fi; exit 0; fi
+if [ "$operation" = show ]; then unit=$2; if [ -f "$dir/unit-$unit" ]; then echo loaded; else echo not-found; fi; exit 0; fi
 case $operation in daemon-reload|debug|print) exit 0;; esac
 for argument in "$@"; do unit=$argument; done
-unit=${{unit##*/}}; unit=${{unit%.plist}}
-state='{dir}/unit-'$unit
-registered='{dir}/registered-'$unit
+unit=${unit##*/}; unit=${unit%.plist}
+state=$dir/unit-$unit
+registered=$dir/registered-$unit
 case $operation in
     is-enabled) test -f "$registered"; exit $?;;
-    load) touch "$registered";;
+    load) : > "$registered";;
     unload|remove) rm -f "$registered";;
-    enable) touch "$registered"; [ "$2" = --now ] || exit 0;;
+    enable) : > "$registered"; [ "$2" = --now ] || exit 0;;
     disable) rm -f "$registered"; [ "$2" = --now ] || exit 0;;
 esac
 case $operation in
     list|is-active) [ -f "$state" ];;
-    unload|disable|stop|remove) rm -f "$state"; case $unit in ai.instrukt.tick*|instrukt-tick*.timer) rm -f '{dir}/active';; esac;;
-    *) touch "$state"; case $unit in ai.instrukt.tick*|instrukt-tick*.timer) touch '{dir}/active';; esac;;
+    unload|disable|stop|remove) rm -f "$state"; case $unit in ai.instrukt.tick*|instrukt-tick*.timer) rm -f "$dir/active";; esac;;
+    *) : > "$state"; case $unit in ai.instrukt.tick*|instrukt-tick*.timer) : > "$dir/active";; esac;;
 esac
-"#,
-            dir = dir.display()
-        );
-        let file = dir.join(name);
-        std::fs::write(&file, text).unwrap();
-        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+"#;
+
+/// The user's linger state: on unless a test switches it off.
+const LOGINCTL: &str = r#"#!/bin/sh
+if [ "$1" = show-user ]; then if [ -f "${0%/*}/linger-off" ]; then echo no; else echo yes; fi; fi
+"#;
+
+/// A service manager's command that passes its arguments to the stand-in
+/// serving at the address written beside it.
+fn service_manager_call(python: &str, script: &std::path::Path) -> String {
+    format!(
+        "#!/bin/sh\nread -r address < \"${{0%/*}}/service-manager\" || [ -n \"$address\" ]\nexec '{python}' '{}' call \"$address\" \"$@\"\n",
+        script.display()
+    )
+}
+
+/// Places the program `name` on the test's `PATH`.
+fn stand_in(env: &TestEnv, name: &str, text: &str) {
+    let file = env.path("runtime-bin").join(name);
+    std::fs::write(&file, text).unwrap();
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn manager(env: &mut TestEnv) {
+    env.set_env("SERVICE_PID", &std::process::id().to_string());
+    for name in ["launchctl", "systemctl", "crontab"] {
+        stand_in(env, name, SERVICE_MANAGER);
     }
     // The event transport's server, as installation finds it on `PATH`.
     std::os::unix::fs::symlink(
         common::tool_executable("nats-server"),
-        dir.join("nats-server"),
+        env.path("runtime-bin/nats-server"),
     )
     .unwrap();
-    // The user's linger state: on unless a test switches it off.
-    let loginctl = dir.join("loginctl");
-    std::fs::write(&loginctl, format!(
-        "#!/bin/sh\nif [ \"$1\" = show-user ]; then if [ -f '{dir}/linger-off' ]; then echo no; else echo yes; fi; fi\n",
-        dir = dir.display()
-    )).unwrap();
-    std::fs::set_permissions(loginctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    stand_in(env, "loginctl", LOGINCTL);
     fake_uv(env);
 }
 /// Remove non-env-relocatable providers (`antigravity`, `cursor`, `grok`) from
@@ -1461,18 +1476,12 @@ impl CachedLaunchd {
             std::time::Duration::from_secs(5),
             || fixture.socket.exists(),
         );
-        let launchctl = env.path("runtime-bin/launchctl");
         std::fs::write(
-            &launchctl,
-            format!(
-                "#!/bin/sh\nexec '{}' '{}' call '{}' \"$@\"\n",
-                python,
-                script.display(),
-                fixture.socket.display()
-            ),
+            env.path("runtime-bin/service-manager"),
+            fixture.socket.display().to_string(),
         )
         .unwrap();
-        std::fs::set_permissions(launchctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        stand_in(env, "launchctl", &service_manager_call(&python, &script));
         fixture
     }
     fn request(&self, args: &[&str]) -> serde_json::Value {
@@ -2284,27 +2293,23 @@ fn blueprint_machine() -> TestEnv {
 
 fn fake_uv(env: &TestEnv) {
     let pin = include_str!("../../../instrukt-blueprint/graphify.version").trim();
-    let root = env.instrukt_home();
-    let script = format!(
-        r#"#!/bin/sh
+    let script = r#"#!/bin/sh
 set -eu
+root=${0%/runtime-bin/uv}/home/.instrukt
 PATH="/bin:/usr/bin:$PATH"
-[ "$1" = tool ] && [ "$2" = install ] && [ "$3" = 'graphifyy=={pin}' ]
-[ "$UV_TOOL_DIR" = '{root}/tools/uv' ]
-[ "$UV_TOOL_BIN_DIR" = '{root}/tools/bin' ]
+[ "$1" = tool ] && [ "$2" = install ] && [ "$3" = 'graphifyy==[PIN]' ]
+[ "$UV_TOOL_DIR" = "$root/tools/uv" ]
+[ "$UV_TOOL_BIN_DIR" = "$root/tools/bin" ]
 mkdir -p "$UV_TOOL_DIR/graphifyy" "$UV_TOOL_BIN_DIR"
 cat > "$UV_TOOL_BIN_DIR/graphify" <<'TOOL'
 #!/bin/sh
 [ "$1" = --version ] && [ "$PYTHONDONTWRITEBYTECODE" = 1 ] || exit 9
-echo 'graphify {pin}'
+echo 'graphify [PIN]'
 TOOL
 chmod +x "$UV_TOOL_BIN_DIR/graphify"
-"#,
-        root = root.display()
-    );
-    let file = env.path("runtime-bin/uv");
-    std::fs::write(&file, script).unwrap();
-    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+"#
+    .replace("[PIN]", pin);
+    stand_in(env, "uv", &script);
 }
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI12
@@ -2723,18 +2728,13 @@ impl ServiceManager {
         if !server.exists() {
             std::os::unix::fs::symlink(common::tool_executable("nats-server"), server).unwrap();
         }
+        std::fs::write(
+            env.path("runtime-bin/service-manager"),
+            socket.display().to_string(),
+        )
+        .unwrap();
         for command in commands {
-            let wrapper = env.path("runtime-bin").join(command);
-            std::fs::write(
-                &wrapper,
-                format!(
-                    "#!/bin/sh\nexec '{python}' '{}' call '{}' \"$@\"\n",
-                    script.display(),
-                    socket.display()
-                ),
-            )
-            .unwrap();
-            std::fs::set_permissions(wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            stand_in(env, command, &service_manager_call(&python, &script));
         }
         Self {
             child,
@@ -4026,7 +4026,6 @@ struct TranscriptionStandIn {
     mode: std::sync::Arc<std::sync::atomic::AtomicU8>,
     thread: Option<std::thread::JoinHandle<()>>,
     runtime_bin: std::path::PathBuf,
-    staged_dir: std::path::PathBuf,
     log_dir: std::path::PathBuf,
 }
 
@@ -4261,7 +4260,6 @@ server.serve_forever()
             mode,
             thread: Some(thread),
             runtime_bin,
-            staged_dir,
             log_dir,
         };
         if place_brew {
@@ -4271,15 +4269,15 @@ server.serve_forever()
     }
 
     fn install_brew(&self) {
-        let brew = format!(
-            "#!/bin/sh\nset -eu\nif [ \"$1\" != \"install\" ]; then exit 2; fi\ncp '{}/whisper-server' '{}/whisper-server'\ncp '{}/ffmpeg' '{}/ffmpeg'\nchmod 755 '{}/whisper-server' '{}/ffmpeg'\n",
-            self.staged_dir.display(),
-            self.runtime_bin.display(),
-            self.staged_dir.display(),
-            self.runtime_bin.display(),
-            self.runtime_bin.display(),
-            self.runtime_bin.display(),
-        );
+        let brew = r#"#!/bin/sh
+set -eu
+[ "$1" = install ] || exit 2
+bin=${0%/*}
+for program in whisper-server ffmpeg; do
+    cp "$bin/../stt-tools/$program" "$bin/$program"
+    chmod 755 "$bin/$program"
+done
+"#;
         let path = self.runtime_bin.join("brew");
         std::fs::write(&path, brew).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();

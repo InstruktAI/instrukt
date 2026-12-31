@@ -71,44 +71,25 @@ case "$verb" in
         rm -f "$state/$1.active"
         ;;
     start)
-        exec python3 - "$root" "$units" "$1" <<'PY'
-import os, shlex, subprocess, sys, uuid
-from pathlib import Path
-
-root = Path(sys.argv[1])
-units = Path(sys.argv[2])
-unit = sys.argv[3]
-unit_file = units / unit
-if not unit_file.is_file():
-    sys.stderr.write(f"unit {unit} not found\n")
-    sys.exit(5)
-exec_start = None
-exec_stop_post = None
-unit_env = dict(os.environ)
-for raw in unit_file.read_text().splitlines():
-    line = raw.strip()
-    if line.startswith("Environment="):
-        k, v = line[len("Environment="):].split("=", 1)
-        if k == "PATH":
-            unit_env[k] = f"{root / 'bin'}:{v}:{os.environ.get('PATH', '')}"
-        else:
-            unit_env[k] = v
-    elif line.startswith("ExecStart="):
-        exec_start = shlex.split(line[len("ExecStart="):])
-    elif line.startswith("ExecStopPost="):
-        exec_stop_post = shlex.split(line[len("ExecStopPost="):])
-if not exec_start:
-    sys.stderr.write(f"unit {unit} missing ExecStart\n")
-    sys.exit(1)
-unit_env["INVOCATION_ID"] = uuid.uuid4().hex
-proc = subprocess.run(exec_start, env=unit_env)
-if proc.returncode != 0 and exec_stop_post:
-    post_env = dict(unit_env)
-    post_env["SERVICE_RESULT"] = "exit-code"
-    post_env["EXIT_STATUS"] = str(proc.returncode)
-    subprocess.run(exec_stop_post, env=post_env)
-sys.exit(proc.returncode)
-PY
+        unit_file="$units/$1"
+        [ -f "$unit_file" ] || { printf 'unit %s not found\n' "$1" >&2; exit 5; }
+        exec_start='' exec_stop_post=''
+        while IFS= read -r line; do
+            case "$line" in
+                Environment=PATH=*) export PATH="$root/bin:${line#Environment=PATH=}:$PATH" ;;
+                Environment=*) export "${line#Environment=}" ;;
+                ExecStart=*) exec_start=${line#ExecStart=} ;;
+                ExecStopPost=*) exec_stop_post=${line#ExecStopPost=} ;;
+            esac
+        done < "$unit_file"
+        [ -n "$exec_start" ] || { printf 'unit %s missing ExecStart\n' "$1" >&2; exit 1; }
+        # The units hold plain words, so splitting them needs no quoting rules.
+        rc=0
+        $exec_start || rc=$?
+        if [ "$rc" -ne 0 ] && [ -n "$exec_stop_post" ]; then
+            SERVICE_RESULT=exit-code EXIT_STATUS=$rc $exec_stop_post || :
+        fi
+        exit "$rc"
         ;;
     is-active)
         quiet=0
@@ -151,7 +132,6 @@ mode=u
 user=""
 for a in "$@"; do
     case "$a" in
-        -u) mode=u ;;
         -g) mode=g ;;
         -*) ;;
         *) user=$a ;;
@@ -161,52 +141,33 @@ if [ -z "$user" ]; then
     printf '%s\n' "${TEST_FAKE_UID:-0}"
     exit 0
 fi
-[ -f "$TEST_ACCOUNTS_DB" ] || exit 1
-field=uid
-[ "$mode" = g ] && field=gid
-val=$(jq -er --arg u "$user" --arg f "$field" 'if has($u) then .[$u][$f] else empty end' "$TEST_ACCOUNTS_DB") || exit 1
-printf '%s\n' "$val"
+while read -r name uid gid _; do
+    if [ "$name" = "$user" ]; then
+        if [ "$mode" = g ]; then printf '%s\n' "$gid"; else printf '%s\n' "$uid"; fi
+        exit 0
+    fi
+done < "$TEST_ACCOUNTS_DB"
+exit 1
 "#;
 
-const FAKE_USERADD_STUB: &str = r#"#!/usr/bin/env python3
-import hashlib, json, os, sys
-from pathlib import Path
-
-db_path = Path(os.environ["TEST_ACCOUNTS_DB"])
-log_path = Path(os.environ["TEST_ACCOUNTS_LOG"])
-user = sys.argv[-1]
-db = json.loads(db_path.read_text()) if db_path.exists() else {}
-if user in db:
-    sys.stderr.write(f"useradd: user '{user}' already exists\n")
-    sys.exit(9)
-uid = 20000 + (int(hashlib.sha256(user.encode()).hexdigest()[:4], 16) % 10000)
-db[user] = {"uid": uid, "gid": uid, "home": "/nonexistent"}
-db_path.parent.mkdir(parents=True, exist_ok=True)
-db_path.write_text(json.dumps(db))
-with log_path.open("a") as fh:
-    fh.write("useradd " + " ".join(sys.argv[1:]) + "\n")
+const FAKE_USERADD_STUB: &str = r#"#!/bin/sh
+set -eu
+printf 'useradd %s\n' "$*" >> "$TEST_ACCOUNTS_LOG"
+for user in "$@"; do :; done
+sum=$(printf '%s' "$user" | cksum)
+uid=$((20000 + ${sum%% *} % 10000))
+printf '%s %s %s /nonexistent\n' "$user" "$uid" "$uid" >> "$TEST_ACCOUNTS_DB"
 "#;
 
-const FAKE_USERDEL_STUB: &str = r#"#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
-
-db_path = Path(os.environ["TEST_ACCOUNTS_DB"])
-log_path = Path(os.environ["TEST_ACCOUNTS_LOG"])
-user = sys.argv[-1]
-db = json.loads(db_path.read_text()) if db_path.exists() else {}
-if user not in db:
-    sys.stderr.write(f"userdel: user '{user}' does not exist\n")
-    sys.exit(6)
-del db[user]
-db_path.write_text(json.dumps(db))
-with log_path.open("a") as fh:
-    fh.write("userdel " + " ".join(sys.argv[1:]) + "\n")
+const FAKE_USERDEL_STUB: &str = r#"#!/bin/sh
+set -eu
+grep -q "^$1 " "$TEST_ACCOUNTS_DB" || { printf "userdel: user '%s' does not exist\n" "$1" >&2; exit 6; }
+kept=$(grep -v "^$1 " "$TEST_ACCOUNTS_DB")
+printf '%s\n' "$kept" > "$TEST_ACCOUNTS_DB"
+printf 'userdel %s\n' "$*" >> "$TEST_ACCOUNTS_LOG"
 "#;
 
 const FAKE_CHOWN_STUB: &str = r#"#!/bin/sh
-set -eu
-[ -d "${TEST_ACCOUNTS_LOG%/*}" ] || mkdir -p "${TEST_ACCOUNTS_LOG%/*}"
 printf 'chown %s\n' "$*" >> "$TEST_ACCOUNTS_LOG"
 "#;
 
@@ -215,58 +176,47 @@ set -eu
 opts=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        -*)
-            if [ -z "$opts" ]; then
-                opts="$1"
-            else
-                opts="$opts $1"
-            fi
-            shift
-            ;;
-        *)
-            break
-            ;;
+        -*) opts="$opts $1"; shift ;;
+        *) break ;;
     esac
 done
-[ -d "${TEST_ACCOUNTS_LOG%/*}" ] || mkdir -p "${TEST_ACCOUNTS_LOG%/*}"
-printf 'setpriv %s\n' "$opts" >> "$TEST_ACCOUNTS_LOG"
+printf 'setpriv%s\n' "$opts" >> "$TEST_ACCOUNTS_LOG"
 exec "$@"
 "#;
 
 const FAKE_GETENT_STUB: &str = r#"#!/bin/sh
 set -eu
 [ "$#" -ge 2 ] && [ "$1" = passwd ] || exit 2
-[ -f "$TEST_ACCOUNTS_DB" ] || exit 2
-line=$(jq -er --arg u "$2" 'if has($u) then "\($u):x:\(.[$u].uid):\(.[$u].gid)::\(.[$u].home):/bin/sh" else empty end' "$TEST_ACCOUNTS_DB") || exit 2
-printf '%s\n' "$line"
+while read -r name uid gid home; do
+    if [ "$name" = "$2" ]; then
+        printf '%s:x:%s:%s::%s:/bin/sh\n' "$name" "$uid" "$gid" "$home"
+        exit 0
+    fi
+done < "$TEST_ACCOUNTS_DB"
+exit 2
 "#;
 
-const SYSTEMD_CREDS_STUB: &str = r#"#!/usr/bin/env python3
-import hashlib, json, os, sys
-from pathlib import Path
-
-host_key = Path(os.environ["TEST_HOST_CRED_KEY"]).read_text().strip()
-args = sys.argv[1:]
-verb, name, pos, i = args[0], "", [], 1
-while i < len(args):
-    a = args[i]
-    if a.startswith("--name="): name = a.split("=", 1)[1]
-    elif a.startswith("--with-key="): pass
-    elif a == "--name": i += 1; name = args[i]
-    else: pos.append(a)
-    i += 1
-tag = hashlib.sha256((host_key + ":" + name).encode()).hexdigest()
-if verb == "encrypt":
-    payload = json.dumps({"tag": tag, "name": name, "data": Path(pos[0]).read_bytes().hex()}).encode()
-    Path(pos[1]).write_bytes(payload)
-elif verb == "decrypt":
-    doc = json.loads(Path(pos[0]).read_bytes())
-    if doc["tag"] != tag or doc["name"] != name:
-        sys.stderr.write("systemd-creds: host key mismatch\n")
-        sys.exit(1)
-    Path(pos[1]).write_bytes(bytes.fromhex(doc["data"]))
-else:
-    sys.exit(2)
+const SYSTEMD_CREDS_STUB: &str = r#"#!/bin/sh
+# A sealed file is the host key and the credential's name, then the value.
+set -eu
+verb=$1
+shift
+name=""
+while [ "$#" -gt 2 ]; do
+    case "$1" in --name=*) name=${1#--name=} ;; esac
+    shift
+done
+read -r host < "$TEST_HOST_CRED_KEY"
+if [ "$verb" = encrypt ]; then
+    { printf '%s\n%s\n' "$host" "$name"; cat "$1"; } > "$2"
+else
+    {
+        read -r sealed_host
+        read -r sealed_name
+        [ "$sealed_host/$sealed_name" = "$host/$name" ] || { echo 'systemd-creds: host key mismatch' >&2; exit 1; }
+        cat > "$2"
+    } < "$1"
+fi
 "#;
 
 const AGE_KEYGEN_FALLBACK: &str = r##"#!/usr/bin/env python3
@@ -329,9 +279,8 @@ set -euo pipefail
 cmd=$1
 erp=$(cat "$INSTRUKT_APP_CREDENTIALS_DIR/erp_token")
 oauth=$(cat "$INSTRUKT_APP_CREDENTIALS_DIR/oauth_grant")
-mode=$(jq -r '.mode // "ok"' "$INSTRUKT_APP_CONFIG_FILE")
-target_dir=$(jq -r '.external_dir // ""' "$INSTRUKT_APP_CONFIG_FILE")
-state_ver=$(jq -r '.state_ver // 1' "$INSTRUKT_APP_CONFIG_FILE")
+{ read -r mode; read -r state_ver; read -r target_dir; } < <(
+  jq -r '.mode // "ok", .state_ver // 1, .external_dir // ""' "$INSTRUKT_APP_CONFIG_FILE")
 
 case "$cmd" in
   check)
@@ -582,14 +531,14 @@ impl GuestFixture {
         write_exec(&bin_dir.join("setpriv"), FAKE_SETPRIV_STUB)?;
         write_exec(&bin_dir.join("getent"), FAKE_GETENT_STUB)?;
 
-        let accounts_db = env.path("fake-accounts/users.json");
+        let accounts_db = env.path("fake-accounts/users");
         let accounts_log = env.path("fake-accounts/ops.log");
         let company_home_dir = env.path("company-user-home");
         std::fs::create_dir_all(&company_home_dir)?;
-        let initial_accounts = serde_json::json!({
-            "company": { "uid": 1001, "gid": 1001, "home": company_home_dir.display().to_string() }
-        });
-        std::fs::write(&accounts_db, initial_accounts.to_string())?;
+        std::fs::write(
+            &accounts_db,
+            format!("company 1001 1001 {}\n", company_home_dir.display()),
+        )?;
         std::fs::write(&accounts_log, "")?;
 
         let real_age = Command::new("age").arg("--version").output().is_ok()
@@ -967,8 +916,12 @@ with zipfile.ZipFile(whl, "w", zipfile.ZIP_DEFLATED) as zf:
         Ok(out)
     }
 
-    fn fake_accounts(&self) -> Result<serde_json::Value> {
-        Ok(serde_json::from_slice(&std::fs::read(&self.accounts_db)?)?)
+    /// The names of the machine's accounts.
+    fn accounts(&self) -> Result<Vec<String>> {
+        Ok(std::fs::read_to_string(&self.accounts_db)?
+            .lines()
+            .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
+            .collect())
     }
 
     fn accounts_ops_log(&self) -> Result<String> {
@@ -2157,20 +2110,14 @@ fn two_synthetic_companies_stay_isolated_and_recover_state_and_credentials_via_h
     assert!(alpha_ops.contains("--clear-groups --no-new-privs"));
     assert!(beta_ops.contains("useradd --system --no-create-home --shell /usr/sbin/nologin iapp-"));
     let alpha_user = alpha
-        .fake_accounts()?
-        .as_object()
-        .context("accounts object")?
-        .keys()
+        .accounts()?
+        .into_iter()
         .find(|k| k.starts_with("iapp-"))
-        .cloned()
         .context("missing alpha iapp user")?;
     let beta_user = beta
-        .fake_accounts()?
-        .as_object()
-        .context("accounts object")?
-        .keys()
+        .accounts()?
+        .into_iter()
         .find(|k| k.starts_with("iapp-"))
-        .cloned()
         .context("missing beta iapp user")?;
     assert_ne!(alpha_user, beta_user);
 
@@ -2847,7 +2794,7 @@ fn retire_cleans_owned_resources_and_preserves_unrelated_company_resources_and_s
     let retired_user = std::fs::read_to_string(f.env.path("etc-root/acme/retire-me/managed-user"))?
         .trim()
         .to_owned();
-    assert!(f.fake_accounts()?.get(&retired_user).is_some());
+    assert!(f.accounts()?.contains(&retired_user));
 
     // Retire without --yes fails.
     assert!(
@@ -2896,7 +2843,7 @@ fn retire_cleans_owned_resources_and_preserves_unrelated_company_resources_and_s
             .join("companies/acme/.instrukt/apps/retire-me/credentials")
             .exists()
     );
-    assert!(f.fake_accounts()?.get(&retired_user).is_none());
+    assert!(!f.accounts()?.contains(&retired_user));
     assert!(
         f.accounts_ops_log()?
             .contains(&format!("userdel {retired_user}"))
@@ -2910,12 +2857,11 @@ fn retire_cleans_owned_resources_and_preserves_unrelated_company_resources_and_s
         ])
         .output()?;
     let pre_user = text(&pre_hash.stdout).trim().to_owned();
-    let mut accts = f.fake_accounts()?;
-    accts.as_object_mut().context("accounts map")?.insert(
-        pre_user.clone(),
-        serde_json::json!({"uid": 25000, "gid": 25000, "home": "/nonexistent"}),
-    );
-    std::fs::write(&f.accounts_db, accts.to_string())?;
+    let known = std::fs::read_to_string(&f.accounts_db)?;
+    std::fs::write(
+        &f.accounts_db,
+        format!("{known}{pre_user} 25000 25000 /nonexistent\n"),
+    )?;
     f.init_and_load_creds("acme", "preexisting", "erp-pre", "grant-pre")?;
     let ret_pre = f.guest_app(&[
         "retire",
@@ -2926,7 +2872,7 @@ fn retire_cleans_owned_resources_and_preserves_unrelated_company_resources_and_s
         "--yes",
     ])?;
     assert!(ret_pre.status.success(), "{}", text(&ret_pre.stderr));
-    assert!(f.fake_accounts()?.get(&pre_user).is_some());
+    assert!(f.accounts()?.contains(&pre_user));
 
     assert!(
         !f.guest_app(&["run", "--company", "acme", "--app", "retire-me"])?
