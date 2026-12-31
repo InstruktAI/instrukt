@@ -43,15 +43,30 @@ boundaries. Which test to write and where it belongs is
 
 ### Checks and release
 
-The T3 release-contract suite is a bounded external-system check under
-`project/instrukt/spec/feature/runtime/t3-contract` (pinned at
-`crates/instrukt-runtime-t3/t3.version`). Its dedicated CI jobs run
-the real headless release and verify the existing T3 fake on the exercised
-surfaces, with provider-dependent exclusions reported explicitly. CLI-facing
+Two checks run outside software against its pinned release. Each is kept for
+what it proves of instrukt, and no other test does this
+(`project/instrukt/policy/test-design`):
+
+| Check | What it proves of instrukt | Contract |
+| --- | --- | --- |
+| `pinned T3 contract` | The adapter understands what the release answers, and the T3 stand-in that the other tests run against answers the same. T3 also accepts the links `instrukt sync` makes, and `instrukt history` keeps what T3 wrote. | `project/instrukt/spec/feature/runtime/t3-contract`, pinned at `crates/instrukt-runtime-t3/t3.version` |
+| `pinned Graphify contract` | `instrukt install` really installs the pin and recognises it, and the shipped adapter gets a graph it can read out of it. | `project/instrukt/spec/feature/blueprint/graph-engine`, pinned at `crates/instrukt-blueprint/graphify.version` |
+
+Each has one CI job, which runs when a change reaches something that check alone
+can judge: the pin, the code that meets the real program, and the check with
+its support. `scripts/ci-changes.sh` lists those files with the reason for each.
+A mistake that the ordinary tests show as well, with their stand-ins, selects
+neither job. When a change gives such a check something new of instrukt's to
+judge, it adds the files that decide it to that list.
+
+The T3 check reports its provider-dependent exclusions explicitly. CLI-facing
 checks use the real binaries; adapter-only checks use existing public interfaces
-without implementation visibility changes. The `t3-contract` feature selects
-this suite; missing prerequisites fail a selected run. The pre-commit hook and the
-default test commands run without a T3 release or provider.
+without implementation visibility changes. The `t3-contract` and
+`graphify-contract` features select the two checks; missing prerequisites fail a
+selected run. The clippy run of CI compiles both with every change to a crate,
+so a change that selects neither job cannot leave them broken. The pre-commit
+hook and the default test commands run without a T3 release, a provider or
+Graphify.
 Each feature use case is realized by exactly one named test checking its
 complete situation and outcomes (`sdlc/policy/testing`, rule 8). The binding
 allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal failure belongs at its owner without that ID.

@@ -3260,6 +3260,73 @@ fn ci_changes_selects_slack_manifest_with_binary_and_without_contract_checks() {
     );
 }
 
+/// Whether a change to `path`, a file of this repository, selects the pinned
+/// T3 and Graphify contract checks. A file that moved fails the test, so the
+/// selection cannot go on naming its old place.
+fn pinned_contracts(path: &str) -> [bool; 2] {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert!(root.join(path).is_file(), "{path} is gone");
+    let kv = parse_kv(&CiFixture::new().classify(&format!("{path}\n"), &[]));
+    assert_eq!(kv["reason"], "classified");
+    ["t3", "graphify"].map(|check| kv[check] == "true")
+}
+
+#[test]
+fn ci_changes_checks_real_t3_when_its_adapter_changes() {
+    assert_eq!(
+        pinned_contracts("crates/instrukt-runtime-t3/t3.version"),
+        [true, false]
+    );
+}
+
+#[test]
+fn ci_changes_checks_real_t3_when_the_stand_in_changes() {
+    assert_eq!(
+        pinned_contracts("crates/instrukt-cli/tests/common/t3_readiness/_retention.rs"),
+        [true, false]
+    );
+}
+
+#[test]
+fn ci_changes_checks_real_t3_when_the_links_a_sync_makes_change() {
+    assert_eq!(
+        pinned_contracts("crates/instrukt-core/src/publication/_agents.rs"),
+        [true, false]
+    );
+}
+
+#[test]
+fn ci_changes_checks_real_t3_when_retained_history_changes() {
+    assert_eq!(
+        pinned_contracts("crates/instrukt-runner/src/history/_selection.rs"),
+        [true, false]
+    );
+}
+
+#[test]
+fn ci_changes_checks_real_graphify_when_its_adapter_changes() {
+    assert_eq!(
+        pinned_contracts("crates/instrukt-blueprint/graphify.version"),
+        [false, true]
+    );
+}
+
+#[test]
+fn ci_changes_checks_both_real_programs_when_starting_programs_changes() {
+    assert_eq!(
+        pinned_contracts("crates/instrukt-core/src/process.rs"),
+        [true, true]
+    );
+}
+
+#[test]
+fn ci_changes_leaves_other_program_code_to_the_ordinary_tests() {
+    assert_eq!(
+        pinned_contracts("crates/instrukt-runner/src/runner.rs"),
+        [false, false]
+    );
+}
+
 #[test]
 fn ci_changes_treats_runner_test_sql_as_non_binary() {
     let f = CiFixture::new();
@@ -3945,7 +4012,7 @@ fn ci_packages_scopes_linux_invocations_to_selected_crates() {
         None,
     );
     insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @r"
-    clippy -p instrukt-cli -p instrukt-connector-slack --all-targets --locked -- -D warnings
+    clippy -p instrukt-cli -p instrukt-connector-slack --features instrukt-cli/t3-contract,instrukt-cli/graphify-contract --all-targets --locked -- -D warnings
     test -p instrukt-connector-slack --locked --doc
     nextest archive -p instrukt-cli -p instrukt-connector-slack --locked --archive-file out.tar.zst
     ");
@@ -3967,7 +4034,7 @@ fn ci_build_runs_the_unit_tests_only_on_a_todos_own_pull_request() {
         None,
     );
     insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @r"
-    clippy -p instrukt-cli -p instrukt-connector-slack --all-targets --locked -- -D warnings
+    clippy -p instrukt-cli -p instrukt-connector-slack --features instrukt-cli/t3-contract,instrukt-cli/graphify-contract --all-targets --locked -- -D warnings
     test -p instrukt-connector-slack --locked --doc
     test -p instrukt-cli -p instrukt-connector-slack --locked --lib --bins
     ");
@@ -3996,7 +4063,7 @@ fn ci_packages_skips_doctests_on_valid_bin_only_selection() {
         None,
     );
     insta::assert_snapshot!(out, @"no library targets in selected packages; skipping doctests");
-    insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @"clippy -p instrukt-cli --all-targets --locked -- -D warnings");
+    insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @"clippy -p instrukt-cli --features instrukt-cli/t3-contract,instrukt-cli/graphify-contract --all-targets --locked -- -D warnings");
 }
 
 #[test]
@@ -4014,7 +4081,7 @@ fn ci_packages_falls_back_to_workspace_on_invalid_package_selection() {
         None,
     );
     insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @r"
-    clippy --workspace --all-targets --locked -- -D warnings
+    clippy --workspace --features instrukt-cli/t3-contract,instrukt-cli/graphify-contract --all-targets --locked -- -D warnings
     test --workspace --locked --doc
     ");
 }
