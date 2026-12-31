@@ -13,7 +13,7 @@ use brush_parser::ast::{
     CompoundList, CompoundListItem, IfClauseCommand, Pipeline, SeparatorOperator, SimpleCommand,
     SourceLocation as _,
 };
-use brush_parser::{Parser, ParserOptions, SourceSpan, unquote_str};
+use brush_parser::{Parser, ParserOptions, unquote_str};
 
 /// What on an earlier line stops execution before later lines run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,14 +75,14 @@ pub(crate) fn install_placement(text: &str) -> Result<InstallPlacement, ShellPar
 
     if !cmds.is_empty() && program_mentions_pipe_status(&program) {
         return Ok(InstallPlacement::BeforePipeStatus {
-            offset: complete_command_offset(text, cmds, 0),
+            offset: skip_blank_and_comment_lines(text, after_shebang_offset(text)),
             early_exit: early_exit.map(|(_, site)| site),
         });
     }
 
     if let Some((idx, site)) = early_exit {
         return Ok(InstallPlacement::BeforeEarlyExit {
-            offset: complete_command_offset(text, cmds, idx),
+            offset: complete_command_offset(text, cmds, idx, site.line),
             site,
         });
     }
@@ -139,72 +139,73 @@ fn after_shebang_offset(text: &str) -> usize {
     }
 }
 
-/// Earliest `SourceSpan` anywhere in `list`, inspecting inner items and
-/// pipelines so a leading or trailing redirection whose own `location()` is
-/// `None` in `brush-parser` does not hide the rest of the command line.
-fn first_span_in_list(list: &CompoundList) -> Option<SourceSpan> {
-    if let Some(span) = list.location() {
-        return Some(span);
-    }
-    for item in &list.0 {
-        if let Some(span) = first_span_in_and_or(&item.0) {
-            return Some(span);
-        }
-    }
-    None
-}
-
-fn first_span_in_and_or(and_or: &ast::AndOrList) -> Option<SourceSpan> {
-    if let Some(span) = and_or.location() {
-        return Some(span);
-    }
-    if let Some(span) = first_span_in_pipeline(&and_or.first) {
-        return Some(span);
-    }
-    for branch in &and_or.additional {
-        let pipeline = match branch {
-            AndOr::And(p) | AndOr::Or(p) => p,
-        };
-        if let Some(span) = first_span_in_pipeline(pipeline) {
-            return Some(span);
-        }
-    }
-    None
-}
-
-fn first_span_in_pipeline(pipeline: &Pipeline) -> Option<SourceSpan> {
-    if let Some(span) = pipeline.location() {
-        return Some(span);
-    }
-    pipeline.seq.iter().find_map(|cmd| cmd.location())
-}
-
 /// Computes a safe line-start byte offset for `cmds[target_idx]`, strictly at
 /// or after any `#!` interpreter line.
-fn complete_command_offset(text: &str, cmds: &[CompoundList], target_idx: usize) -> usize {
+fn complete_command_offset(
+    text: &str,
+    cmds: &[CompoundList],
+    target_idx: usize,
+    site_line: usize,
+) -> usize {
     let min_offset = after_shebang_offset(text);
-    if let Some(span) = first_span_in_list(&cmds[target_idx]) {
+    if target_idx == 0 {
+        return skip_blank_and_comment_lines(text, min_offset);
+    }
+    if let Some(span) = cmds[target_idx].0.first().and_then(|item| item.location()) {
         return line_start_offset(text, span.start.byte_offset).max(min_offset);
     }
-    // `brush-parser` omits source spans for bare redirections (such as
-    // `> check.log`) and process-substitution-led commands (`<(cmd) arg`).
-    // Advance from the end of the nearest preceding located command (or the
-    // end of the `#!` line) past blank and comment lines to the command's own
-    // line so the interpreter line and header comments remain above the section.
-    let search_from = (0..target_idx)
-        .rev()
-        .find_map(|i| first_span_in_list(&cmds[i]))
-        .map_or(min_offset, |prev| {
-            line_end_offset(text, prev.end.byte_offset).max(min_offset)
-        });
-    skip_blank_and_comment_lines(text, search_from)
+    // `brush-parser` omits `SourceSpan` on bare redirections, so a later
+    // barrier starting with one (e.g. `> done.log &&\n  exec true` or
+    // `> done.log; exit 0`) has no start span on its first item. Find the last
+    // line boundary up through `site_line` whose prefix parses to exactly
+    // `target_idx` complete commands; this handles preceding heredocs, comments,
+    // and multi-line continuations without splitting the barrier.
+    let upper = offset_of_line(text, site_line);
+    let mut best = min_offset;
+    for off in line_start_offsets_in(text, min_offset, upper) {
+        if parse_shell(&text[..off])
+            .is_ok_and(|prefix| prefix.complete_commands.len() == target_idx)
+        {
+            best = off;
+        }
+    }
+    best
 }
 
-fn line_end_offset(text: &str, byte_offset: usize) -> usize {
-    let clamped = byte_offset.min(text.len());
-    text[clamped..]
-        .find('\n')
-        .map_or(text.len(), |rel| clamped + rel + 1)
+/// Byte offset of the start of 1-based line `target_line` in `text`.
+fn offset_of_line(text: &str, target_line: usize) -> usize {
+    if target_line <= 1 {
+        return 0;
+    }
+    let mut line = 1;
+    for (idx, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            line += 1;
+            if line == target_line {
+                return idx + 1;
+            }
+        }
+    }
+    text.len()
+}
+
+/// Line-start byte offsets in `text` from `min_offset` through `upper`
+/// (inclusive).
+fn line_start_offsets_in(text: &str, min_offset: usize, upper: usize) -> Vec<usize> {
+    let end = upper.min(text.len());
+    let mut offsets = Vec::new();
+    let mut pos = min_offset.min(end);
+    loop {
+        offsets.push(pos);
+        if pos >= end {
+            break;
+        }
+        match text[pos..end].find('\n') {
+            Some(rel) => pos += rel + 1,
+            None => break,
+        }
+    }
+    offsets
 }
 
 fn skip_blank_and_comment_lines(text: &str, mut offset: usize) -> usize {
@@ -1382,6 +1383,50 @@ mod tests {
                     line: 4,
                     kind: EarlyExit::Exit
                 }),
+            }
+        );
+    }
+
+    #[test]
+    fn multiline_bare_redirection_or_list_at_start_of_pipestatus_hook_is_not_split() {
+        let script = concat!(
+            "#!/usr/bin/env bash\n",
+            "> check.log ||\n",
+            "  exit 1\n",
+            "check 2>&1 | tee -a check.log\n",
+            "exit \"${PIPESTATUS[0]}\"\n",
+        );
+        assert_eq!(
+            install_placement(script).unwrap(),
+            InstallPlacement::BeforePipeStatus {
+                offset: script.find("> check.log ||").unwrap(),
+                early_exit: Some(EarlyExitSite {
+                    line: 5,
+                    kind: EarlyExit::Exit
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn multiline_bare_redirection_and_exec_after_heredoc_is_not_split() {
+        let script = concat!(
+            "#!/bin/sh\n",
+            "cat <<'EOF'\n",
+            "inside heredoc\n",
+            "EOF\n",
+            "# comment before barrier\n",
+            "> done.log &&\n",
+            "  exec true\n",
+        );
+        assert_eq!(
+            install_placement(script).unwrap(),
+            InstallPlacement::BeforeEarlyExit {
+                offset: script.find("> done.log &&").unwrap(),
+                site: EarlyExitSite {
+                    line: 7,
+                    kind: EarlyExit::Exec
+                },
             }
         );
     }

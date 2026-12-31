@@ -1558,3 +1558,114 @@ fn pre_commit_barrier_starting_with_redirection_keeps_shebang_on_line_one() {
     env.run(repo.path(), ["hooks", "remove"]).success();
     assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), own_hook);
 }
+
+const PIPESTATUS_MULTILINE_REDIR_OR_EXIT: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "> \"$(git rev-parse --git-dir)/pipe.log\" ||\n",
+    "  exit 1\n",
+    "check() { [ ! -f \"$(git rev-parse --git-dir)/fail-pipe\" ]; }\n",
+    "check 2>&1 | tee -a \"$(git rev-parse --git-dir)/pipe.log\"\n",
+    "exit \"${PIPESTATUS[0]}\"\n",
+);
+
+#[test]
+fn pre_commit_multiline_redirection_or_exit_pipestatus_is_not_split() {
+    assert_pre_commit_pipestatus_hook_preserved(PIPESTATUS_MULTILINE_REDIR_OR_EXIT);
+    let env = machine();
+    let repo = project(&env, "demo");
+    let pre_commit = hook_path(&repo, "pre-commit");
+    write_hook(&pre_commit, PIPESTATUS_MULTILINE_REDIR_OR_EXIT, 0o755);
+    env.run(repo.path(), ["hooks", "install"]).success();
+    let installed = std::fs::read_to_string(&pre_commit).unwrap();
+    assert!(
+        installed.starts_with("#!/usr/bin/env bash\n# >>> instrukt >>>\n"),
+        "section must precede the two-line redirection-or-exit command:\n{installed}"
+    );
+    let status_out = env.run(repo.path(), ["status", "--json"]);
+    let status_json: serde_json::Value =
+        serde_json::from_slice(&status_out.get_output().stdout).unwrap();
+    let pre_commit_json = status_json["repository"]["hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["hook"] == "pre-commit")
+        .unwrap();
+    assert_eq!(pre_commit_json["current"], serde_json::Value::Bool(true));
+}
+
+#[test]
+fn pre_push_multiline_redirection_or_exit_pipestatus_is_not_split() {
+    assert_pre_push_pipestatus_hook_preserved(PIPESTATUS_MULTILINE_REDIR_OR_EXIT);
+}
+
+#[test]
+fn pre_commit_multiline_redirection_and_exec_is_not_split() {
+    let env = machine();
+    let repo = project(&env, "demo");
+    let pre_commit = hook_path(&repo, "pre-commit");
+    let own_hook = concat!(
+        "#!/bin/sh\n",
+        "cat <<'EOF' >/dev/null\n",
+        "heredoc body\n",
+        "EOF\n",
+        "TARGET=\"$(cat \"$(git rev-parse --git-dir)/redir-target\")\"\n",
+        "> \"$TARGET\" &&\n",
+        "  exec sh -c 'exit 0'\n",
+    );
+    write_hook(&pre_commit, own_hook, 0o755);
+
+    env.run(repo.path(), ["hooks", "install"]).success();
+    let installed = std::fs::read_to_string(&pre_commit).unwrap();
+    assert!(
+        installed.find("TARGET=").unwrap() < installed.find("# >>> instrukt >>>").unwrap(),
+        "section must follow heredoc and TARGET assignment:\n{installed}"
+    );
+    assert!(
+        installed.find("# <<< instrukt <<<").unwrap() < installed.find("> \"$TARGET\"").unwrap(),
+        "section must precede two-line redirection-and-exec command:\n{installed}"
+    );
+
+    let status_out = env.run(repo.path(), ["status", "--json"]);
+    let status_json: serde_json::Value =
+        serde_json::from_slice(&status_out.get_output().stdout).unwrap();
+    let pre_commit_json = status_json["repository"]["hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["hook"] == "pre-commit")
+        .unwrap();
+    assert_eq!(pre_commit_json["current"], serde_json::Value::Bool(true));
+
+    // Reinstalling is idempotent.
+    env.run(repo.path(), ["hooks", "install"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), installed);
+
+    // When the redirection target cannot be opened, `&&` must skip `exec sh -c 'exit 0'`
+    // and refuse the commit (proving the two-line `&&` command was not split).
+    let target_file = repo.path().join(".git/redir-target");
+    let bad_target = repo.path().join(".git/no-such-dir/done.log");
+    std::fs::write(&target_file, format!("{}\n", bad_target.display())).unwrap();
+    repo.write("multiline-redir-exec.txt", "blocked\n");
+    repo.git(["add", "multiline-redir-exec.txt"]);
+    let head_before = repo.head();
+    env.git_command(repo.path())
+        .args(["commit", "-m", "must fail when redirection fails"])
+        .assert()
+        .failure();
+    assert_eq!(repo.head(), head_before);
+
+    // When the redirection succeeds, `exec sh -c 'exit 0'` allows the commit
+    // and instrukt's section ran before it.
+    let good_target = repo.path().join(".git/done.log");
+    std::fs::write(&target_file, format!("{}\n", good_target.display())).unwrap();
+    git_returns(
+        &env,
+        &repo,
+        &["commit", "-m", "passes with multiline redir exec"],
+    );
+    assert_ne!(repo.head(), head_before);
+    env.finished_hook_run(repo.path(), Hook::PreCommit);
+
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), own_hook);
+}
