@@ -741,12 +741,14 @@ with `instrukt repo reclaim`; no agent issues a deletion command for either
 (`project/instrukt/spec/feature/runner/worktree-reclamation`). Ad hoc work uses
 its own reviewed one-off worktree; main is integrator-only while `modules.todos`
 is enabled in an adopted project. Before dispatch
-each tick, the runner fetches canonical remote main and fast-forwards a clean
-canonical checkout when it lags. Post-merge publication and blueprint
-maintenance run on each computer; dirty, misplaced or diverged checkouts are
-preserved untouched, and persistent upkeep obstructions wake their standing
-owner once per stuck state through
-`project/instrukt/spec/feature/runner/maintenance-attention`. No routine
+each tick, the runner fetches canonical remote main and fast-forwards a
+canonical checkout without tracked, staged, or colliding local changes when it
+lags, leaving non-colliding untracked files untouched
+(`project/instrukt/spec/domain/runner`). Post-merge publication and blueprint
+maintenance run on each computer; checkouts with blocking local changes, a
+non-canonical branch, or diverged history are preserved untouched, and
+persistent upkeep obstructions wake their standing owner once per stuck state
+through `project/instrukt/spec/feature/runner/maintenance-attention`. No routine
 integrator local sync or main-ahead event is needed. New
 phase branches use freshly fetched origin/main. Session ending remains the
 runtime's responsibility. A step is done when the record carries its artifact

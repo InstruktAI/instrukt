@@ -564,16 +564,13 @@ pub fn synchronize_main(
             }));
         }
     }
-    let status =
-        git::run(root, ["status", "--porcelain=v1", "--untracked-files=all"]).map_err(|error| {
-            match error {
-                GitError::Failed { status, .. } => refused(SyncRefusal::FastForwardFailed(
-                    format!("working-tree status check refused by git ({status})"),
-                )),
-                other => SourceError::Git(other),
-            }
-        })?;
-    if !status.is_empty() {
+    let status = read_porcelain_status(root).map_err(|error| match error {
+        GitError::Failed { status, .. } => refused(SyncRefusal::FastForwardFailed(format!(
+            "working-tree status check refused by git ({status})"
+        ))),
+        other => SourceError::Git(other),
+    })?;
+    if status.has_malformed_record || status.entries.iter().any(|entry| !entry.is_untracked()) {
         return Err(refused(SyncRefusal::LocalChanges));
     }
     git::run(
@@ -585,12 +582,103 @@ pub fn synchronize_main(
             remote.as_str(),
         ],
     )
-    .map_err(|error| refused(SyncRefusal::FastForwardFailed(error.to_string())))?;
+    .map_err(|error| {
+        let detail = match error {
+            GitError::Failed { status, stderr, .. } if !stderr.is_empty() => {
+                format!("git merge --ff-only refused ({status}): {stderr}")
+            }
+            GitError::Failed { status, .. } => {
+                format!("git merge --ff-only refused ({status})")
+            }
+            other => other.to_string(),
+        };
+        refused(SyncRefusal::FastForwardFailed(detail))
+    })?;
     tracing::info!(event = "canonical_checkout_advanced", dir = %root.display(), commit = %remote);
     Ok(MainSyncOutcome::Advanced {
         previous,
         head: remote.clone(),
     })
+}
+
+/// One parsed entry from `git status --porcelain=v1 -z --untracked-files=all`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PorcelainEntry {
+    pub(crate) index_status: u8,
+    pub(crate) worktree_status: u8,
+    pub(crate) path: String,
+    pub(crate) orig_path: Option<String>,
+    pub(crate) utf8_valid: bool,
+}
+
+impl PorcelainEntry {
+    pub(crate) fn is_untracked(&self) -> bool {
+        self.index_status == b'?' && self.worktree_status == b'?'
+    }
+}
+
+/// Parsed output of `git status --porcelain=v1 -z --untracked-files=all`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PorcelainStatus {
+    pub(crate) entries: Vec<PorcelainEntry>,
+    /// True if any non-empty porcelain record was malformed; callers treat
+    /// this as blocking (fail closed).
+    pub(crate) has_malformed_record: bool,
+}
+
+/// Reads working-tree status in NUL-delimited porcelain v1 format, including
+/// every untracked file path.
+pub(crate) fn read_porcelain_status(root: &Path) -> Result<PorcelainStatus, GitError> {
+    let bytes = git::run_bytes(
+        root,
+        ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    )?;
+    Ok(parse_porcelain_z(&bytes))
+}
+
+/// Parses `git status --porcelain=v1 -z` bytes.
+pub(crate) fn parse_porcelain_z(bytes: &[u8]) -> PorcelainStatus {
+    let mut records = bytes.split(|b| *b == 0);
+    let mut entries = Vec::new();
+    let mut has_malformed_record = false;
+    while let Some(rec) = records.next() {
+        if rec.is_empty() {
+            continue;
+        }
+        if rec.len() < 4 || rec[2] != b' ' {
+            has_malformed_record = true;
+            continue;
+        }
+        let x = rec[0];
+        let y = rec[1];
+        let path_bytes = &rec[3..];
+        let (path, mut utf8_valid) = match std::str::from_utf8(path_bytes) {
+            Ok(text) => (text.to_owned(), true),
+            Err(_) => (String::from_utf8_lossy(path_bytes).into_owned(), false),
+        };
+        let orig_path = if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') {
+            records.next().map(|orig| match std::str::from_utf8(orig) {
+                Ok(text) => text.to_owned(),
+                Err(_) => {
+                    utf8_valid = false;
+                    String::from_utf8_lossy(orig).into_owned()
+                }
+            })
+        } else {
+            None
+        };
+        entries.push(PorcelainEntry {
+            index_status: x,
+            worktree_status: y,
+            path,
+            orig_path,
+            utf8_valid,
+        });
+    }
+    PorcelainStatus {
+        entries,
+        has_malformed_record,
+    }
 }
 
 /// How many times a sample of the remote's heads is taken before the
@@ -859,5 +947,25 @@ mod tests {
         assert!(!is_moved_ref_stderr(
             "fatal: unable to access 'http://127.0.0.1:9/repo.git/': Connection refused"
         ));
+    }
+
+    #[test]
+    fn parse_porcelain_z_marks_malformed_and_non_utf8_records_fail_closed() {
+        let ok = parse_porcelain_z(b" M a.txt\0?? b.txt\0");
+        assert!(!ok.has_malformed_record);
+        assert_eq!(ok.entries.len(), 2);
+        assert!(!ok.entries[0].is_untracked());
+        assert!(ok.entries[1].is_untracked());
+        assert!(ok.entries[1].utf8_valid);
+
+        let malformed = parse_porcelain_z(b"bad\0");
+        assert!(malformed.has_malformed_record);
+        assert!(malformed.entries.is_empty());
+
+        let non_utf8 = parse_porcelain_z(b"?? \xff.txt\0");
+        assert!(!non_utf8.has_malformed_record);
+        assert_eq!(non_utf8.entries.len(), 1);
+        assert!(non_utf8.entries[0].is_untracked());
+        assert!(!non_utf8.entries[0].utf8_valid);
     }
 }

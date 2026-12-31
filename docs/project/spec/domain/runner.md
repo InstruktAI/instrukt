@@ -1108,11 +1108,16 @@ events status`, and cluster operations
 ### Mechanical canonical checkout maintenance
 
 Each tick observes and fetches canonical main before dispatch for considered
-projects. A clean canonical project checkout behind it is fast-forwarded to
-the observed commit; post-merge publishes documentation and hands the revision
-to enabled blueprint. A dirty, misplaced or diverged checkout is preserved
-untouched, and a later tick retries. This is mechanical runner work, independent
-of event enablement and without a GitHub API call or a main-ahead event.
+projects. A canonical project checkout on canonical main behind observed remote
+main with no tracked or staged changes is fast-forwarded to the observed commit
+(`git merge --ff-only --no-overwrite-ignore`), leaving non-colliding untracked
+files untouched on disk; post-merge publishes documentation and hands the
+revision to enabled blueprint. A checkout with tracked or staged changes,
+untracked or ignored files that `git merge --ff-only --no-overwrite-ignore`
+refuses to overwrite, a non-canonical branch, or diverged history is preserved
+untouched, and a later tick retries. This is mechanical runner work,
+independent of event enablement and without a GitHub API call or a main-ahead
+event.
 
 Observing remote main is one attempt through the outside gate per wake, keyed
 by the project's canonical remote
@@ -1282,7 +1287,7 @@ one subject per project or per installation:
 
 | Area | Observed where | Counts as stuck | Waits, never stuck | Stuck-state identity |
 | --- | --- | --- | --- | --- |
-| `checkout` | The canonical checkout step of each wake, per considered project | A refusal: local changes, not on the canonical branch, a canonical branch that is not an ancestor of remote main, or a failed fast-forward; or a failure to observe remote main that the outside gate's judgment of the Git remote finds no temporary unavailability | A temporary unavailability of the remote, however long it lasts | The refusal kind and the local head, with the changed paths and whether remote main holds exactly their local content for local changes, the checked-out branch and whether the checkout is clean for a misplaced checkout, and the local commits remote main lacks for diverged history |
+| `checkout` | The canonical checkout step of each wake, per considered project | A refusal: tracked or staged local changes (`local_changes`), not on the canonical branch (`wrong_branch`), a canonical branch that is not an ancestor of remote main (`diverged`), or a failed fast-forward (`fast_forward_failed`, carrying Git's redacted refusal including colliding untracked or ignored files refused by `git merge --ff-only --no-overwrite-ignore`); or a failure to observe remote main that the outside gate's judgment of the Git remote finds no temporary unavailability | A temporary unavailability of the remote, however long it lasts | The refusal kind and the local head, with the changed paths and whether remote main holds exactly their local content for local changes, the checked-out branch and whether the checkout is clean for a misplaced checkout, the local commits remote main lacks for diverged history, and the redacted remote-independent Git refusal text (which names any colliding files) for a failed fast-forward |
 | `publication` | After the canonical checkout step, per considered project | The published commit differs from the head of the checkout's canonical branch while no sync a hook run started is running: the latest one failed, timed out, was not started or succeeded without reaching that head, or none was started | A sync still running | The latest hook-started sync's outcome and exit code, or that none was started |
 | `graph_handoff` | After the canonical checkout step, per considered project with blueprint active | The latest post-merge or post-rewrite run failed to hand the revision to graph generation | — | The failed handoff |
 | `reclamation` | At the end of one whole reclamation pass, per considered project | A worktree or branch stays owed because it holds uncommitted changes, is locked, has a declared regenerable path that is tracked, not ignored, a Git directory or behind a link, or the runtime cannot report worktree activity at all | A session active in the worktree, another pass holding the release lock, a transient Git, remote, runtime or record failure, and canonical main being unobservable | The set of owed items with their causes |

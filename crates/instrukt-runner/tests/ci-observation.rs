@@ -217,22 +217,33 @@ fn synchronize_main_maps_fast_forward_failure_into_structured_refusal()
     repo::git(&upstream, ["commit", "-m", "track generated.txt"])?;
     repo::git(&upstream, ["push", "origin", "main"])?;
 
-    // Place an ignored generated.txt locally: git status stays clean, but
-    // `git merge --ff-only --no-overwrite-ignore` refuses to overwrite it.
+    // Place an ignored generated.txt locally alongside an unrelated untracked
+    // file: git merge --ff-only --no-overwrite-ignore refuses to overwrite the
+    // ignored file, and the refusal must preserve Git's error naming it rather
+    // than misattributing the failure to the unrelated untracked file.
     instrukt_core::fsx::write(local.join("generated.txt"), "local ignored content\n")?;
+    instrukt_core::fsx::write(local.join("unrelated.txt"), "unrelated untracked\n")?;
     let observed = observe_main(&local)?;
     let err = synchronize_main(&local, &observed)
         .err()
         .ok_or("expected sync refusal")?;
     assert!(
         matches!(
-            err,
+            &err,
             SourceError::Sync {
-                refusal: SyncRefusal::FastForwardFailed(_),
+                refusal: SyncRefusal::FastForwardFailed(detail),
                 ..
-            }
+            } if detail.contains("generated.txt")
         ),
-        "expected FastForwardFailed refusal, got: {err:?}"
+        "expected FastForwardFailed naming generated.txt, got: {err:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(local.join("generated.txt"))?,
+        "local ignored content\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(local.join("unrelated.txt"))?,
+        "unrelated untracked\n"
     );
     Ok(())
 }
@@ -320,6 +331,209 @@ fn synchronize_main_advances_the_branch_it_observed_when_the_default_branch_chan
             previous: first,
             head: second,
         }
+    );
+    Ok(())
+}
+
+#[test]
+fn synchronize_main_fast_forwards_past_non_colliding_untracked_files_untouched()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
+    let root = dir.path();
+    repo::git(
+        root,
+        ["init", "--bare", "--initial-branch=main", "origin.git"],
+    )?;
+    repo::git(root, ["clone", "origin.git", "local"])?;
+    let local = root.join("local");
+    repo::git(&local, ["config", "init.defaultBranch", "main"])?;
+    instrukt_core::fsx::write(local.join("README.md"), "v1\n")?;
+    repo::git(&local, ["add", "README.md"])?;
+    repo::git(&local, ["commit", "-m", "v1"])?;
+    repo::git(&local, ["push", "origin", "main"])?;
+    let first = CommitSha::parse(&repo::git(&local, ["rev-parse", "HEAD"])?)?;
+
+    // Leave obsolete untracked files on disk, including in a directory where
+    // upstream will also add a distinct tracked file.
+    instrukt_core::fsx::create_dir_all(local.join("docs/global"))?;
+    instrukt_core::fsx::create_dir_all(local.join("docs/local"))?;
+    instrukt_core::fsx::create_dir_all(local.join("docs/third-party"))?;
+    instrukt_core::fsx::write(local.join("docs/global/index.yaml"), "legacy-global\n")?;
+    instrukt_core::fsx::write(local.join("docs/local/index.yaml"), "legacy-local\n")?;
+    instrukt_core::fsx::write(
+        local.join("docs/third-party/index.yaml"),
+        "legacy-third-party\n",
+    )?;
+
+    repo::git(root, ["clone", "origin.git", "upstream"])?;
+    let upstream = root.join("upstream");
+    instrukt_core::fsx::create_dir_all(upstream.join("docs/global"))?;
+    instrukt_core::fsx::write(upstream.join("README.md"), "v2\n")?;
+    instrukt_core::fsx::write(upstream.join("docs/global/README.md"), "global docs\n")?;
+    repo::git(&upstream, ["add", "README.md", "docs/global/README.md"])?;
+    repo::git(&upstream, ["commit", "-m", "v2"])?;
+    repo::git(&upstream, ["push", "origin", "main"])?;
+    let second = CommitSha::parse(&repo::git(&upstream, ["rev-parse", "HEAD"])?)?;
+
+    let observed = observe_main(&local)?;
+    assert_eq!(
+        synchronize_main(&local, &observed)?,
+        instrukt_runner::sources::MainSyncOutcome::Advanced {
+            previous: first,
+            head: second.clone(),
+        }
+    );
+    assert_eq!(repo::git(&local, ["rev-parse", "HEAD"])?, second.as_str());
+    assert_eq!(std::fs::read_to_string(local.join("README.md"))?, "v2\n");
+    assert_eq!(
+        std::fs::read_to_string(local.join("docs/global/README.md"))?,
+        "global docs\n"
+    );
+    // Every non-colliding untracked file stays byte-for-byte untouched on disk.
+    assert_eq!(
+        std::fs::read_to_string(local.join("docs/global/index.yaml"))?,
+        "legacy-global\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(local.join("docs/local/index.yaml"))?,
+        "legacy-local\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(local.join("docs/third-party/index.yaml"))?,
+        "legacy-third-party\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn synchronize_main_refuses_colliding_untracked_paths_and_tracked_edits_losslessly()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
+    let root = dir.path();
+    repo::git(
+        root,
+        ["init", "--bare", "--initial-branch=main", "origin.git"],
+    )?;
+    repo::git(root, ["clone", "origin.git", "local"])?;
+    let local = root.join("local");
+    repo::git(&local, ["config", "init.defaultBranch", "main"])?;
+    instrukt_core::fsx::write(local.join("README.md"), "v1\n")?;
+    repo::git(&local, ["add", "README.md"])?;
+    repo::git(&local, ["commit", "-m", "v1"])?;
+    repo::git(&local, ["push", "origin", "main"])?;
+    let base = repo::git(&local, ["rev-parse", "HEAD"])?;
+
+    repo::git(root, ["clone", "origin.git", "upstream"])?;
+    let upstream = root.join("upstream");
+    instrukt_core::fsx::write(upstream.join("incoming.txt"), "remote\n")?;
+    instrukt_core::fsx::write(upstream.join("file_becomes_path"), "remote file\n")?;
+    instrukt_core::fsx::create_dir_all(upstream.join("slot"))?;
+    instrukt_core::fsx::write(upstream.join("slot/nested.txt"), "remote nested\n")?;
+    repo::git(
+        &upstream,
+        [
+            "add",
+            "incoming.txt",
+            "file_becomes_path",
+            "slot/nested.txt",
+        ],
+    )?;
+    repo::git(&upstream, ["commit", "-m", "add colliding paths"])?;
+    repo::git(&upstream, ["push", "origin", "main"])?;
+
+    let observed = observe_main(&local)?;
+
+    // 1. Exact untracked path collision -> FastForwardFailed naming incoming.txt, file preserved.
+    instrukt_core::fsx::write(local.join("incoming.txt"), "local unique\n")?;
+    let err = synchronize_main(&local, &observed)
+        .err()
+        .ok_or("expected FastForwardFailed on exact untracked collision")?;
+    assert!(
+        matches!(
+            &err,
+            SourceError::Sync {
+                refusal: SyncRefusal::FastForwardFailed(detail),
+                ..
+            } if detail.contains("incoming.txt")
+        ),
+        "expected FastForwardFailed naming incoming.txt, got: {err:?}"
+    );
+    assert_eq!(repo::git(&local, ["rev-parse", "HEAD"])?, base);
+    assert_eq!(
+        std::fs::read_to_string(local.join("incoming.txt"))?,
+        "local unique\n"
+    );
+    instrukt_core::fsx::remove_file(local.join("incoming.txt"))?;
+
+    // 2. Untracked file inside directory where incoming adds a file at the directory path.
+    instrukt_core::fsx::create_dir_all(local.join("file_becomes_path"))?;
+    instrukt_core::fsx::write(local.join("file_becomes_path/child.txt"), "child\n")?;
+    let err = synchronize_main(&local, &observed)
+        .err()
+        .ok_or("expected FastForwardFailed on dir-vs-file prefix collision")?;
+    assert!(
+        matches!(
+            &err,
+            SourceError::Sync {
+                refusal: SyncRefusal::FastForwardFailed(detail),
+                ..
+            } if detail.contains("file_becomes_path")
+        ),
+        "expected FastForwardFailed naming file_becomes_path, got: {err:?}"
+    );
+    assert_eq!(repo::git(&local, ["rev-parse", "HEAD"])?, base);
+    assert_eq!(
+        std::fs::read_to_string(local.join("file_becomes_path/child.txt"))?,
+        "child\n"
+    );
+    instrukt_core::fsx::remove_dir_all(local.join("file_becomes_path"))?;
+
+    // 3. Untracked file where incoming adds a file beneath that path as a directory.
+    instrukt_core::fsx::write(local.join("slot"), "local file\n")?;
+    let err = synchronize_main(&local, &observed)
+        .err()
+        .ok_or("expected FastForwardFailed on file-vs-dir prefix collision")?;
+    assert!(
+        matches!(
+            &err,
+            SourceError::Sync {
+                refusal: SyncRefusal::FastForwardFailed(detail),
+                ..
+            } if detail.contains("slot")
+        ),
+        "expected FastForwardFailed naming slot, got: {err:?}"
+    );
+    assert_eq!(repo::git(&local, ["rev-parse", "HEAD"])?, base);
+    assert_eq!(std::fs::read_to_string(local.join("slot"))?, "local file\n");
+    instrukt_core::fsx::remove_file(local.join("slot"))?;
+
+    // 4. Unrelated tracked modification (unstaged, then staged) still refuses.
+    instrukt_core::fsx::write(local.join("README.md"), "local tracked edit\n")?;
+    let err = synchronize_main(&local, &observed)
+        .err()
+        .ok_or("expected LocalChanges on unstaged tracked edit")?;
+    assert!(matches!(
+        err,
+        SourceError::Sync {
+            refusal: SyncRefusal::LocalChanges,
+            ..
+        }
+    ));
+    repo::git(&local, ["add", "README.md"])?;
+    let err = synchronize_main(&local, &observed)
+        .err()
+        .ok_or("expected LocalChanges on staged tracked edit")?;
+    assert!(matches!(
+        err,
+        SourceError::Sync {
+            refusal: SyncRefusal::LocalChanges,
+            ..
+        }
+    ));
+    assert_eq!(repo::git(&local, ["rev-parse", "HEAD"])?, base);
+    assert_eq!(
+        std::fs::read_to_string(local.join("README.md"))?,
+        "local tracked edit\n"
     );
     Ok(())
 }

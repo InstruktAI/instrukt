@@ -40,8 +40,9 @@ approved knowledge proposals into a verified candidate, carrying a company
 home's rendered agent material in it, advance canonical main to exactly that
 commit, recover a red baseline
 before repairing its cause, settle dependency updates left open by update bots,
-and resolve provably zero-loss project upkeep obstructions or surface
-human-owned obstructions without discarding unique work.
+and resolve project upkeep obstructions where clearing loses no unique value,
+or surface doubtful or human-owned obstructions while continuing unaffected
+work.
 The standing integrator owns composition,
 failure interpretation, promotion, recovery, dependency-update settlement and
 project upkeep response.
@@ -75,9 +76,8 @@ project upkeep response.
   checkout, separately from the canonical checkout and todo worktrees. The
   runtime owns its path; its working branch is non-canonical. `origin/integrate`
   identifies the published candidate independently of that local branch and
-  path. Clearing a provably zero-loss canonical-checkout obstruction operates
-  in the registered canonical checkout strictly within the zero-loss boundary
-  below.
+  path. Clearing a canonical-checkout obstruction operates in the registered
+  canonical checkout within the upkeep clearing boundary below.
 - Every todo candidate — and every ad hoc candidate that owes independent review
   under `general/policy/commits` — MUST carry an independent reviewer's `APPROVE`
   stamp (or digest-bound review report for ad hoc branches) bound to that
@@ -354,8 +354,10 @@ Do not rebase shared local main or overwrite another session's uncommitted files
 
 Routine canonical checkout synchronization stays mechanical in the runner: after
 promotion, confirm remote main and let each computer's next wake fast-forward
-its clean canonical checkout, publish docs and hand the revision to blueprint,
-with no routine agent sync.
+its canonical checkout when it sits on canonical main with no tracked or staged
+changes and no untracked path colliding with incoming changes (leaving
+non-colliding untracked files untouched on disk), publish docs and hand the
+revision to blueprint, with no routine agent sync.
 
 When the runner emits `instrukt.upkeep.<area>.stalled` (`checkout`,
 `publication`, `graph_handoff`, `reclamation`, `proposals`,
@@ -364,13 +366,25 @@ or owning inspection surface (`git status`, `git rev-parse`, `instrukt status`,
 `instrukt hooks status`) before acting — the obstruction may already have
 cleared, and the event authorizes nothing by itself.
 
-- **Zero-loss clearing boundary:** Resolve automatically only obstructions
-  proven lossless against current live state:
-  - **`checkout` (`local_changes`):** Re-verify live against `origin/<main>`
-    that every modified or untracked path in the canonical checkout matches
-    `origin/<main>` byte-for-byte (with deleted paths absent on `origin/<main>`
-    too). Only when that live check proves zero unique content exists, restore
-    the canonical checkout cleanly so the next runner wake fast-forwards it.
+- **Clearing boundary:** Resolve obstructions directly when live inspection
+  establishes that no unique value is lost:
+  - **`checkout` (`local_changes` or `fast_forward_failed` path collisions):**
+    Inspect the blocking paths (from `changed_paths` or the redacted Git merge
+    refusal in `failure`) live against `origin/<main>` and read their contents
+    and provenance:
+    - **Superseded by `origin/<main>`:** When a modified or colliding
+      untracked/ignored path matches `origin/<main>` byte-for-byte (or a
+      deleted tracked path is absent on `origin/<main>` too), restore or remove
+      that path cleanly.
+    - **Clearly zero-value remnants:** When live inspection clearly establishes
+      that an untracked or stray file holds zero value (for example, an
+      obsolete generated manifest or artifact from a retired tool or layout
+      with no unique authored content), remove it directly.
+    - **Any genuine doubt:** When a modified, staged, or untracked/ignored path
+      may carry unique authored work or unclear intent, leave it untouched, ask
+      the host operator in this thread naming the exact paths
+      (`general/policy/human-contract`, `sdlc/policy/version-control-safety`),
+      and continue any unaffected work that does not collide with it.
   - **`checkout` (`wrong_branch`):** Re-verify live that the canonical checkout
     is clean before switching back to the canonical branch.
   - **`checkout` (`diverged`):** Re-verify live that local `<main>` and
@@ -387,13 +401,13 @@ cleared, and the event authorizes nothing by itself.
   - **`reclamation`, `proposals`, `review_readiness`:** Inspect the named owed
     worktrees, blocked proposals, or unmet readiness finding; repair safe
     operational state when lossless, or escalate what requires operator action.
-- **Preserve unique work:** Whenever clearing an obstruction would discard
-  unique uncommitted edits, untracked files not present on `origin/<main>`, or
-  a diverged canonical branch whose tree differs from `origin/<main>`
-  (regardless of `unique_commits`), leave the canonical checkout
-  completely untouched and ask the host operator in this thread with the exact
-  files or commits holding it back (`general/policy/human-contract`,
-  `sdlc/policy/version-control-safety`).
+- **Preserve doubtful and unique work:** Whenever clearing an obstruction would
+  discard unique tracked or staged edits, any colliding or stray file whose
+  value is in genuine doubt, or a diverged canonical branch whose tree differs
+  from `origin/<main>` (regardless of `unique_commits`), leave those paths or
+  branch untouched and ask the host operator in this thread with the exact
+  files or commits while continuing any unaffected work
+  (`general/policy/human-contract`, `sdlc/policy/version-control-safety`).
 - **Operational recovery vs. defect filing:** Keep operational recovery here.
   File a defect via `instrukt bugs report` only when live diagnosis establishes
   that `instrukt` code broke a contract (`general/procedure/bug-reporting`).
@@ -559,8 +573,9 @@ across idle turns under the recorded standing-session binding.
   replaced, routed to a tracked todo or project focus procedure, or closed with
   reason), noting when no `project/<slug>/spec/dependency-update-focus` fill
   exists.
-- Provably zero-loss project upkeep obstructions cleared so mechanical upkeep
-  proceeds, or focused host-operator questions preserving unique work.
+- Project upkeep obstructions resolved where clearing loses no unique value so
+  mechanical upkeep proceeds, or focused host-operator questions preserving
+  doubtful or unique work while unaffected work continues.
 
 ## Recovery
 

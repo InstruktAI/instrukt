@@ -10,7 +10,10 @@ use instrukt_core::git;
 use instrukt_core::ids::ProjectSlug;
 
 use crate::self_update::_state::redact_error;
-use crate::sources::{CANONICAL_REMOTE, MainObservation, SourceError, SyncRefusal};
+use crate::sources::{
+    CANONICAL_REMOTE, MainObservation, PorcelainEntry, SourceError, SyncRefusal,
+    read_porcelain_status,
+};
 
 use super::{CheckoutRefusal, CheckoutStalled, UpkeepFact, UpkeepObservation, stuck_state_digest};
 
@@ -69,13 +72,21 @@ pub fn observe_checkout_sync_error(
 
     let refusal_kind = match refusal {
         SyncRefusal::LocalChanges => {
-            match porcelain_entries(root) {
-                Ok(entries) => {
-                    changed_paths = sorted_changed_paths(&entries);
-                    remote_holds_changes = remote_main
-                        .as_deref()
-                        .filter(|_| !entries.is_empty())
-                        .map(|rm| remote_holds_all_changes(root, rm, &entries));
+            match read_porcelain_status(root) {
+                Ok(status) => {
+                    changed_paths = sorted_changed_paths(&status.entries);
+                    if status.has_malformed_record {
+                        inspection_failed = true;
+                        failure = Some(
+                            "working-tree status inspection found malformed porcelain record"
+                                .to_owned(),
+                        );
+                    } else {
+                        remote_holds_changes = remote_main
+                            .as_deref()
+                            .filter(|_| !status.entries.is_empty())
+                            .map(|rm| remote_holds_all_changes(root, rm, &status.entries));
+                    }
                 }
                 Err(err) => {
                     tracing::warn!(
@@ -161,6 +172,14 @@ pub fn observe_checkout_sync_error(
         }
     };
 
+    let fast_forward_cause = match (refusal, remote_main.as_deref()) {
+        (SyncRefusal::FastForwardFailed(detail), Some(rm)) if !rm.is_empty() => {
+            Some(redact_error(detail).replace(rm, "<remote>"))
+        }
+        (SyncRefusal::FastForwardFailed(detail), _) => Some(redact_error(detail)),
+        _ => None,
+    };
+
     let stuck_state = compute_stuck_state(&StuckStateInput {
         refusal: refusal_kind,
         local_head: local_head.as_deref(),
@@ -169,6 +188,7 @@ pub fn observe_checkout_sync_error(
         remote_holds_changes,
         clean,
         unique_commits: &unique_commits,
+        fast_forward_cause: fast_forward_cause.as_deref(),
         inspection_failed,
     });
 
@@ -247,6 +267,7 @@ pub fn observe_checkout_remote_defect(
         remote_holds_changes: None,
         clean: None,
         unique_commits: &[],
+        fast_forward_cause: None,
         inspection_failed: false,
     });
     Some(UpkeepObservation::stuck(
@@ -276,6 +297,7 @@ struct StuckStateInput<'a> {
     remote_holds_changes: Option<bool>,
     clean: Option<bool>,
     unique_commits: &'a [String],
+    fast_forward_cause: Option<&'a str>,
     inspection_failed: bool,
 }
 
@@ -308,7 +330,12 @@ fn compute_stuck_state(input: &StuckStateInput<'_>) -> String {
                 parts.push(commit.as_str());
             }
         }
-        CheckoutRefusal::FastForwardFailed | CheckoutRefusal::RemoteUnobservable => {}
+        CheckoutRefusal::FastForwardFailed => {
+            if let Some(cause) = input.fast_forward_cause {
+                parts.push(cause);
+            }
+        }
+        CheckoutRefusal::RemoteUnobservable => {}
     }
     stuck_state_digest(&parts)
 }
@@ -331,52 +358,7 @@ fn current_branch(root: &Path) -> Result<Option<String>, String> {
     }
 }
 
-struct StatusEntry {
-    index_status: u8,
-    path: String,
-    orig_path: Option<String>,
-}
-
-fn porcelain_entries(root: &Path) -> Result<Vec<StatusEntry>, String> {
-    let output = git::run_output(
-        root,
-        ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-    )
-    .map_err(|err| err.to_string())?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(format!("git status exited {}: {stderr}", output.status));
-    }
-    Ok(parse_porcelain_z(&output.stdout))
-}
-
-fn parse_porcelain_z(bytes: &[u8]) -> Vec<StatusEntry> {
-    let mut records = bytes.split(|b| *b == 0);
-    let mut entries = Vec::new();
-    while let Some(rec) = records.next() {
-        if rec.len() < 4 || rec[2] != b' ' {
-            continue;
-        }
-        let x = rec[0];
-        let y = rec[1];
-        let path = String::from_utf8_lossy(&rec[3..]).into_owned();
-        let orig_path = if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') {
-            records
-                .next()
-                .map(|orig| String::from_utf8_lossy(orig).into_owned())
-        } else {
-            None
-        };
-        entries.push(StatusEntry {
-            index_status: x,
-            path,
-            orig_path,
-        });
-    }
-    entries
-}
-
-fn sorted_changed_paths(entries: &[StatusEntry]) -> Vec<String> {
+fn sorted_changed_paths(entries: &[PorcelainEntry]) -> Vec<String> {
     let mut set = BTreeSet::new();
     for entry in entries {
         set.insert(entry.path.clone());
@@ -387,8 +369,11 @@ fn sorted_changed_paths(entries: &[StatusEntry]) -> Vec<String> {
     set.into_iter().collect()
 }
 
-fn remote_holds_all_changes(root: &Path, remote_main: &str, entries: &[StatusEntry]) -> bool {
+fn remote_holds_all_changes(root: &Path, remote_main: &str, entries: &[PorcelainEntry]) -> bool {
     for entry in entries {
+        if !entry.utf8_valid {
+            return false;
+        }
         if !path_matches_remote(root, remote_main, &entry.path, entry.index_status) {
             return false;
         }
@@ -588,6 +573,7 @@ mod tests {
             remote_holds_changes,
             clean,
             unique_commits,
+            fast_forward_cause: None,
             inspection_failed: false,
         })
     }
@@ -658,6 +644,7 @@ mod tests {
             remote_holds_changes: None,
             clean: None,
             unique_commits: &[],
+            fast_forward_cause: None,
             inspection_failed: true,
         });
         assert_ne!(div_cleared_patch, div_failed);
@@ -687,8 +674,9 @@ mod tests {
     #[test]
     fn porcelain_z_parses_modified_untracked_and_renamed_paths() {
         let raw = b" M a file.txt\0?? untracked.txt\0R  new name.txt\0old name.txt\0";
-        let entries = parse_porcelain_z(raw);
-        let paths = sorted_changed_paths(&entries);
+        let status = crate::sources::parse_porcelain_z(raw);
+        assert!(!status.has_malformed_record);
+        let paths = sorted_changed_paths(&status.entries);
         assert_eq!(
             paths,
             vec![

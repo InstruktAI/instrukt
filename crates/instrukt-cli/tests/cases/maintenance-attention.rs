@@ -160,6 +160,7 @@ fn a_developers_stuck_upkeep_reaches_its_standing_owner_once() -> Result<(), Box
 
     harness.push_upstream("upstream.txt", "v1\n", "feat: upstream v1");
     harness.repo.write("local-edit.txt", "uncommitted work\n");
+    harness.repo.git(["add", "local-edit.txt"]);
 
     harness.tick();
 
@@ -216,6 +217,7 @@ fn a_resolved_obstruction_is_told_and_its_return_is_told_again() -> Result<(), B
 
     let v1 = harness.push_upstream("upstream.txt", "v1\n", "feat: upstream v1");
     harness.repo.write("local-edit.txt", "uncommitted work\n");
+    harness.repo.git(["add", "local-edit.txt"]);
     harness.tick();
 
     let rows = harness.upkeep_event_rows("instrukt.upkeep.checkout.%")?;
@@ -227,7 +229,7 @@ fn a_resolved_obstruction_is_told_and_its_return_is_told_again() -> Result<(), B
 
     // Clearing the obstruction lets mechanical fast-forward proceed and emits
     // one recovered event for the same project.
-    std::fs::remove_file(harness.repo.path().join("local-edit.txt"))?;
+    harness.repo.git(["rm", "-f", "local-edit.txt"]);
     harness.tick();
     assert_eq!(harness.repo.head(), v1);
 
@@ -267,6 +269,7 @@ fn a_resolved_obstruction_is_told_and_its_return_is_told_again() -> Result<(), B
     harness
         .repo
         .write("local-edit.txt", "uncommitted work returns\n");
+    harness.repo.git(["add", "local-edit.txt"]);
     harness.tick();
 
     let rows = harness.upkeep_event_rows("instrukt.upkeep.checkout.%")?;

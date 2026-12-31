@@ -53,7 +53,7 @@ origin and typed subject; external source payloads remain open domain facts.
 
 | Origin | Source | Runner-facing meaning |
 | --- | --- | --- |
-| Repository maintenance | Observe remote main with Git on each tick, fetch and fast-forward a clean canonical checkout | Post-merge publishes docs and hands the revision to blueprint; dirty/diverged checkouts are reported and preserved, with no main-ahead event. |
+| Repository maintenance | Observe remote main with Git on each tick, fetch and fast-forward a canonical checkout without tracked, staged, or colliding local changes (`project/instrukt/spec/domain/runner`) | Post-merge publishes docs and hands the revision to blueprint; checkouts with blocking local changes or diverged history are reported and preserved, with no main-ahead event. |
 | Workflow | `workflow.finalized` | Finalize-ready work wakes the subscribed standing integrator. |
 | Repositories | `git ls-remote` for configured watched refs (`events.watch`) on each tick | A changed `upstream` ref (default `purpose`) produces `runner.upstream_changed` after its first observation; an `integration` branch ref (`purpose: integration`, under `refs/heads/`) produces `runner.branch_submitted` on its first observation and each subsequent head not yet contained in remote canonical main, clearing its stored observation quietly when absent. |
 | Candidate CI | Conditional reads of the active candidate's statuses, check runs and the canonical branch's required checks when Git finds a new candidate, a GitHub change names its commit or a sweep runs | The runner wakes the integrator with `runner.ci_completed` for a completed result under `project/instrukt/spec/feature/workflow/integration-gate` (Candidate and verification). |
