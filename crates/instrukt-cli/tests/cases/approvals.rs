@@ -435,6 +435,17 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
         ])
         .assert()
         .failure();
+
+    // While the runtime cannot say whose turn it is, a person's approval is
+    // refused as well.
+    tracked.rt.fake().flag("show-failure", true);
+    tracked
+        .env
+        .instrukt(tracked.repo.path())
+        .env("T3CODE_THREAD_ID", &native_s1)
+        .args(["todo", "stamp", "gh-ap1", "--prd-approved", "--by", "human"])
+        .assert()
+        .failure();
 }
 
 // spec: project/instrukt/spec/feature/work/approvals UC-AP2

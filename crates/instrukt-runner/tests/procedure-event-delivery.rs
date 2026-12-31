@@ -373,8 +373,9 @@ fn a_turn_that_continues_the_work_of_a_mention_is_a_mention_turn() -> anyhow::Re
     Ok(())
 }
 
-/// While the runtime cannot say what a session is doing, a mention it took may
-/// be what it works on: no approval is recorded as a person's then.
+/// While the runtime cannot say what a session is doing, a mention it took, or
+/// one whose hand-over is unconfirmed, may be what it works on: no approval is
+/// recorded as a person's then.
 #[test]
 fn a_session_that_cannot_be_read_may_still_be_in_its_mentions_turn() -> anyhow::Result<()> {
     let root = fsx::temp_dir(&tempfile::Builder::new())?;
@@ -386,9 +387,18 @@ fn a_session_that_cannot_be_read_may_still_be_in_its_mentions_turn() -> anyhow::
         .lock()
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .insert(session.clone(), None);
-    assert!(matches!(
-        active_turn_provenance(&RunnerState::new(&home), &adapter, &session)?,
-        TurnProvenance::UnobservableGitHubMention { .. }
-    ));
+    let state = RunnerState::new(&home);
+    let taken = active_turn_provenance(&state, &adapter, &session)?;
+    StateDb::open(&home)?.conn().execute(
+        "UPDATE runtime_inputs SET state='selected',waiting=1,accepted_at=NULL",
+        [],
+    )?;
+    let unconfirmed = active_turn_provenance(&state, &adapter, &session)?;
+    for provenance in [taken, unconfirmed] {
+        assert!(
+            matches!(provenance, TurnProvenance::UnobservableGitHubMention { .. }),
+            "{provenance:?}"
+        );
+    }
     Ok(())
 }
