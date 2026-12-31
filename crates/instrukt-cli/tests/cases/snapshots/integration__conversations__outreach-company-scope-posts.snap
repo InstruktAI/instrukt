@@ -1,6 +1,0 @@
----
-source: crates/instrukt-cli/tests/cases/conversations.rs
-expression: format_posts(&co.slack.posts())
----
-D_ANNA: Company-scope outreach.
-D1: I reached out to Anna.

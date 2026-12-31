@@ -7,10 +7,10 @@ use super::_cold_history::{membership, packet_for};
 use super::_delivery::{opening_procedure, opening_procedure_for_role};
 use super::_ephemeral::EphemeralTracker;
 use super::_store::{
-    AttemptStatus, DispatchedTurn, MAX_SETTLED_TURNS_PER_BINDING, TurnKey, TurnRecord, claim_edit,
-    ensure_binding, mark_replied, mark_retry_pending, mark_settled, prune_settled_turns,
-    record_dispatched, set_binding_request, set_binding_session, settle_declined_edit, turn_exists,
-    turn_may_be_pruned,
+    AttemptStatus, DispatchedTurn, MAX_SETTLED_TURNS_PER_BINDING, TurnKey, TurnRecord,
+    binding_key_for, claim_edit, ensure_binding, mark_replied, mark_retry_pending, mark_settled,
+    prune_settled_turns, record_dispatched, set_binding_request, set_binding_session,
+    settle_declined_edit, turn_exists, turn_may_be_pruned,
 };
 use super::_turns::{TurnObservation, UNOBSERVED_SENT_GRACE, classify_turn};
 use super::{
@@ -1560,6 +1560,38 @@ fn a_declined_edit_leaves_its_conversation_unbound_when_the_scope_changes() {
     let own = bind(SessionScope::Conversation);
 
     assert_ne!(own.semantic_key, shared.semantic_key);
+}
+
+#[test]
+fn a_conversation_keeps_its_session_when_its_connector_turns_company_wide() {
+    let (_root, home) = seed_company_home();
+    let acme = ProjectSlug::parse("acme").unwrap();
+    let state = RunnerState::new(&home);
+    let role = RoleName::parse(COMPANY_AGENT_ROLE).unwrap();
+    let bind = |conversation, scope| {
+        ensure_binding(&state, &acme, "slack", conversation, None, &role, scope).unwrap()
+    };
+    let old = bind("C1", SessionScope::Conversation);
+
+    let kept = bind("C1", SessionScope::Company);
+    let new = bind("D9", SessionScope::Company);
+
+    assert_eq!(kept.semantic_key, old.semantic_key);
+    assert_ne!(new.semantic_key, old.semantic_key);
+    // Messages queue behind the session that will take them.
+    let queue = |conversation| {
+        binding_key_for(
+            &state,
+            &acme,
+            "slack",
+            conversation,
+            None,
+            SessionScope::Company,
+        )
+        .unwrap()
+    };
+    assert_eq!(queue("C1"), old.semantic_key);
+    assert_eq!(queue("D9"), new.semantic_key);
 }
 
 #[test]
