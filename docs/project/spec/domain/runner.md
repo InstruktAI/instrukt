@@ -1788,21 +1788,27 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     host's target. Pagination stops as soon as a page yields a ready published
     release for this host's target (bounded at `MAX_STABLE_PAGES = 10`,
     metered, and URL-confined).
-    - **Stable polling cost** (`sdlc/policy/outside-call-cost`): when idle and
-      page 1 carries a host-target release, each due poll sends 1 conditional
-      `GET /releases?per_page=100` with `If-None-Match` and receives
-      `304 Not Modified` (0 charged requests per GitHub REST API conditional
-      request documentation), bounded by `MIN_POLL_CADENCE` (300 s, at most 12
-      polls per hour) and server `Retry-After` / `X-Poll-Interval`. Per change
-      on page 1 (new release or macOS join), the poll makes 1 charged `200`
-      list request plus at most 1 `SHA256SUMS` download and 1 archive download
-      when an update is admitted. Growth is `O(1)` (1 page, preserving page-1
-      ETag) with total historical releases whenever any of the newest 100
-      releases carries the host target; only while all newest `100 * k`
-      releases lack the host target does a poll follow `Link: rel="next"` onto
-      later pages up to `MAX_STABLE_PAGES` (10), withholding page-1's ETag
-      only while `pages_fetched > 1` (at most `k <= 10` charged list requests
-      per due poll until a host-target release appears on page 1 again).
+    - **Stable polling cost** (`sdlc/policy/outside-call-cost`): because
+      `stable` polling is unauthenticated, GitHub REST API counts every
+      request — including `304 Not Modified` — against the 60-request/hour
+      unauthenticated allowance (`ChargeRule::GitHubUnauthenticated` charges
+      every status; GitHub exempts `304` only on authenticated requests). When
+      idle and page 1 carries a host-target release, each due poll sends 1
+      charged conditional `GET /releases?per_page=100` (`If-None-Match` ->
+      `304 Not Modified`, avoiding response-body transfer while costing 1
+      charged request), bounded by `MIN_POLL_CADENCE` (300 s, at most 12
+      charged requests per hour per computer) and server `Retry-After` /
+      `x-ratelimit-reset` / `X-Poll-Interval`. Per change on page 1 (new
+      release or macOS join), the poll makes 1 charged `200` list request plus
+      at most 1 `SHA256SUMS` download and 1 archive download (release-asset
+      downloads, not REST API calls) when an update is admitted. Growth is
+      `O(1)` (1 charged list request per due poll, preserving page-1 ETag) with
+      total historical releases whenever any of the newest 100 releases carries
+      the host target; only while all newest `100 * k` releases lack the host
+      target does a due poll follow `Link: rel="next"` onto later pages up to
+      `MAX_STABLE_PAGES` (10), withholding page-1's ETag only while
+      `pages_fetched > 1` (at most `k <= 10` charged list requests per due poll
+      until a host-target release appears on page 1 again).
 <!-- /planned-change:numbered-release-per-platform -->
   - On `edge`: `GET {api_url}/repos/InstruktAI/instrukt/releases/tags/edge`,
     requiring non-draft tag `edge` and reading its `SHA256SUMS` asset (the

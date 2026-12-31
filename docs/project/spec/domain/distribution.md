@@ -252,8 +252,9 @@ the `skills` command installs.
     A run in which any check, build, or publication failed or never got a runner
     ends as a failed run even when Linux published.
   - **Nightly `stable` macOS catch-up cost** (`sdlc/policy/outside-call-cost`).
-    When nothing is pending (idle), `plan-macos` makes `P` GitHub Releases list
-    requests (`per_page=100`, 1 request while `<= 100` releases exist), 1
+    When nothing is pending (idle), `plan-macos` makes `P = floor(N / 100) + 1`
+    GitHub Releases list requests (`per_page=100`, 1 request while `< 100`
+    releases exist; a full 100-item page triggers one terminating page read), 1
     `git ls-remote`, and 1 `git fetch` of `origin/main`, with 0 `SHA256SUMS`
     downloads and 0 macOS suite or build runs. Per pending release, the run
     executes 1 hosted macOS suite, 1 macOS release build, and 1 append-only
