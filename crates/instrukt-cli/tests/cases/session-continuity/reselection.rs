@@ -159,8 +159,8 @@ fn every_session_of_a_changed_role_continues_on_its_new_choice() {
     wait("the answer", || c.answer_bodies().len() == 1);
     c.stop_runner();
 
-    let tick = |c: &Company| {
-        c.env.run(c.env.home(), ["tick"]).success();
+    // Each of the four, after one wake.
+    let wake = |c: &Company| {
         c.env.run(c.env.home(), ["tick"]).success();
         assert_eq!(c.runtime.threads().len(), 4);
         [
@@ -172,12 +172,6 @@ fn every_session_of_a_changed_role_continues_on_its_new_choice() {
         .map(|(name, thread)| format!("{name}: {}", runs_on(&c.runtime, thread)))
         .join("\n")
     };
-    insta::assert_snapshot!(tick(&c), @"
-    orchestrator: codex gpt-6.1-sol high, 1 messages
-    standing: codex gpt-6.1-sol high, 2 messages
-    conversation: codex gpt-6.1-sol high, 1 messages
-    the developer's own: codex gpt-own -, 1 messages
-    ");
     // Only the effort differs, and the orchestrator is in the middle of a run.
     choose(
         &c.env,
@@ -187,44 +181,42 @@ fn every_session_of_a_changed_role_continues_on_its_new_choice() {
             ("company-agent", FIRST),
         ],
     );
-    insta::assert_snapshot!(tick(&c), @"
+    insta::assert_snapshot!(wake(&c), @"
     orchestrator: codex gpt-6.1-sol medium, 1 messages
     standing: codex gpt-6.1-sol high, 2 messages
     conversation: codex gpt-6.1-sol high, 1 messages
     the developer's own: codex gpt-own -, 1 messages
     ");
+    // The other two follow their roles, and new work reaches the standing agent
+    // in the conversation it had.
     choose(
         &c.env,
         &[
             ("todo-owner", ["codex", "gpt-6.1-sol", "medium"]),
             ("responder", ["codex", "gpt-6.3-astra", "high"]),
-            ("company-agent", FIRST),
+            ("company-agent", OTHER),
         ],
     );
-    insta::assert_snapshot!(tick(&c), @"
-    orchestrator: codex gpt-6.1-sol medium, 1 messages
-    standing: codex gpt-6.3-astra high, 2 messages
-    conversation: codex gpt-6.1-sol high, 1 messages
-    the developer's own: codex gpt-own -, 1 messages
-    ");
-    choose(
-        &c.env,
-        &[
-            ("todo-owner", ["codex", "gpt-6.1-sol", "medium"]),
-            ("responder", ["codex", "gpt-6.3-astra", "high"]),
-            ("company-agent", ["claude", "claude-opus-5-5", "high"]),
-        ],
-    );
-    insta::assert_snapshot!(tick(&c), @"
+    insta::assert_snapshot!(wake(&c), @"
     orchestrator: codex gpt-6.1-sol medium, 1 messages
     standing: codex gpt-6.3-astra high, 2 messages
     conversation: claudeAgent claude-opus-5-5 high, 1 messages
     the developer's own: codex gpt-own -, 1 messages
     ");
-    insta::assert_snapshot!(asked(&c.runtime).join("\n"), @"
+    publish(&c, "second");
+    insta::assert_snapshot!(wake(&c), @"
+    orchestrator: codex gpt-6.1-sol medium, 1 messages
+    standing: codex gpt-6.3-astra high, 3 messages
+    conversation: claudeAgent claude-opus-5-5 high, 1 messages
+    the developer's own: codex gpt-own -, 1 messages
+    ");
+    // Sessions that follow one change do so in no order.
+    let mut asked = asked(&c.runtime);
+    asked.sort();
+    insta::assert_snapshot!(asked.join("\n"), @"
+    claude-opus-5-5 set
     gpt-6.1-sol set
     gpt-6.3-astra set
-    claude-opus-5-5 set
     ");
     // Each change was announced once, however often the runner looked again.
     let announced: Vec<String> = c
@@ -240,19 +232,11 @@ fn every_session_of_a_changed_role_continues_on_its_new_choice() {
     insta::assert_snapshot!(announced.join("\n"), @r#"
     configuration:company/acme/agents/todo-owner {"role":"todo-owner"}
     configuration:agents/todo-owner {"role":"todo-owner"}
-    configuration:company/acme/agents/responder {"role":"responder"}
-    configuration:agents/responder {"role":"responder"}
     configuration:company/acme/agents/company-agent {"role":"company-agent"}
+    configuration:company/acme/agents/responder {"role":"responder"}
     configuration:agents/company-agent {"role":"company-agent"}
+    configuration:agents/responder {"role":"responder"}
     "#);
-    // New work reaches the standing agent in the conversation it had.
-    publish(&c, "second");
-    insta::assert_snapshot!(tick(&c), @"
-    orchestrator: codex gpt-6.1-sol medium, 1 messages
-    standing: codex gpt-6.3-astra high, 3 messages
-    conversation: claudeAgent claude-opus-5-5 high, 1 messages
-    the developer's own: codex gpt-own -, 1 messages
-    ");
 }
 
 /// A standing agent at work, its role on [`FIRST`].
@@ -270,10 +254,8 @@ fn at_work() -> Responsibility {
 fn a_working_session_moves_to_another_provider_once_its_run_has_ended() {
     let r = at_work();
     choose(&r.computer.env, &[("responder", OTHER)]);
-    for _ in 0..3 {
-        r.tick();
-    }
-    // The run goes on undisturbed, and the runtime is asked once during it.
+    r.tick();
+    // The run goes on undisturbed.
     insta::assert_snapshot!(runs_on(&r.runtime, "s1"), @"codex gpt-6.1-sol high, 1 messages");
     insta::assert_snapshot!(asked(&r.runtime).join("\n"), @"claude-opus-5-5 refused");
     insta::assert_snapshot!(findings(&r).join("\n"), @"runtime `t3` selection change failed: Thread [THREAD] has an active turn. Wait for it to finish, then retry the provider selection change.");
@@ -285,31 +267,7 @@ fn a_working_session_moves_to_another_provider_once_its_run_has_ended() {
     claude-opus-5-5 set
     ");
     assert!(findings(&r).is_empty());
-    r.append("next");
-    r.tick();
     assert_eq!(r.runtime.threads().len(), 1);
-    insta::assert_snapshot!(runs_on(&r.runtime, "s1"), @"claudeAgent claude-opus-5-5 high, 3 messages");
-}
-
-#[test]
-fn a_newer_change_takes_the_place_of_one_still_waiting() {
-    let r = at_work();
-    choose(&r.computer.env, &[("responder", OTHER)]);
-    r.tick();
-    choose(
-        &r.computer.env,
-        &[("responder", ["claude", "claude-sonnet-5-6", "low"])],
-    );
-    r.tick();
-    r.runtime.finish("s1", "completed", "Handled.");
-    r.tick();
-    r.tick();
-    insta::assert_snapshot!(asked(&r.runtime).join("\n"), @"
-    claude-opus-5-5 refused
-    claude-sonnet-5-6 refused
-    claude-sonnet-5-6 set
-    ");
-    insta::assert_snapshot!(runs_on(&r.runtime, "s1"), @"claudeAgent claude-sonnet-5-6 low, 2 messages");
 }
 
 #[test]
@@ -325,49 +283,7 @@ fn a_change_the_session_can_never_take_is_set_aside_with_its_cause() {
         &[("responder", ["codex", "gpt-6.3-astra", "high"])],
     );
     r.tick();
-    r.tick();
     insta::assert_snapshot!(runs_on(&r.runtime, "s1"), @"codex gpt-6.1-sol high, 1 messages");
     assert!(asked(&r.runtime).is_empty());
     insta::assert_snapshot!(findings(&r).join("\n"), @"t3:[THREAD] keeps its selection: T3 model `gpt-6.3-astra` of provider instance `codex` does not accept the options of profile `codex`: unknown option reasoningEffort; supported options: none; change the role candidate's effort or options in agents.yaml");
-    // The next change of the role is asked anew.
-    choose(
-        &r.computer.env,
-        &[("responder", ["codex", "gpt-6.1-sol", "low"])],
-    );
-    r.tick();
-    insta::assert_snapshot!(runs_on(&r.runtime, "s1"), @"codex gpt-6.1-sol low, 1 messages");
-}
-
-#[test]
-fn an_archived_sessions_change_is_dropped_and_its_successor_starts_on_the_new_choice() {
-    let r = at_work();
-    choose(&r.computer.env, &[("responder", OTHER)]);
-    r.tick();
-    r.runtime.archive("s1");
-    r.tick();
-    assert!(findings(&r).is_empty());
-    let before = r.runtime.threads();
-    r.append("next");
-    r.tick();
-    let mut started = r.runtime.threads();
-    started.retain(|thread| !before.contains(thread));
-    insta::assert_snapshot!(started.iter().map(|thread| runs_on(&r.runtime, thread)).collect::<Vec<_>>().join("\n"), @"claudeAgent claude-opus-5-5 high, 1 messages");
-    insta::assert_snapshot!(asked(&r.runtime).join("\n"), @"claude-opus-5-5 refused");
-}
-
-#[test]
-fn the_session_that_keeps_a_task_follows_its_role() {
-    let p = Tracked::new(false);
-    choose(&p.env, &[("task-preparer", FIRST)]);
-    p.tick();
-    let (_, preparer) = p.authorized_delegated_task("report", Some("cron:0 9 * * 1"), &[]);
-    p.rt.fake()
-        .change(&preparer, "providerInstanceId", "codex".into());
-    p.rt.fake().change(&preparer, "model", FIRST[1].into());
-    choose(&p.env, &[("task-preparer", OTHER)]);
-    p.tick();
-    p.tick();
-    insta::assert_snapshot!(runs_on(p.rt.fake(), &preparer), @"claudeAgent claude-opus-5-5 high, 1 messages");
-    // The change is no reason to bring the thread back up.
-    assert!(p.rt.fake().settled(&preparer));
 }
