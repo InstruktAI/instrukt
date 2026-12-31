@@ -1,0 +1,10 @@
+---
+source: crates/instrukt-todos/tests/github-record.rs
+expression: "computer.description(\"grouped-child\")"
+---
+<!-- instrukt:todo:<id> -->
+**Kind:** change · **Status:** active
+
+## Intent
+
+Child work item.

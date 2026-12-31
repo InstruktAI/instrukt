@@ -1,0 +1,57 @@
+---
+source: crates/instrukt-todos/tests/github-record/board.rs
+expression: first
+---
+{
+  "fields": [
+    [
+      "Status",
+      [
+        "Todo",
+        "Done"
+      ]
+    ],
+    [
+      "Estimate",
+      []
+    ],
+    [
+      "Record status",
+      [
+        "active",
+        "blocked",
+        "iceboxed",
+        "held",
+        "delivered",
+        "withdrawn"
+      ]
+    ],
+    [
+      "Needs you",
+      [
+        "Yes"
+      ]
+    ]
+  ],
+  "cards": [
+    [
+      "nested-lists",
+      {
+        "Record status": "active"
+      }
+    ],
+    [
+      "parser-depth",
+      {
+        "Record status": "iceboxed"
+      }
+    ],
+    [
+      "renderer",
+      {
+        "Needs you": "Yes",
+        "Record status": "held"
+      }
+    ]
+  ]
+}

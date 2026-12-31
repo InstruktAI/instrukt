@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-todos/tests/github-record/mentions.rs
+expression: read(&thread.handed_over())
+---
+issue_comments by alice: @instruktai-author and now?
+  alice: @instruktai-author too early.
+  instruktai[bot] (instrukt): Todo `mentioned` (change) has not been picked up yet because `runner.autostart` withholds automatic pickup, so its agent was not woken.
