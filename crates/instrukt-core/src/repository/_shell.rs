@@ -66,10 +66,15 @@ pub(crate) fn first_install_barrier(text: &str) -> Result<Option<Barrier>, Shell
 
         let site = item_definitely_terminates(item).or_else(|| item_reachable_exec(item));
         if let Some(site) = site {
-            return Ok(Some(Barrier {
-                offset: insert_offset,
-                site,
-            }));
+            // A barrier reading bash `PIPESTATUS` or zsh `pipestatus` inspects
+            // the immediately preceding pipeline. Back up before that preceding
+            // statement so instrukt's section never separates them.
+            let offset = if prev_end_line.is_some() && item_references_pipe_status(item) {
+                prev_insert_offset
+            } else {
+                insert_offset
+            };
+            return Ok(Some(Barrier { offset, site }));
         }
 
         if let Some(span) = span {
@@ -149,6 +154,34 @@ fn line_start_offset(text: &str, byte_offset: usize) -> usize {
 fn ends_with_unescaped_backslash(line: &str) -> bool {
     let trailing_backslashes = line.bytes().rev().take_while(|&b| b == b'\\').count();
     trailing_backslashes % 2 == 1
+}
+
+/// Whether `item`'s AST references bash `PIPESTATUS` or zsh `pipestatus`
+/// (comments are excluded by `CompoundListItem::Display`).
+fn item_references_pipe_status(item: &CompoundListItem) -> bool {
+    let rendered = item.to_string();
+    contains_shell_identifier(&rendered, "PIPESTATUS")
+        || contains_shell_identifier(&rendered, "pipestatus")
+}
+
+fn contains_shell_identifier(text: &str, ident: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = text[start..].find(ident) {
+        let idx = start + rel;
+        let end = idx + ident.len();
+        let before_ok = idx == 0 || !is_ident_byte(bytes[idx - 1]);
+        let after_ok = end == bytes.len() || !is_ident_byte(bytes[end]);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = end;
+    }
+    false
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
 /// Whether executing `list` is guaranteed to end or replace the current shell
@@ -959,5 +992,79 @@ mod tests {
         let broken = "#!/bin/sh\nif [ -f foo ]; then\n  echo unclosed\n";
         assert!(first_install_barrier(broken).is_err());
         assert!(first_shadowing_site(broken).is_err());
+    }
+
+    #[test]
+    fn exit_reading_bash_pipestatus_backs_up_before_preceding_pipeline() {
+        let script = "#!/usr/bin/env bash\ncheck 2>&1 | tee log\nexit \"${PIPESTATUS[0]}\"\n";
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(barrier.offset, script.find("check 2>&1 | tee log").unwrap());
+        assert_eq!(
+            barrier.site,
+            EarlyExitSite {
+                line: 3,
+                kind: EarlyExit::Exit
+            }
+        );
+    }
+
+    #[test]
+    fn exhaustive_if_reading_bash_pipestatus_backs_up_before_preceding_pipeline() {
+        let script = concat!(
+            "#!/usr/bin/env bash\n",
+            "check 2>&1 | tee log\n",
+            "if [ \"${PIPESTATUS[0]}\" -ne 0 ]; then\n",
+            "  exit 1\n",
+            "else\n",
+            "  exit 0\n",
+            "fi\n",
+        );
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(barrier.offset, script.find("check 2>&1 | tee log").unwrap());
+        assert_eq!(
+            barrier.site,
+            EarlyExitSite {
+                line: 4,
+                kind: EarlyExit::Exit
+            }
+        );
+    }
+
+    #[test]
+    fn exit_reading_zsh_pipestatus_backs_up_before_preceding_pipeline() {
+        let script = "#!/usr/bin/env zsh\ncheck 2>&1 | tee log\nexit $pipestatus[1]\n";
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(barrier.offset, script.find("check 2>&1 | tee log").unwrap());
+        assert_eq!(
+            barrier.site,
+            EarlyExitSite {
+                line: 3,
+                kind: EarlyExit::Exit
+            }
+        );
+    }
+
+    #[test]
+    fn exit_reading_pipestatus_preserves_earlier_conditional_guard_before_pipeline() {
+        let script = concat!(
+            "#!/usr/bin/env bash\n",
+            "if [ -f .git/block ]; then exit 1; fi\n",
+            "check 2>&1 | tee log\n",
+            "exit \"${PIPESTATUS[0]}\"\n",
+        );
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(barrier.offset, script.find("check 2>&1 | tee log").unwrap());
+    }
+
+    #[test]
+    fn comment_mentioning_pipestatus_does_not_shift_plain_exit_barrier() {
+        let script = concat!(
+            "#!/usr/bin/env bash\n",
+            "run_guard\n",
+            "# PIPESTATUS is not read here\n",
+            "exit 0\n",
+        );
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(barrier.offset, script.find("exit 0").unwrap());
     }
 }

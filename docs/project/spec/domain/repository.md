@@ -235,7 +235,10 @@ runner (`project/instrukt/spec/domain/runner`,
     functions and subshells) or unconditionally terminates along every path
     (including top-level `exit`, `exec` command, and exhaustive `if`/`case`
     blocks), never inside a conditional branch, loop, `case` arm, function,
-    subshell, heredoc or multi-line string. An existing section preceded by an
+    subshell, heredoc or multi-line string; when that barrier statement reads
+    pipeline statuses (`PIPESTATUS` or `pipestatus`), the section is placed
+    before the immediately preceding top-level statement so the pipeline and
+    its status consumer stay adjacent. An existing section preceded by an
     unconditionally terminating statement is reported as shadowed rather than
     current, one sitting inside a nested block of a valid shell file is
     reported as misplaced rather than current, a shell file that cannot be

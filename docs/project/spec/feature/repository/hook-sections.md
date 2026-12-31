@@ -93,8 +93,11 @@ lint or test hooks; projects keep their own tooling.
   `case` with a catch-all arm where every branch terminates), the section is
   inserted before that enclosing top-level statement — never inside a
   conditional branch, loop, `case` arm, function, subshell, heredoc or
-  multi-line string — and install reports that it did so. A shell hook file
-  whose syntax cannot be parsed is left untouched and reported with the
+  multi-line string — and install reports that it did so. When that barrier
+  statement reads pipeline statuses (`PIPESTATUS` or `pipestatus`), the section
+  is inserted before the immediately preceding top-level statement so the
+  pipeline and the statement reading its pipe status stay adjacent. A shell hook
+  file whose syntax cannot be parsed is left untouched and reported with the
   hook-run line to add.
 - **A file with the section:** replaces the section's content when it differs,
   and when an earlier top-level statement unconditionally ends or replaces the

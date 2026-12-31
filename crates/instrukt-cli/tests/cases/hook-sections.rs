@@ -941,3 +941,175 @@ fn set_eu_hook_continues_past_section_with_exact_non_zero_exit_status() {
     env.run(repo.path(), ["hooks", "remove"]).success();
     assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), own_hook);
 }
+
+#[test]
+fn pre_commit_bash_pipestatus_guard_still_refuses_after_install_and_relocation() {
+    let env = machine();
+    let repo = project(&env, "demo");
+    let pre_commit = hook_path(&repo, "pre-commit");
+    let own_hook = concat!(
+        "#!/usr/bin/env bash\n",
+        "check() { [ ! -f \"$(git rev-parse --git-dir)/fail-pipe\" ]; }\n",
+        "check 2>&1 | tee \"$(git rev-parse --git-dir)/pipe.log\"\n",
+        "exit \"${PIPESTATUS[0]}\"\n",
+    );
+    write_hook(&pre_commit, own_hook, 0o755);
+    let fail_flag = repo.path().join(".git/fail-pipe");
+
+    // Baseline: guard refuses before install.
+    std::fs::write(&fail_flag, "block\n").unwrap();
+    repo.write("pipe-blocked.txt", "before install\n");
+    repo.git(["add", "pipe-blocked.txt"]);
+    let head_before = repo.head();
+    env.git_command(repo.path())
+        .args(["commit", "-m", "must fail before install"])
+        .assert()
+        .failure();
+    assert_eq!(repo.head(), head_before);
+
+    // After fresh install (section placed before the pipeline), guard still refuses.
+    env.run(repo.path(), ["hooks", "install"]).success();
+    let installed = std::fs::read_to_string(&pre_commit).unwrap();
+    assert!(
+        installed.find("# <<< instrukt <<<").unwrap() < installed.find("check 2>&1 | tee").unwrap(),
+        "section must sit before the pipeline feeding PIPESTATUS:\n{installed}"
+    );
+    env.git_command(repo.path())
+        .args(["commit", "-m", "must fail after install"])
+        .assert()
+        .failure();
+    assert_eq!(repo.head(), head_before);
+
+    // When the check passes, commit succeeds and instrukt's pre-commit section runs.
+    std::fs::remove_file(&fail_flag).unwrap();
+    git_returns(&env, &repo, &["commit", "-m", "passes after install"]);
+    assert_ne!(repo.head(), head_before);
+    env.finished_hook_run(repo.path(), Hook::PreCommit);
+
+    // Remove restores exact pre-install bytes.
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), own_hook);
+
+    // Relocating an existing shadowed section placed after `exit "${PIPESTATUS[0]}"`
+    // also preserves refusal.
+    let shadowed = format!(
+        "{own_hook}# >>> instrukt >>>\ninstrukt hooks run pre-commit \"$@\" || true\n# <<< instrukt <<<\n"
+    );
+    write_hook(&pre_commit, &shadowed, 0o755);
+    env.run(repo.path(), ["hooks", "install"]).success();
+    std::fs::write(&fail_flag, "block\n").unwrap();
+    repo.write("pipe-blocked.txt", "after relocation\n");
+    repo.git(["add", "pipe-blocked.txt"]);
+    let head_after_pass = repo.head();
+    env.git_command(repo.path())
+        .args(["commit", "-m", "must fail after relocation"])
+        .assert()
+        .failure();
+    assert_eq!(repo.head(), head_after_pass);
+
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), own_hook);
+}
+
+#[test]
+fn pre_push_bash_pipestatus_if_guard_still_refuses_after_install() {
+    let env = machine();
+    let remote = env.bare_remote("origin");
+    let repo = project(&env, "demo");
+    repo.git([
+        std::ffi::OsStr::new("remote"),
+        std::ffi::OsStr::new("add"),
+        std::ffi::OsStr::new("origin"),
+        remote.as_os_str(),
+    ]);
+    repo.write(
+        "instrukt.yaml",
+        &format!("{}modules:\n  todos: true\n", repo.read("instrukt.yaml")),
+    );
+    repo.commit("enable todos for pre-push pipestatus check");
+    git_returns(&env, &repo, &["push", "--quiet", "origin", "main"]);
+
+    let pre_push = hook_path(&repo, "pre-push");
+    let own_hook = concat!(
+        "#!/usr/bin/env bash\n",
+        "check() { [ ! -f \"$(git rev-parse --git-dir)/fail-pipe-push\" ]; }\n",
+        "check 2>&1 | tee \"$(git rev-parse --git-dir)/push-pipe.log\"\n",
+        "if [ \"${PIPESTATUS[0]}\" -ne 0 ]; then\n",
+        "  exit 1\n",
+        "else\n",
+        "  exit 0\n",
+        "fi\n",
+    );
+    write_hook(&pre_push, own_hook, 0o755);
+    let fail_flag = repo.path().join(".git/fail-pipe-push");
+
+    repo.write("push-pipe.txt", "guarded push\n");
+    repo.commit("commit guarded by pre-push pipestatus");
+    let remote_before = env.git(&remote, ["rev-parse", "refs/heads/main"]);
+
+    std::fs::write(&fail_flag, "block\n").unwrap();
+    env.git_command(repo.path())
+        .args(["push", "--quiet", "origin", "main"])
+        .assert()
+        .failure();
+
+    env.run(repo.path(), ["hooks", "install"]).success();
+    let installed = std::fs::read_to_string(&pre_push).unwrap();
+    assert!(
+        installed.find("# <<< instrukt <<<").unwrap() < installed.find("check 2>&1 | tee").unwrap(),
+        "section must sit before the pipeline feeding PIPESTATUS:\n{installed}"
+    );
+    env.git_command(repo.path())
+        .args(["push", "--quiet", "origin", "main"])
+        .assert()
+        .failure();
+    assert_eq!(
+        env.git(&remote, ["rev-parse", "refs/heads/main"]),
+        remote_before,
+        "blocked push must not update remote"
+    );
+
+    std::fs::remove_file(&fail_flag).unwrap();
+    git_returns(&env, &repo, &["push", "--quiet", "origin", "main"]);
+    assert_eq!(
+        env.git(&remote, ["rev-parse", "refs/heads/main"]),
+        repo.head()
+    );
+
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_push).unwrap(), own_hook);
+}
+
+#[test]
+fn syntax_error_after_section_reports_unparseable_and_blocks_current_status() {
+    let env = machine();
+    let repo = project(&env, "demo");
+    env.run(repo.path(), ["hooks", "install"]).success();
+
+    let pre_commit = hook_path(&repo, "pre-commit");
+    let broken = format!(
+        "{}if [ -f trailing-syntax-error ]; then\n  echo unclosed\n",
+        std::fs::read_to_string(&pre_commit).unwrap()
+    );
+    write_hook(&pre_commit, &broken, 0o755);
+
+    let status_output = env.run(repo.path(), ["status", "--json"]);
+    let status_json: serde_json::Value =
+        serde_json::from_slice(&status_output.get_output().stdout).unwrap();
+    let pre_commit_json = status_json["repository"]["hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["hook"] == "pre-commit")
+        .unwrap();
+    assert_eq!(pre_commit_json["current"], serde_json::Value::Bool(false));
+
+    insta::assert_snapshot!(
+        "status-unparseable-after-section",
+        hooks_status(&env, &repo)
+    );
+
+    // Re-running install leaves the unparseable file untouched.
+    env.run(repo.path(), ["hooks", "install"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), broken);
+}

@@ -127,6 +127,11 @@ pub(crate) fn state(text: &str, hook: Hook) -> Result<SectionState, SectionError
         None => SectionState::Absent,
         Some(span) => {
             if foreign_interpreter(text).is_none() {
+                if let Err(err) = first_install_barrier(text) {
+                    return Ok(SectionState::Unparseable {
+                        reason: err.to_string(),
+                    });
+                }
                 match first_shadowing_site(&text[..span.start]) {
                     Ok(Some(site)) => return Ok(SectionState::Shadowed(site)),
                     Ok(None) => {}
@@ -176,6 +181,11 @@ pub(crate) fn install(text: &str, hook: Hook) -> Result<Installed, SectionError>
     let is_shell = foreign_interpreter(text).is_none();
     if let Some(span) = locate(text)? {
         if is_shell {
+            if let Err(err) = first_install_barrier(text) {
+                return Ok(Installed::Unparseable {
+                    reason: err.to_string(),
+                });
+            }
             match first_shadowing_site(&text[..span.start]) {
                 Ok(Some(_)) => {
                     let stripped = remove_span(text, span);
@@ -563,6 +573,64 @@ mod tests {
             state(&with_section, HOOK).unwrap(),
             SectionState::Unparseable { .. }
         ));
+    }
+
+    #[test]
+    fn a_syntax_error_after_the_section_is_reported_unparseable_and_not_written() {
+        let broken_after = format!(
+            "#!/bin/sh\n{}if [ -f a ]; then\n  echo unclosed\n",
+            section(HOOK)
+        );
+        assert!(matches!(
+            state(&broken_after, HOOK).unwrap(),
+            SectionState::Unparseable { .. }
+        ));
+        assert!(matches!(
+            install(&broken_after, HOOK).unwrap(),
+            Installed::Unparseable { .. }
+        ));
+    }
+
+    #[test]
+    fn a_zsh_pipestatus_hook_places_and_relocates_section_before_pipeline() {
+        let own = "#!/usr/bin/env zsh\ncheck 2>&1 | tee log\nexit $pipestatus[1]\n";
+        let Installed::BeforeEarlyExit { text, before } = install(own, Hook::PreCommit).unwrap()
+        else {
+            panic!("expected insertion before pipeline preceding pipestatus exit");
+        };
+        assert_eq!(
+            before,
+            EarlyExitSite {
+                line: 3,
+                kind: EarlyExit::Exit
+            }
+        );
+        assert!(text.find(SECTION_START).unwrap() < text.find("check 2>&1 | tee log").unwrap());
+        assert_eq!(
+            state(&text, Hook::PreCommit).unwrap(),
+            SectionState::Current
+        );
+        assert_eq!(
+            install(&text, Hook::PreCommit).unwrap(),
+            Installed::Unchanged
+        );
+        assert_eq!(remove(&text).unwrap().as_deref(), Some(own));
+
+        let shadowed = format!("{own}{}", section(Hook::PreCommit));
+        assert_eq!(
+            state(&shadowed, Hook::PreCommit).unwrap(),
+            SectionState::Shadowed(EarlyExitSite {
+                line: 3,
+                kind: EarlyExit::Exit
+            })
+        );
+        let Installed::Relocated {
+            text: relocated, ..
+        } = install(&shadowed, Hook::PreCommit).unwrap()
+        else {
+            panic!("expected relocation before pipeline");
+        };
+        assert_eq!(relocated, text);
     }
 
     #[test]
