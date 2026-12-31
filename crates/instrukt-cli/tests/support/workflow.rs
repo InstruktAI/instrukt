@@ -130,12 +130,7 @@ impl Crew {
         );
         project.repo.commit("select the crew workflow");
         let origin = project.env.bare_remote("demo-origin");
-        project
-            .repo
-            .git(["remote", "add", "origin", origin.to_str().unwrap()]);
-        project
-            .repo
-            .git(["push", "--quiet", "-u", "origin", "main"]);
+        project.repo.publish_to(&origin);
         project.env.set_env("T3CODE_THREAD_ID", "lead-1");
         Self {
             project,
