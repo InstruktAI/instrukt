@@ -400,8 +400,8 @@ This context emits no events.
   non-live cold text and guarded purge, shared-host BYOS provider instances, and
   isolated company guest remote topology.
 - **T3 dependency compatibility** — [project/instrukt/spec/feature/runtime/t3-contract](../feature/runtime/t3-contract.md)
-  — deterministic provider-free checks against the pinned T3 release,
-  test-double agreement, and nightly drift detection.
+  — deterministic provider-free checks of the adapter against the pinned T3
+  release, and test-double agreement.
 
 ## Governing designs and decisions
 

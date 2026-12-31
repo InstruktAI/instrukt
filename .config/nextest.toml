@@ -58,11 +58,6 @@ threads-required = 6
 filter = 'test(=conversations::a_member_is_answered_for_a_message_written_while_the_assistant_was_offline)'
 threads-required = 2
 
-# UC-GR8 / UC-PR2 runs four independent GitHub owner-decision fixtures in parallel.
-[[profile.default.overrides]]
-filter = 'test(=github_record::github_owner_decisions_verify_provenance_writers_immutability_and_retire_slash_commands)'
-threads-required = 4
-
 # UC-TC1 downloads and extracts a real T3 release, runs the real-release and
 # overlay-link contract workers in parallel, and compares against the fake
 # worker (phase bounds owned by `download()`, `REAL_WORKER_TIMEOUT`,
@@ -75,15 +70,6 @@ filter = 'test(=t3_contract::a_release_and_its_fake_are_checked_without_a_model_
 threads-required = 2
 slow-timeout = { period = "30s", terminate-after = 14 }
 
-# UC-MI13 runs 13 serial `install`/`install --check` passes plus status checks,
-# launchd/whisper/NATS/runner subprocesses, and two isolated company homes.
-# Count its multi-daemon footprint in nextest's scheduling budget and keep
-# headroom above hosted macOS runner variance.
-[[profile.default.overrides]]
-filter = 'test(=module_installation::an_owned_service_keeps_the_runner_running_for_a_companys_conversations)'
-threads-required = 2
-slow-timeout = { period = "10s", terminate-after = 18 }
-
 # UC-BC4 runs two independent build-computer away-duration branches in parallel
 # (each with its own NATS cluster, background runner, and ~22 serial `tick`
 # invocations stepping the 5-minute absence gap across 90 minutes). Count both
@@ -92,11 +78,4 @@ slow-timeout = { period = "10s", terminate-after = 18 }
 [[profile.default.overrides]]
 filter = 'test(=build_computers::a_todo_goes_on_at_home_once_its_computer_was_away_for_ninety_minutes)'
 threads-required = 2
-slow-timeout = { period = "10s", terminate-after = 18 }
-
-# UC-GA1 runs 56 serial `guest-app.sh` lifecycle/service invocations plus an
-# offline `python3 -m venv` + `pip` wheelhouse deployment. Keep headroom above
-# hosted macOS runner variance.
-[[profile.default.overrides]]
-filter = 'test(=company_guest_applications::deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app)'
 slow-timeout = { period = "10s", terminate-after = 18 }

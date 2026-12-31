@@ -5,6 +5,7 @@
 //! under another name is never read or touched
 //! (`project/instrukt/spec/feature/runner/module-installation`).
 use super::_environment::{self, Captured, as_registered};
+use super::_registrations::Registrations;
 use super::{Disposition, Report, Request, ResourceKind};
 use crate::install::{Scheduler, systemd_assignments};
 use crate::process::Invocation;
@@ -31,6 +32,7 @@ pub(super) struct Definition {
     /// local NATS server's configuration.
     pub kept: BTreeMap<PathBuf, String>,
     pub(super) probe: Option<(u16, super::_launch::ReceiverProbe)>,
+    pub registrations: Registrations,
 }
 impl Definition {
     fn port(&self) -> Option<u16> {
@@ -100,16 +102,16 @@ impl Definition {
             )
             .is_some());
         }
-        let listed = listed(self.scheduler)?;
+        let listed = self.registrations.listed(self.scheduler)?;
         Ok(self.files.keys().any(|file| file.exists())
             || self
-                .registrations()
+                .registered_names()
                 .iter()
                 .any(|unit| listed.contains(unit)))
     }
     /// The names its manager registers it under: the unit, and for a
     /// systemd receiver the service its socket starts.
-    fn registrations(&self) -> Vec<String> {
+    fn registered_names(&self) -> Vec<String> {
         let mut names = vec![self.unit.clone()];
         if self.name == ResourceKind::Receiver && self.scheduler == Scheduler::SystemdUser {
             names.push(format!("{}.service", self.unit.trim_end_matches(".socket")));
@@ -140,8 +142,8 @@ impl Definition {
         if files {
             return Ok(Belongs::Unnamed);
         }
-        let listed = listed(self.scheduler)?;
-        for unit in self.registrations() {
+        let listed = self.registrations.listed(self.scheduler)?;
+        for unit in self.registered_names() {
             if !listed.contains(&unit) {
                 continue;
             }
@@ -184,7 +186,7 @@ impl Definition {
             }
         }
         if self.scheduler == Scheduler::SystemdUser {
-            required(&["systemctl", "--user", "daemon-reload"])?;
+            change(self, &["systemctl", "--user", "daemon-reload"])?;
         }
         Ok(())
     }
@@ -240,39 +242,6 @@ fn managers(request: &Request<'_>) -> Vec<Scheduler> {
 }
 fn on_path(program: &str, path_env: &str) -> bool {
     std::env::split_paths(path_env).any(|dir| dir.join(program).is_file())
-}
-
-/// What `scheduler` reports registered now under any name: launchd's job
-/// labels, systemd's units. Cron is read for its marked line instead.
-fn listed(scheduler: Scheduler) -> anyhow::Result<std::collections::BTreeSet<String>> {
-    let (program, args, column): (&str, &[&str], usize) = match scheduler {
-        Scheduler::Launchd => ("launchctl", &["list"], 2),
-        Scheduler::SystemdUser => (
-            "systemctl",
-            &[
-                "--user",
-                "list-units",
-                "--all",
-                "--plain",
-                "--no-legend",
-                "--full",
-            ],
-            0,
-        ),
-        Scheduler::Crontab => return Ok(Default::default()),
-    };
-    let result = Invocation::program(program, args).run(Duration::from_secs(10))?;
-    anyhow::ensure!(
-        result.success,
-        "cannot list {} registrations; restore access to it",
-        scheduler.name()
-    );
-    Ok(result
-        .stdout
-        .lines()
-        .filter_map(|line| line.split_whitespace().nth(column))
-        .map(str::to_owned)
-        .collect())
 }
 
 /// The `INSTRUKT_HOME` a manager retains for the registration `unit`, read
@@ -487,7 +456,7 @@ fn receiver_ports(request: &Request<'_>) -> anyhow::Result<Vec<u16>> {
         Scheduler::Launchd => vec![end.trim_end_matches(".plist").to_owned()],
         _ => vec![end.clone(), end.replace(".socket", ".service")],
     };
-    let registered = listed(request.scheduler)?;
+    let registered = request.registrations.listed(request.scheduler)?;
     let mut ports = names
         .iter()
         .filter_map(|name| name.strip_prefix(prefix)?.strip_suffix(end.as_str()))
@@ -708,7 +677,9 @@ fn reconcile_unit(
         duration_ms = u64::try_from(write_started.elapsed().as_millis()).unwrap_or(u64::MAX),
     );
     if desired.name == ResourceKind::WakeUp {
-        crate::install::register(request.scheduler, &request.wake)?;
+        let registered = crate::install::register(request.scheduler, &request.wake);
+        desired.registrations.changed();
+        registered?;
     } else if desired.name == ResourceKind::BackupTimer && desired.scheduler == Scheduler::Crontab {
         crate::install::register_crontab_line(None, marker(&desired.unit), &desired.unit)?;
     } else {
@@ -984,8 +955,8 @@ fn reconcile_runner_deferred(
     if changed && others.is_empty() && desired.scheduler == Scheduler::SystemdUser {
         desired.locations.verify_systemd()?;
         desired.write(home)?;
-        required(&["systemctl", "--user", "daemon-reload"])?;
-        required(&["systemctl", "--user", "enable", &desired.unit])?;
+        change(desired, &["systemctl", "--user", "daemon-reload"])?;
+        change(desired, &["systemctl", "--user", "enable", &desired.unit])?;
         report.resource(
             desired.name,
             Disposition::Repaired,
@@ -1150,21 +1121,27 @@ fn restart_receiver(home: &Home, definition: &Definition) -> anyhow::Result<()> 
         let uid = Invocation::program("id", &["-u"]).run(Duration::from_secs(10))?;
         anyhow::ensure!(uid.success, "cannot identify the launchd user domain");
         let uid = uid.stdout.trim().parse::<u32>()?;
-        required(&[
-            "launchctl",
-            "kickstart",
-            "-k",
-            &format!("gui/{uid}/{}", definition.unit),
-        ])
+        change(
+            definition,
+            &[
+                "launchctl",
+                "kickstart",
+                "-k",
+                &format!("gui/{uid}/{}", definition.unit),
+            ],
+        )
     } else {
         definition.locations.verify_systemd()?;
-        required(&["systemctl", "--user", "daemon-reload"])?;
-        required(&[
-            "systemctl",
-            "--user",
-            "restart",
-            &format!("{}.service", definition.unit.trim_end_matches(".socket")),
-        ])
+        change(definition, &["systemctl", "--user", "daemon-reload"])?;
+        change(
+            definition,
+            &[
+                "systemctl",
+                "--user",
+                "restart",
+                &format!("{}.service", definition.unit.trim_end_matches(".socket")),
+            ],
+        )
     }
 }
 fn read(file: &Path) -> anyhow::Result<Option<String>> {
@@ -1195,9 +1172,15 @@ fn required(argv: &[&str]) -> anyhow::Result<()> {
     );
     Ok(())
 }
+/// Asks a service manager to change `d`'s registration or process.
+fn change(d: &Definition, argv: &[&str]) -> anyhow::Result<()> {
+    let outcome = required(argv);
+    d.registrations.changed();
+    outcome
+}
 fn running(d: &Definition) -> anyhow::Result<bool> {
     match d.scheduler {
-        Scheduler::Launchd => command(&["launchctl", "list", &d.unit]),
+        Scheduler::Launchd => Ok(d.registrations.listed(d.scheduler)?.contains(&d.unit)),
         Scheduler::SystemdUser => {
             d.locations.verify_systemd()?;
             Ok(
@@ -1221,11 +1204,11 @@ fn start(d: &Definition) -> anyhow::Result<()> {
             .keys()
             .find(|file| file.extension().is_some_and(|ext| ext == "plist"))
             .ok_or_else(|| anyhow::anyhow!("missing plist"))?;
-        required(&["launchctl", "load", "-w", &file.display().to_string()])
+        change(d, &["launchctl", "load", "-w", &file.display().to_string()])
     } else {
         d.locations.verify_systemd()?;
-        required(&["systemctl", "--user", "daemon-reload"])?;
-        required(&["systemctl", "--user", "enable", "--now", &d.unit])
+        change(d, &["systemctl", "--user", "daemon-reload"])?;
+        change(d, &["systemctl", "--user", "enable", "--now", &d.unit])
     }
 }
 fn systemd_loaded(unit: &str) -> anyhow::Result<bool> {
@@ -1256,27 +1239,28 @@ fn stop(d: &Definition) -> anyhow::Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("missing plist"))?;
             if running(d)? {
                 if file.exists() {
-                    required(&["launchctl", "unload", &file.display().to_string()])?;
+                    change(d, &["launchctl", "unload", &file.display().to_string()])?;
                 } else {
                     // Registered with its definition file gone: by its label.
-                    required(&["launchctl", "remove", &d.unit])?;
+                    change(d, &["launchctl", "remove", &d.unit])?;
                 }
             }
         }
         Scheduler::SystemdUser => {
             if systemd_loaded(&d.unit)? {
-                required(&["systemctl", "--user", "disable", "--now", &d.unit])?;
-            } else if listed(Scheduler::SystemdUser)?.contains(&d.unit) {
+                change(d, &["systemctl", "--user", "disable", "--now", &d.unit])?;
+            } else if d.registrations.listed(d.scheduler)?.contains(&d.unit) {
                 // Still running with its unit file gone: by its name.
-                required(&["systemctl", "--user", "stop", &d.unit])?;
+                change(d, &["systemctl", "--user", "stop", &d.unit])?;
             }
             // The service a receiver's socket starts, loaded or still listed
             // with its unit file gone.
             let service = format!("{}.service", d.unit.trim_end_matches(".socket"));
             if d.name == ResourceKind::Receiver
-                && (systemd_loaded(&service)? || listed(Scheduler::SystemdUser)?.contains(&service))
+                && (systemd_loaded(&service)?
+                    || d.registrations.listed(d.scheduler)?.contains(&service))
             {
-                required(&["systemctl", "--user", "stop", &service])?;
+                change(d, &["systemctl", "--user", "stop", &service])?;
             }
         }
         Scheduler::Crontab => {
@@ -1312,6 +1296,7 @@ fn tick_definition(request: &Request<'_>) -> Definition {
         files,
         kept: BTreeMap::new(),
         probe: None,
+        registrations: request.registrations.clone(),
     }
 }
 fn xml(s: &str) -> String {
@@ -1460,6 +1445,7 @@ fn native(
         files,
         kept: BTreeMap::new(),
         probe: None,
+        registrations: request.registrations.clone(),
     }
 }
 /// The runner service's name in its unit: `ai.instrukt.runner` under
@@ -1859,6 +1845,7 @@ mod tests {
             files,
             kept: BTreeMap::new(),
             probe: None,
+            registrations: super::Registrations::default(),
         };
         let paths = vec![plist];
 
@@ -1954,6 +1941,7 @@ mod tests {
             defer_runner_restart: false,
             meter: &meter,
             release_docs: None,
+            registrations: Registrations::default(),
         };
         let work_dir = root.join("work&dir");
         let stt = transcription(

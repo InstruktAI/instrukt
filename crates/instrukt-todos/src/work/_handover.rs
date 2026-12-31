@@ -59,7 +59,7 @@ pub(super) fn receive(
     let head = &checkout.head;
     let stay = command.stay.as_ref().ok_or_else(_placement::outside)?;
     let arrivals = arrivals(&stay.todo, stay.generation);
-    let remote = remote(root, &s.base)?;
+    let remote = remote(root, &s.default_branch()?)?;
     let refspec = format!("{arrivals}:{arrivals}");
     git::run_remote(
         root,
@@ -119,7 +119,7 @@ pub(super) fn receive(
 pub(super) fn publish_branch(s: &Session<'_>, record: &TodoRecord) -> Result<(), WorkError> {
     let root = &s.project.root;
     let branch = work_branch(record);
-    match _publication::push(root, &remote(root, &s.base)?, &branch) {
+    match _publication::push(root, &remote(root, &s.default_branch()?)?, &branch) {
         Pushed::Published => Ok(()),
         Pushed::Diverged => Err(WorkError::refused(format!(
             "the published `{branch}` has commits this todo's checkout lacks; merge them first"

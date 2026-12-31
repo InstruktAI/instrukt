@@ -52,6 +52,7 @@ impl Fixture {
             defer_runner_restart: false,
             meter: &self.meter,
             release_docs: None,
+            registrations: Default::default(),
         })
     }
 }

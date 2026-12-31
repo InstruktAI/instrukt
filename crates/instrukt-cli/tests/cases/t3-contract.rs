@@ -1,4 +1,4 @@
-//! One release evaluation, shared by pinned CI and nightly branch dispatch.
+//! The pinned T3 release and its fake, evaluated against the adapter.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -105,7 +105,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         return;
     }
     let version = release::VERSION.trim();
-    let mut manifest = json!({"version":version,"instrukt_revision":option_env!("GITHUB_SHA"),"upstream_sha":std::env::var("T3_CONTRACT_UPSTREAM_SHA").ok(),"outcome":"failure","operation":"fixture prerequisites","exclusions":["provider execution and successful CLI start","ready-thread consumption and completed-turn relay","provider-generated assistant/reasoning/tool/diff/subagent payloads","authenticated provider quota/account behavior","worktree launch with an opening model turn","a thread change that carries a usage limit, and the accepted continuation of its run"],"fake_operations":{"readiness translation":"not verified","version":"not verified","auth session issue/revoke":"not verified","thread list/show":"not verified","thread send":"not verified","thread start":"provider-dependent success path unverified","consume/finish":"provider-entry/completion fixture control, not live verified","fault flags":"fault injection, not vendor behavior","worktree preparation":"fixture control: a new-worktree launch answers preparing and T3 finishes only at the test's explicit step, never on reads; completed preparation is not live verified"}});
+    let mut manifest = json!({"version":version,"instrukt_revision":option_env!("GITHUB_SHA"),"outcome":"failure","operation":"fixture prerequisites","exclusions":["provider execution and successful CLI start","ready-thread consumption and completed-turn relay","provider-generated assistant/reasoning/tool/diff/subagent payloads","authenticated provider quota/account behavior","worktree launch with an opening model turn","a thread change that carries a usage limit, and the accepted continuation of its run"],"fake_operations":{"readiness translation":"not verified","version":"not verified","auth session issue/revoke":"not verified","thread list/show":"not verified","thread send":"not verified","thread start":"provider-dependent success path unverified","consume/finish":"provider-entry/completion fixture control, not live verified","fault flags":"fault injection, not vendor behavior","worktree preparation":"fixture control: a new-worktree launch answers preparing and T3 finishes only at the test's explicit step, never on reads; completed preparation is not live verified"}});
     manifest["original_code_revision"] = json!(std::env::var("T3_CONTRACT_ORIGINAL_REVISION").ok());
     manifest["candidate_inputs"] = std::env::var("T3_CONTRACT_CANDIDATE_INPUTS")
         .ok()

@@ -1,0 +1,45 @@
+---
+source: crates/instrukt-todos/tests/github-record/board.rs
+expression: board(8)
+---
+{
+  "fields": [
+    [
+      "Record status",
+      [
+        "active",
+        "iceboxed",
+        "held",
+        "delivered",
+        "withdrawn"
+      ]
+    ],
+    [
+      "Needs you",
+      [
+        "Yes"
+      ]
+    ]
+  ],
+  "cards": [
+    [
+      "nested-lists",
+      {
+        "Needs you": "Yes",
+        "Record status": "held"
+      }
+    ],
+    [
+      "parser-depth",
+      {
+        "Record status": "iceboxed"
+      }
+    ],
+    [
+      "renderer",
+      {
+        "Record status": "active"
+      }
+    ]
+  ]
+}

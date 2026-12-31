@@ -22,8 +22,8 @@ use serde::Deserialize;
 
 use crate::_projection::{self, ThreadStatus};
 use crate::_t3_readiness::{
-    Access, Issuing, Linked, Links, ReadTokenLease, SharedSnapshot, new_shared_snapshot,
-    read_shared_snapshot,
+    Access, Issuing, Linked, Links, Listing, ReadTokenLease, SharedSnapshot, execution_roots,
+    new_shared_snapshot, read_shared_snapshot,
 };
 
 const ONE_SHOT_READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -172,6 +172,25 @@ impl T3 {
             .filter(|v| !v.is_empty())
             .ok_or_else(|| failure("launch", "machine home unavailable"))?;
         Ok(Home::at_user_home(user_home.into()))
+    }
+
+    fn projects(&self, home: &Home) -> Listing {
+        Listing::read(home, &self.env, self.read_lease())
+    }
+
+    /// Asks T3 for a project rooted at `root`; whether it took the request.
+    /// Its listing afterwards tells whether the project is there.
+    fn add_project(&self, root: &Path) -> Result<bool, RuntimeError> {
+        let instrukt_home = Home::from_config_env(&self.env)
+            .map_err(|error| failure("project add", error.to_string()))?;
+        let title = project_title(root, &instrukt_home);
+        let root_text = root.to_string_lossy();
+        let mut args = vec!["project", "add"];
+        if let Some(title) = title.as_deref() {
+            args.extend(["--title", title]);
+        }
+        args.extend(["--", root_text.as_ref()]);
+        Ok(self.call(&args, None).is_ok())
     }
 
     pub(crate) fn call_cli(
@@ -633,40 +652,32 @@ impl RuntimeAdapter for T3 {
         mode: ExecutionRootMode,
     ) -> Result<ExecutionRootStatus, RuntimeError> {
         let home = self.operation_home()?;
-        if let Some(id) =
-            crate::_t3_readiness::exact_project_id(&home, &self.env, self.read_lease(), root)?
-        {
-            return Ok(ExecutionRootStatus {
-                project_id: Some(id),
-                created: false,
-            });
+        let found = self.projects(&home).status(root)?;
+        if found.project_id.is_some() || mode == ExecutionRootMode::Check {
+            return Ok(found);
         }
-        if mode == ExecutionRootMode::Check {
-            return Ok(ExecutionRootStatus {
-                project_id: None,
-                created: false,
-            });
-        }
-        let instrukt_home = Home::from_config_env(&self.env)
-            .map_err(|error| failure("project add", error.to_string()))?;
-        let title = project_title(root, &instrukt_home);
-        let root_text = root.to_string_lossy();
-        let mut args = vec!["project", "add"];
-        if let Some(title) = title.as_deref() {
-            args.extend(["--title", title]);
-        }
-        args.extend(["--", root_text.as_ref()]);
-        let added = self.call(&args, None).is_ok();
-        match crate::_t3_readiness::exact_project_id(&home, &self.env, self.read_lease(), root)? {
-            Some(id) => Ok(ExecutionRootStatus {
-                project_id: Some(id),
-                created: added,
-            }),
-            None => Err(RuntimeError::ExecutionRootUnavailable {
-                checkout: root.to_path_buf(),
-                cause: ExecutionRootCause::AdditionRefused,
-            }),
-        }
+        let created = self.add_project(root)?;
+        self.projects(&home).added(root, created)
+    }
+
+    fn execution_roots(
+        &self,
+        roots: &[&Path],
+        mode: ExecutionRootMode,
+    ) -> Vec<Result<ExecutionRootStatus, RuntimeError>> {
+        let Ok(home) = self.operation_home() else {
+            // Each root's answer names the failure.
+            return roots
+                .iter()
+                .map(|root| self.execution_root(root, mode))
+                .collect();
+        };
+        execution_roots(
+            roots,
+            mode,
+            || self.projects(&home),
+            |root| self.add_project(root),
+        )
     }
 
     fn delivery_realization(&self) -> DeliveryRealization {

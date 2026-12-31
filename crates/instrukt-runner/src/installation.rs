@@ -12,6 +12,7 @@ mod _nats;
 mod _package;
 mod _participants;
 mod _proposals;
+mod _registrations;
 mod _release_docs;
 pub(crate) mod _rotation;
 mod _services;
@@ -27,6 +28,7 @@ pub use _participants::{
     BackupStep, BackupTargets, MigrationError, MigrationFindings, MigrationParticipant,
     MigrationSources, UnsafePath,
 };
+pub use _registrations::Registrations;
 pub use _upgrade::Upgraded;
 use instrukt_blueprint::{Graphify, GraphifyState, graphify_version};
 use instrukt_core::{
@@ -280,6 +282,9 @@ pub struct Request<'a> {
     pub meter: &'a instrukt_outside::CallMeter,
     /// Release-carried platform documentation port wired by the CLI binary.
     pub release_docs: Option<&'a dyn instrukt_core::interfaces::ReleaseDocs>,
+    /// What the computer's service managers report registered, shared by
+    /// everything this request looks up.
+    pub registrations: Registrations,
 }
 
 /// Upgrade and convergence acquire independent locks. Rebuild the request
@@ -557,22 +562,44 @@ fn runtime_projects(request: &Request<'_>, demand: &Demand, report: &mut Report)
         ExecutionRootMode::Ensure
     };
     let platform_dir = request.home.platform_dir();
-    for (root, _, labels) in roots {
+    let prepared: Vec<Result<(), String>> = roots
+        .iter()
+        .map(|(root, _, _)| {
+            if *root == platform_dir {
+                crate::standing::prepare_platform_dir(request.home, request.check)
+            } else {
+                Ok(())
+            }
+        })
+        .collect();
+    let asked: Vec<&std::path::Path> = roots
+        .iter()
+        .zip(&prepared)
+        .filter(|(_, prepared)| prepared.is_ok())
+        .map(|((root, _, _), _)| root.as_path())
+        .collect();
+    let answers = adapter.execution_roots(&asked, mode);
+    let mut answers = answers.into_iter();
+    for ((root, _, labels), prepared) in roots.iter().zip(prepared) {
         let name = format!("runtime project {}", root.display());
-        if root == platform_dir
-            && let Err(cause) = crate::standing::prepare_platform_dir(request.home, request.check)
-        {
-            report.finding(&name, &cause);
-            report.resource(
-                ResourceKind::RuntimeProject,
-                Disposition::Unmet,
-                vec![root],
-                &labels,
-                cause,
-            );
+        let answer = match prepared {
+            Ok(()) => answers.next(),
+            Err(cause) => {
+                report.finding(&name, &cause);
+                report.resource(
+                    ResourceKind::RuntimeProject,
+                    Disposition::Unmet,
+                    vec![root.clone()],
+                    labels,
+                    cause,
+                );
+                None
+            }
+        };
+        let Some(answer) = answer else {
             continue;
-        }
-        let (disposition, detail) = match adapter.execution_root(&root, mode) {
+        };
+        let (disposition, detail) = match answer {
             Ok(status) => match status.project_id {
                 Some(project) if status.created => (
                     Disposition::Installed,
@@ -595,8 +622,8 @@ fn runtime_projects(request: &Request<'_>, demand: &Demand, report: &mut Report)
         report.resource(
             ResourceKind::RuntimeProject,
             disposition,
-            vec![root],
-            &labels,
+            vec![root.clone()],
+            labels,
             detail,
         );
     }

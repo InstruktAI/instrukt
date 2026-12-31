@@ -4,6 +4,7 @@
 //! Nothing here knows about identity, taxonomy or the filesystem; the
 //! model and validation build on these readings.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// A source split into its frontmatter and its body.
@@ -103,56 +104,53 @@ fn fence_opener(trimmed: &str) -> Option<(char, usize)> {
     (len >= 3).then_some((ch, len))
 }
 
-/// `text` with every inline code span blanked to spaces, so byte offsets
-/// keep their meaning. A span opens with a run of backticks and closes with
-/// the next run of the same length; an unclosed run is literal text.
-pub(super) fn mask_inline_code(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut blank = vec![false; bytes.len()];
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'`' {
-            i += 1;
-            continue;
-        }
-        let run = bytes[i..].iter().take_while(|b| **b == b'`').count();
-        let mut j = i + run;
-        let mut closed = None;
-        while j < bytes.len() {
-            if bytes[j] == b'`' {
-                let len = bytes[j..].iter().take_while(|b| **b == b'`').count();
-                if len == run {
-                    closed = Some(j + len);
-                    break;
-                }
-                j += len;
-            } else {
-                j += 1;
+/// The inline code spans of `text`, in order. A span opens with a run of
+/// backticks and closes with the next run of the same length; an unclosed run
+/// is literal text.
+fn code_spans(text: &str) -> Vec<Range<usize>> {
+    let next = |from: usize| {
+        let at = from + text[from..].find('`')?;
+        let run = text[at..].bytes().take_while(|b| *b == b'`').count();
+        Some((at, run))
+    };
+    let mut spans = Vec::new();
+    let mut from = 0;
+    while let Some((open, run)) = next(from) {
+        from = open + run;
+        let mut at = from;
+        while let Some((close, len)) = next(at) {
+            at = close + len;
+            if len == run {
+                spans.push(open..at);
+                from = at;
+                break;
             }
-        }
-        match closed {
-            Some(end) => {
-                blank[i..end].iter_mut().for_each(|flag| *flag = true);
-                i = end;
-            }
-            None => i += run,
         }
     }
-    blanked(text, &blank)
+    spans
 }
 
-/// `text` with the bytes flagged in `blank` replaced by spaces. Only whole
-/// characters are ever flagged, so the result stays valid UTF-8.
-fn blanked(text: &str, blank: &[bool]) -> String {
-    text.char_indices()
-        .map(|(at, ch)| {
-            if blank.get(at).copied().unwrap_or(false) {
-                " ".repeat(ch.len_utf8())
-            } else {
-                ch.to_string()
-            }
-        })
-        .collect()
+/// `text` with every inline code span blanked to spaces, so byte offsets
+/// keep their meaning.
+pub(super) fn mask_inline_code(text: &str) -> Cow<'_, str> {
+    blanked(text, code_spans(text))
+}
+
+/// `text` with `spans`, in order and on character boundaries, replaced by
+/// spaces byte for byte.
+fn blanked(text: &str, spans: impl IntoIterator<Item = Range<usize>>) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut kept = 0;
+    for span in spans {
+        out.push_str(&text[kept..span.start]);
+        out.push_str(&" ".repeat(span.len()));
+        kept = span.end;
+    }
+    if kept == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[kept..]);
+    Cow::Owned(out)
 }
 
 /// One HTML comment on a line: byte ranges of the whole comment and of the
@@ -183,8 +181,12 @@ pub(super) fn comments(line: &str) -> Vec<Comment> {
 
 /// The comments of `line` that are not inside inline code.
 pub(super) fn visible_comments(line: &str) -> Vec<Comment> {
+    let found = comments(line);
+    if found.is_empty() {
+        return found;
+    }
     let masked = mask_inline_code(line);
-    comments(line)
+    found
         .into_iter()
         .filter(|c| masked.get(c.whole.start..c.whole.start + 4) == Some("<!--"))
         .collect()
@@ -232,17 +234,14 @@ pub(super) fn normalize_title(title: &str) -> String {
 
 /// `line` with its HTML comments removed (inline code kept as written).
 pub(super) fn without_comments(line: &str) -> String {
-    let masked = mask_inline_code(line);
-    let mut blank = vec![false; masked.len()];
-    for comment in comments(&masked) {
-        blank[comment.whole]
-            .iter_mut()
-            .for_each(|flag| *flag = true);
+    let mut out = String::with_capacity(line.len());
+    let mut kept = 0;
+    for comment in comments(&mask_inline_code(line)) {
+        out.push_str(&line[kept..comment.whole.start]);
+        kept = comment.whole.end;
     }
-    line.char_indices()
-        .filter(|(at, _)| !blank.get(*at).copied().unwrap_or(false))
-        .map(|(_, ch)| ch)
-        .collect()
+    out.push_str(&line[kept..]);
+    out
 }
 
 /// One `@` reference written in a body.
@@ -316,17 +315,14 @@ fn reference_tokens(line: &str) -> Vec<(usize, String)> {
 pub(super) fn references(lines: &[Line<'_>]) -> Vec<RawRef> {
     let mut out = Vec::new();
     for (index, line) in lines.iter().enumerate() {
-        if line.fenced {
+        if line.fenced || !line.text.contains('@') {
             continue;
         }
         let code_masked = mask_inline_code(line.text);
-        let mut blank = vec![false; code_masked.len()];
-        for comment in comments(&code_masked) {
-            blank[comment.whole]
-                .iter_mut()
-                .for_each(|flag| *flag = true);
-        }
-        let masked = blanked(&code_masked, &blank);
+        let masked = blanked(
+            &code_masked,
+            comments(&code_masked).into_iter().map(|c| c.whole),
+        );
         let targets = match reference_line(&masked) {
             Some((at, target)) => vec![(at, target.to_owned())],
             None => reference_tokens(&masked),
@@ -450,6 +446,20 @@ mod tests {
             normalize_title("inputs outputs")
         );
         assert_ne!(normalize_title("See Also"), normalize_title("See"));
+    }
+
+    #[test]
+    fn inline_code_is_blanked_byte_for_byte_and_an_unclosed_run_is_text() {
+        for (text, masked) in [
+            ("a `é` b", "a      b"),
+            ("``x ` y`` z", "          z"),
+            ("`a` ``b `c`", "    ``b    "),
+            ("open ``x", "open ``x"),
+            ("none", "none"),
+        ] {
+            assert_eq!(mask_inline_code(text), masked);
+            assert_eq!(masked.len(), text.len());
+        }
     }
 
     #[test]

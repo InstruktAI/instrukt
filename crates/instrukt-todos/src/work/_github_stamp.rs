@@ -998,3 +998,46 @@ fn github_err(err: GitHubError) -> WorkError {
 fn app_err(err: instrukt_core::github::AppError) -> WorkError {
     WorkError::refused(format!("GitHub App error: {err}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        combined_comment_text_digest, comment_text_digest, digest_short_prefix,
+        verify_observed_trigger_and_cited,
+    };
+
+    const TRIGGER: (&str, &str) = ("issue-comment:2", "Please record the approval above.");
+    const CITED: (&str, &str) = ("issue-comment:1", "Approved.");
+
+    /// Checks a decision that cites [`CITED`] in a turn whose [`TRIGGER`] was
+    /// delivered as `delivered`.
+    fn check(delivered: &str, digest: Option<&str>) -> Result<(), String> {
+        verify_observed_trigger_and_cited(
+            TRIGGER.0,
+            TRIGGER.1,
+            delivered,
+            CITED.0,
+            CITED.1,
+            Some(CITED.1),
+            digest,
+        )
+        .map_err(|refusal| refusal.to_string())
+    }
+
+    #[test]
+    fn a_cited_comment_decides_when_the_agent_read_both_texts_as_they_stand() {
+        assert_eq!(check(TRIGGER.1, None), Ok(()));
+    }
+
+    #[test]
+    fn a_trigger_edited_after_delivery_needs_the_digest_of_both_texts() {
+        insta::assert_snapshot!("edited-trigger", check("Wait.", None).unwrap_err());
+        let cited = comment_text_digest(CITED.1);
+        insta::assert_snapshot!(
+            "digest-of-the-cited-text-alone",
+            check("Wait.", Some(digest_short_prefix(&cited))).unwrap_err()
+        );
+        let both = combined_comment_text_digest(TRIGGER.0, TRIGGER.1, CITED.0, CITED.1);
+        assert_eq!(check("Wait.", Some(digest_short_prefix(&both))), Ok(()));
+    }
+}

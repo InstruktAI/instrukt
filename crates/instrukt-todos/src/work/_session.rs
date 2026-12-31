@@ -67,8 +67,6 @@ pub(crate) struct Session<'w> {
     /// it.
     target: Option<TodoId>,
     pub now: Timestamp,
-    /// The project's default branch.
-    pub base: String,
     /// Local items whose recovery window expired when the session opened.
     pub purged: Vec<TodoSlug>,
     /// Documentation files this command rewrote in the working tree.
@@ -130,7 +128,6 @@ impl<'w> Session<'w> {
         if !purge {
             items.retain(|it| !past_recovery(&it.record, now));
         }
-        let base = github::default_branch(&project.root)?;
         let bases = items
             .iter()
             .map(|item| (item.record.id.clone(), item.clone()))
@@ -144,7 +141,6 @@ impl<'w> Session<'w> {
             bases,
             target: None,
             now,
-            base,
             purged: Vec::new(),
             docs_changed: Vec::new(),
             pending_transfer: None,
@@ -154,6 +150,12 @@ impl<'w> Session<'w> {
             session.purge()?;
         }
         Ok((session, api_url, repository))
+    }
+
+    /// The project's default branch, asked of git by the few operations that
+    /// need it rather than whenever a record is opened.
+    pub(super) fn default_branch(&self) -> Result<String, git::GitError> {
+        github::default_branch(&self.project.root)
     }
 
     /// Reloads current local items from SQLite without purging, refreshing

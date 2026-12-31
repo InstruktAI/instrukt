@@ -1034,6 +1034,13 @@ mod tests {
     }
 
     #[test]
+    fn the_shipped_builder_may_not_alert_the_operator() {
+        let shipped = Agents::parse("schema_version: 5\n").unwrap();
+        let builder = shipped.capabilities("builder").unwrap();
+        assert!(!builder.admits(crate::capabilities::Action::OperatorAlert, true));
+    }
+
+    #[test]
     fn shipped_todo_owner_uses_high_effort_and_prunes_retired_conveyor_roles() {
         let shipped = Agents::parse("schema_version: 5\n").unwrap();
         for retired in [

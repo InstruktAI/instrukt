@@ -1,0 +1,7 @@
+---
+source: crates/instrukt-todos/tests/github-record/mentions.rs
+expression: "said.join(\"\\n\")"
+---
+Todo `held` is currently on hold (waiting), so its agent was not woken. Remove the `on-hold` label or release the hold to resume.
+Todo `group` is a parent group (structural holder) with no agent of its own; continue on its child issues: #4 (`first-child`), #5 (`second-child`).
+Todo `finalized` is finalized and awaiting integration, so its agent was not woken.

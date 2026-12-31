@@ -1,0 +1,12 @@
+---
+source: crates/instrukt-cli/tests/cases/github-record.rs
+expression: "answered.replace(&format!(\"#{}\", issue_number(&project, \"child\")),\n\"#<issue of child>\")"
+---
+issue: @outsider This agent answers project collaborators with write access only.
+pull request: @outsider This agent answers project collaborators with write access only.
+held: Todo `held` is currently on hold (a release), so its agent was not woken. Remove the `on-hold` label or release the hold to resume.
+parked: Todo `parked` is parked in the icebox, so its agent was not woken. Reactivate the todo first.
+group: Todo `group` is a parent group (structural holder) with no agent of its own; continue on its child issues: #<issue of child> (`child`).
+waiting: Todo `waiting` is waiting on undelivered prerequisites (mentioned), so its agent was not woken.
+unstarted: Todo `unstarted` (feature) has not been picked up yet because `runner.autostart` withholds automatic pickup, so its agent was not woken.
+approved: Todo `approved` is an approved task; its execution is governed by task pickup and timing, so its agent was not woken by mention.

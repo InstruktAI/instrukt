@@ -461,8 +461,6 @@ pub enum PublicationError {
     },
     #[error("cannot find the primary worktree of the repository at {}", dir.display())]
     NoPrimaryWorktree { dir: PathBuf },
-    #[error("cannot tell the default branch of the repository at {}", dir.display())]
-    NoDefaultBranch { dir: PathBuf },
     #[error("the default branch `{branch}` has no commit in {}", dir.display())]
     MainHasNoCommit { dir: PathBuf, branch: String },
     #[error("git returned no content for {path} ({object})")]

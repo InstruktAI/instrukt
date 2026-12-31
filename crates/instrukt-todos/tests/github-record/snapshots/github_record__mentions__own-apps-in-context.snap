@@ -1,0 +1,9 @@
+---
+source: crates/instrukt-todos/tests/github-record/mentions.rs
+expression: read(&thread.handed_over())
+---
+issue_comments by alice: @instruktai-author all of it?
+  instruktai[bot] (instrukt): Written by an own App.
+  instruktai-author[bot] (instrukt): Written by an own App.
+  instruktai-reviewer[bot] (instrukt): Written by an own App.
+  alice: Written by a collaborator.

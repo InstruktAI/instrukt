@@ -1,0 +1,9 @@
+---
+source: crates/instrukt-todos/src/work/_github_stamp.rs
+expression: "check(\"Wait.\", Some(digest_short_prefix(&cited))).unwrap_err()"
+---
+stale `--comment-digest` `7e0019a3769b` for triggering `issue-comment:2` and cited `issue-comment:1`; current admitted texts (`--comment-digest 862fe7169c78`):
+triggering `issue-comment:2`:
+Please record the approval above.
+cited `issue-comment:1`:
+Approved.

@@ -116,11 +116,14 @@ pub(super) struct Entry {
 
 /// Every structured reference entry of `lines`, in order.
 pub(super) fn entries(lines: &[_text::Line<'_>]) -> Vec<Entry> {
-    let headings = _text::headings(lines);
+    let mut headings = _text::headings(lines)
+        .into_iter()
+        .filter(|heading| heading.level <= 2)
+        .peekable();
     let mut section = None;
     let mut out = Vec::new();
     for (index, line) in lines.iter().enumerate() {
-        if let Some(heading) = headings.iter().find(|h| h.line == index && h.level <= 2) {
+        if let Some(heading) = headings.next_if(|heading| heading.line == index) {
             section = match (
                 heading.level,
                 _text::normalize_title(&heading.title).as_str(),

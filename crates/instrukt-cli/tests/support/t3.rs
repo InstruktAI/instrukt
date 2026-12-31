@@ -31,7 +31,9 @@ pub struct ClaimedAttachment {
 const SCRIPT: &str = r###"#!__PYTHON__
 import fcntl, hashlib, json, os, pathlib, sqlite3, subprocess, sys, time
 from typing import TypedDict
-root=pathlib.Path('__STATE__')
+# The state is found from the script's own place, so the text is the same in
+# every test: macOS assesses a program it has not seen before it runs it.
+root=pathlib.Path(sys.argv[0]).absolute().parent.parent/'t3-state'
 root.mkdir(parents=True,exist_ok=True)
 args=sys.argv[1:]
 with (root/'calls').open('a') as f: f.write(' '.join(args)+'\n')
@@ -506,14 +508,12 @@ impl FakeT3 {
             &script,
             // The interpreter is named in full: a test may run instrukt
             // with an empty `PATH`, and T3 still answers.
-            SCRIPT
-                .replace("__STATE__", &state.display().to_string())
-                .replace(
-                    "__PYTHON__",
-                    &crate::common::tool_executable("python3")
-                        .display()
-                        .to_string(),
-                ),
+            SCRIPT.replace(
+                "__PYTHON__",
+                &crate::common::tool_executable("python3")
+                    .display()
+                    .to_string(),
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();

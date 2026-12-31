@@ -519,7 +519,8 @@ pub fn synchronize_main(
     let Some(remote) = &observed.remote_main else {
         return Ok(MainSyncOutcome::UpToDate);
     };
-    let branch = git::default_branch(root, CANONICAL_REMOTE)?;
+    // The branch `remote_main` was read from, whatever fetching it changed.
+    let branch = observed.canonical_branch.as_str();
     let local = git::run(
         root,
         ["rev-parse", "--verify", &format!("refs/heads/{branch}")],

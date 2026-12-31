@@ -1,0 +1,8 @@
+---
+source: crates/instrukt-todos/tests/github-record/mentions.rs
+expression: read(&thread.handed_over())
+---
+pr_reviews by alice: @instruktai-author a review.
+  alice: Before the review.
+  alice: An earlier review.
+pr_review_comments by alice: @instruktai-author a line.
