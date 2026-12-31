@@ -2694,16 +2694,11 @@ fn exchange_code_via_rmcp(
 ) -> Result<OAuthTokenResponse, String> {
     let mut manager = _discover::auth_manager(server_url, auth).map_err(|e| e.to_string())?;
     let state_store = InMemoryStateStore::new();
-    let stored_state: StoredAuthorizationState = serde_json::from_value(json!({
-        "pkce_verifier": code_verifier,
-        "csrf_token": csrf_key,
-        "expected_issuer": pin.issuer(),
-        "require_issuer": pin.kind() == IssuerProofKind::NamedReturn,
-        "created_at": u64::try_from(Timestamp::now().as_second()).unwrap_or(0),
-        "requested_scopes": [],
-    }))
-    .map_err(|error| format!("failed to prepare PKCE authorization state: {error}"))?;
     manager.set_state_store(state_store.clone());
+    // Instrukt enforces its own fail-closed issuer-proof pin (`NamedReturn`
+    // requires `iss`; `SignedReturn` already verified the signed ID token;
+    // `Accepted` reflects explicit `sign_in.accept_return_without_issuer`).
+    manager.set_allow_missing_response_issuer(pin.kind() != IssuerProofKind::NamedReturn);
     manager
         .configure_client(oauth_client_config(registration, client_secret))
         .map_err(|error| {
@@ -2712,6 +2707,16 @@ fn exchange_code_via_rmcp(
                 _http::sanitize_auth_error(&error)
             )
         })?;
+    let token_endpoint = oauth2::TokenUrl::new(auth.metadata.token_endpoint.clone())
+        .map(|url| url.to_string())
+        .map_err(|error| format!("invalid token endpoint URL: {error}"))?;
+    let stored_state = StoredAuthorizationState::new_with_expected_issuer(
+        &oauth2::PkceCodeVerifier::new(code_verifier.to_owned()),
+        &oauth2::CsrfToken::new(csrf_key.to_owned()),
+        Some(pin.issuer().to_owned()),
+        pin.kind() == IssuerProofKind::NamedReturn,
+    )
+    .with_token_endpoint(Some(token_endpoint));
     _http::run_async(server_url, async {
         state_store
             .save(csrf_key, stored_state)
@@ -2995,12 +3000,20 @@ fn refresh_via_rmcp(
             ));
         }
     };
+    let stored_issuer = if auth.metadata.issuer.is_some() {
+        Some(registration.issuer.clone())
+    } else {
+        oauth2::TokenUrl::new(auth.metadata.token_endpoint.clone())
+            .ok()
+            .map(|url| url.to_string())
+    };
     let stored = StoredCredentials::new(
         registration.client_id.clone(),
         Some(seed_token),
         Vec::new(),
         None,
-    );
+    )
+    .with_issuer(stored_issuer);
     manager.set_credential_store(cred_store.clone());
     if let Err(error) = manager.configure_client(oauth_client_config(registration, client_secret)) {
         return RefreshOutcome::Failed(format!(

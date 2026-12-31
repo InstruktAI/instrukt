@@ -354,18 +354,22 @@ async fn open_session(
         .as_deref()
         .is_some_and(|version| PROTOCOL_VERSIONS.contains(&version))
     {
-        let version = answered.unwrap_or_else(|| "none".to_owned());
+        let version = answered.as_deref().unwrap_or("none");
         let _ = running.cancel().await;
-        return Err(McpError::Server {
-            server: server.to_owned(),
-            cause: format!(
-                "it answers protocol version {version}, and instrukt speaks {}",
-                PROTOCOL_VERSIONS.join(", ")
-            ),
-        });
+        return Err(unspoken_protocol_version_error(server, version));
     }
 
     Ok(running)
+}
+
+fn unspoken_protocol_version_error(server: &str, version: &str) -> McpError {
+    McpError::Server {
+        server: server.to_owned(),
+        cause: format!(
+            "it answers protocol version {version}, and instrukt speaks {}",
+            PROTOCOL_VERSIONS.join(", ")
+        ),
+    }
 }
 
 fn convert_tool(server: &str, tool: rmcp::model::Tool) -> Result<Tool, McpError> {
@@ -421,6 +425,20 @@ fn map_init_error(server: &str, url: &str, error: ClientInitializeError) -> McpE
         };
     }
     match error {
+        ClientInitializeError::NoCompatibleProtocolVersion {
+            server_supported, ..
+        } => {
+            let version = if server_supported.is_empty() {
+                "none".to_owned()
+            } else {
+                server_supported
+                    .iter()
+                    .map(ProtocolVersion::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            unspoken_protocol_version_error(server, &version)
+        }
         ClientInitializeError::JsonRpcError(rpc) => McpError::Server {
             server: server.to_owned(),
             cause: format_rpc_error(&rpc),
@@ -594,5 +612,48 @@ mod tests {
         assert_eq!(client_b.key.scope, "https://mcp.example.test");
         assert_eq!(client_b.key.caller, "mcp.call");
         assert_ne!(client_a.key, client_b.key);
+    }
+
+    #[test]
+    fn map_init_error_reports_instrukt_protocol_versions_on_incompatible_version() {
+        let future: ProtocolVersion = serde_json::from_value(serde_json::json!("2099-01-01"))
+            .expect("valid protocol version string");
+        let err = map_init_error(
+            "future",
+            "https://mcp.example.test/v1",
+            ClientInitializeError::NoCompatibleProtocolVersion {
+                client_supported: ProtocolVersion::KNOWN_VERSIONS.to_vec(),
+                server_supported: vec![future],
+            },
+        );
+        match err {
+            McpError::Server { server, cause } => {
+                assert_eq!(server, "future");
+                assert_eq!(
+                    cause,
+                    "it answers protocol version 2099-01-01, and instrukt speaks 2025-11-25, 2025-06-18, 2025-03-26"
+                );
+            }
+            other => panic!("expected McpError::Server, got {other:?}"),
+        }
+
+        let empty = map_init_error(
+            "future",
+            "https://mcp.example.test/v1",
+            ClientInitializeError::NoCompatibleProtocolVersion {
+                client_supported: ProtocolVersion::KNOWN_VERSIONS.to_vec(),
+                server_supported: Vec::new(),
+            },
+        );
+        match empty {
+            McpError::Server { server, cause } => {
+                assert_eq!(server, "future");
+                assert_eq!(
+                    cause,
+                    "it answers protocol version none, and instrukt speaks 2025-11-25, 2025-06-18, 2025-03-26"
+                );
+            }
+            other => panic!("expected McpError::Server, got {other:?}"),
+        }
     }
 }
