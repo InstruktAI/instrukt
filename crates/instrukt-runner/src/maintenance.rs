@@ -320,9 +320,17 @@ impl LocalStanding {
             let served = instrukt_core::config::served(home);
             match served.as_deref() {
                 Some(admitted) => crate::anomaly::alert_publication_scope(home, admitted.global()),
-                None => instrukt_core::config::Configuration::load_global(home)
-                    .map(|config| crate::anomaly::alert_publication_scope(home, &config))
-                    .unwrap_or(EventScope::Local),
+                None => match instrukt_core::config::Configuration::load_global(home) {
+                    Ok(config) => crate::anomaly::alert_publication_scope(home, &config),
+                    Err(error) => {
+                        tracing::warn!(
+                            event = "disk_headroom_alert_scope_config_load_failed",
+                            %error,
+                            "global configuration unreadable while choosing disk headroom alert scope; defaulting to local"
+                        );
+                        EventScope::Local
+                    }
+                },
             }
         } else {
             EventScope::Local

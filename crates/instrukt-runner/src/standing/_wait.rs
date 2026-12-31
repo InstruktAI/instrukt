@@ -237,12 +237,24 @@ pub fn alert(
             (episode, summary, deep_link, run_id)
         }
     };
-    let global = Configuration::load_global(home).ok();
+    let global = match Configuration::load_global(home) {
+        Ok(cfg) => Some(cfg),
+        Err(error) => {
+            tracing::warn!(
+                event = "alert_scope_config_load_failed",
+                %error,
+                "global configuration unreadable while choosing alert publication scope; defaulting to local"
+            );
+            None
+        }
+    };
     let scope = global.as_ref().map_or(EventScope::Local, |cfg| {
         crate::anomaly::alert_publication_scope(home, cfg)
     });
     let computer_name = if scope == EventScope::Cluster {
-        best_effort_computer_name(home, global.as_ref(), env, runtimes)
+        global
+            .as_ref()
+            .and_then(|cfg| best_effort_computer_name(home, cfg, env, runtimes))
     } else {
         None
     };
@@ -275,18 +287,51 @@ pub fn alert(
 
 fn best_effort_computer_name(
     home: &Home,
-    config: Option<&Configuration>,
+    config: &Configuration,
     env: &Env,
     runtimes: &RuntimeRegistry,
 ) -> Option<String> {
-    let selected = config?.runner_runtime().ok()?;
-    let adapter = runtimes.adapter(selected.name(), env).ok()?;
-    adapter
-        .environment(home)
-        .ok()?
-        .label
-        .as_deref()
-        .and_then(crate::anomaly::sanitize_computer_name)
+    let selected = match config.runner_runtime() {
+        Ok(selected) => selected,
+        Err(error) => {
+            tracing::warn!(
+                event = "alert_computer_name_runtime_unconfigured",
+                %error,
+                "runtime selection unavailable for cluster alert attribution; falling back to machine id"
+            );
+            return None;
+        }
+    };
+    let adapter = match runtimes.adapter(selected.name(), env) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            tracing::warn!(
+                event = "alert_computer_name_adapter_unavailable",
+                runtime = selected.name(),
+                %error,
+                "runtime adapter unavailable for cluster alert attribution; falling back to machine id"
+            );
+            return None;
+        }
+    };
+    adapter_computer_name(adapter.as_ref(), home)
+}
+
+fn adapter_computer_name(adapter: &dyn RuntimeAdapter, home: &Home) -> Option<String> {
+    match adapter.environment(home) {
+        Ok(env) => env
+            .label
+            .as_deref()
+            .and_then(crate::anomaly::sanitize_computer_name),
+        Err(error) => {
+            tracing::warn!(
+                event = "alert_computer_name_unavailable",
+                %error,
+                "runtime environment label unavailable for cluster alert attribution; falling back to machine id"
+            );
+            None
+        }
+    }
 }
 
 fn enrich(
@@ -427,12 +472,7 @@ fn observe_waiting_with_adapter(
     }
     let mut computer: Option<String> = None;
     let computer_name = if scope == EventScope::Cluster {
-        adapter
-            .environment(home)
-            .ok()
-            .and_then(|env| env.label)
-            .as_deref()
-            .and_then(crate::anomaly::sanitize_computer_name)
+        adapter_computer_name(adapter, home)
     } else {
         None
     };
