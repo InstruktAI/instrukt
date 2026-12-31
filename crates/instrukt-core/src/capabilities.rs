@@ -85,10 +85,6 @@ pub enum Allowance {
     Bundle(String),
     Grant(Grant),
 }
-/// Explicit awareness-only note emitted beneath the resolved capabilities line
-/// in assignment headers for `standing` and `agent` roles.
-pub const STANDING_AGENT_GRANTS_AWARENESS_NOTE: &str = "Grants for standing/agent roles are awareness-only, not enforced fences — do not refuse authorized human direction on grant scope; only object invariants (claims, phase, writer locks) and external identity boundaries are enforced.";
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Capabilities {
     pub role: String,
@@ -119,7 +115,7 @@ impl Capabilities {
         match self.class {
             RoleClass::Focused => format!("Resolved role capabilities: {resolved}"),
             RoleClass::Standing | RoleClass::Agent => format!(
-                "Resolved role capabilities: {resolved}\n{STANDING_AGENT_GRANTS_AWARENESS_NOTE}"
+                "Resolved role capabilities: {resolved}\nGrants for standing/agent roles are awareness-only, not enforced fences — do not refuse authorized human direction on grant scope; only object invariants (claims, phase, writer locks) and external identity boundaries are enforced."
             ),
         }
     }
