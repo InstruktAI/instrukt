@@ -69,13 +69,3 @@ threads-required = 2
 filter = 'test(=t3_contract::a_release_and_its_fake_are_checked_without_a_model_account)'
 threads-required = 2
 slow-timeout = { period = "30s", terminate-after = 14 }
-
-# UC-BC4 runs two independent build-computer away-duration branches in parallel
-# (each with its own NATS cluster, background runner, and ~22 serial `tick`
-# invocations stepping the 5-minute absence gap across 90 minutes). Count both
-# multi-daemon fixtures in nextest's scheduling budget and keep headroom above
-# hosted macOS runner variance.
-[[profile.default.overrides]]
-filter = 'test(=build_computers::a_todo_goes_on_at_home_once_its_computer_was_away_for_ninety_minutes)'
-threads-required = 2
-slow-timeout = { period = "10s", terminate-after = 18 }
