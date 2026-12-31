@@ -428,15 +428,11 @@ fn map_init_error(server: &str, url: &str, error: ClientInitializeError) -> McpE
         ClientInitializeError::NoCompatibleProtocolVersion {
             server_supported, ..
         } => {
-            let version = if server_supported.is_empty() {
-                "none".to_owned()
-            } else {
-                server_supported
-                    .iter()
-                    .map(ProtocolVersion::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
+            let version = server_supported
+                .iter()
+                .map(ProtocolVersion::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
             unspoken_protocol_version_error(server, &version)
         }
         ClientInitializeError::JsonRpcError(rpc) => McpError::Server {
