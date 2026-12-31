@@ -48,6 +48,7 @@ Compressed sections (headed by document name) hold rules, not prose: `MUST` requ
 - fast vs shared: a feature's own mechanism builds quicker than extending a home; the cost arrives with the next feature.
 - uniform vs native: inside a todo the runtime already carries the work between an orchestrator and its workers; events do not replace it.
 
+- project/instrukt/policy/test-design: Read before designing, writing, moving or reviewing any test in this repository: the four questions that settle where a test belongs, what it may start, share and wait for, and its time budget. — `instrukt docs get project/instrukt/policy/test-design`
 - project/instrukt/spec/verification-substrate: Live verification substrate for instrukt — archetype classification (Rust CLI/daemon/orchestrator), real surfaces, Docker-free isolated-root primitive, concurrency cap, and declared blind spots. — `instrukt docs get project/instrukt/spec/verification-substrate`
 - project/instrukt/policy/reliability-checklist: Diff-triggered live verification checks for instrukt born solely from confirmed real occurrences with auditable evidence, governed by sdlc/policy/live-verification. — `instrukt docs get project/instrukt/policy/reliability-checklist`
 - project/instrukt/spec/codebase-sweep-focus: Project extension-point fill for sdlc/procedure/codebase-sweep: instrukt-specific cross-cutting invariants, low-churn census targets, and crate-level Tier 2 partition hints. — `instrukt docs get project/instrukt/spec/codebase-sweep-focus`

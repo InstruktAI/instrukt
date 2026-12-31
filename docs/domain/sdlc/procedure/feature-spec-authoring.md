@@ -135,7 +135,13 @@ context's contract is a plain citation of its spec by id.
    (`general/policy/snippet-value-contract`) and is not authored; this
    context's contribution is one sentence in its prose with the owner's id, or
    its own use case whose `Then` clauses assert only what this context decides.
-   A mega-scenario whose `Then` clauses assert unrelated rules splits. There is
+   A mega-scenario whose `Then` clauses assert unrelated rules splits.
+   Every promised outcome is checked by the use case's one test
+   (`sdlc/policy/testing`, rule 8), so a scenario that walks through each
+   condition of a decision forces one long test. State such a decision once as a
+   rule in the spec's prose, where its owner's tests cover each condition, and
+   let the scenario show one situation in which the person meets its result.
+   There is
    no numeric cap; the prepare lanes prune scenario floods by these rules, not
    by arithmetic.
 
