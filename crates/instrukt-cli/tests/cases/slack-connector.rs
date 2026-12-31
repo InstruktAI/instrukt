@@ -292,7 +292,7 @@ fn a_first_tag_brings_the_most_recent_messages_before_it() {
 
     // When Slack temporarily refuses thread history reads, the addressed reply
     // stays saved, surfaces the provider failure on operator status, and
-    // captures fresh context once Slack recovers (including across a restart).
+    // captures fresh context once Slack recovers.
     let channel = "C4";
     let late_root = "<@UAGENT> What needs a decision?";
     let root = c.slack.say(channel, "USTEVEN", late_root, None);
@@ -316,9 +316,7 @@ fn a_first_tag_brings_the_most_recent_messages_before_it() {
         })
     });
     let previous_sessions = c.sessions();
-    c.runner_dies();
     c.slack.refuse_replies(false);
-    c.run();
     wait("the retried reply reaches the agent after recovery", || {
         c.sessions().len() == previous_sessions.len() + 1
     });

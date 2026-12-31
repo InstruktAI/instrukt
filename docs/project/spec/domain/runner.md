@@ -1375,7 +1375,16 @@ asks, over the cluster NATS endpoint configured on the asking computer
 server), and waits for all their answers together. A consumer asks with a
 deadline of at most 120 seconds; the wait ends when every computer asked has
 answered or the deadline passes, whichever comes first, and no timeout of the
-connection ends it sooner. Each kind travels on its own per-computer queue, so
+connection ends it sooner. A consumer that supplies the membership record it
+read and its own current time does not wait that long for a computer that is
+away: one whose entry was last written more than five minutes before that
+time, while a running member writes it at least once a minute. Such a computer
+is asked like any other and its answer counts whenever it arrives within the
+wait, but it holds the wait up for no more than the query's first ten seconds:
+after them the wait ends as soon as every computer that is not away has
+answered. A computer whose last-seen time is unknown or
+later than the asking computer's time, or that has no entry, is not taken to
+be away. Each kind travels on its own per-computer queue, so
 a computer meets only the requests of the kinds it answers, and a build that
 does not know a kind never takes one of its requests. A request waits on the
 cluster endpoint until its computer takes it, also when that computer is not
@@ -1435,6 +1444,8 @@ the query observed instead:
   while it was sent.
 - **The store failed while the answer was awaited.**
 - **No answer before the wait ended.**
+- **Away:** no answer before the wait ended, and the computer was away when it
+  was asked.
 - **Incompatible protocol or missing required capability:** the runner refused
   the interaction fail closed, carrying the safe diagnostic context and, where
   protocol versions or missing capabilities determine it, whether the local

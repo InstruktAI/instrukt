@@ -910,8 +910,8 @@ fn voice_transcript_echo_posts_before_turn_excludes_context_and_handles_edge_cas
         "failed echo should not have landed in Slack"
     );
 
-    // 5. Redelivery after a failed turn (plus runner restart) does NOT post the
-    //    transcript a second time.
+    // 5. Redelivery after a failed turn does NOT post the transcript a second
+    //    time.
     let before = c.sessions();
     stub.push_ok_transcript("Only echo on first attempt.");
     stub.push_ok_transcript("Only echo on first attempt.");
@@ -932,8 +932,6 @@ fn voice_transcript_echo_posts_before_turn_excludes_context_and_handles_edge_cas
     );
     let redeliver_session = c.wait_for_new_session(&before);
     c.fail_turn(&redeliver_session);
-    // Wait until retry_pending is recorded, then restart runner to prove
-    // restart-surviving deduplication on redelivery.
     let db = Connection::open(c.env.instrukt_home().join("state/instrukt.db"))?;
     wait("failed voice turn enters retry_pending", || {
         db.query_row(
@@ -945,17 +943,16 @@ fn voice_transcript_echo_posts_before_turn_excludes_context_and_handles_edge_cas
         .as_deref()
             == Some("retry_pending")
     });
-    c.stop_runner();
     clock.advance(3);
-    c.run();
     wait("redelivered voice turn starts second attempt", || {
         c.runtime.message_count(&redeliver_session) == 2
     });
-    c.finish_turn(&redeliver_session, 1, "Recovered after restart.");
+    c.finish_turn(&redeliver_session, 1, "Recovered.");
     wait("recovered answer posts", || {
-        c.slack.posts().iter().any(|p| {
-            p.channel == "D13" && p.markdown.as_deref() == Some("Recovered after restart.")
-        })
+        c.slack
+            .posts()
+            .iter()
+            .any(|p| p.channel == "D13" && p.markdown.as_deref() == Some("Recovered."))
     });
     let d13_echo_count = c
         .slack

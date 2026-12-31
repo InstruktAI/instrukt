@@ -1,6 +1,6 @@
 ---
-source_sha256: 053eee05dc917fda97eda2e0affdc1991e528a34b81d562d5e8d7916273fabc1
-model: gpt-6.3-astra
+source_sha256: 5f6d1bb6106b9197fb29bc786c54f73e07a0ba740518781951ba61e0eda6f918
+model: claude-opus-5-6
 ---
 - MUST load hub-and-spoke placement (`sdlc/principle/documentation-first-development`) and pending mechanics (`general/procedure/doc-snippet-authoring`); concept-name spec at `spec/feature/<context>/<concept-name>.md` in owning context's scope (usually `docs/project/`), never slug-name.
 ### 1. Classify twice
@@ -23,6 +23,7 @@ model: gpt-6.3-astra
 - MUST treat change as semantic if anything bound to old sentence would now judge differently. Revalidate every bound source declaration in same change -- synchronization rejects intermediate state.
 ### 6. Gate volume by falsifiability
 - MUST one falsifiable behavioral rule, one facing, one trigger class per use case. Data variations = examples/outline within it, one test runs one representative row (`sdlc/policy/testing`, rule 8); never table differing outcomes. Split unrelated rules.
+- MUST state a decision that depends on several conditions once as a rule in the spec's prose, its owner's tests covering each condition, and let the scenario show one situation in which the person meets its result -- the use case's one test checks every promised outcome (`sdlc/policy/testing`, rule 8), so walking each condition forces one long test.
 - MUST collapse duplicates corpus-wide: strip actor/surface words from `Then`; same rule -> one owner's scenario regardless of facing, entry point, transport or computer. Prepare lanes prune by these rules; no numeric cap.
 - NEVER restate consumer observation of another context's decision. Cite owner id in one prose sentence about local contribution or write local use case asserting only local decisions.
 ### 7. Mark pending behavior

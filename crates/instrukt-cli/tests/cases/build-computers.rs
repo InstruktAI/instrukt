@@ -211,24 +211,28 @@ fn computers<const N: usize>(project: &Tracked, args: [&str; N]) -> anyhow::Resu
     Ok(String::from_utf8(run.get_output().stdout.clone())?)
 }
 
-/// What the computer `id` answers the third one that would hand it a todo.
-fn offer_of(cluster: &NatsServer, id: &str) -> anyhow::Result<Option<Offer>> {
+/// The third computer, which only asks the others.
+fn asker(cluster: &NatsServer) -> anyhow::Result<Peers> {
     let asker = MachineId::parse(ASKER).context("a machine id")?;
+    Ok(Peers::new(cluster.client_of(ASKER), asker))
+}
+
+/// What the computer `id`, which answers the others, answers the third one
+/// that would hand it a todo. Asked once: it works on one question at a time,
+/// so asking again before its answer only keeps it busy.
+fn offer_of(cluster: &NatsServer, id: &str) -> anyhow::Result<Offer> {
     let question = serde_json::to_vec(&PeerMessage::Offer {
         project: ProjectSlug::parse("demo")?,
         role: RoleName::parse("todo-owner")?,
         repository: None,
         chosen: false,
     })?;
-    let answer = Peers::new(cluster.client_of(ASKER), asker).ask(
+    let answer = asker(cluster)?.ask(
         &MachineId::parse(id).context("a machine id")?,
         question,
-        Duration::from_secs(1),
-    );
-    Ok(answer
-        .ok()
-        .map(|answer| serde_json::from_slice(&answer))
-        .transpose()?)
+        Duration::from_secs(30),
+    )?;
+    Ok(serde_json::from_slice(&answer)?)
 }
 
 /// `instrukt run` on the computer `id` of `project`, once it answers the
@@ -238,10 +242,19 @@ fn answering(cluster: &NatsServer, project: &Tracked, id: &str) -> anyhow::Resul
     let state = RunnerState::new(&home);
     let prior_sweep = ticks::last_sweep(&state)?;
     let runner = fleet::evaluation_runner(&project.env);
+    // A question from before it listens is lost, so this one is repeated: its
+    // answer takes no work, and repeating it holds up nothing.
+    let asker = asker(cluster)?;
+    let computer = MachineId::parse(id).context("a machine id")?;
+    let reach = serde_json::to_vec(&PeerMessage::Reach)?;
     wait_until(
         "answers to other computers",
         Duration::from_secs(30),
-        || offer_of(cluster, id).is_ok_and(|offer| offer.is_some()),
+        || {
+            asker
+                .ask(&computer, reach.clone(), Duration::from_secs(1))
+                .is_ok()
+        },
     );
     wait_until("startup wake settles", Duration::from_secs(30), || {
         ticks::last_sweep(&state)
@@ -941,7 +954,7 @@ fn a_build_computer_cannot_pass_another_linked_one_off_as_its_own() -> anyhow::R
     _links::link(&home.env, &undesignated.env);
     _room::load(&laptop.env, 32, 0.0);
     let honest = answering(&cluster, &laptop, LAPTOP)?;
-    let Some(Offer::Open(mut offer)) = offer_of(&cluster, LAPTOP)? else {
+    let Offer::Open(mut offer) = offer_of(&cluster, LAPTOP)? else {
         anyhow::bail!("the laptop takes no todo");
     };
     drop(honest);
@@ -1247,9 +1260,9 @@ fn a_failed_project_fetch_is_reported_and_waits_before_retrying() -> anyhow::Res
     // code and starts no fetch.
     assert_eq!(
         offer_of(&cluster, LAPTOP)?,
-        Some(Offer::Closed {
+        Offer::Closed {
             reason: "it does not have the project's code".into(),
-        })
+        }
     );
     assert_eq!(write_tokens(), 0);
 
@@ -1638,7 +1651,7 @@ fn unlimited_build_computer_keeps_wire_offer_compatible_and_admits_past_five() -
     _room::load(&home.env, 4, 0.75);
     _room::load(&laptop.env, 16, 0.1);
 
-    let live_offer = offer_of(&cluster, LAPTOP)?.context("expected live offer from laptop")?;
+    let live_offer = offer_of(&cluster, LAPTOP)?;
     let raw: serde_json::Value = serde_json::to_value(&live_offer)?;
     let legacy: LegacyOpenOffer = serde_json::from_value(raw["open"].clone())?;
     assert_eq!(legacy.places, UNLIMITED_PLACES);

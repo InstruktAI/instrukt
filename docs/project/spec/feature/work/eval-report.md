@@ -158,7 +158,8 @@ no cluster connection is configured here or the cluster store cannot be
 reached. One without an answer carries the report's reason for what the
 fleet query observed: that the fleet could not be reached, that its request
 could not be delivered, that the store failed while its answer was awaited,
-that it answered after the wait ends, or that the query was refused as
+that it answered after the wait ends, that it gave no answer and had not been
+seen running for over five minutes, or that the query was refused as
 wire-incompatible
 (`project/instrukt/spec/feature/runner/computer-fleet-compatibility`), naming
 the outdated side or the missing required capability when the refusal
@@ -171,9 +172,11 @@ connection is configured here or the cluster store cannot be reached; when the
 store answers but the membership record cannot be read, the report carries
 that as a limitation of its own and each named computer without an answer
 carries its reason as above. A report covering any other computer waits no longer than
-the fleet query's maximum deadline, 120 seconds; a covered computer whose answer has not
-arrived by then is named as answering after the wait ends, and the report is
-written from the answers it has.
+the fleet query's maximum deadline, 120 seconds, and does not wait that long
+for a computer the membership record shows is away
+(`project/instrukt/spec/domain/runner`, Fleet query and membership). A covered
+computer whose answer has not arrived when the wait ends is named with that
+reason, and the report is written from the answers it has.
 
 ## Use cases
 

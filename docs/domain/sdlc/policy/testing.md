@@ -63,6 +63,10 @@ the authoring session.
 
 4. **Choose the owner and the smallest real boundary that catches the failure.** Name the production mistake and the observable result it would change. Exercise a decision made from ordinary values beside the code that makes it, where the language admits unit tests. Use representative inputs for distinct risks. Skip a proposed check when the compiler, a declaration, a dependency guarantee or an existing test already supplies the same protection, or when there is no distinct credible failure worth maintaining. Required scenario, migration, smoke and live-verification evidence still applies.
 
+   **Settle this before writing the test's code**, for each test: the mistake it catches, the smallest boundary that catches it, what it shares with existing tests, and, for a test of the assembled product, which part of the assembly a smaller test would leave out. Record the answer where the route already records design: the design note, the plan's test evidence, or the commit body.
+
+   **Project extension point:** `project/<slug>/policy/test-design` is a project's own rules for choosing, sharing and bounding the cost of its tests. Where `docs/project/index.yaml` lists it, read it before settling the above and before reviewing a test. Without it, say so in that record and apply this policy alone.
+
    A functional test enters a real caller surface, runs the in-process chain and observes the outcome. It fakes only at process or network boundaries (`sdlc/concept/functional-test-boundary`). Use a full product journey when independently correct components can still deliver a wrong user outcome. A broader fixture needs a failure that would escape a smaller one. Reviewers establish this from the code and assertions.
 5. **Smoke proves wiring, machine-checkably.** A small set of tests assert concrete wiring facts —
    services registered, routes mounted, the bus subscribed, one request flowing end to end. A journey that observes the same wiring failure already provides that proof. A successful startup alone proves too little.

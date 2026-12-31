@@ -3,22 +3,34 @@ description: Instrukt applies the SDLC testing policy with isolated real-binary 
 ---
 # Testing — Policy
 
+## Required reads
+
+- [project/instrukt/policy/test-design](test-design.md)
+
 ## Rules
 
 ### Project scope
 
 This repository applies `sdlc/policy/testing` and adapts the generic Rust
 discipline in `sdlc/policy/rust/testing` to instrukt's CLI and repository
-boundaries.
+boundaries. Which test to write and where it belongs is
+`project/instrukt/policy/test-design`.
 
-- Put fast value decisions and deterministic in-memory interactions in the owning Rust module. Use `crates/<owner>/tests/` for focused integration through a crate's public interface, including tests needing an isolated store, loopback service or subprocess. Keep these out of the fast commit checks. Shared process state and test fixtures must be isolated under parallel execution.
+- Tests that need a store, socket, repository or subprocess stay out of the fast
+  commit checks. Shared process state and test fixtures are isolated under
+  parallel execution.
+
 - Bind each use case at the smallest real caller surface that shows every promised outcome. At a crate's public surface use its spec-mirrored test file. When the outcome depends on the real command, runner, restart or their assembly, use the CLI crate's `crates/instrukt-cli/tests/integration.rs` target and `crates/instrukt-cli/tests/cases/<feature>.rs`. Only that package's tests can locate the built binary. Use isolated tool locations for every such test. Live configuration, agent entrypoints and settings are never test destinations.
 - Logging is isolated through the library's production `INSTRUKT_LOG_DIR`
   variable, set to a per-test directory and shared by subprocesses, hooks,
   background runners and log readers. The logger creates it when writing;
   inspection leaves it absent. Log isolation changes neither `HOME` nor XDG
   bases (`sdlc/policy/testing`).
-- Real-binary tests use no in-process mocks. For GitHub, the only legitimate fake
+- A test that starts the real binary replaces nothing inside it. It runs real git
+  on its own small repository, because the program calls git for its answers and a
+  stand-in would have to behave like git. A test of a decision inside a crate
+  starts no git and receives the answer as a value
+  (`project/instrukt/policy/test-design`). For GitHub, the only legitimate fake
   is a local HTTP server standing in for GitHub's API at the network line;
   the client remains real (`sdlc/concept/functional-test-boundary`). The GitHub
   API address is configurable (`github.api_url`, global layer) so tests and

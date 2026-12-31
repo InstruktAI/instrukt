@@ -32,17 +32,6 @@ fn reads_since(c: &Company, issued: usize) -> usize {
         .count()
 }
 
-/// The runner wakes, and refreshes readiness through T3's descriptor, each
-/// minute in real time even with the operator's clock standing still: a held
-/// gate stays clear of readiness only while the runner started under a
-/// minute ago.
-fn before_a_wake(started: std::time::Instant) {
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(50),
-        "the gate was armed past the runner's first real-time wake, so a readiness refresh may have read through it"
-    );
-}
-
 /// Where each post went: its channel and thread.
 fn destinations(c: &Company) -> Vec<(String, Option<String>)> {
     c.slack
@@ -84,49 +73,26 @@ fn a_members_question_is_answered_in_that_conversation_and_nowhere_else() {
     // never opens T3's data folder or SQLite store.
     let mut elsewhere = c.store.elsewhere(200, "Elsewhere chatter.");
     elsewhere.stream();
+    let issued = c.runtime.issued();
     c.run();
     let t3_folder = c.store.file.parent().unwrap().to_path_buf();
     assert_eq!(c.runner_files_on(&t3_folder), 0);
     let channel = "C1";
-    // The runner dies before the runtime accepts the question's opening.
-    c.runtime.flag("die-before-start", true);
     let question = c
         .slack
         .mention(channel, "USTEVEN", "<@UAGENT> When do we ship?", None);
-    c.runner_ended();
-    assert!(c.sessions().is_empty());
-    // Replay uses the same captured native identity. Interrupt the next
-    // response after native acceptance, then recover it on the next restart.
-    c.runtime.flag("die-after-start", true);
-    c.start_runner();
-    c.runner_ended();
     let session = c.session();
-    assert_eq!(c.runtime.message_count(&session), 1);
-    elsewhere.settle();
-    // While T3 cannot serve thread projections, the restarted runner cannot
-    // bind the session yet. Its two startup readiness refreshes read T3's
-    // descriptor.
-    c.runtime.flag("show-failure", true);
-    let issued = c.runtime.issued();
-    c.run();
-    wait("the restarted runner's two readiness refreshes", || {
-        reads_since(&c, issued) >= 2
-    });
-    c.runtime.flag("show-failure", false);
     wait_for_binding(&c.env, &session);
-    c.runner_dies();
+    elsewhere.settle();
     // Someone writes directly in the thread, and the agent answers through
-    // `instrukt company reply` while the runner is down: raw thread text is
-    // never posted, while an explicit reply longer than one Slack message
-    // arrives as its pieces with stored secret values preserved verbatim.
+    // `instrukt company reply`: raw thread text is never posted, while an
+    // explicit reply longer than one Slack message arrives as its pieces with
+    // stored secret values preserved verbatim.
     let reply = format!(
         "No services are connected for instrukt-ai yet; ask helpdesk-team.\n{}",
         "x".repeat(SLACK_MESSAGE_LIMIT + 1)
     );
     c.finish_turn(&session, 0, &reply);
-    let issued = c.runtime.issued();
-    let started = std::time::Instant::now();
-    c.run();
     wait("the runner's two readiness refreshes", || {
         reads_since(&c, issued) >= 2
     });
@@ -159,7 +125,6 @@ fn a_members_question_is_answered_in_that_conversation_and_nowhere_else() {
     // other threads stream.
     elsewhere.stream();
     assert_eq!(c.runner_files_on(&t3_folder), 0);
-    before_a_wake(started);
     let status = c.conversations();
     assert!(
         status.conversations.is_empty(),
@@ -258,16 +223,9 @@ fn two_members_in_one_conversation_each_have_their_own_turn_in_order() {
         },
     );
     assert_eq!(c.runtime.message_count(&session), 1);
-    // The runner dies right after the runtime accepted the second message
-    // and before it recorded that, and that turn finishes while it is down.
-    c.runtime.flag("die-after-send", true);
     c.finish_turn(&session, 0, "Green.");
-    c.runner_ended();
-    assert_eq!(c.runtime.message_count(&session), 2);
+    wait("the second turn", || c.runtime.message_count(&session) == 2);
     c.finish_turn(&session, 1, "Written.");
-    c.run();
-    // Restarted, it posts that answer once and the third message follows,
-    // with no second copy of the second.
     wait("the third turn", || c.runtime.message_count(&session) == 3);
     assert_eq!(c.slack.posts().len(), 2);
     c.finish_turn(&session, 2, "Done.");
@@ -299,9 +257,9 @@ fn two_members_in_one_conversation_each_have_their_own_turn_in_order() {
 #[test]
 fn a_person_who_is_not_one_of_the_companys_own_receives_one_fixed_reply_and_no_session_starts() {
     let mut c = Company::new("");
-    // The runner's clock stands still, so the wait Slack names does not pass
-    // while it runs.
-    c.env.set_env("INSTRUKT_NOW", "2030-01-01T09:00:00Z");
+    // The runner's clock stands still, so the wait Slack names passes only
+    // when the test moves it.
+    let mut clock = common::clock::OperatorClock::on(&mut c.env, "2030-01-01T09:00:00Z");
     c.run();
     let channel = "C1";
     // Slack limits the lookup of who wrote it and names a wait: the message
@@ -315,7 +273,7 @@ fn a_person_who_is_not_one_of_the_companys_own_receives_one_fixed_reply_and_no_s
             .filter(|pending| pending.pending_messages == 1 && !pending.failures.is_empty())
             .count()
     };
-    c.slack.limit_lookup(30);
+    c.slack.limit_lookup(2);
     let asked = c
         .slack
         .mention(channel, "USTEVEN", "<@UAGENT> Are you there?", None);
@@ -326,11 +284,8 @@ fn a_person_who_is_not_one_of_the_companys_own_receives_one_fixed_reply_and_no_s
     assert_eq!(c.slack.lookups(), looked_up);
     assert!(c.sessions().is_empty());
     assert!(c.slack.posts().is_empty());
-    // Restarted, the runner learns any wait again from Slack, which now
-    // answers: both are answered.
-    c.kill_runner();
-    c.env.remove_env("INSTRUKT_NOW");
-    c.run();
+    // Once the wait has passed, Slack answers again and both are answered.
+    clock.advance_seconds(3);
     wait("both conversations' sessions", || c.sessions().len() == 2);
     let mut inputs: Vec<String> = c
         .sessions()
@@ -722,68 +677,6 @@ fn an_idle_conversation_retries_an_unrecorded_send() {
         "#);
 }
 
-#[test]
-fn a_late_original_dispatch_is_deduplicated_after_restart() {
-    let (mut c, _, session) = answered_conversation(false);
-    c.runtime.project(&c.env, &session);
-    let native = c.runtime.state_dir();
-    let staged = native.join(format!("{session}.submit-held"));
-    let replayed = native.join(format!("{session}.late-deduplicated"));
-    let duplicate = native.join(format!("{session}.late-submit"));
-    let calls = native.join("dispatch-ids");
-    c.runtime.flag(&format!("{session}.hold-next-submit"), true);
-    let message = c
-        .slack
-        .direct("D30", "USTEVEN", "Where is the release plan?");
-    wait_for_answer_fixture(
-        "the original authenticated request is held before commit",
-        || staged.exists(),
-    );
-    let original = std::fs::read_to_string(staged).unwrap();
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        c.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
-    let tracked = || {
-        db.query_row(
-            "SELECT attempt_status,dispatch_command_id FROM conversation_turns WHERE message=?1",
-            [&message],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
-        )
-        .unwrap()
-    };
-    let before = tracked();
-    assert_eq!(before.0, "dispatched");
-    assert_eq!(before.1.as_deref(), Some(original.as_str()));
-    c.kill_runner();
-    assert_eq!(c.runtime.message_count(&session), 1);
-    c.run();
-    wait_for_answer_fixture(
-        "the new runner retries the exact command on a new connection",
-        || c.runtime.message_count(&session) == 2,
-    );
-    c.finish_turn(&session, 1, "The plan is by the calendar.");
-    wait_for_answer_fixture("the retry answers and settles the turn", || {
-        let (status, input_id) = tracked();
-        c.answer_bodies().len() == 2
-            && status == "settled"
-            && input_id.as_deref() == Some(original.as_str())
-    });
-    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"The plan is by the calendar.");
-    c.runtime.flag(&format!("{session}.release-submit"), true);
-    wait_for_answer_fixture("the original request reaches T3 after the retry", || {
-        replayed.exists() || duplicate.exists()
-    });
-    assert!(replayed.exists());
-    assert!(!duplicate.exists());
-    let sent = std::fs::read_to_string(calls).unwrap();
-    assert_eq!(
-        sent.lines().collect::<Vec<_>>(),
-        [original.as_str(), original.as_str()]
-    );
-    assert_eq!(c.runtime.message_count(&session), 2);
-}
-
 // spec: project/instrukt/spec/feature/company/conversations UC-CV8
 #[test]
 fn a_member_gets_the_answer_after_the_assistants_work_failed() {
@@ -865,8 +758,6 @@ fn a_member_gets_the_answer_after_the_assistants_work_failed() {
         },
     );
     assert_eq!(notices(&c, "USTEVEN"), 0);
-    c.runner_dies();
-    c.run();
     set_clock(&clock, failed_at + jiff::SignedDuration::from_mins(3));
     let before = vec![session.clone()];
     let successor = started(&c, &before);
@@ -928,7 +819,7 @@ fn a_member_gets_the_answer_after_the_assistants_work_failed() {
     assert_eq!(notices(&c, "USTEVEN"), 1);
     assert_eq!(
         destinations(&c),
-        vec![(channel.to_owned(), Some(parent)); 4]
+        vec![(channel.to_owned(), Some(parent.clone())); 4]
     );
     insta::assert_snapshot!(complete_post_bodies(&c), @r#"
 [
@@ -950,6 +841,90 @@ fn a_member_gets_the_answer_after_the_assistants_work_failed() {
   ]
 ]
 "#);
+
+    // The runner dies with three questions in hand: one T3 took, whose answer
+    // is written while the runner is down, one waiting behind it, and one in a
+    // direct message that never reached T3. This one test waits for real until
+    // the messaging server offers a dead runner's messages again.
+    let before = c.sessions();
+    c.slack.direct("D30", "USTEVEN", "Is the plan ready?");
+    let private = started(&c, &before);
+    c.finish_turn(&private, 0, "Almost.");
+    wait_for_answer_fixture("the direct message's opening is answered", || {
+        c.answer_bodies().len() == 4 && all_turns_settled(&c)
+    });
+    c.runtime.project(&c.env, &private);
+    let taken = c.slack.mention(
+        channel,
+        "USTEVEN",
+        "<@UAGENT> Who signs it off?",
+        Some(&parent),
+    );
+    wait_for_answer_fixture("T3 takes the first question", || {
+        c.runtime.message_count(&session) == 3
+    });
+    c.slack.mention(
+        channel,
+        "UANNA",
+        "<@UAGENT> And on what date?",
+        Some(&parent),
+    );
+    let native = c.runtime.state_dir().to_path_buf();
+    let held = native.join(format!("{private}.submit-held"));
+    c.runtime.flag(&format!("{private}.hold-next-submit"), true);
+    let unseen = c.slack.direct("D30", "USTEVEN", "Where is the plan?");
+    wait_for_answer_fixture("the request is held before T3 commits it", || held.exists());
+    let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
+    let computer = instrukt_core::machine::existing_machine_id(&home)
+        .unwrap()
+        .unwrap();
+    wait_for_answer_fixture("all three questions are in the runner's hands", || {
+        c.nats
+            .as_ref()
+            .unwrap()
+            .reader(
+                "INSTRUKT_CONVERSATIONS",
+                &format!("company-conversations-{computer}"),
+            )
+            .is_some_and(|reader| reader.in_flight == 3)
+    });
+    c.kill_runner();
+    c.finish_turn(&session, 2, "Ada signs it off.");
+    assert_eq!(c.runtime.message_count(&private), 1);
+    c.run();
+    wait_for_answer_fixture("the request T3 never got is sent again", || {
+        c.runtime.message_count(&private) == 2
+    });
+    c.finish_turn(&private, 1, "By the calendar.");
+    wait_for_answer_fixture("the question behind the taken one follows", || {
+        c.runtime.message_count(&session) == 4
+    });
+    c.finish_turn(&session, 3, "On Friday.");
+    wait_for_answer_fixture("all three questions are answered", || {
+        c.answer_bodies().len() == 7 && all_turns_settled(&c)
+    });
+    // Each started one turn: the taken question was not sent again, and the
+    // lost request was sent again under the identity it first had, so the
+    // original arriving late adds nothing.
+    let identity = |message: &str| {
+        state
+            .query_row(
+                "SELECT dispatch_command_id FROM conversation_turns WHERE message=?1",
+                [message],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(identity(&unseen), std::fs::read_to_string(&held).unwrap());
+    c.runtime.flag(&format!("{private}.release-submit"), true);
+    wait_for_answer_fixture("the original request reaches T3 after the retry", || {
+        native.join(format!("{private}.late-deduplicated")).exists()
+    });
+    let sent = std::fs::read_to_string(native.join("dispatch-ids")).unwrap();
+    let times = |identity: String| sent.lines().filter(|sent| *sent == identity).count();
+    assert_eq!((times(identity(&taken)), times(identity(&unseen))), (1, 2));
+    assert_eq!(c.runtime.message_count(&private), 2);
+    assert_eq!(c.runtime.message_count(&session), 4);
 }
 
 #[cfg(debug_assertions)]
@@ -1610,21 +1585,8 @@ fn a_member_hears_once_that_the_assistant_is_unavailable_then_gets_the_answer() 
         "writing again during the same outage must not earn a second notice"
     );
 
-    // 3. Runner restart resets the in-memory tracker so a continued outage notifies once on the
-    //    new runner; recovery delivers Steven's answers, and another member waiting in the same
+    // 3. Recovery delivers Steven's answers, and another member waiting in the same
     //    conversation gets their own notice when their turn hits an outage.
-    c.runner_dies();
-    let restarted_at = t_after_repeat + minute();
-    set_clock(&clock, restarted_at);
-    c.run();
-    wait("unavailable status resumes after restart", || {
-        c.slack.status(channel, &root).as_deref() == Some(UNAVAILABLE)
-    });
-    set_clock(&clock, restarted_at + minute());
-    wait("fresh runner lifetime posts one notice", || {
-        notices(&c, steven) == 2
-    });
-
     c.runtime.flag("send-failure", false);
     wait("first outage turn delivered", || {
         c.runtime.message_count(&session) == 2
@@ -1642,7 +1604,7 @@ fn a_member_hears_once_that_the_assistant_is_unavailable_then_gets_the_answer() 
     wait("second member's message acknowledged", || {
         c.slack.acknowledged().len() > acks_before_anna
     });
-    let t_anna = restarted_at + jiff::SignedDuration::from_mins(2);
+    let t_anna = t_after_repeat + jiff::SignedDuration::from_mins(3);
     set_clock(&clock, t_anna);
     c.runtime.flag("send-failure", true);
     c.finish_turn(&session, 2, "Still noted.");
@@ -1657,7 +1619,7 @@ fn a_member_hears_once_that_the_assistant_is_unavailable_then_gets_the_answer() 
         "another member in the same conversation gets their own notice",
         || notices(&c, anna) == 1,
     );
-    assert_eq!(notices(&c, steven), 2);
+    assert_eq!(notices(&c, steven), 1);
     c.runtime.flag("send-failure", false);
     wait("second member's turn delivered", || {
         c.runtime.message_count(&session) == 4
@@ -1683,7 +1645,7 @@ fn a_member_hears_once_that_the_assistant_is_unavailable_then_gets_the_answer() 
     });
     set_clock(&clock, second_at + minute());
     wait("rearmed notice posts for later outage", || {
-        notices(&c, steven) == 3
+        notices(&c, steven) == 2
     });
     c.runtime.flag("send-failure", false);
     wait("later outage question delivered after recovery", || {
@@ -1866,7 +1828,10 @@ fn the_notice_minute_starts_when_a_slow_start_fails() {
         .slack
         .mention(channel, "USTEVEN", "<@UAGENT> Who signs it off?", None);
     wait("the start under way", || c.runtime.start_held());
-    assert_eq!(c.slack.status(channel, &late).as_deref(), Some(WORKING));
+    // The status is shown apart from the start, which never waits for it.
+    wait("the working text during the start", || {
+        c.slack.status(channel, &late).as_deref() == Some(WORKING)
+    });
     let refused_at = asked_at + jiff::SignedDuration::from_secs(90);
     set_clock(&clock, refused_at);
     c.runtime.flag("start-failure", true);

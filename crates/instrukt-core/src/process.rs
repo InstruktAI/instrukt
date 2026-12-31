@@ -24,6 +24,10 @@ use std::time::{Duration, Instant};
 use rustix::io::Errno;
 use rustix::process::{Signal, kill_process_group, test_kill_process_group};
 
+mod _exit_notice;
+
+use _exit_notice::ExitNotice;
+
 /// How a command ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finished {
@@ -53,6 +57,10 @@ pub enum ProcessError {
         source: std::io::Error,
     },
 }
+
+/// The first pause between two looks at a command that is about to end, or
+/// whose end the system does not announce.
+const FIRST_PAUSE: Duration = Duration::from_micros(50);
 
 /// The longest pause between two looks at a running command.
 const LONGEST_PAUSE: Duration = Duration::from_millis(50);
@@ -294,18 +302,10 @@ impl<'a> Invocation<'a> {
         let Some(limit) = limit else {
             return group.wait(child).map_err(|source| self.io(source));
         };
-        let mut pause = Duration::from_millis(2);
-        loop {
-            if let Some(status) = group.try_wait(child).map_err(|source| self.io(source))? {
-                return Ok(status);
-            }
-            let now = Instant::now();
-            if now >= limit.deadline {
-                return Err(self.timeout(limit.limit));
-            }
-            std::thread::sleep(pause.min(limit.deadline - now));
-            pause = (pause * 2).min(LONGEST_PAUSE);
-        }
+        group
+            .wait_within(child, limit)
+            .map_err(|source| self.io(source))?
+            .ok_or_else(|| self.timeout(limit.limit))
     }
 
     /// What a reader or writer of the command delivers within its limit.
@@ -638,6 +638,42 @@ impl OwnedProcessGroup {
             self.record_reap(child);
         }
         Ok(status)
+    }
+
+    /// Waits for the direct child of this group until `limit` passes, then
+    /// `None`. The system's notice ends a pause as soon as the child ends; the
+    /// longest pause still holds, so a notice that never comes delays no look.
+    fn wait_within(
+        &self,
+        child: &mut Child,
+        limit: Limit,
+    ) -> std::io::Result<Option<std::process::ExitStatus>> {
+        let mut notice = ExitNotice::watch(self.group.pid)
+            .inspect_err(|error| tracing::debug!(event = "process_exit_unwatched", %error))
+            .ok();
+        let mut pause = FIRST_PAUSE;
+        loop {
+            if let Some(status) = self.try_wait(child)? {
+                return Ok(Some(status));
+            }
+            let left = limit.remaining();
+            if left.is_zero() {
+                return Ok(None);
+            }
+            match &notice {
+                // The end is announced just before the child can be reaped, so
+                // the looks that follow are close together.
+                Some(watched) => {
+                    if watched.ended_within(LONGEST_PAUSE.min(left))? {
+                        notice = None;
+                    }
+                }
+                None => {
+                    std::thread::sleep(pause.min(left));
+                    pause = (pause * 2).min(LONGEST_PAUSE);
+                }
+            }
+        }
     }
 
     #[cfg(target_os = "macos")]
