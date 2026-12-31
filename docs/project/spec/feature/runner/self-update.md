@@ -73,15 +73,16 @@ standing `installation-inspector` agent on that machine.
 - **Present checkout with ineligible hooks:** on an `edge` host with a Rust
   toolchain and a present registered local `instrukt` checkout that fails
   local-build eligibility solely because one or more required hook sections
-  are absent, outdated, damaged, or non-executable, self-update does not
-  silently treat the host as checkout-less. It makes no canonical Git fetch,
-  leaves the checkout working tree untouched, surfaces the condition as a
-  local `install` obstruction in local update standing (naming the affected
-  hooks, their state, and the repair remedy including `instrukt hooks install`),
-  and keeps newer published `edge` releases eligible as fallback. Hosts without
-  a Rust toolchain or without a present matching checkout remain cleanly
-  published-only. Once the hooks are current and executable again, a later due
-  pass admits the checkout normally and clears the obstruction.
+  are absent, outdated, shadowed, misplaced, unparseable, damaged, or
+  non-executable, self-update does not silently treat the host as checkout-less. It makes no
+  canonical Git fetch, leaves the checkout working tree untouched, surfaces
+  the condition as a local `install` obstruction in local update standing
+  (naming the affected hooks, their state, and the repair remedy including
+  `instrukt hooks install`), and keeps newer published `edge` releases eligible
+  as fallback. Hosts without a Rust toolchain or without a present matching
+  checkout remain cleanly published-only. Once the hooks are current and
+  executable again, a later due pass admits the checkout normally and clears
+  the obstruction.
 - **`stable` channel (default):** only published non-draft, non-prerelease
   SemVer releases carrying both `SHA256SUMS` and an uploaded archive for this
   computer's target are eligible. Among eligible releases strictly newer than

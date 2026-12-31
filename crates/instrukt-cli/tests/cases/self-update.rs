@@ -1647,7 +1647,7 @@ fn missing_pre_push_hook_surfaces_local_obstruction_keeps_fallback_and_recovers_
         std::fs::write(
             &path,
             format!(
-                "#!/bin/sh\n# >>> instrukt >>>\ninstrukt hooks run {hook} \"$@\" || true\n# <<< instrukt <<<\n"
+                "#!/bin/sh\n# >>> instrukt >>>\ninstrukt_rc=$?\ninstrukt hooks run {hook} \"$@\" || true\n(exit \"$instrukt_rc\") && true\n# <<< instrukt <<<\n"
             ),
         )?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;

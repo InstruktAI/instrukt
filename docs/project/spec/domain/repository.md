@@ -225,10 +225,38 @@ runner (`project/instrukt/spec/domain/runner`,
     after it the full ref list on stdin.
   - A section never fails the git operation. The `pre-commit` section waits
     for its staging; publication triggers remain detached.
+  - A section preserves the preceding command's exit status `$?` across the
+    section without ending the hook under `set -e` or `set -u`, so hook endings
+    and guards reading `$?` keep the exact result of the developer's own
+    commands.
+  - In a shell hook file, a section is placed before the first top-level
+    complete command that runs `exec` (excluding redirection-only `exec`,
+    functions and subshells) or unconditionally terminates along every path
+    (including top-level `exit`, `exec` command, and exhaustive `if`/`case`
+    blocks), never inside a conditional branch, loop, `case` arm, function,
+    subshell, heredoc or multi-line string, keeping indivisible same-line
+    commands intact; when the hook's own parsed shell commands (excluding
+    comments; external files loaded via `.` or `source` are not read)
+    reference pipeline statuses (`PIPESTATUS` or `pipestatus`), the section is
+    placed before the hook's first top-level command instead so no hook
+    command, function, or `EXIT` trap can have its pipeline statuses
+    overwritten. An existing section preceded by an unconditionally terminating
+    statement is reported as shadowed rather than current, one sitting inside a
+    nested block or following earlier commands in a pipe-status hook is
+    reported as misplaced (stating its actual cause) rather than current, a
+    shell file that cannot be parsed as a whole is reported as unparseable
+    rather than current, and `instrukt hooks install` relocates any shadowed or
+    misplaced section without altering any byte outside instrukt's section
+    (leaving a valid hook untouched and stating why when the misplaced section
+    is the sole command inside a nested shell block whose removal would leave
+    invalid shell syntax).
 - **Identifier:** the hook name within the repository's hooks directory.
 - **Lifecycle:** written by `instrukt hooks install` or `instrukt init`;
-  removed by `instrukt hooks remove`; lost when a hook manager regenerates the
-  file, which `instrukt hooks status` reports.
+  relocated by `instrukt hooks install` when shadowed or misplaced inside a
+  nested block; removed by `instrukt hooks remove`; shadowed by an earlier
+  unconditionally terminating statement, misplaced inside a nested block,
+  unparseable, or lost when a hook manager regenerates the file, all reported
+  by `instrukt hooks status`.
 
 #### Adoption (aggregate)
 

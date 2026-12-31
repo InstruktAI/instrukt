@@ -6,6 +6,8 @@ expression: "std::fs::read_to_string(hook_path(&repo, \"post-merge\")).unwrap()"
 exec 1>&2
 echo merging
 # >>> instrukt >>>
+instrukt_rc=$?
 instrukt hooks run post-merge "$@" || true
+(exit "$instrukt_rc") && true
 # <<< instrukt <<<
 exec other-tool post-merge "$@"

@@ -23,6 +23,7 @@ mod _hook;
 mod _hooks;
 mod _run;
 mod _section;
+mod _shell;
 
 pub use _adoption::{
     GENERATED_FILE, InitPart, InitReport, KEPT_INSTRUCTIONS, KeptInstructions, NotWritten,
@@ -44,4 +45,5 @@ pub use _run::{
     GenerationOutcome, HOOK_WORKER_COMMAND, HookInvocation, HookRunRecord, StagingOutcome,
     SyncOutcome, last_run, repository_key, run_hook, run_hook_worker,
 };
-pub use _section::{SECTION_END, SECTION_START, SectionError, hook_run_line};
+pub use _section::{MisplacedReason, SECTION_END, SECTION_START, SectionError, hook_run_line};
+pub use _shell::{EarlyExit, EarlyExitSite};

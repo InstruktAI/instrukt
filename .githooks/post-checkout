@@ -3,5 +3,7 @@
 # with the installed instrukt as in any adopting repository; it never changes
 # git's result.
 # >>> instrukt >>>
+instrukt_rc=$?
 instrukt hooks run post-checkout "$@" || true
+(exit "$instrukt_rc") && true
 # <<< instrukt <<<

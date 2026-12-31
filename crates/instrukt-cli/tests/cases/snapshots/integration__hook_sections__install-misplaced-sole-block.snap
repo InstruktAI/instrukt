@@ -1,0 +1,11 @@
+---
+source: crates/instrukt-cli/tests/cases/hook-sections.rs
+expression: env.normalized_stdout(&install_out)
+---
+hooks directory: [TMP]/demo/.git/hooks
+pre-commit: not written: [TMP]/demo/.git/hooks/pre-commit has the instrukt section as the only command inside a nested shell block; moving it would leave invalid shell syntax, so instrukt left the file as it is
+post-commit: already current
+post-merge: already current
+post-rewrite: already current
+post-checkout: already current
+pre-push: already current

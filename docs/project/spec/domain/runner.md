@@ -1889,19 +1889,20 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     Checkout maintenance stays separate.
   - Checkout eligibility distinguishes an absent or unrelated registration
     (published-only), a present matching checkout whose required hooks are
-    absent, outdated, damaged, or non-executable (hooks blocked), and an
-    unreadable matching checkout. Scanning scans every admitted project: any
-    eligible matching checkout wins; otherwise a known hook obstruction takes
-    precedence over an unreadable secondary checkout. When a host has no Rust
-    toolchain, a hook-blocked checkout still remains cleanly published-only.
-    When Rust is present, the hook obstruction is recorded as a local `install`
-    failure naming the affected hooks, their condition, and the repair remedy
-    (including `instrukt hooks install`, marker repair, execute permission, or
-    reviewing and committing version-controlled `core.hooksPath` hooks as
-    applicable, without absolute paths or hook file contents), performing zero
-    canonical Git calls, keeping published `edge` fallback eligible, preserving
-    any existing failed-local-revision bookmark without adding a hook bookmark,
-    and preserving any active `converge` or `assessment` failure in standing.
+    absent, outdated, shadowed, misplaced, unparseable, damaged, or
+    non-executable (hooks blocked), and an unreadable matching checkout. Scanning scans every
+    admitted project: any eligible matching checkout wins; otherwise a known
+    hook obstruction takes precedence over an unreadable secondary checkout.
+    When a host has no Rust toolchain, a hook-blocked checkout still remains
+    cleanly published-only. When Rust is present, the hook obstruction is
+    recorded as a local `install` failure naming the affected hooks, their
+    condition, and the repair remedy (including `instrukt hooks install`,
+    marker repair, shell syntax repair, execute permission, or reviewing and
+    committing version-controlled `core.hooksPath` hooks as applicable, without
+    absolute paths or hook file contents), performing zero canonical Git
+    calls, keeping published `edge` fallback eligible, preserving any existing
+    failed-local-revision bookmark without adding a hook bookmark, and
+    preserving any active `converge` or `assessment` failure in standing.
     Post-build revalidation also persists the local `install` obstruction when
     discarding a staged candidate whose checkout lost hook eligibility during
     the build.

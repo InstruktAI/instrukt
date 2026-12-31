@@ -135,6 +135,8 @@ pub(crate) fn format_ineligible_hooks_reason(slug: &ProjectSlug, status: &HooksS
     let mut issues = Vec::new();
     let mut needs_install = false;
     let mut has_damaged = false;
+    let mut has_sole_block = false;
+    let mut has_unparseable = false;
     let mut has_not_executable = false;
 
     for hook in &status.hooks {
@@ -148,6 +150,24 @@ pub(crate) fn format_ineligible_hooks_reason(slug: &ProjectSlug, status: &HooksS
             SectionStatus::Outdated => {
                 states.push("outdated");
                 needs_install = true;
+            }
+            SectionStatus::Shadowed { .. } => {
+                states.push("shadowed");
+                needs_install = true;
+            }
+            SectionStatus::Misplaced(
+                instrukt_core::repository::MisplacedReason::SoleBlockContent,
+            ) => {
+                states.push("misplaced");
+                has_sole_block = true;
+            }
+            SectionStatus::Misplaced(_) => {
+                states.push("misplaced");
+                needs_install = true;
+            }
+            SectionStatus::Unparseable { .. } => {
+                states.push("unparseable");
+                has_unparseable = true;
             }
             SectionStatus::Damaged { .. } => {
                 states.push("damaged");
@@ -174,10 +194,18 @@ pub(crate) fn format_ineligible_hooks_reason(slug: &ProjectSlug, status: &HooksS
     if has_damaged {
         actions.push("inspect `instrukt hooks status`, repair damaged hook markers");
     }
+    if has_sole_block {
+        actions.push(
+            "inspect `instrukt hooks status`, remove or fill the empty shell block around the instrukt section",
+        );
+    }
+    if has_unparseable {
+        actions.push("inspect `instrukt hooks status`, fix unparseable hook shell syntax");
+    }
     if has_not_executable {
         actions.push("restore execute permissions (`chmod +x`)");
     }
-    if needs_install || has_damaged {
+    if needs_install || has_damaged || has_sole_block || has_unparseable {
         actions.push("run `instrukt hooks install` in the checkout");
     }
     let remedy = if actions.is_empty() {
@@ -746,7 +774,7 @@ mod tests {
 
     #[test]
     fn format_ineligible_hooks_reason_names_states_and_remedies_without_paths() {
-        use instrukt_core::repository::{Hook, HookStatus, HooksDir};
+        use instrukt_core::repository::{EarlyExit, Hook, HookStatus, HooksDir};
 
         let slug = ProjectSlug::parse("instrukt").unwrap();
         let make_status = |from_hooks_path: bool, hooks: Vec<HookStatus>| HooksStatus {
@@ -821,5 +849,98 @@ mod tests {
         let empty = format_ineligible_hooks_reason(&slug, &make_status(false, vec![]));
         assert!(empty.contains("no hooks configured"), "{empty}");
         assert!(empty.contains("instrukt hooks install"), "{empty}");
+
+        let shadowed = format_ineligible_hooks_reason(
+            &slug,
+            &make_status(
+                false,
+                vec![make_hook(
+                    Hook::PrePush,
+                    SectionStatus::Shadowed {
+                        line: 4,
+                        kind: EarlyExit::Exit,
+                    },
+                    false,
+                )],
+            ),
+        );
+        assert!(shadowed.contains("pre-push: shadowed"), "{shadowed}");
+        assert!(shadowed.contains("instrukt hooks install"), "{shadowed}");
+        assert!(!shadowed.contains("/private/machine"), "{shadowed}");
+
+        let misplaced = format_ineligible_hooks_reason(
+            &slug,
+            &make_status(
+                false,
+                vec![make_hook(
+                    Hook::PreCommit,
+                    SectionStatus::Misplaced(
+                        instrukt_core::repository::MisplacedReason::NestedBlock,
+                    ),
+                    false,
+                )],
+            ),
+        );
+        assert!(misplaced.contains("pre-commit: misplaced"), "{misplaced}");
+        assert!(misplaced.contains("instrukt hooks install"), "{misplaced}");
+        assert!(!misplaced.contains("syntax"), "{misplaced}");
+        assert!(!misplaced.contains("/private/machine"), "{misplaced}");
+
+        let sole_block = format_ineligible_hooks_reason(
+            &slug,
+            &make_status(
+                false,
+                vec![make_hook(
+                    Hook::PreCommit,
+                    SectionStatus::Misplaced(
+                        instrukt_core::repository::MisplacedReason::SoleBlockContent,
+                    ),
+                    false,
+                )],
+            ),
+        );
+        assert!(sole_block.contains("pre-commit: misplaced"), "{sole_block}");
+        assert!(
+            sole_block.contains("remove or fill the empty shell block around the instrukt section"),
+            "{sole_block}"
+        );
+        assert!(
+            !sole_block.contains("move the instrukt section out"),
+            "{sole_block}"
+        );
+        assert!(
+            sole_block.contains("instrukt hooks install"),
+            "{sole_block}"
+        );
+        assert!(!sole_block.contains("unparseable"), "{sole_block}");
+        assert!(!sole_block.contains("syntax"), "{sole_block}");
+        assert!(!sole_block.contains("/private/machine"), "{sole_block}");
+
+        let unparseable = format_ineligible_hooks_reason(
+            &slug,
+            &make_status(
+                false,
+                vec![make_hook(
+                    Hook::PrePush,
+                    SectionStatus::Unparseable {
+                        reason: "secret syntax text".into(),
+                    },
+                    false,
+                )],
+            ),
+        );
+        assert!(
+            unparseable.contains("pre-push: unparseable"),
+            "{unparseable}"
+        );
+        assert!(
+            unparseable.contains("fix unparseable hook shell syntax"),
+            "{unparseable}"
+        );
+        assert!(
+            unparseable.contains("instrukt hooks install"),
+            "{unparseable}"
+        );
+        assert!(!unparseable.contains("secret syntax text"), "{unparseable}");
     }
 }

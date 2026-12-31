@@ -56,13 +56,34 @@ lint or test hooks; projects keep their own tooling.
   call `instrukt hooks run <hook>`.
 - Never `exec`s a command (never replaces the shell) and never ends the hook,
   so every section after it runs; a redirection-only `exec` is allowed.
+- Preserves the preceding command's exit status `$?` across the section
+  without ending the hook under `set -e` or `set -u`, so an ending or guard
+  that reads `$?` (`exit $?`, bare `exit`, conditional branches on `$?`, or an
+  implicit final exit) keeps the exact result of the developer's own commands.
+  (This applies to top-level sections; a hand-edited section misplaced as the
+  sole command of a trailing `else` or `||` block propagates the preceding
+  branch condition's non-zero status until moved out of the block, and
+  `instrukt hooks status` reports it as misplaced.)
 - **Pre-push stdin.** Git passes pre-push its ref list on stdin, which every
-  section of the hook may need. The pre-push section copies stdin to a
-  temporary file, runs `instrukt hooks run pre-push` with that file on its
-  stdin, then restores the hook's stdin from the file (`exec 0<"$tmp"`) and
-  removes the file. The open descriptor keeps the list readable, so every
+  section of the hook may need. When stdin is already a terminal (for example
+  after `exec < /dev/tty`), the pre-push section skips copying stdin and runs
+  `instrukt hooks run pre-push` with `/dev/null` on its stdin so it neither
+  hangs waiting for terminal input nor consumes terminal input meant for later
+  lines. Otherwise, the pre-push section creates a temporary file and probes
+  that it is readable (`[ -r ... ]`, catching restrictive masks such as
+  `umask 0400`) and writable using POSIX clobber (`>|`, catching full
+  temporary filesystems, `ulimit -f 0`, and `set -C` / `noclobber`) before
+  reading stdin. If creating or probing the temporary file fails, the section
+  skips reading stdin so later sections still receive git's full ref list.
+  Once the probe succeeds, it copies stdin into the temporary file, runs
+  `instrukt hooks run pre-push` with that file on its stdin, restores the
+  hook's stdin from the file (`exec 0<"$tmp"`) only when the copy succeeded,
+  and removes the file. The open descriptor keeps the list readable, so every
   section after it reads the full ref list and nothing stays behind in the
-  temporary directory.
+  temporary directory. (If writing fails partway through copying a large ref
+  list that exceeds remaining free space after the probe succeeded, the
+  section skips restoring stdin from the truncated file, though bytes already
+  read from git's pipe cannot be returned to it.)
 
 ### `instrukt hooks install`
 
@@ -72,11 +93,31 @@ lint or test hooks; projects keep their own tooling.
 - **No file:** creates it, executable, with an interpreter line and the
   section.
 - **A file without the section:** appends the section, leaving every existing
-  line as it was. When the file contains a line that runs `exec`, the section
-  is inserted before the first such line instead, and install reports that it
-  did so.
-- **A file with the section:** replaces the section's content when it
-  differs; otherwise changes nothing. Reinstalling is idempotent.
+  line as it was. When a shell hook file contains a top-level statement that
+  runs `exec` (excluding redirection-only `exec`, functions and subshells) or
+  unconditionally ends the hook along every path (top-level `exit`, `exec`
+  command, or an exhaustive compound statement such as `if`/`elif`/`else` or
+  `case` with a catch-all arm where every branch terminates), the section is
+  inserted before that enclosing top-level complete command — never inside a
+  conditional branch, loop, `case` arm, function, subshell, heredoc or
+  multi-line string, keeping indivisible same-line commands intact — and
+  install reports that it did so. When a shell hook file references pipeline
+  statuses (`PIPESTATUS` or `pipestatus`) in its own parsed shell commands
+  (excluding comments; external files loaded via `.` or `source` are not read),
+  the section is inserted before the hook's first top-level command
+  instead, so no hook command, function, or `EXIT` trap can have its pipeline
+  statuses overwritten. A shell hook file whose syntax cannot be parsed is left
+  untouched and reported with the hook-run line to add.
+- **A file with the section:** replaces the section's content when it differs,
+  and when an earlier top-level statement unconditionally ends or replaces the
+  shell along every path — or the existing section sits inside a nested block
+  or follows earlier commands in a hook that references `PIPESTATUS` /
+  `pipestatus` — relocates the section to its safe top-level position and
+  reports that it did so (or, when the misplaced section is the only command
+  inside a nested shell block so moving it would leave an invalid empty block,
+  leaves the file untouched and explains why without calling the file
+  unparseable or repeating the hook-run line); otherwise changes nothing.
+  Reinstalling is idempotent.
 - Never overwrites a file and never touches a line outside its section, except
   a damaged instrukt marker line, kept as a comment as the repository context's
   hook-section invariants state (`project/instrukt/spec/domain/repository`).
@@ -92,8 +133,17 @@ lint or test hooks; projects keep their own tooling.
 ### `instrukt hooks status`
 
 - Per hook of the table above: the hooks directory in use (and that
-  `core.hooksPath` chose it), and whether the section is current, outdated or
-  absent.
+  `core.hooksPath` chose it), and whether the section is current, outdated,
+  shadowed (preceded by a top-level statement that unconditionally ends or
+  replaces the shell along every path — `exit`, `exec` command, or an
+  exhaustive compound statement — naming that line and that
+  `instrukt hooks install` moves it before that line), misplaced (either inside
+  a nested shell block — naming that `instrukt hooks install` moves it to top
+  level, or when it is the only command inside a nested shell block that the
+  surrounding block must be edited before running `instrukt hooks install` —
+  or following earlier commands in a hook that reads `PIPESTATUS` /
+  `pipestatus` — naming that `instrukt hooks install` moves it before them),
+  unparseable (shell syntax in the hook file could not be parsed), or absent.
 - Reports each section's last run outcome, including a refused sync. The
   outcome belongs to the repository and all its worktrees, and is read
   without reading the repository's configuration, so a finding about a root
@@ -168,6 +218,19 @@ And every line they wrote is kept, the damaged marker kept as a comment
 And they are told which lines were changed and which were kept, with a run line of instrukt's left among theirs named as a duplicate
 And their hook status names the kept damaged marker until they remove it
 And their other hook files are installed as usual
+```
+
+### UC-HK8: A developer whose hook script exits early still runs instrukt's section and sees shadowed sections in status
+
+```gherkin
+Given a developer's repository with an existing shell hook containing a conditional failure guard and an unconditional early exit
+When the developer installs instrukt's hooks and triggers the hook
+Then the conditional failure guard runs before instrukt's section
+And instrukt's section runs before the unconditional early exit
+And removing instrukt's hooks restores the developer's hook file byte for byte
+But when an existing instrukt section appears after an unconditional early exit or exec command
+Then hook status reports the section as shadowed rather than current
+And reinstalling moves the section before that line so hook status reports it current
 ```
 
 ## Known caveats
