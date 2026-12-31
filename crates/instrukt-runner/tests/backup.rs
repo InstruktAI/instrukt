@@ -7,7 +7,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
 use age::secrecy::ExposeSecret as _;
-use instrukt_core::config::{BackupConfig, BackupTime, Env, GLOBAL_SCHEMA_VERSION, SecretValue};
+use instrukt_core::config::{
+    AgeRecipient, BackupConfig, BackupTime, Env, GLOBAL_SCHEMA_VERSION, SecretValue,
+};
 use instrukt_core::fsx::{self, LockGuard};
 use instrukt_core::home::Home;
 use instrukt_core::machine::{MachineId, machine_id};
@@ -23,7 +25,7 @@ type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn backup_config(
     s3: &FakeS3,
-    recipient: age::x25519::Recipient,
+    recipient: AgeRecipient,
     prefix: Option<&str>,
     keep: u32,
 ) -> TestResult<BackupConfig> {
@@ -43,7 +45,7 @@ fn backup_config(
 fn configure_home_backup(
     home: &Home,
     s3: &FakeS3,
-    recipient: &age::x25519::Recipient,
+    recipient: &AgeRecipient,
     notify: Option<&std::path::Path>,
     access_key: &str,
     secret_key: &str,
@@ -75,21 +77,17 @@ fn configure_home_backup(
     Ok(())
 }
 
-fn write_identity_file(
-    dir: &std::path::Path,
-    identity: &age::x25519::Identity,
-) -> TestResult<PathBuf> {
+fn write_identity_file(dir: &std::path::Path, identity: &age::pq::Identity) -> TestResult<PathBuf> {
     let path = dir.join("identity.txt");
     fsx::write(&path, format!("{}\n", identity.to_string().expose_secret()))?;
     fsx::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     Ok(path)
 }
 
-fn encrypt_tar_bytes(tar_bytes: &[u8], recipient: &age::x25519::Recipient) -> TestResult<Vec<u8>> {
+fn encrypt_tar_bytes(tar_bytes: &[u8], recipient: &AgeRecipient) -> TestResult<Vec<u8>> {
     let mut encrypted = Vec::new();
-    let encryptor =
-        age::Encryptor::with_recipients(std::iter::once(recipient as &dyn age::Recipient))
-            .map_err(|err| format!("create age encryptor: {err}"))?;
+    let encryptor = age::Encryptor::with_recipients(std::iter::once(recipient.as_age_recipient()))
+        .map_err(|err| format!("create age encryptor: {err}"))?;
     let age_writer = encryptor.wrap_output(&mut encrypted)?;
     let mut zstd_writer = zstd::stream::write::Encoder::new(age_writer, 3)?;
     zstd_writer.write_all(tar_bytes)?;
@@ -114,8 +112,14 @@ fn validated_key(live_key: &str) -> String {
 #[test]
 fn multipart_upload_and_multipart_copy_work_without_aws_chunked_headers() {
     let mock = FakeS3::start().unwrap();
-    let identity = age::x25519::Identity::generate();
-    let cfg = backup_config(&mock, identity.to_public(), Some("hosts"), 2).unwrap();
+    let identity = age::pq::Identity::generate();
+    let cfg = backup_config(
+        &mock,
+        AgeRecipient::from(identity.to_public()),
+        Some("hosts"),
+        2,
+    )
+    .unwrap();
     let storage = S3Storage::with_thresholds(
         &cfg,
         TransferThresholds {
@@ -164,8 +168,14 @@ fn multipart_upload_and_multipart_copy_work_without_aws_chunked_headers() {
 #[test]
 fn head_mismatch_and_promote_failure_report_errors_without_duplicate_delete() {
     let mock = FakeS3::start().unwrap();
-    let identity = age::x25519::Identity::generate();
-    let cfg = backup_config(&mock, identity.to_public(), Some("hosts"), 2).unwrap();
+    let identity = age::pq::Identity::generate();
+    let cfg = backup_config(
+        &mock,
+        AgeRecipient::from(identity.to_public()),
+        Some("hosts"),
+        2,
+    )
+    .unwrap();
     let storage = S3Storage::new(&cfg);
     let dir = fsx::temp_dir(&tempfile::Builder::new()).unwrap();
     let archive = dir.path().join("small.tar.zst.age");
@@ -190,8 +200,14 @@ fn head_mismatch_and_promote_failure_report_errors_without_duplicate_delete() {
 #[test]
 fn prune_evicts_unvalidated_before_validated_and_cleans_only_own_orphans() {
     let mock = FakeS3::start().unwrap();
-    let identity = age::x25519::Identity::generate();
-    let cfg = backup_config(&mock, identity.to_public(), Some("hosts"), 2).unwrap();
+    let identity = age::pq::Identity::generate();
+    let cfg = backup_config(
+        &mock,
+        AgeRecipient::from(identity.to_public()),
+        Some("hosts"),
+        2,
+    )
+    .unwrap();
     let storage = S3Storage::new(&cfg);
     let own = MachineId::parse("0123456789abcdef").unwrap();
 
@@ -257,11 +273,12 @@ fn pre_and_post_validation_failures_update_bookkeeping_and_notify() {
     let dir = fsx::temp_dir(&tempfile::Builder::new()).unwrap();
     let home = Home::at_user_home(dir.path().to_path_buf());
     let notify_log = dir.path().join("notified.txt");
-    let identity = age::x25519::Identity::generate();
+    let identity = age::pq::Identity::generate();
+    let recipient = AgeRecipient::from(identity.to_public());
     configure_home_backup(
         &home,
         &s3,
-        &identity.to_public(),
+        &recipient,
         Some(&notify_log),
         "AKIA_SECRET_LEAK",
         "TOP_SECRET_VALUE",
@@ -374,17 +391,10 @@ fn pre_and_post_validation_failures_update_bookkeeping_and_notify() {
 fn rejects_raw_secret_key_without_echo_and_unsupported_extension() {
     let dir = fsx::temp_dir(&tempfile::Builder::new()).unwrap();
     let home = Home::at_user_home(dir.path().to_path_buf());
-    let identity = age::x25519::Identity::generate();
+    let identity = age::pq::Identity::generate();
+    let recipient = AgeRecipient::from(identity.to_public());
     let s3 = FakeS3::start().unwrap();
-    configure_home_backup(
-        &home,
-        &s3,
-        &identity.to_public(),
-        None,
-        "AKIA_TEST",
-        "SECRET_TEST",
-    )
-    .unwrap();
+    configure_home_backup(&home, &s3, &recipient, None, "AKIA_TEST", "SECRET_TEST").unwrap();
     let meter = instrukt_outside::CallMeter::new();
 
     // Unsupported extension rejected before HEAD/staging.
@@ -431,18 +441,11 @@ fn rejects_raw_secret_key_without_echo_and_unsupported_extension() {
 fn rejects_symlink_entry_traversal_and_corrupt_sqlite_without_touching_dest() {
     let dir = fsx::temp_dir(&tempfile::Builder::new()).unwrap();
     let home = Home::at_user_home(dir.path().to_path_buf());
-    let identity = age::x25519::Identity::generate();
+    let identity = age::pq::Identity::generate();
+    let recipient = AgeRecipient::from(identity.to_public());
     let id_file = write_identity_file(dir.path(), &identity).unwrap();
     let s3 = FakeS3::start().unwrap();
-    configure_home_backup(
-        &home,
-        &s3,
-        &identity.to_public(),
-        None,
-        "AKIA_TEST",
-        "SECRET_TEST",
-    )
-    .unwrap();
+    configure_home_backup(&home, &s3, &recipient, None, "AKIA_TEST", "SECRET_TEST").unwrap();
     let meter = instrukt_outside::CallMeter::new();
 
     // 1. Archive containing a symlink entry.
@@ -461,7 +464,7 @@ fn rejects_symlink_entry_traversal_and_corrupt_sqlite_without_touching_dest() {
     let key_sym = "0123456789abcdef/instrukt-home.20300106T030000Z.tar.zst.age";
     s3.put_object(
         key_sym,
-        encrypt_tar_bytes(&tar_buf, &identity.to_public()).unwrap(),
+        encrypt_tar_bytes(&tar_buf, &recipient).unwrap(),
         "2030-01-06T03:00:00Z",
     );
 
@@ -503,7 +506,7 @@ fn rejects_symlink_entry_traversal_and_corrupt_sqlite_without_touching_dest() {
     let key_bad_db = "0123456789abcdef/instrukt-home.20300107T030000Z.tar.zst.age";
     s3.put_object(
         key_bad_db,
-        encrypt_tar_bytes(&corrupt_tar, &identity.to_public()).unwrap(),
+        encrypt_tar_bytes(&corrupt_tar, &recipient).unwrap(),
         "2030-01-07T03:00:00Z",
     );
     let opts_db = RestoreOptions {
@@ -531,18 +534,11 @@ fn full_round_trip_live_home_guard_and_alternate_restore() {
     let dir = fsx::temp_dir(&tempfile::Builder::new()).unwrap();
     let home = Home::at_user_home(dir.path().to_path_buf());
     fsx::create_dir_all(home.state_dir()).unwrap();
-    let identity = age::x25519::Identity::generate();
+    let identity = age::pq::Identity::generate();
+    let recipient = AgeRecipient::from(identity.to_public());
     let id_file = write_identity_file(dir.path(), &identity).unwrap();
     let s3 = FakeS3::start().unwrap();
-    configure_home_backup(
-        &home,
-        &s3,
-        &identity.to_public(),
-        None,
-        "AKIA_TEST",
-        "SECRET_TEST",
-    )
-    .unwrap();
+    configure_home_backup(&home, &s3, &recipient, None, "AKIA_TEST", "SECRET_TEST").unwrap();
     let original_secrets = std::fs::read_to_string(home.secrets_file()).unwrap();
     let _mid = machine_id(&home).unwrap();
     let db_path = home.state_db_file();
@@ -673,7 +669,7 @@ fn full_round_trip_live_home_guard_and_alternate_restore() {
     let key_644 = "0123456789abcdef/instrukt-home.20300108T030000Z.tar.zst.age";
     s3.put_object(
         key_644,
-        encrypt_tar_bytes(&permissive_tar, &identity.to_public()).unwrap(),
+        encrypt_tar_bytes(&permissive_tar, &recipient).unwrap(),
         "2030-01-08T03:00:00Z",
     );
     let mode_dest = dir.path().join("mode-check");
@@ -711,5 +707,64 @@ fn full_round_trip_live_home_guard_and_alternate_restore() {
             & 0o777,
         0o600,
         "restore must force 0600 on secrets.env even when archive header and prior file are 0644"
+    );
+}
+
+#[test]
+fn classic_x25519_recipient_and_identity_backup_and_restore_round_trip() {
+    let dir = fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+    let home = Home::at_user_home(dir.path().join("home"));
+    let s3 = FakeS3::start().unwrap();
+    let classic_recipient: AgeRecipient =
+        "age1t7rxyev2z3rw82stdlrrepyc39nvn86l5078zqkf5uasdy86jp6svpy7pa"
+            .parse()
+            .unwrap();
+    let classic_identity_file = dir.path().join("classic-identity.txt");
+    fsx::write(
+        &classic_identity_file,
+        "AGE-SECRET-KEY-1GQ9778VQXMMJVE8SK7J6VT8UJ4HDQAJUVSFCWCM02D8GEWQ72PVQ2Y5J33\n",
+    )
+    .unwrap();
+    fsx::set_permissions(
+        &classic_identity_file,
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+
+    configure_home_backup(
+        &home,
+        &s3,
+        &classic_recipient,
+        None,
+        "AKIA_CLASSIC",
+        "SECRET_CLASSIC",
+    )
+    .unwrap();
+
+    let meter = instrukt_outside::CallMeter::new();
+    let now: Timestamp = "2030-01-06T03:00:00Z".parse().unwrap();
+    let report = run(&home, &Env::default(), None, &meter, now).unwrap();
+    assert!(!report.generation.is_empty());
+
+    let restored_dir = dir.path().join("restored-classic");
+    let opts = RestoreOptions {
+        from: None,
+        machine: None,
+        into: Some(restored_dir.clone()),
+        identity: IdentityInput::Path(classic_identity_file),
+        yes: true,
+    };
+    let restored = restore(
+        &home,
+        &opts,
+        &|_| Ok(MigrationSources::default()),
+        None,
+        &meter,
+    )
+    .unwrap();
+    assert_eq!(restored.generation, report.generation);
+    assert_eq!(
+        std::fs::read_to_string(restored_dir.join("secrets.env")).unwrap(),
+        "BACKUP_ACCESS_KEY_ID=AKIA_CLASSIC\nBACKUP_SECRET_ACCESS_KEY=SECRET_CLASSIC\n"
     );
 }

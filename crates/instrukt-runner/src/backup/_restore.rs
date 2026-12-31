@@ -398,7 +398,21 @@ fn confirm_overwrite(
     }
 }
 
-fn load_identity(input: &IdentityInput) -> Result<age::x25519::Identity, BackupError> {
+enum BackupIdentity {
+    Pq(age::pq::Identity),
+    ClassicX25519(age::x25519::Identity),
+}
+
+impl BackupIdentity {
+    fn as_age_identity(&self) -> &dyn age::Identity {
+        match self {
+            Self::Pq(identity) => identity,
+            Self::ClassicX25519(identity) => identity,
+        }
+    }
+}
+
+fn load_identity(input: &IdentityInput) -> Result<BackupIdentity, BackupError> {
     let raw: Zeroizing<String> = match input {
         IdentityInput::Path(path) => {
             if path.to_string_lossy().contains("AGE-SECRET-KEY-") {
@@ -437,29 +451,31 @@ fn load_identity(input: &IdentityInput) -> Result<age::x25519::Identity, BackupE
     parse_age_identity(&raw)
 }
 
-fn parse_age_identity(raw: &str) -> Result<age::x25519::Identity, BackupError> {
-    let mut found: Option<age::x25519::Identity> = None;
+fn parse_age_identity(raw: &str) -> Result<BackupIdentity, BackupError> {
+    let mut found: Option<BackupIdentity> = None;
     for line in raw.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let parsed = trimmed.parse::<age::x25519::Identity>().map_err(|_| {
-            BackupError::InvalidIdentity(
-                "identity input does not contain a valid age X25519 secret key".into(),
-            )
-        })?;
+        let parsed = if let Ok(pq) = trimmed.parse::<age::pq::Identity>() {
+            BackupIdentity::Pq(pq)
+        } else if let Ok(classic) = trimmed.parse::<age::x25519::Identity>() {
+            BackupIdentity::ClassicX25519(classic)
+        } else {
+            return Err(BackupError::InvalidIdentity(
+                "identity input does not contain a valid age secret key".into(),
+            ));
+        };
         if found.is_some() {
             return Err(BackupError::InvalidIdentity(
-                "identity input contains multiple keys; supply one X25519 identity".into(),
+                "identity input contains multiple keys; supply one age identity".into(),
             ));
         }
         found = Some(parsed);
     }
     found.ok_or_else(|| {
-        BackupError::InvalidIdentity(
-            "identity input did not contain an age X25519 secret key".into(),
-        )
+        BackupError::InvalidIdentity("identity input did not contain an age secret key".into())
     })
 }
 
@@ -586,7 +602,7 @@ struct ExtractedTree {
 
 fn extract_encrypted_archive(
     archive_path: &Path,
-    identity: &age::x25519::Identity,
+    identity: &BackupIdentity,
     dest_tree_root: &Path,
     state_tree_root: Option<&Path>,
     dest_volume: &Path,
@@ -600,7 +616,7 @@ fn extract_encrypted_archive(
     let decryptor = age::Decryptor::new(BufReader::new(file))
         .map_err(|err| BackupError::Encryption(format!("invalid age archive header: {err}")))?;
     let age_reader = decryptor
-        .decrypt(std::iter::once(identity as &dyn age::Identity))
+        .decrypt(std::iter::once(identity.as_age_identity()))
         .map_err(|err| BackupError::Encryption(format!("age decryption failed: {err}")))?;
     let zstd_reader = zstd::stream::read::Decoder::new(age_reader)
         .map_err(|err| BackupError::Archive(format!("zstd decompression init failed: {err}")))?;
@@ -990,4 +1006,53 @@ fn execute_rollback_swap(
 
 fn is_private_dir(rel: &Path) -> bool {
     rel.starts_with("state") || rel.starts_with("companies")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use age::secrecy::ExposeSecret as _;
+
+    const CLASSIC_TEST_SECRET: &str =
+        "AGE-SECRET-KEY-1GQ9778VQXMMJVE8SK7J6VT8UJ4HDQAJUVSFCWCM02D8GEWQ72PVQ2Y5J33";
+
+    #[test]
+    fn parse_age_identity_accepts_pq_and_classic_and_rejects_multi_or_invalid() {
+        let pq_id = age::pq::Identity::generate();
+        let pq_text = pq_id.to_string();
+        let pq_input = format!("# comment\n{}\n", pq_text.expose_secret());
+        assert!(matches!(
+            parse_age_identity(&pq_input),
+            Ok(BackupIdentity::Pq(_))
+        ));
+
+        let classic_input = format!("# classic key\n{CLASSIC_TEST_SECRET}\n");
+        assert!(matches!(
+            parse_age_identity(&classic_input),
+            Ok(BackupIdentity::ClassicX25519(_))
+        ));
+
+        let multi = format!("{}\n{CLASSIC_TEST_SECRET}\n", pq_text.expose_secret());
+        assert!(matches!(
+            parse_age_identity(&multi),
+            Err(BackupError::InvalidIdentity(_))
+        ));
+
+        let invalid = parse_age_identity("not-a-valid-key");
+        let Err(BackupError::InvalidIdentity(msg)) = invalid else {
+            panic!("expected invalid identity error");
+        };
+        assert!(!msg.contains("not-a-valid-key"));
+    }
+
+    #[test]
+    fn load_identity_rejects_raw_pq_secret_as_cli_path_without_echoing_key() {
+        let pq_secret = age::pq::Identity::generate().to_string();
+        let raw = pq_secret.expose_secret().to_owned();
+        let err = load_identity(&IdentityInput::Path(PathBuf::from(&raw)));
+        let Err(BackupError::InvalidIdentity(msg)) = err else {
+            panic!("expected InvalidIdentity");
+        };
+        assert!(!msg.contains(&raw));
+    }
 }

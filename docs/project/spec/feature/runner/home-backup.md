@@ -241,6 +241,8 @@ symlink entries (`sdlc/policy/security-awareness`).
   confirmation reads from the controlling terminal; non-interactive sessions
   without `--yes` fail closed.
 
+Restore decryption accepts either a single hybrid post-quantum `age` private identity (`AGE-SECRET-KEY-PQ-...`) or a single classic X25519 `age` private identity (`AGE-SECRET-KEY-...`) so both new post-quantum archives and existing classic X25519 archives remain restorable (`sdlc/policy/security-awareness`, `sdlc/policy/backward-compatibility-hygiene`).
+
 ### Local bookkeeping, standing query, scheduling and alerting
 
 - **Dedicated local bookkeeping:** Each backup run atomically records its

@@ -85,6 +85,101 @@ impl fmt::Display for BackupTime {
     }
 }
 
+/// Compatibility wrapper for classic X25519 recipients (`age1...`),
+/// deprecated by `age` 0.13 in favor of hybrid post-quantum recipients
+/// (`age1pq1...`), retained so existing home-backup configurations continue
+/// working without breaking restores.
+mod legacy_x25519 {
+    #![allow(
+        deprecated,
+        reason = "classic X25519 age1... recipient compatibility per age 0.13 deprecation"
+    )]
+
+    use std::fmt;
+    use std::str::FromStr;
+
+    #[derive(Clone, PartialEq, Eq)]
+    pub struct ClassicRecipient(age::x25519::Recipient);
+
+    impl FromStr for ClassicRecipient {
+        type Err = &'static str;
+
+        fn from_str(s: &str) -> Result<Self, Self::Err> {
+            age::x25519::Recipient::from_str(s).map(Self)
+        }
+    }
+
+    impl fmt::Display for ClassicRecipient {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(&self.0, f)
+        }
+    }
+
+    impl ClassicRecipient {
+        pub fn as_age_recipient(&self) -> &dyn age::Recipient {
+            &self.0
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum AgeRecipientInner {
+    Pq(age::pq::Recipient),
+    ClassicX25519(legacy_x25519::ClassicRecipient),
+}
+
+/// Validated public `age` recipient for home backup encryption.
+///
+/// Accepts both hybrid post-quantum recipients (`age1pq1...`, preferred for
+/// new configurations) and classic X25519 recipients (`age1...`, retained for
+/// compatibility with existing backup configurations).
+#[derive(Clone, PartialEq, Eq)]
+pub struct AgeRecipient(AgeRecipientInner);
+
+impl AgeRecipient {
+    /// Returns the underlying `age::Recipient` trait object for encryption.
+    pub fn as_age_recipient(&self) -> &dyn age::Recipient {
+        match &self.0 {
+            AgeRecipientInner::Pq(recipient) => recipient,
+            AgeRecipientInner::ClassicX25519(recipient) => recipient.as_age_recipient(),
+        }
+    }
+}
+
+impl From<age::pq::Recipient> for AgeRecipient {
+    fn from(recipient: age::pq::Recipient) -> Self {
+        Self(AgeRecipientInner::Pq(recipient))
+    }
+}
+
+impl FromStr for AgeRecipient {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s.starts_with("age1pq1") {
+            age::pq::Recipient::from_str(s).map(Self::from)
+        } else {
+            legacy_x25519::ClassicRecipient::from_str(s)
+                .map(|recipient| Self(AgeRecipientInner::ClassicX25519(recipient)))
+        }
+    }
+}
+
+impl fmt::Display for AgeRecipient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            AgeRecipientInner::Pq(recipient) => fmt::Display::fmt(recipient, f),
+            AgeRecipientInner::ClassicX25519(recipient) => fmt::Display::fmt(recipient, f),
+        }
+    }
+}
+
+impl fmt::Debug for AgeRecipient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
 /// Validated, admitted global home backup configuration with resolved
 /// credentials held solely for storage I/O. Never implements `Serialize`.
 #[derive(Clone, PartialEq, Eq)]
@@ -94,7 +189,7 @@ pub struct BackupConfig {
     pub bucket: String,
     pub access_key_id: SecretValue,
     pub secret_access_key: SecretValue,
-    pub age_recipient: age::x25519::Recipient,
+    pub age_recipient: AgeRecipient,
     pub prefix: Option<String>,
     pub keep: NonZeroU32,
     pub time: BackupTime,
@@ -278,7 +373,7 @@ pub(super) fn check(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
             "age_recipient" => {
                 let valid = field_value
                     .as_str()
-                    .is_some_and(|s| age::x25519::Recipient::from_str(s.trim()).is_ok());
+                    .is_some_and(|s| AgeRecipient::from_str(s.trim()).is_ok());
                 if !valid {
                     out.push(KeyFinding::new(
                         &child,
@@ -367,7 +462,7 @@ struct BackupWire {
     /// S3 secret access key for home backup
     #[schemars(transform = global_secret_field)]
     secret_access_key: String,
-    /// Public age X25519 recipient (`age1...`) used for client-side encryption; keep the matching private identity offline outside the home.
+    /// Public age recipient (`age1pq1...` hybrid post-quantum, or classic X25519 `age1...`) used for client-side encryption; keep the matching private identity offline outside the home.
     #[schemars(regex(pattern = "^age1[0-9a-z]+$"))]
     age_recipient: String,
     /// Optional object key prefix under which this computer's machine-ID namespace is stored (no leading/trailing `/` or `.`/`..` segments).
@@ -426,13 +521,12 @@ fn parse_with_secrets(raw: &Value, secrets: &SecretSnapshot) -> Result<BackupCon
         })?;
     let access_key_id = SecretValue::new(secrets.resolve(&wire.access_key_id)?);
     let secret_access_key = SecretValue::new(secrets.resolve(&wire.secret_access_key)?);
-    let age_recipient =
-        age::x25519::Recipient::from_str(wire.age_recipient.trim()).map_err(|err| {
-            ConfigError::InvalidValue {
-                key: "backup.age_recipient".into(),
-                message: err.to_string(),
-            }
-        })?;
+    let age_recipient = AgeRecipient::from_str(wire.age_recipient.trim()).map_err(|err| {
+        ConfigError::InvalidValue {
+            key: "backup.age_recipient".into(),
+            message: err.to_string(),
+        }
+    })?;
     let keep = NonZeroU32::new(wire.keep.unwrap_or(DEFAULT_BACKUP_KEEP)).ok_or_else(|| {
         ConfigError::InvalidValue {
             key: "backup.keep".into(),
@@ -465,7 +559,54 @@ mod tests {
     use crate::config::{Configuration, Env, GLOBAL_SCHEMA_VERSION, set_secret};
 
     fn test_recipient() -> String {
-        age::x25519::Identity::generate().to_public().to_string()
+        age::pq::Identity::generate().to_public().to_string()
+    }
+
+    const CLASSIC_TEST_RECIPIENT: &str =
+        "age1t7rxyev2z3rw82stdlrrepyc39nvn86l5078zqkf5uasdy86jp6svpy7pa";
+
+    #[test]
+    fn accepts_post_quantum_and_classic_x25519_recipients_and_rejects_private_keys() {
+        let pq_text = test_recipient();
+        assert!(pq_text.starts_with("age1pq1"));
+        let pq = AgeRecipient::from_str(&pq_text).unwrap();
+        assert_eq!(pq.to_string(), pq_text);
+
+        let classic = AgeRecipient::from_str(CLASSIC_TEST_RECIPIENT).unwrap();
+        assert_eq!(classic.to_string(), CLASSIC_TEST_RECIPIENT);
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        set_secret(&home, "BACKUP_KEY_ID", "ak-test-value").unwrap();
+        set_secret(&home, "BACKUP_SECRET", "sk-test-value").unwrap();
+        for recipient in [pq_text.as_str(), CLASSIC_TEST_RECIPIENT] {
+            crate::fsx::atomic_write(&home.global_config(), valid_yaml(recipient).as_bytes())
+                .unwrap();
+            let BackupAdmission::Admitted(cfg) = inspect_global_backup(&home).unwrap() else {
+                panic!("expected admitted for {recipient}");
+            };
+            assert_eq!(cfg.age_recipient.to_string(), recipient);
+        }
+
+        let pq_secret =
+            "AGE-SECRET-KEY-PQ-1XX76JRALNLXDMEW0CRK45QMCCH4X06SE84UN3VPM33W6HWDX0H3SK3ZQFR";
+        let yaml: Value = serde_yaml_ng::from_str(&format!(
+            "endpoint: https://s3.example.test\n\
+             region: us-east-1\n\
+             bucket: instrukt-backups\n\
+             access_key_id: ${{BACKUP_KEY_ID}}\n\
+             secret_access_key: ${{BACKUP_SECRET}}\n\
+             age_recipient: {pq_secret}\n"
+        ))
+        .unwrap();
+        let mut findings = Vec::new();
+        check(&yaml, BACKUP_KEY, &mut findings);
+        assert!(findings.iter().any(|f| f.key == "backup.age_recipient"));
+        assert!(
+            findings
+                .iter()
+                .all(|f| !f.message.contains("AGE-SECRET-KEY-"))
+        );
     }
 
     fn valid_yaml(recipient: &str) -> String {

@@ -766,7 +766,7 @@ fn build_computer_operator_alerts_deliver_through_home_computer_notify_route() {
     let build_config_path = build.env.instrukt_home().join("instrukt.yaml");
     let mut build_settings: serde_yaml_ng::Value =
         serde_yaml_ng::from_slice(&std::fs::read(&build_config_path).unwrap()).unwrap();
-    let recipient = age::x25519::Identity::generate().to_public().to_string();
+    let recipient = age::pq::Identity::generate().to_public().to_string();
     build_settings["backup"] = serde_yaml_ng::from_str(&format!(
         "endpoint: https://s3.example.test\nregion: auto\nbucket: bkt\naccess_key_id: '${{BK_KEY}}'\nsecret_access_key: '${{BK_SECRET}}'\nage_recipient: {recipient}\n"
     ))

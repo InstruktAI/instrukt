@@ -93,7 +93,7 @@ const BACKUP_SECRET: &str = "s3-secret-value";
 fn backed_up_home(root: &Path, command: &Path, state: &str) -> anyhow::Result<Home> {
     install_runtime_declarations(&runtime_declaration::RUNTIMES);
     let home = Home::at_user_home(root.to_path_buf());
-    let recipient = age::x25519::Identity::generate().to_public();
+    let recipient = age::pq::Identity::generate().to_public();
     fsx::atomic_write(
         &home.global_config(),
         format!(

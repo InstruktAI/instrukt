@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use instrukt_core::config::{
-    BackupAdmission, BackupConfig, Configuration, Env, inspect_global_backup,
+    AgeRecipient, BackupAdmission, BackupConfig, Configuration, Env, inspect_global_backup,
 };
 use instrukt_core::fsx::LockGuard;
 use instrukt_core::home::Home;
@@ -277,7 +277,7 @@ fn execute_staged_backup(
 /// encrypted `.tar.zst.age` archive inside `state/.backup-staging-<rand>/`.
 pub fn stage_backup(
     home: &Home,
-    recipient: &age::x25519::Recipient,
+    recipient: &AgeRecipient,
     now: Timestamp,
 ) -> Result<StagedArchive, BackupError> {
     let plan = _snapshot::collect(home)?;

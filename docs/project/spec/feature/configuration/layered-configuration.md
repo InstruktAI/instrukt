@@ -271,6 +271,8 @@ When present, `backup` declares:
   - `time` — daily local schedule time in `HH:MM` 24-hour form (default
     declared by the global schema).
 
+`backup.age_recipient` accepts either a hybrid post-quantum `age` recipient (`age1pq1...`, preferred for new configurations) or a classic X25519 recipient (`age1...`, retained for compatibility with existing backup configurations), rejecting private keys and unsupported recipient types (`sdlc/policy/security-awareness`, `sdlc/policy/backward-compatibility-hygiene`).
+
 A `backup` declaration in a project layer or company home, a missing required
 field, an invalid `endpoint`, `region`, `bucket`, or `prefix`, a literal
 credential instead of a `${NAME}` reference, a missing, blank, unreadable, or
