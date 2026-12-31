@@ -13,6 +13,7 @@ use instrukt_core::ids::{ProjectSlug, SessionRef};
 use instrukt_runner::state::RunnerState;
 use jiff::Timestamp;
 use tokio::sync::Notify;
+use tokio::sync::futures::Notified;
 
 use super::_availability::{NOTICE_AFTER, Notice, NoticeStep, Unfinished, curated_status};
 use super::_store::{TurnKey, load_turn};
@@ -72,7 +73,7 @@ pub struct ActiveTurnRef<'a> {
 #[derive(Default)]
 pub struct EphemeralTracker {
     state: Mutex<State>,
-    status_notify: Notify,
+    changes: Notify,
 }
 
 impl EphemeralTracker {
@@ -80,9 +81,10 @@ impl EphemeralTracker {
         Self::default()
     }
 
-    /// Wait until an admission or state transition nudges the status worker.
-    pub async fn status_notified(&self) {
-        self.status_notify.notified().await;
+    /// The next admission or state transition after this call. A worker takes
+    /// it before it reads the tracker, so a change during its pass wakes it.
+    pub fn changed(&self) -> Notified<'_> {
+        self.changes.notified()
     }
 
     /// Record a sender refusal if not already attempted in this runner lifetime.
@@ -201,7 +203,7 @@ impl EphemeralTracker {
             entry.reply_reference = context.reply_reference.map(str::to_owned);
         }
         drop(state);
-        self.status_notify.notify_waiters();
+        self.changes.notify_waiters();
     }
 
     /// Attach the active turn's identity (so `status_worker` can read curated
@@ -232,7 +234,7 @@ impl EphemeralTracker {
         }
         state.retire_recovered_notices(company, connector);
         drop(state);
-        self.status_notify.notify_waiters();
+        self.changes.notify_waiters();
     }
 
     /// Open the in-memory outage interval for an already-admitted message if
@@ -258,7 +260,7 @@ impl EphemeralTracker {
                 .get_or_insert(at.max(entry.admitted_at));
         }
         drop(state);
-        self.status_notify.notify_waiters();
+        self.changes.notify_waiters();
     }
 
     /// Clear the in-memory outage interval for one message and rearm the
@@ -282,7 +284,7 @@ impl EphemeralTracker {
         }
         state.retire_recovered_notices(company, connector);
         drop(state);
-        self.status_notify.notify_waiters();
+        self.changes.notify_waiters();
     }
 
     /// Remove a message once settled (answered, terminal error, or refused)
@@ -304,7 +306,7 @@ impl EphemeralTracker {
         state.unfinished.remove(&key);
         state.retire_recovered_notices(company, connector);
         drop(state);
-        self.status_notify.notify_waiters();
+        self.changes.notify_waiters();
     }
 
     /// Snapshot unfinished admitted messages for `(company, connector)` with
@@ -393,6 +395,28 @@ impl EphemeralTracker {
             );
         }
         unfinished
+    }
+
+    /// When the earliest notice no attempt was made for falls due on
+    /// `(company, connector)`, past or future; `None` while none is owed.
+    pub fn next_notice(&self, company: &ProjectSlug, connector: &str) -> Option<Timestamp> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .unfinished
+            .iter()
+            .filter(|((c, k, conv, _), entry)| {
+                c == company
+                    && k == connector
+                    && !state.outage_notices.contains(&(
+                        c.clone(),
+                        k.clone(),
+                        conv.clone(),
+                        entry.sender.clone(),
+                    ))
+            })
+            .filter_map(|(_, entry)| entry.unavailable_since)
+            .min()
+            .map(|since| since + NOTICE_AFTER)
     }
 
     /// Return overdue unavailable notices for `(company, connector)` after

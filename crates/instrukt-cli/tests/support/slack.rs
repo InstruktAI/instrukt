@@ -1394,16 +1394,6 @@ impl FakeSlack {
         ts
     }
 
-    pub fn attach_files(&self, ts: &str, subtype: Option<&str>, files: Value) {
-        let mut w = self.workspace.lock().unwrap();
-        let message = w.messages.iter_mut().find(|m| m["ts"] == ts).unwrap();
-        if let Some(subtype) = subtype {
-            message["subtype"] = json!(subtype);
-        }
-        message["files"] = files;
-        message["upload"] = json!(true);
-    }
-
     pub fn app_token(&self, token: &str) {
         self.workspace.lock().unwrap().app_token = Some(token.to_owned());
     }

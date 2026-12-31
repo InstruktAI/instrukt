@@ -109,18 +109,12 @@ pub fn environment(ctx: &Ctx) -> anyhow::Result<instrukt_core::config::Env> {
     })
 }
 
-/// The working tree the caller stands in, if any: asked once for the slots one
-/// wiring fills, which act on nothing in between, and kept by none of them.
-fn caller_root(ctx: &Ctx) -> anyhow::Result<Option<PathBuf>> {
-    Ok(instrukt_core::git::worktree_root(&ctx.cwd)?)
-}
-
 /// The optional-module implementations for core contexts in this
 /// invocation. A module that is off leaves its slot empty. The flavor
 /// schema is always wired: authored workflow files are validated whether or
 /// not `todos` is on.
 pub fn core_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
-    let root = caller_root(ctx)?;
+    let root = ctx.root()?;
     Ok(CoreWiring {
         caller_identity: caller_lookup(ctx)?,
         github_actors: Some(ctx.github.clone()),
@@ -145,7 +139,7 @@ pub fn core_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
 /// switch, while preserving `commit_exemption` and the remaining core slots.
 pub fn commit_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
     let elsewhere = _work::commit_author(ctx)?;
-    let root = caller_root(ctx)?;
+    let root = ctx.root()?;
     Ok(CoreWiring {
         caller_identity: caller_lookup(ctx)?,
         github_actors: Some(match &elsewhere {
@@ -171,7 +165,7 @@ pub fn commit_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
 /// `todos` wired whatever the caller's working tree switches, because
 /// publication decides from the committed configuration it publishes.
 pub fn publication_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
-    let root = caller_root(ctx)?;
+    let root = ctx.root()?;
     Ok(CoreWiring {
         caller_identity: caller_lookup(ctx)?,
         github_actors: Some(ctx.github.clone()),
@@ -310,7 +304,7 @@ pub fn execute_runner(ctx: &Ctx, command: runner::Command) -> anyhow::Result<run
     let clock = ctx.clock.clone();
     runner::Invocation {
         home: &ctx.home,
-        cwd: &ctx.cwd,
+        root: ctx.root()?.as_deref(),
         company: company(&ctx.meter).as_ref(),
         meter: &ctx.meter,
     }

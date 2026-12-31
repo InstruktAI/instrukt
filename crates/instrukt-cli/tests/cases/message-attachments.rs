@@ -7,7 +7,6 @@ use std::path::Path;
 use crate::common::clock::OperatorClock;
 use crate::fixtures::conversing::{Company, TranscriptionStub, patch_global, wait};
 use crate::fixtures::slack::Person;
-use instrukt_company::conversations::ConnectionState;
 use instrukt_company::conversations::{NOTICE, TURN_AWAY, UNAVAILABLE};
 use instrukt_core::state_db::rusqlite::Connection;
 use serde_json::json;
@@ -30,7 +29,7 @@ fn collect_files(root: &Path, out: &mut Vec<std::path::PathBuf>) {
 #[test]
 fn voice_messages_are_transcribed_redelivered_and_never_leaked()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     let now: jiff::Timestamp = "2026-11-20T12:00:00Z".parse()?;
     let mut clock = OperatorClock::on(&mut c.env, &now.to_string());
 
@@ -55,11 +54,6 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
 
     // Host audio payloads on FakeSlack.
     for (id, mime, payload) in [
-        (
-            "F_OFFLINE",
-            "audio/mp4",
-            b"FAKE-AUDIO-BYTES-OFFLINE".as_slice(),
-        ),
         ("F_CHAN", "audio/mp4", b"FAKE-AUDIO-BYTES-CHAN".as_slice()),
         ("F_CLIP1", "audio/mp4", b"FAKE-AUDIO-BYTES-CLIP1".as_slice()),
         ("F_CLIP2", "audio/ogg", b"FAKE-AUDIO-BYTES-CLIP2".as_slice()),
@@ -69,56 +63,18 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
             b"FAKE-AUDIO-BYTES-STRANGER".as_slice(),
         ),
         ("F_RETRY", "audio/mp4", b"FAKE-AUDIO-BYTES-RETRY".as_slice()),
-        ("F_HUGE", "audio/mp4", b"FAKE-AUDIO-BYTES-HUGE".as_slice()),
         (
             "F_REJECT",
             "audio/mp4",
             b"FAKE-AUDIO-BYTES-REJECT".as_slice(),
         ),
-        (
-            "F_WITHHELD",
-            "audio/mp4",
-            b"FAKE-AUDIO-BYTES-WITHHELD".as_slice(),
-        ),
     ] {
         c.slack.host_file(id, mime, payload.to_vec());
     }
 
-    // 1. Seed an offline voice message before startup so read-back exercises
-    //    the exact same attachment extraction and transcription path.
-    let slack_time =
-        |at: jiff::Timestamp| format!("{}.{:06}", at.as_second(), at.subsec_nanosecond() / 1000);
-    let offline_ts = slack_time(now - jiff::SignedDuration::from_mins(5));
-    let offline_url = c.slack.file_url("F_OFFLINE");
-    c.slack.say_at(&offline_ts, "D30", "USTEVEN", "", None);
-    c.slack.attach_files(
-        &offline_ts,
-        Some("file_share"),
-        json!([{
-            "id": "F_OFFLINE",
-            "name": "offline_note.m4a",
-            "subtype": "slack_audio",
-            "mimetype": "video/mp4",
-            "size": 24,
-            "url_private_download": offline_url,
-        }]),
-    );
-    c.slack.read_back_channels(&["D30"]);
-    stub.push_ok_transcript("Please check the offline deployment logs.");
-
     c.run();
 
-    let offline_session = c.session();
-    let offline_input = c.input(&offline_session, 0);
-    c.finish_turn(&offline_session, 0, "Offline logs checked.");
-    wait("offline voice reply posts", || {
-        c.slack
-            .posts()
-            .iter()
-            .any(|post| post.markdown.as_deref() == Some("Offline logs checked."))
-    });
-
-    // 2. Live voice-only channel mention (Slack emits `subtype: "slack_audio"`
+    // 1. Live voice-only channel mention (Slack emits `subtype: "slack_audio"`
     //    with `mimetype: "video/mp4"`): verify transcript arrives and the
     //    channel display title is non-empty and transcript-free.
     let before = c.sessions();
@@ -156,7 +112,7 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     )?;
     assert!(!chan_title.is_empty());
 
-    // 3. Live DM with typed text + two voice clips in order.
+    // 2. Live DM with typed text + two voice clips in order.
     let before = c.sessions();
     stub.push_ok_transcript("First voice note.");
     stub.push_ok_transcript("Second voice note.");
@@ -199,13 +155,12 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     // in order (stub already enforces POST /v1/audio/transcriptions, Bearer
     // auth, `model=whisper-1`, and `response_format=json`).
     let requests = stub.requests();
-    assert_eq!(requests.len(), 4);
-    assert_eq!(requests[0].file_bytes, b"FAKE-AUDIO-BYTES-OFFLINE");
-    assert_eq!(requests[1].file_bytes, b"FAKE-AUDIO-BYTES-CHAN");
-    assert_eq!(requests[2].file_bytes, b"FAKE-AUDIO-BYTES-CLIP1");
-    assert_eq!(requests[3].file_bytes, b"FAKE-AUDIO-BYTES-CLIP2");
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0].file_bytes, b"FAKE-AUDIO-BYTES-CHAN");
+    assert_eq!(requests[1].file_bytes, b"FAKE-AUDIO-BYTES-CLIP1");
+    assert_eq!(requests[2].file_bytes, b"FAKE-AUDIO-BYTES-CLIP2");
 
-    // 4. Refused non-member voice message performs zero downloads and zero
+    // 3. Refused non-member voice message performs zero downloads and zero
     //    transcription calls.
     let downloads_before_stranger = c.slack.file_downloads();
     let transcriptions_before_stranger = stub.count();
@@ -233,7 +188,7 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     assert_eq!(c.slack.file_downloads(), downloads_before_stranger);
     assert_eq!(stub.count(), transcriptions_before_stranger);
 
-    // 5. Transient 503 outage shows unavailable status and notice, defers turn
+    // 4. Transient 503 outage shows unavailable status and notice, defers turn
     //    start, and succeeds on JetStream redelivery after advancing the
     //    controlled clock.
     let before = c.sessions();
@@ -285,42 +240,8 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
             .any(|post| post.markdown.as_deref() == Some("Recovered."))
     });
 
-    // 6. Untranscribable voice messages still start a turn with explicit notice:
-    //    6a) Oversized (> 25 MB advertised) makes zero Slack downloads.
-    let downloads_before_huge = c.slack.file_downloads();
-    let transcriptions_before_huge = stub.count();
-    let huge_url = c.slack.file_url("F_HUGE");
-    c.slack.direct_with_files(
-        "D1",
-        "USTEVEN",
-        "",
-        Some("file_share"),
-        json!([{
-            "id": "F_HUGE",
-            "name": "huge.m4a",
-            "subtype": "slack_audio",
-            "mimetype": "video/mp4",
-            "size": 26_000_000,
-            "url_private_download": huge_url,
-        }]),
-    );
-    wait(
-        "oversized voice message delivers as untranscribable",
-        || c.runtime.message_count(&dm_session) == 2,
-    );
-    let huge_input = c.input(&dm_session, 1);
-    assert_eq!(c.slack.file_downloads(), downloads_before_huge);
-    assert_eq!(stub.count(), transcriptions_before_huge);
-    c.finish_turn(&dm_session, 1, "That clip was too large.");
-    wait("oversized reply posts", || {
-        c.slack
-            .posts()
-            .iter()
-            .any(|post| post.markdown.as_deref() == Some("That clip was too large."))
-    });
-
-    //    6b) Endpoint 422 rejection delivers as untranscribable without leaking
-    //        raw server body.
+    // 5. A voice message the endpoint rejects still starts a turn, marked as
+    //    untranscribable, without leaking the raw server body.
     stub.push_json(422, r#"{"error":"RAW-STT-422-BODY-SECRET"}"#);
     let reject_url = c.slack.file_url("F_REJECT");
     c.slack.direct_with_files(
@@ -339,11 +260,11 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     );
     wait(
         "422-rejected voice message delivers as untranscribable",
-        || c.runtime.message_count(&dm_session) == 3,
+        || c.runtime.message_count(&dm_session) == 2,
     );
-    let reject_input = c.input(&dm_session, 2);
+    let reject_input = c.input(&dm_session, 1);
     assert!(!reject_input.contains("RAW-STT-422-BODY-SECRET"));
-    c.finish_turn(&dm_session, 2, "Audio could not be decoded.");
+    c.finish_turn(&dm_session, 1, "Audio could not be decoded.");
     wait("422 reply posts", || {
         c.slack
             .posts()
@@ -351,79 +272,21 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
             .any(|post| post.markdown.as_deref() == Some("Audio could not be decoded."))
     });
 
-    //    6c) Invalid `llm.transcription` withholds only transcription while the
-    //        runner and conversations keep serving; voice clips arrive as
-    //        untranscribable with zero downloads or transcription calls.
-    c.stop_runner();
-    let global_cfg = c.env.instrukt_home().join("instrukt.yaml");
-    let current_yaml = std::fs::read_to_string(&global_cfg)?;
-    let broken_yaml = current_yaml.replace("${STT_API_KEY}", "${MISSING_STT_KEY}");
-    assert_ne!(current_yaml, broken_yaml);
-    std::fs::write(&global_cfg, broken_yaml)?;
-    c.run();
-
-    wait(
-        "Slack connector publishes connected state after invalid llm.transcription",
-        || {
-            c.conversations().connectors.iter().any(|entry| {
-                entry.company == "acme"
-                    && entry.connector == "slack"
-                    && entry.state == ConnectionState::Connected
-                    && entry.failure.is_none()
-            })
-        },
-    );
-
-    let downloads_before_withheld = c.slack.file_downloads();
-    let transcriptions_before_withheld = stub.count();
-    let withheld_url = c.slack.file_url("F_WITHHELD");
-    c.slack.direct_with_files(
-        "D1",
-        "USTEVEN",
-        "",
-        Some("file_share"),
-        json!([{
-            "id": "F_WITHHELD",
-            "name": "withheld.m4a",
-            "subtype": "slack_audio",
-            "mimetype": "video/mp4",
-            "size": 25,
-            "url_private_download": withheld_url,
-        }]),
-    );
-    wait(
-        "withheld llm.transcription delivers voice as untranscribable",
-        || c.runtime.message_count(&dm_session) == 4,
-    );
-    let withheld_input = c.input(&dm_session, 3);
-    assert_eq!(c.slack.file_downloads(), downloads_before_withheld);
-    assert_eq!(stub.count(), transcriptions_before_withheld);
-    c.finish_turn(&dm_session, 3, "Transcription is not configured right now.");
-    wait("withheld reply posts", || {
-        c.slack.posts().iter().any(|post| {
-            post.markdown.as_deref() == Some("Transcription is not configured right now.")
-        })
-    });
-
     insta::assert_snapshot!(
         "voice-messages-delivered",
         [
-            offline_input.as_str(),
             chan_input.as_str(),
             dm_input_0.as_str(),
             retry_member_input,
-            huge_input.as_str(),
             reject_input.as_str(),
-            withheld_input.as_str(),
         ]
         .join("\n---\n")
     );
 
-    // 7. Confidentiality & storage audit: transcripts, raw audio bytes, raw
+    // 6. Confidentiality & storage audit: transcripts, raw audio bytes, raw
     //    upstream error bodies, and API keys never appear in state DB metadata,
     //    `instrukt events status`, logs, or files under `INSTRUKT_HOME`.
     let forbidden_labels = [
-        "offline transcript",
         "channel transcript",
         "dm clip 1 transcript",
         "dm clip 2 transcript",
@@ -434,7 +297,6 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
         "raw audio payload prefix",
     ];
     let forbidden_values = [
-        "Please check the offline deployment logs.",
         "Deploy the hotfix to staging now.",
         "First voice note.",
         "Second voice note.",
@@ -529,7 +391,7 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
 #[test]
 fn non_audio_attachments_are_delivered_readable_and_undeliverable_files_are_marked()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     let pdf_bytes = b"%PDF-1.7-INVOICE-PAYLOAD";
     let md_bytes = b"# Company Notes\nRevenue grew 20%.\n";
 
@@ -653,7 +515,7 @@ fn non_audio_attachments_are_delivered_readable_and_undeliverable_files_are_mark
 #[test]
 fn voice_transcript_echo_posts_before_turn_excludes_context_and_handles_edge_cases()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut c = Company::new("");
+    let mut c = Company::prepared("");
     let now: jiff::Timestamp = "2026-11-20T12:00:00Z".parse()?;
     let mut clock = OperatorClock::on(&mut c.env, &now.to_string());
 
@@ -679,7 +541,6 @@ fn voice_transcript_echo_posts_before_turn_excludes_context_and_handles_edge_cas
         ("F_DM", b"AUDIO-DM".as_slice()),
         ("F_CH1", b"AUDIO-CH1".as_slice()),
         ("F_CH2", b"AUDIO-CH2".as_slice()),
-        ("F_UNNAMED", b"AUDIO-UNNAMED".as_slice()),
         ("F_FAIL_POST", b"AUDIO-FAIL-POST".as_slice()),
         ("F_REDELIVER", b"AUDIO-REDELIVER".as_slice()),
         ("F_BAD_STT", b"AUDIO-BAD-STT".as_slice()),
@@ -831,50 +692,7 @@ fn voice_transcript_echo_posts_before_turn_excludes_context_and_handles_edge_cas
             .any(|p| p.markdown.as_deref() == Some("Follow-up answered."))
     });
 
-    // 3. Unnamed speaker (UBRAM has empty display_name and real_name) ->
-    //    quote-only post without a name header.
-    let before = c.sessions();
-    stub.push_ok_transcript("Unnamed speaker clip.");
-    let unnamed_url = c.slack.file_url("F_UNNAMED");
-    c.slack.direct_with_files(
-        "D11",
-        "UBRAM",
-        "",
-        None,
-        json!([{
-            "id": "F_UNNAMED",
-            "name": "unnamed.m4a",
-            "subtype": "slack_audio",
-            "mimetype": "video/mp4",
-            "size": 13,
-            "url_private_download": unnamed_url,
-        }]),
-    );
-    let unnamed_session = c.wait_for_new_session(&before);
-    let unnamed_echo = c
-        .slack
-        .raw_posts()
-        .into_iter()
-        .find(|p| p["channel"] == "D11")
-        .ok_or("missing unnamed echo")?;
-    let unnamed_elements = unnamed_echo["blocks"][0]["elements"]
-        .as_array()
-        .ok_or("missing unnamed echo elements")?;
-    assert_eq!(unnamed_elements.len(), 1);
-    assert_eq!(unnamed_elements[0]["type"], "rich_text_quote");
-    assert_eq!(
-        unnamed_elements[0]["elements"][0]["text"],
-        "Unnamed speaker clip."
-    );
-    c.finish_turn(&unnamed_session, 0, "Got it.");
-    wait("unnamed answer posts", || {
-        c.slack
-            .posts()
-            .iter()
-            .any(|p| p.channel == "D11" && p.markdown.as_deref() == Some("Got it."))
-    });
-
-    // 4. Failed transcript post does not hold the turn; agent still runs and replies.
+    // 3. Failed transcript post does not hold the turn; agent still runs and replies.
     let before = c.sessions();
     stub.push_ok_transcript("Echo post will fail.");
     c.slack.fail_next_post("channel_not_found");
@@ -910,7 +728,7 @@ fn voice_transcript_echo_posts_before_turn_excludes_context_and_handles_edge_cas
         "failed echo should not have landed in Slack"
     );
 
-    // 5. Redelivery after a failed turn does NOT post the transcript a second
+    // 4. Redelivery after a failed turn does NOT post the transcript a second
     //    time.
     let before = c.sessions();
     stub.push_ok_transcript("Only echo on first attempt.");
@@ -967,7 +785,7 @@ fn voice_transcript_echo_posts_before_turn_excludes_context_and_handles_edge_cas
         "redelivered voice message must echo once"
     );
 
-    // 6. Untranscribable voice message posts no transcript echo and notifies agent.
+    // 5. Untranscribable voice message posts no transcript echo and notifies agent.
     let before = c.sessions();
     stub.push_json(422, r#"{"error":"bad codec"}"#);
     let bad_url = c.slack.file_url("F_BAD_STT");

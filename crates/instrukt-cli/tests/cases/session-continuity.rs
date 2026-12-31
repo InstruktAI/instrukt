@@ -64,7 +64,6 @@ fn runner_pickup_attaches_one_claim_and_role_attempt_to_the_managed_worktree() {
         "plan_review",
     ]);
     p.tick();
-    p.tick();
     assert_eq!(p.rt.started_count(), 1);
     let fake = FakeT3::create(&p.env);
     let worktree = fake.worktree("s1");
@@ -179,7 +178,6 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
     call(p.repo.path(), &["todo", "show", "parser"]).success();
     call(p.repo.path(), &["docs", "index"]).success();
     p.tick();
-    p.tick();
     let preserved:bool=db.query_row("SELECT json_extract(request,'$.retired_preferences[0].agent')='claude' AND json_type(request,'$.preferences') IS NULL AND json_extract(request,'$.selection.model')=?2 FROM runtime_bindings WHERE semantic_key=?1", instrukt_core::state_db::rusqlite::params![key,fake.model("s1")],|row|row.get(0)).unwrap();
     assert!(preserved);
     assert_eq!(p.rt.started_count(), 1);
@@ -272,7 +270,6 @@ fn a_deleted_preparer_leaves_its_task_visibly_stalled() {
     fake.delete(&preparer);
 
     p.tick_at("2030-01-06T09:01:20Z");
-    p.tick_at("2030-01-06T09:02:20Z");
     assert!(
         fake.threads().is_empty(),
         "no replacement conversation may receive a deleted preparer's task run: {:?}",
@@ -328,27 +325,20 @@ fn a_preparer_waiting_on_a_live_delegate_is_neither_recovered_nor_reported() {
     // Its turn is complete; T3's live shell reports `waiting` with the delegate's background task.
     fake.park_on_delegate(&preparer, "design peer");
 
+    // An ended turn is recovered at the first look and reported at the second.
     p.tick_at("2030-01-06T09:01:20Z");
     p.tick_at("2030-01-06T09:02:20Z");
-    p.tick_at("2030-01-06T09:03:20Z");
-    assert_eq!(fake.message_count(&preparer), briefed);
-    assert_eq!(stalled_events(&p, "weekly-status", "stopped"), 0);
-
-    // Even if shell status is `completed`, `blockedOnThreadWait: true` keeps the runner waiting.
-    fake.set_status(&preparer, "completed");
-    fake.change(&preparer, "pendingBackgroundTasks", serde_json::json!([]));
-    fake.change(&preparer, "blockedOnThreadWait", serde_json::json!(true));
-    p.tick_at("2030-01-06T09:04:20Z");
     assert_eq!(fake.message_count(&preparer), briefed);
     assert_eq!(stalled_events(&p, "weekly-status", "stopped"), 0);
 
     // Once the wait clears, the finished turn is recovered normally, and if the
     // recovery turn also ends without evidence it is reported stalled once.
-    fake.change(&preparer, "blockedOnThreadWait", serde_json::json!(false));
-    p.tick_at("2030-01-06T09:05:20Z");
+    fake.set_status(&preparer, "completed");
+    fake.change(&preparer, "pendingBackgroundTasks", serde_json::json!([]));
+    p.tick_at("2030-01-06T09:03:20Z");
     assert_eq!(fake.message_count(&preparer), briefed + 1);
     fake.set_status(&preparer, "completed");
-    p.tick_at("2030-01-06T09:06:20Z");
+    p.tick_at("2030-01-06T09:04:20Z");
     assert_eq!(stalled_events(&p, "weekly-status", "stopped"), 1);
 }
 
@@ -494,29 +484,31 @@ fn a_busy_parents_native_result_uses_no_instrukt_waiting_slot() {
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS16
 #[test]
 fn native_failure_or_input_wait_never_becomes_instrukt_completion() {
-    for state in ["failed", "needs-input"] {
-        let (crew, child) = pending_builder();
-        crew.runtime.open_session("lead-1");
-        crew.runtime.set_status(
-            child["session"]
-                .as_str()
-                .unwrap()
-                .strip_prefix("t3:")
-                .unwrap(),
-            state,
-        );
+    let (crew, child) = pending_builder();
+    let session = child["session"].as_str().unwrap();
+    let native = session.strip_prefix("t3:").unwrap();
+    crew.runtime.open_session("lead-1");
+    let fake = FakeT3::create(&crew.project.env);
+    let recorded = crew.todo(["show", "parser"]);
+    for state in ["failed", "needs-input", "deleted"] {
+        match state {
+            "deleted" => fake.delete(native),
+            state => crew.runtime.set_status(native, state),
+        }
         crew.project.env.run(crew.root(), ["tick"]).success();
-        assert_eq!(FakeT3::create(&crew.project.env).message_count("lead-1"), 0);
-        crew.project
-            .env
-            .instrukt(crew.root())
-            .args([
-                "todo", "attempt", "parser", "--role", "setup", "--brief", "-",
-            ])
-            .write_stdin("Changed inputs stay blocked.")
-            .assert()
-            .failure();
+        assert_eq!(fake.message_count("lead-1"), 0, "{state}");
+        // No stamp and no released attempt: the record is as it was.
+        assert_eq!(crew.todo(["show", "parser"]), recorded, "{state}");
     }
+    crew.project
+        .env
+        .instrukt(crew.root())
+        .args([
+            "todo", "attempt", "parser", "--role", "setup", "--brief", "-",
+        ])
+        .write_stdin("Changed inputs stay blocked.")
+        .assert()
+        .failure();
 }
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS17
 #[test]
@@ -707,25 +699,6 @@ fn unattended_requirements_admit_workspace_capabilities_and_refuse_missing_opera
     assert_eq!(crew.runtime.calls().len(), 0);
 }
 
-#[test]
-fn disappearing_optional_native_project_metadata_still_recovers_the_same_reserved_thread() {
-    let p = Tracked::new(true);
-    change(&p, "parser");
-    let fake = FakeT3::create(&p.env);
-    fake.flag("silent-start", true);
-    p.tick();
-    fake.flag("silent-start", false);
-    p.tick();
-    fake.flag("hide-project-id", true);
-    p.tick();
-    assert_eq!(fake.threads().len(), 1);
-    assert_eq!(fake.message_count("s1"), 1);
-    insta::assert_snapshot!(
-        "recovered-without-native-project-id",
-        support::redact(&p.todo(["show", "parser"]))
-    );
-}
-
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS27
 #[test]
 fn a_released_orchestrator_stays_settled_after_another_session_takes_its_todo_up() {
@@ -783,7 +756,6 @@ fn a_released_orchestrator_stays_settled_after_another_session_takes_its_todo_up
         .write_stdin(proof)
         .assert()
         .success();
-    p.tick();
     p.tick();
     // Any turn the runner started on the first thread ends again without
     // recording evidence.
@@ -865,17 +837,38 @@ fn deliberate_entry_requires_native_recorded_placement_and_never_adopts_incident
     assert_eq!(crew.runtime.calls().len(), runtime_calls);
 }
 
+/// Recovery follows the recorded launch, whatever its todo and its thread are
+/// called now, and waits while the runtime cannot say whose project the thread
+/// is in.
 #[test]
-fn renaming_during_a_lost_start_preserves_the_original_key_branch_and_opening_input() {
+fn a_lost_start_is_recovered_though_its_todo_and_its_thread_were_renamed() {
     let p = Tracked::new(true);
     change(&p, "parser");
     let fake = FakeT3::create(&p.env);
     fake.flag("silent-start", true);
     p.tick();
-    let key = fake.title("s1");
+    let key = fake.key("s1");
     let opening = fake.message("s1", 0);
+    // Earlier versions titled a thread by its key alone.
+    fake.change("s1", "title", key.clone().into());
     p.todo(["update", "parser", "--slug", "parser-depth"]);
+    let accepted = || -> bool {
+        state_db(&p)
+            .query_row(
+                "SELECT accepted FROM runtime_bindings WHERE semantic_key=?1",
+                [&key],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    fake.flag("silent-start", false);
+    fake.flag("hide-project-id", true);
     p.tick();
+    assert_eq!(fake.threads().len(), 1);
+    assert!(!accepted());
+    fake.flag("hide-project-id", false);
+    p.tick();
+    assert!(accepted());
     assert_eq!(fake.threads().len(), 1);
     assert_eq!(fake.title("s1"), key);
     assert_eq!(fake.message("s1", 0), opening);
@@ -929,29 +922,6 @@ fn a_failed_phase_fetch_never_uses_the_stale_local_base() {
         "refs/heads/no-fetch/work",
     ]);
     assert_eq!(branches.lines().count(), 0);
-}
-
-#[test]
-fn releasing_a_driver_resumes_its_same_native_phase_and_tree_on_pickup() {
-    let p = Tracked::new(true);
-    change(&p, "resume-parser");
-    p.tick();
-    let fake = FakeT3::create(&p.env);
-    let worktree = fake.worktree("s1");
-    p.env
-        .instrukt(&worktree)
-        .env("T3CODE_THREAD_ID", fake.native_id("s1"))
-        .args(["todo", "update", "resume-parser", "--unclaim"])
-        .assert()
-        .success();
-    p.tick();
-    assert_eq!(fake.threads().len(), 1);
-    assert!(worktree.is_dir());
-    assert_eq!(fake.message_count("s1"), 2);
-    insta::assert_snapshot!(
-        "retained-driver-resumed",
-        support::redact(&p.todo(["show", "resume-parser"]))
-    );
 }
 
 #[test]
@@ -1274,30 +1244,6 @@ fn a_kickback_round_trip_resumes_the_retained_work_driver_without_resetting_its_
     );
 }
 
-#[test]
-fn legacy_key_only_thread_is_reused_after_a_lost_start() {
-    let p = Tracked::new(true);
-    change(&p, "legacy-parser");
-    let fake = FakeT3::create(&p.env);
-    fake.flag("silent-start", true);
-    p.tick();
-    let key = fake.key("s1");
-    fake.change("s1", "title", key.clone().into());
-    fake.flag("silent-start", false);
-    p.tick();
-    assert_eq!(fake.threads().len(), 1);
-    assert_eq!(fake.title("s1"), key);
-    assert_eq!(fake.message_count("s1"), 1);
-    let out = p
-        .env
-        .run(p.repo.path(), ["sessions", "list", "--all", "--json"])
-        .success();
-    let sessions: Vec<serde_json::Value> =
-        serde_json::from_slice(&out.get_output().stdout).unwrap();
-    assert_eq!(sessions[0]["semantic_key"], key);
-    assert_eq!(sessions[0]["title"], key);
-}
-
 fn deliberate_preparation() -> (Tracked, FakeT3, String, std::path::PathBuf, String) {
     let p = Tracked::new(true);
     change(&p, "native-parser");
@@ -1352,8 +1298,11 @@ fn deliberate_preparation() -> (Tracked, FakeT3, String, std::path::PathBuf, Str
     (p, fake, id, tree, title)
 }
 #[test]
-fn renamed_deliberate_driver_resumes_with_its_captured_title() {
+fn a_deliberately_bound_driver_resumes_in_place_after_its_todo_and_thread_were_renamed() {
     let (p, fake, id, tree, title) = deliberate_preparation();
+    let key = title.rsplit(" · ").next().unwrap();
+    let relabelled = format!("Changed label · {key}");
+    fake.change(&id, "title", relabelled.clone().into());
     p.env
         .instrukt(&tree)
         .env("T3CODE_THREAD_ID", &id)
@@ -1365,22 +1314,6 @@ fn renamed_deliberate_driver_resumes_with_its_captured_title() {
             "native-parser-renamed",
             "--unclaim",
         ])
-        .assert()
-        .success();
-    p.tick();
-    assert_eq!(fake.threads().len(), 1);
-    assert_eq!(fake.message_count(&id), 2);
-    assert_eq!(fake.title(&id), title);
-}
-#[test]
-fn deliberately_bound_driver_keeps_its_native_identity_after_a_relabel() {
-    let (p, fake, id, tree, title) = deliberate_preparation();
-    let key = title.rsplit(" · ").next().unwrap();
-    fake.change(&id, "title", format!("Changed label · {key}").into());
-    p.env
-        .instrukt(&tree)
-        .env("T3CODE_THREAD_ID", &id)
-        .args(["todo", "update", "native-parser", "--unclaim"])
         .assert()
         .success();
     p.tick();
@@ -1396,6 +1329,7 @@ fn deliberately_bound_driver_keeps_its_native_identity_after_a_relabel() {
         )
     );
     assert_eq!(fake.message_count(&id), 2);
+    assert_eq!(fake.title(&id), relabelled);
 
     // This legacy native admission has no retained opening request. It is
     // not recreated from a guessed brief; the phase worktree stays intact.

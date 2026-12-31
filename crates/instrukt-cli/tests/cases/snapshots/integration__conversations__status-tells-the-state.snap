@@ -8,5 +8,7 @@ expression: "shown(&c, channel, &asked)"
   "is working on your request",
   "Looking at the release plan.",
   "Two items are still open — *both small*.",
+  "is temporarily unavailable — your message is saved",
+  "Two items are still open — *both small*.",
   ""
 ]

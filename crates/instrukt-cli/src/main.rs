@@ -307,7 +307,7 @@ fn run() -> ExitCode {
                     instrukt_core::publication::PublishedRecord::load(&ctx.home, &named)?
                         .map(|record| record.checkout)
                 }
-                None => instrukt_core::git::worktree_root(&ctx.cwd)?,
+                None => ctx.root()?,
             };
             if let Some(root) = root {
                 layers.push(instrukt_core::config::Layer::Project(root));

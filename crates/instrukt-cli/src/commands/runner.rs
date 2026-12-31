@@ -171,9 +171,10 @@ pub fn run_sessions(
     caller: Option<&instrukt_core::ids::SessionRef>,
     capabilities: Option<&instrukt_core::capabilities::Capabilities>,
 ) -> anyhow::Result<ExitCode> {
-    let config = CommandDemand::Sessions.require(&ctx.home, &ctx.cwd, |generation| {
-        wiring::company(&ctx.meter).demand(generation)
-    })?;
+    let config =
+        CommandDemand::Sessions.require(&ctx.home, ctx.root()?.as_deref(), |generation| {
+            wiring::company(&ctx.meter).demand(generation)
+        })?;
     let env = wiring::environment(ctx)?;
     let runtimes = crate::runtimes::registry();
     let sessions = Sessions::new(&ctx.home, &config, &env, &runtimes);

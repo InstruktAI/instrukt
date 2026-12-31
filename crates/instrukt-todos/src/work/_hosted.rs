@@ -217,14 +217,19 @@ impl Work {
         let Some(root) = Checkouts::Here.containing(dir)? else {
             return Ok(None);
         };
-        let branch = Checkouts::Here.branch(&root)?;
+        self.hosted_in(&root)
+    }
+
+    /// [`Work::hosted_at`] for the root of a checkout.
+    fn hosted_in(&self, root: &Path) -> Result<Option<(ProjectRef, TodoSlug)>, WorkError> {
+        let branch = Checkouts::Here.branch(root)?;
         let Some(slug) = branch
             .strip_suffix("/work")
             .and_then(|slug| TodoSlug::parse(slug).ok())
         else {
             return Ok(None);
         };
-        let project = match self.project_at(&root) {
+        let project = match self.project_at(root) {
             Ok(project) => project,
             Err(WorkError::NoProject) => return Ok(None),
             Err(error) => return Err(error),
@@ -238,10 +243,15 @@ impl Work {
         Ok(self.hosted_at(dir)?.is_some())
     }
 
+    /// [`Work::runs_for_another`] for a caller that has the checkout's root.
+    pub fn checkout_runs_for_another(&self, root: &Path) -> Result<bool, WorkError> {
+        Ok(self.hosted_in(root)?.is_some())
+    }
+
     /// Whether what a command in the checkout `root` acts on is recorded on
     /// another computer.
     pub fn recorded_elsewhere(&self, root: &Path) -> Result<bool, WorkError> {
-        if self.runs_for_another(root)? {
+        if self.checkout_runs_for_another(root)? {
             return Ok(true);
         }
         match self.project_at(root) {

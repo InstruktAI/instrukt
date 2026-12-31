@@ -52,7 +52,8 @@ pub enum LaunchOutcome {
 
 pub struct Invocation<'a> {
     pub home: &'a Home,
-    pub cwd: &'a Path,
+    /// The working tree the caller stands in, if any.
+    pub root: Option<&'a Path>,
     pub company: &'a dyn CompanyPorts,
     pub meter: &'a instrukt_outside::CallMeter,
 }
@@ -101,7 +102,7 @@ impl Invocation<'_> {
                 return Ok(TickOutcome::Done);
             }
         };
-        demand.require(self.home, self.cwd, |generation| {
+        demand.require(self.home, self.root, |generation| {
             self.company.demand(generation)
         })?;
         let (env, wiring) = prepare()?;
