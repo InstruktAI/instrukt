@@ -445,7 +445,7 @@ fn resolve_company_procedure_entry<'a>(
     Ok(entry)
 }
 
-fn company_configured_declaration(
+pub(crate) fn company_configured_declaration(
     published: &IndexEntry,
     configured_role: Option<&RoleName>,
 ) -> IndexEntry {

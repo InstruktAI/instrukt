@@ -83,6 +83,59 @@ pub fn project(env: &TestEnv, slug: &str, files: &[(&str, String)]) -> Repo {
     repo
 }
 
+/// Publishes synthetic shared event-handling procedures
+/// (`general/procedure/event-handling/{overview,interruptible}`) and a required
+/// read (`general/policy/handling-rule`) into `env`'s isolated home so standing
+/// delivery tests can exercise revision availability and updates without
+/// reading repository-authored documentation.
+pub fn publish_shared_event_handling(env: &TestEnv, handling_rule: &str) -> Repo {
+    let repo = project(
+        env,
+        "general-docs",
+        &[
+            (
+                "docs/domain/general/index.yaml",
+                "description: General synthetic doctrine.\ncompression: off\n".into(),
+            ),
+            (
+                "docs/domain/general/policy/handling-rule.md",
+                snippet(
+                    "policy",
+                    "Handling Rule",
+                    "Synthetic shared event-handling rule.",
+                    "",
+                    &[],
+                    handling_rule,
+                ),
+            ),
+            (
+                "docs/domain/general/procedure/event-handling/overview.md",
+                snippet(
+                    "procedure",
+                    "Event Handling Overview",
+                    "Synthetic common event handling.",
+                    "",
+                    &["- [general/policy/handling-rule](../../policy/handling-rule.md)"],
+                    "Handle standing delivery entries.\n",
+                ),
+            ),
+            (
+                "docs/domain/general/procedure/event-handling/interruptible.md",
+                snippet(
+                    "procedure",
+                    "Interruptible Event Handling",
+                    "Synthetic interruptible event handling.",
+                    "",
+                    &["- [general/procedure/event-handling/overview](overview.md)"],
+                    "Resume ongoing work after handling urgent entries.\n",
+                ),
+            ),
+        ],
+    );
+    sync(env, &repo);
+    repo
+}
+
 /// Publishes the project with `instrukt sync`, which must succeed.
 pub fn sync(env: &TestEnv, repo: &Repo) {
     let run = env.run(repo.path(), ["sync"]);

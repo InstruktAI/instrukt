@@ -46,6 +46,7 @@ impl Corrected {
             ],
         );
         documented::sync(&env, &craft);
+        documented::publish_shared_event_handling(&env, "Handle incoming events cleanly.\n");
         let acme = company(&env, "acme", acme_layer);
         Self {
             env,
