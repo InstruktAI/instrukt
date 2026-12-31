@@ -256,14 +256,14 @@ fn nearing_allowance_notifies_once_per_window_and_notifies_again_in_next_window(
 }
 
 fn backup_config(endpoint: &str) -> Result<instrukt_core::config::BackupConfig, Box<dyn Error>> {
-    let identity = age::x25519::Identity::generate();
+    let identity = age::pq::Identity::generate();
     Ok(instrukt_core::config::BackupConfig {
         endpoint: url::Url::parse(endpoint)?,
         region: "auto".into(),
         bucket: "test-bucket".into(),
         access_key_id: instrukt_core::config::SecretValue::new("AKIA_MOCK_KEY".into()),
         secret_access_key: instrukt_core::config::SecretValue::new("SECRET_MOCK_VAL".into()),
-        age_recipient: identity.to_public(),
+        age_recipient: instrukt_core::config::AgeRecipient::from(identity.to_public()),
         prefix: Some("hosts".into()),
         keep: std::num::NonZeroU32::new(2).ok_or("non-zero keep")?,
         time: instrukt_core::config::BackupTime::default(),

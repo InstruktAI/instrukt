@@ -109,7 +109,7 @@ fn a_stopped_execution_is_visible_without_a_notification_command() {
 fn check_backup_staleness_notification() {
     let mut project = Tracked::new(true);
     let home = project.env.instrukt_home();
-    let recipient = age::x25519::Identity::generate().to_public().to_string();
+    let recipient = age::pq::Identity::generate().to_public().to_string();
     let path = home.join("instrukt.yaml");
     let mut settings: serde_yaml_ng::Value =
         serde_yaml_ng::from_slice(&std::fs::read(&path).unwrap()).unwrap();

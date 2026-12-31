@@ -869,7 +869,7 @@ fn converge_failure_records_real_install_unmet_findings_in_standing() -> Result<
         install_dir.to_str().context("install dir utf-8")?,
     );
 
-    let recipient = age::x25519::Identity::generate().to_public().to_string();
+    let recipient = age::pq::Identity::generate().to_public().to_string();
     std::fs::create_dir_all(env.instrukt_home())?;
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),

@@ -15,7 +15,7 @@ use instrukt_test_support::s3::FakeS3;
 struct BackupFixture {
     env: TestEnv,
     s3: FakeS3,
-    identity: age::x25519::Identity,
+    identity: age::pq::Identity,
     identity_file: PathBuf,
     notify_log: PathBuf,
 }
@@ -24,7 +24,7 @@ impl BackupFixture {
     fn new(keep: u32, prefix: Option<&str>) -> anyhow::Result<Self> {
         let env = TestEnv::new();
         let s3 = FakeS3::start()?;
-        let identity = age::x25519::Identity::generate();
+        let identity = age::pq::Identity::generate();
         let recipient = identity.to_public().to_string();
 
         let identity_file = env.path("operator-age-identity.txt");
@@ -96,7 +96,7 @@ impl BackupFixture {
 
 fn decrypt_archive_contents(
     ciphertext: &[u8],
-    identity: &age::x25519::Identity,
+    identity: &age::pq::Identity,
 ) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
     let decryptor = age::Decryptor::new(ciphertext)?;
     let age_reader = decryptor.decrypt(std::iter::once(identity as &dyn age::Identity))?;
@@ -330,7 +330,7 @@ fn home_backup_snapshots_irreplaceable_state_encrypts_verifies_and_handles_failu
         normalized_run_stdout,
         @"published hosts/<machine-id>/instrukt-home.20300106T030000Z.tar.zst.age (<bytes> bytes; pruned: 0, orphans deleted: 0, uploads aborted: 0)"
     );
-    let wrong_id = age::x25519::Identity::generate();
+    let wrong_id = age::pq::Identity::generate();
     assert!(
         age::Decryptor::new(&ciphertext[..])
             .unwrap()
@@ -667,7 +667,7 @@ fn home_backup_restore_enforces_integrity_confirmation_and_live_home_guards() {
 
     // 3. Wrong private identity fails decryption without modifying destination.
     let wrong_file = fx.env.path("wrong-id.txt");
-    let wrong = age::x25519::Identity::generate();
+    let wrong = age::pq::Identity::generate();
     std::fs::write(
         &wrong_file,
         format!("{}\n", wrong.to_string().expose_secret()),

@@ -9,6 +9,7 @@
     "clippy::unwrap_used": 88,
     "clippy::zombie_processes": 2,
     "dead_code": 15,
+    "deprecated": 1,
     "shellcheck::SC2016": 2,
     "shellcheck::SC2086": 3
   },

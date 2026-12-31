@@ -3471,7 +3471,7 @@ fn backup_schedule(env: &TestEnv, paths: &[String]) -> String {
 fn install_converges_updates_withholds_and_withdraws_the_daily_home_backup_timer() {
     let mut env = TestEnv::new();
     manager(&mut env);
-    let recipient = age::x25519::Identity::generate().to_public().to_string();
+    let recipient = age::pq::Identity::generate().to_public().to_string();
     let global_path = env.instrukt_home().join("instrukt.yaml");
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     let write_backup_cfg = |time: &str, with_secrets: bool| {
@@ -4862,7 +4862,7 @@ fn linux_install_places_no_local_speech_to_text_server() {
 #[test]
 fn incomplete_install_flushes_unmet_lines_before_closing_stderr_line() {
     let env = TestEnv::new();
-    let recipient = age::x25519::Identity::generate().to_public().to_string();
+    let recipient = age::pq::Identity::generate().to_public().to_string();
     std::fs::create_dir_all(env.instrukt_home()).unwrap();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),

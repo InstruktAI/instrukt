@@ -1,5 +1,5 @@
-//! Streaming `tar → zstd (level 3) → age (X25519 STREAM)` archive builder with
-//! owner-only (`0700`) staging and RAII cleanup
+//! Streaming `tar → zstd (level 3) → age (post-quantum or classic X25519 STREAM)` archive builder
+//! with owner-only (`0700`) staging and RAII cleanup
 //! (`project/instrukt/spec/feature/runner/home-backup`).
 
 use std::fs::{File, OpenOptions};
@@ -7,6 +7,7 @@ use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
+use instrukt_core::config::AgeRecipient;
 use instrukt_core::fsx;
 use jiff::Timestamp;
 
@@ -109,7 +110,7 @@ pub struct StagedArchive {
 pub(super) fn create_encrypted_archive(
     state_dir: &Path,
     plan: &SnapshotPlan,
-    recipient: &age::x25519::Recipient,
+    recipient: &AgeRecipient,
     now: Timestamp,
 ) -> Result<StagedArchive, BackupError> {
     let staging = StagingDir::create(state_dir, ".backup-staging-")?;
@@ -122,9 +123,8 @@ pub(super) fn create_encrypted_archive(
         source,
     })?;
 
-    let encryptor =
-        age::Encryptor::with_recipients(std::iter::once(recipient as &dyn age::Recipient))
-            .map_err(|err| BackupError::Encryption(err.to_string()))?;
+    let encryptor = age::Encryptor::with_recipients(std::iter::once(recipient.as_age_recipient()))
+        .map_err(|err| BackupError::Encryption(err.to_string()))?;
     let age_writer = encryptor
         .wrap_output(file)
         .map_err(|err| BackupError::Encryption(err.to_string()))?;
@@ -271,8 +271,8 @@ mod tests {
             .unwrap();
         drop(conn);
 
-        let identity = age::x25519::Identity::generate();
-        let recipient = identity.to_public();
+        let identity = age::pq::Identity::generate();
+        let recipient = AgeRecipient::from(identity.to_public());
         let now: Timestamp = "2030-01-06T03:00:00Z".parse().unwrap();
 
         let plan = collect(&home).unwrap();
@@ -291,7 +291,7 @@ mod tests {
         );
 
         // Decrypt with wrong identity fails.
-        let wrong_id = age::x25519::Identity::generate();
+        let wrong_id = age::pq::Identity::generate();
         let dec = age::Decryptor::new(File::open(&staged.path).unwrap()).unwrap();
         assert!(
             dec.decrypt(std::iter::once(&wrong_id as &dyn age::Identity))
@@ -320,6 +320,38 @@ mod tests {
         let restored_db = dir.path().join("restored.db");
         std::fs::write(&restored_db, extracted.get("state/instrukt.db").unwrap()).unwrap();
         instrukt_core::state_db::integrity_check(&restored_db).unwrap();
+
+        // Classic X25519 recipient remains compatible for existing backup configurations.
+        let classic_recipient: AgeRecipient =
+            "age1t7rxyev2z3rw82stdlrrepyc39nvn86l5078zqkf5uasdy86jp6svpy7pa"
+                .parse()
+                .unwrap();
+        let classic_identity: age::x25519::Identity =
+            "AGE-SECRET-KEY-1GQ9778VQXMMJVE8SK7J6VT8UJ4HDQAJUVSFCWCM02D8GEWQ72PVQ2Y5J33"
+                .parse()
+                .unwrap();
+        let staged_classic =
+            create_encrypted_archive(&home.state_dir(), &plan, &classic_recipient, now).unwrap();
+        let dec_classic = age::Decryptor::new(File::open(&staged_classic.path).unwrap()).unwrap();
+        let classic_reader = dec_classic
+            .decrypt(std::iter::once(&classic_identity as &dyn age::Identity))
+            .unwrap();
+        let classic_zstd = zstd::stream::read::Decoder::new(classic_reader).unwrap();
+        let mut classic_archive = tar::Archive::new(classic_zstd);
+        let mut classic_secrets = None;
+        for entry in classic_archive.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            if entry.path().unwrap().to_string_lossy() == "secrets.env" {
+                let mut buf = Vec::new();
+                entry.read_to_end(&mut buf).unwrap();
+                classic_secrets = Some(buf);
+            }
+        }
+        assert_eq!(
+            classic_secrets.as_deref(),
+            Some(b"TOP_SECRET=value123\n".as_slice())
+        );
+        drop(staged_classic);
 
         // Staging dir is removed on drop.
         let staging_path = staged.path.parent().unwrap().to_path_buf();

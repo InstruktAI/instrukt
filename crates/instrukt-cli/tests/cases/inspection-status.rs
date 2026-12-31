@@ -413,7 +413,7 @@ fn status_reports_local_backup_standing_without_network_or_mutation() {
     assert_eq!(unconf["backup"]["standing"], "unconfigured");
     assert_eq!(before, filesystem(env.home()));
 
-    let recipient = age::x25519::Identity::generate().to_public().to_string();
+    let recipient = age::pq::Identity::generate().to_public().to_string();
     let home = env.instrukt_home();
     std::fs::create_dir_all(home.join("state")).unwrap();
     let yaml = [

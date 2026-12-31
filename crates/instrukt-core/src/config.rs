@@ -77,7 +77,7 @@ pub use _admitted::{
 };
 pub use _autostart::{AutostartConfig, AutostartPhase, AutostartPhaseConfig};
 pub use _backup::{
-    BACKUP_KEY, BackupAdmission, BackupConfig, BackupTime, DEFAULT_BACKUP_KEEP,
+    AgeRecipient, BACKUP_KEY, BackupAdmission, BackupConfig, BackupTime, DEFAULT_BACKUP_KEEP,
     DEFAULT_BACKUP_TIME, inspect_global_backup, withholds_backup,
 };
 pub use _capabilities::{

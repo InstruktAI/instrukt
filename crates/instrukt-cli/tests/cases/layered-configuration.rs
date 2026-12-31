@@ -504,7 +504,7 @@ fn validating_configuration_written_by_a_newer_instrukt_is_refused() {
 #[test]
 fn global_backup_configuration_validates_redacts_and_withholds_only_backup() {
     let env = TestEnv::new();
-    let recipient = age::x25519::Identity::generate().to_public().to_string();
+    let recipient = age::pq::Identity::generate().to_public().to_string();
 
     let valid = [
         format!("schema_version: {GLOBAL_SCHEMA_VERSION}"),

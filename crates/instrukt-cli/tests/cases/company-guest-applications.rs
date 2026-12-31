@@ -603,25 +603,24 @@ impl GuestFixture {
         std::fs::write(&host_cred_key, "guest-host-key-v1\n")?;
 
         let recovery_key = env.path("off-guest-recovery.key");
-        let recovery_pub = if real_age {
-            let id = age::x25519::Identity::generate();
-            std::fs::write(
-                &recovery_key,
-                format!("{}\n", id.to_string().expose_secret()),
-            )?;
-            id.to_public().to_string()
+        let age_keygen = if real_age {
+            PathBuf::from("age-keygen")
         } else {
-            let kg = Command::new(bin_dir.join("age-keygen"))
-                .args(["-o", path_str(&recovery_key)?])
-                .output()?;
-            if !kg.status.success() {
-                return Err(anyhow!("age-keygen failed"));
-            }
-            let pub_out = Command::new(bin_dir.join("age-keygen"))
-                .args(["-y", path_str(&recovery_key)?])
-                .output()?;
-            text(&pub_out.stdout).trim().to_owned()
+            bin_dir.join("age-keygen")
         };
+        let kg = Command::new(&age_keygen)
+            .args(["-o", path_str(&recovery_key)?])
+            .output()?;
+        if !kg.status.success() {
+            return Err(anyhow!("age-keygen failed"));
+        }
+        let pub_out = Command::new(&age_keygen)
+            .args(["-y", path_str(&recovery_key)?])
+            .output()?;
+        if !pub_out.status.success() {
+            return Err(anyhow!("age-keygen -y failed"));
+        }
+        let recovery_pub = text(&pub_out.stdout).trim().to_owned();
         std::fs::set_permissions(&recovery_key, std::fs::Permissions::from_mode(0o600))?;
 
         let base_path = std::env::var("PATH").unwrap_or_default();
@@ -2099,7 +2098,7 @@ fn exclusive_lock_serializes_runs_and_preserves_rotated_grants_while_check_and_p
 fn two_synthetic_companies_stay_isolated_and_recover_state_and_credentials_via_home_backup_restore()
 -> Result<()> {
     let s3 = FakeS3::start()?;
-    let backup_id = age::x25519::Identity::generate();
+    let backup_id = age::pq::Identity::generate();
     let backup_pub = backup_id.to_public().to_string();
 
     let alpha = GuestFixture::new()?;
