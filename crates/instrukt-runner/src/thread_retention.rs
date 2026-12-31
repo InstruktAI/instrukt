@@ -18,7 +18,7 @@ use crate::{
     state::RunnerState,
 };
 pub use _eligibility::Deferral;
-use _eligibility::{DialogueEvidence, Evidence, Release};
+use _eligibility::{DialogueEvidence, Evidence};
 use instrukt_core::{
     config::{Admitted, Env},
     home::Home,
@@ -376,7 +376,15 @@ impl Pass {
                     continue;
                 }
             };
-            if let Err(outcome) = self.authorize(&loss, now, &mut report, deadline, &covered) {
+            // Most candidates are kept, and what this pass already read says so.
+            // Only a thread about to be deleted needs its owners' answers of
+            // this moment.
+            let authorized = authorize(
+                &initial,
+                || self.inventory(now, &mut report, deadline),
+                |facts| self.judge(&loss, facts, &covered),
+            );
+            if let Err(outcome) = authorized {
                 report.push(Some(root), None, outcome);
                 continue;
             }
@@ -560,23 +568,28 @@ impl Pass {
             })?,
         })
     }
-    fn authorize(
+    /// Whether `facts` release `loss`, none of it covered by a deletion this
+    /// pass already submitted.
+    fn judge(
         &self,
         loss: &LossSet,
-        now: Timestamp,
-        report: &mut Report,
-        deadline: Instant,
-        reservations: &BTreeSet<SessionRef>,
-    ) -> Result<Release, Outcome> {
-        // These are fresh owner answers immediately before native preflight;
-        // none of their transactions survives this call.
+        facts: &Facts,
+        covered: &BTreeSet<SessionRef>,
+    ) -> Result<(), Outcome> {
         if loss.members.is_empty() || loss.members.len() > _eligibility::MAX_LOSS_MEMBERS {
             return Err(Outcome::Deferred {
                 cause: Deferral::WorkBudget,
             });
         }
-        let mut facts = self.inventory(now, report, deadline)?;
-        facts.protected.extend(reservations.iter().cloned());
+        if loss
+            .members
+            .iter()
+            .any(|member| covered.contains(&member.session))
+        {
+            return Err(Outcome::Deferred {
+                cause: Deferral::Protected,
+            });
+        }
         if loss.root.runtime != facts.runtime {
             return Err(Outcome::Deferred {
                 cause: Deferral::Changed,
@@ -627,8 +640,20 @@ impl Pass {
             extraction: &extraction,
             cutoff: facts.cutoff,
         })
+        .map(|_| ())
         .map_err(|cause| Outcome::Deferred { cause })
     }
+}
+
+/// Judges a deletion on the facts already `known`, and once more on facts read
+/// `fresh` when those would release it.
+fn authorize<F, E>(
+    known: &F,
+    fresh: impl FnOnce() -> Result<F, E>,
+    judge: impl Fn(&F) -> Result<(), E>,
+) -> Result<(), E> {
+    judge(known)?;
+    judge(&fresh()?)
 }
 
 struct Facts {
@@ -718,6 +743,26 @@ mod tests {
             outcomes: Vec::new(),
             cleanup: None,
         }
+    }
+
+    /// Judges a thread that is kept while its owners name it.
+    fn unprotected(protected: &bool) -> Result<(), &'static str> {
+        if *protected { Err("protected") } else { Ok(()) }
+    }
+    #[test]
+    fn a_thread_protected_since_the_pass_began_is_not_deleted() {
+        assert_eq!(
+            super::authorize(&false, || Ok(true), unprotected),
+            Err("protected")
+        );
+        assert_eq!(super::authorize(&false, || Ok(false), unprotected), Ok(()));
+    }
+    #[test]
+    fn a_kept_thread_asks_its_owners_nothing_more() {
+        assert_eq!(
+            super::authorize(&true, || Err("asked again"), unprotected),
+            Err("protected")
+        );
     }
 
     #[test]

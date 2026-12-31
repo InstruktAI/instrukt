@@ -18,7 +18,8 @@ use serde::Deserialize;
 pub(crate) use _issuing::Issuing;
 pub(crate) use _links::{Linked, Links, sign_ins};
 pub(crate) use _projects::{
-    admit_selection, canonical_root, environment, exact_project_id, launch, resolve_launch,
+    Listing, admit_selection, canonical_root, environment, exact_project_id, execution_roots,
+    launch, resolve_launch,
 };
 pub(crate) use _rpc::{
     Access, Admission, ReadSession, RpcFailure, dispatch, get_thread_family, get_thread_projection,

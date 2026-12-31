@@ -226,14 +226,15 @@ fn ensure(
         .insert(conf, render(port, &dir.join("js"), &public, &name));
     _services::reconcile(request, &definition, true, true, &[], report)?;
     // A server just started or restarted is given until START_WAIT to
-    // answer; inspection asks once.
+    // answer; inspection asks once. One that answers under another name holds
+    // the port, and waiting does not change that.
     let started = std::time::Instant::now();
     loop {
         let answered = NatsClient::connect_local(&settings)
             .and_then(|client| client.health().map(|()| client.server_name()));
         match answered {
             Ok(answering) if answering == name => return Ok(()),
-            _ if !request.check && started.elapsed() < START_WAIT => {
+            Err(_) if !request.check && started.elapsed() < START_WAIT => {
                 std::thread::sleep(Duration::from_millis(100));
             }
             Ok(answering) => anyhow::bail!(

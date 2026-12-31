@@ -1511,6 +1511,186 @@ mod tests {
     }
 
     #[test]
+    fn an_input_whose_consumption_is_unknown_keeps_its_slot_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().join("home"));
+        let target = SessionRef::parse("t3:dev-1").unwrap();
+        let now = ts("2026-11-27T10:00:00Z");
+        let entry = |id| Entry {
+            id,
+            kind: InputKind::Event,
+            assignment: None,
+            source_at: None,
+            arrived_at: now,
+            intent: Intent::Asap,
+            content: "{}",
+        };
+        let invocation =
+            RuntimeInvocation::acquire(&home, std::time::Duration::from_secs(5)).unwrap();
+        let adapter = StubAdapter::new(SessionState::Running, Ok(InputState::Unknown));
+        let hand_over = |id| enqueue(&invocation, &adapter, None, &target, &entry(id)).unwrap();
+        assert_eq!(hand_over("sent"), InputOutcome::Accepted);
+        assert_eq!(hand_over("next"), InputOutcome::Pending);
+
+        let state = RunnerState::new(&home);
+        assert_eq!(
+            row_state(&state, &target, "sent"),
+            Some((InputOutcome::Accepted, true))
+        );
+        assert_eq!(adapter.sent.lock().unwrap().len(), 1);
+        let finding: String = state
+            .read(|conn, path| {
+                conn.query_row(
+                    "SELECT failure FROM runtime_inputs WHERE input_id='sent'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(state::sql(path))
+            })
+            .unwrap()
+            .unwrap();
+        insta::assert_snapshot!(finding, @"input consumption unknown; waiting slot retained");
+    }
+
+    /// GitHub's current comment reads `now_reads`, and its todo may be directed.
+    struct CurrentComment {
+        now_reads: &'static str,
+    }
+
+    impl MentionDeliveryGate for CurrentComment {
+        fn prepare(
+            &self,
+            payload: &crate::github_mention::MentionPayload,
+            _: Timestamp,
+        ) -> MentionGateOutcome {
+            MentionGateOutcome::Ready {
+                comment_url: payload.comment_url.clone(),
+                writers: payload.writers.clone(),
+                owners_only: payload.owners_only,
+                stripped_body: self.now_reads.into(),
+            }
+        }
+        fn standing_allows(&self, _: &crate::github_mention::MentionPayload) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// Retains one admitted mention for `target`.
+    fn retain_mention(state: &RunnerState, target: &SessionRef, now: Timestamp) {
+        let payload = crate::github_mention::MentionPayload {
+            project: "demo".into(),
+            todo_id: "todo-1".into(),
+            todo_slug: "demo-todo".into(),
+            target_label: "issue #7".into(),
+            comment_key: "issue-comment:1".into(),
+            comment_url: "https://github.test/acme/demo/issues/7#issuecomment-1".into(),
+            author_login: "alice".into(),
+            writers: vec!["alice".into()],
+            owners_only: true,
+            comment_created_at: "2026-11-27T09:00:00Z".into(),
+            stripped_body: "@instruktai-author as first written".into(),
+            context: None,
+        };
+        let entry = Entry {
+            id: "mention",
+            kind: InputKind::GitHubMention,
+            assignment: None,
+            source_at: None,
+            arrived_at: now,
+            intent: Intent::Asap,
+            content: &serde_json::to_string(&payload).unwrap(),
+        };
+        state
+            .write::<_, StateError>(|tx| retain(tx, target, &entry))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_rejected_mention_command_is_replaced_by_one_with_a_new_boundary_and_the_current_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().join("home"));
+        let state = RunnerState::new(&home);
+        let target = SessionRef::parse("t3:dev-1").unwrap();
+        let now = ts("2026-11-27T10:00:00Z");
+        retain_mention(&state, &target, now);
+        let invocation =
+            RuntimeInvocation::acquire(&home, std::time::Duration::from_secs(5)).unwrap();
+        // The runtime took no input of the rejected command.
+        let adapter = StubAdapter::new(SessionState::Running, Ok(InputState::Unknown));
+        let pump_reading = |now_reads| {
+            let gate = CurrentComment { now_reads };
+            let gates = PumpGates {
+                mention: Some(&gate),
+                task: None,
+            };
+            pump(&invocation, &adapter, None, gates, &target, now)
+        };
+        *adapter.reject_next_command.lock().unwrap() = true;
+        assert!(pump_reading("@instruktai-author as edited").is_err());
+        pump_reading("@instruktai-author as edited").unwrap();
+
+        assert_eq!(
+            row_state(&state, &target, "mention"),
+            Some((InputOutcome::Accepted, true))
+        );
+        let commands = adapter.commands.lock().unwrap();
+        let [(rejected, first), (accepted, second)] = commands.as_slice() else {
+            panic!("one rejected command and its replacement: {commands:?}");
+        };
+        assert_ne!(rejected, accepted);
+        let boundary = |text| crate::github_mention::extract_boundary(text).unwrap();
+        assert_ne!(boundary(first), boundary(second));
+        insta::assert_snapshot!(second.replace(boundary(second), "<boundary>"), @"
+        [GitHub Mention (demo-todo · issue #7 · comment=issue-comment:1 · url=https://github.test/acme/demo/issues/7#issuecomment-1 · author=@alice · writers=alice · owners_only=true · 2026-11-27T09:00:00Z · <boundary>)]
+        @instruktai-author as edited
+        <boundary>
+        ");
+    }
+
+    #[test]
+    fn a_mention_replayed_after_an_interruption_is_not_entered_by_the_interrupted_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().join("home"));
+        let state = RunnerState::new(&home);
+        let target = SessionRef::parse("t3:dev-1").unwrap();
+        let now = ts("2026-11-27T10:00:00Z");
+        retain_mention(&state, &target, now);
+        // The replay was selected, and nothing says it was sent.
+        state
+            .write::<_, StateError>(|tx| {
+                tx.execute(
+                    "UPDATE runtime_inputs SET state='selected',waiting=1,group_id=input_id,
+                     selected_content='replay',dispatch_command_id='replay',replayed_run='run-1'",
+                    [],
+                )
+                .map_err(state::sql(&state::db_path(tx)))?;
+                Ok(())
+            })
+            .unwrap();
+        let invocation =
+            RuntimeInvocation::acquire(&home, std::time::Duration::from_secs(5)).unwrap();
+        // The stub reports the input consumed by `run-1`, the interrupted run.
+        let adapter = StubAdapter::new(SessionState::Running, Ok(InputState::Consumed));
+        let gate = CurrentComment {
+            now_reads: "@instruktai-author",
+        };
+        let gates = PumpGates {
+            mention: Some(&gate),
+            task: None,
+        };
+        pump(&invocation, &adapter, None, gates, &target, now).unwrap();
+
+        assert_eq!(
+            row_state(&state, &target, "mention"),
+            Some((InputOutcome::Accepted, true))
+        );
+        assert_eq!(
+            *adapter.commands.lock().unwrap(),
+            [("replay".to_owned(), "replay".to_owned())]
+        );
+    }
+
+    #[test]
     fn homogeneous_selection_separates_unowned_events_preserving_oldest_first() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().join("home"));

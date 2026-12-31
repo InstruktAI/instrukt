@@ -612,14 +612,10 @@ impl FlavorRoles for SelectedFlavorRoles {
     }
 }
 
-/// Whether `modules.todos` is on for a caller in `cwd`.
-pub fn todos_enabled(home: &Home, cwd: &Path) -> Result<bool, WorkflowError> {
-    let root = git::worktree_root(cwd)?;
-    Ok(config::module_enabled(
-        home,
-        root.as_deref(),
-        Module::Todos,
-    )?)
+/// Whether `modules.todos` is on for a caller in the working tree at `root`,
+/// or outside any.
+pub fn todos_enabled(home: &Home, root: Option<&Path>) -> Result<bool, WorkflowError> {
+    Ok(config::module_enabled(home, root, Module::Todos)?)
 }
 
 #[cfg(test)]
@@ -892,6 +888,10 @@ mod tests {
         map.insert(waiting.id.clone(), waiting.clone());
         let wf = Workflow::new(home.clone(), Arc::new(MemStore(map)), Env::default());
         assert!(wf.assignment(&project, &waiting.slug).unwrap().is_none());
+        assert_eq!(
+            wf.mention_standing(&project, &waiting.slug).unwrap(),
+            Some(WorkflowMentionStanding::FinalizedAwaitingIntegration)
+        );
 
         // 3. Kickback at same head resets handoff -> runner wakes todo-owner again!
         waiting.stamps.push(stamp(

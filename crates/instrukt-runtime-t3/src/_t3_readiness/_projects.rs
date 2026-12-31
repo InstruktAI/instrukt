@@ -5,8 +5,9 @@ use instrukt_core::config::{AgentSelection, Env};
 use instrukt_core::home::Home;
 use instrukt_core::ids::SessionRef;
 use instrukt_runtime::{
-    ExecutionRootCause, LaunchInteractionMode, LaunchRuntimeMode, ResolvedLaunchModes,
-    RuntimeEnvironment, RuntimeError, RuntimeStart, TurnFile,
+    ExecutionRootCause, ExecutionRootMode, ExecutionRootStatus, LaunchInteractionMode,
+    LaunchRuntimeMode, ResolvedLaunchModes, RuntimeEnvironment, RuntimeError, RuntimeStart,
+    TurnFile,
 };
 use serde_json::json;
 
@@ -46,7 +47,7 @@ fn classify_projects_response(
     if !status.is_success() {
         return Err(ProjectsFetchError::Cause(ExecutionRootCause::Unreachable));
     }
-    live_projects(body).map_err(ProjectsFetchError::Cause)
+    parse_live_projects(body).map_err(ProjectsFetchError::Cause)
 }
 
 fn root_unavailable(checkout: &Path, cause: ExecutionRootCause) -> RuntimeError {
@@ -124,7 +125,7 @@ fn fetch_live_projects(
     classify_projects_response(status, &text)
 }
 
-fn live_projects(text: &str) -> Result<Vec<LiveProject>, ExecutionRootCause> {
+fn parse_live_projects(text: &str) -> Result<Vec<LiveProject>, ExecutionRootCause> {
     let malformed = ExecutionRootCause::MalformedMetadata;
     let snapshot: serde_json::Value = serde_json::from_str(text).map_err(|_| malformed)?;
     let mut live = Vec::new();
@@ -175,48 +176,124 @@ pub(crate) fn exact_project_id(
     lease: Option<&ReadTokenLease>,
     checkout: &Path,
 ) -> Result<Option<String>, RuntimeError> {
+    Listing::read(home, env, lease).project_id(checkout)
+}
+
+/// T3's live projects as its server listed them at one moment, or why it
+/// could not.
+pub(crate) struct Listing(Result<Vec<LiveProject>, ExecutionRootCause>);
+
+impl Listing {
+    pub(crate) fn read(home: &Home, env: &Env, lease: Option<&ReadTokenLease>) -> Self {
+        Self(live_projects(home, env, lease))
+    }
+
+    /// The id of the one project rooted exactly at `checkout`; a listing
+    /// that could not be had names its cause for `checkout`.
+    fn project_id(&self, checkout: &Path) -> Result<Option<String>, RuntimeError> {
+        match &self.0 {
+            Ok(projects) => exact_project_id_in(projects, checkout),
+            Err(cause) => Err(root_unavailable(checkout, *cause)),
+        }
+    }
+
+    /// What it says of `root`.
+    pub(crate) fn status(&self, root: &Path) -> Result<ExecutionRootStatus, RuntimeError> {
+        Ok(ExecutionRootStatus {
+            project_id: self.project_id(root)?,
+            created: false,
+        })
+    }
+
+    /// What it says of a `root` T3 was asked to add just before.
+    pub(crate) fn added(
+        &self,
+        root: &Path,
+        created: bool,
+    ) -> Result<ExecutionRootStatus, RuntimeError> {
+        let found = self.status(root)?;
+        if found.project_id.is_none() {
+            return Err(root_unavailable(root, ExecutionRootCause::AdditionRefused));
+        }
+        Ok(ExecutionRootStatus { created, ..found })
+    }
+}
+
+/// The status of each of `roots` from one listing, and from a second one
+/// when `mode` had `add` ask T3 for a missing project. Without roots T3 is
+/// not asked.
+pub(crate) fn execution_roots(
+    roots: &[&Path],
+    mode: ExecutionRootMode,
+    list: impl Fn() -> Listing,
+    add: impl Fn(&Path) -> Result<bool, RuntimeError>,
+) -> Vec<Result<ExecutionRootStatus, RuntimeError>> {
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    let listing = list();
+    let mut answers: Vec<_> = roots.iter().map(|root| listing.status(root)).collect();
+    if mode == ExecutionRootMode::Check {
+        return answers;
+    }
+    let added: Vec<_> = roots
+        .iter()
+        .zip(&mut answers)
+        .filter(|(_, answer)| matches!(answer, Ok(found) if found.project_id.is_none()))
+        .map(|(root, answer)| (root, answer, add(root)))
+        .collect();
+    if !added.is_empty() {
+        let listing = list();
+        for (root, answer, created) in added {
+            *answer = created.and_then(|created| listing.added(root, created));
+        }
+    }
+    answers
+}
+
+/// T3's live projects, as its server lists them now.
+fn live_projects(
+    home: &Home,
+    env: &Env,
+    lease: Option<&ReadTokenLease>,
+) -> Result<Vec<LiveProject>, ExecutionRootCause> {
     let endpoint = server_endpoint(home, env).map_err(|_| {
-        let cause = if crate::_t3_home::T3Home::discover(home, env)
+        if crate::_t3_home::T3Home::discover(home, env)
             .descriptor()
             .exists()
         {
             ExecutionRootCause::MalformedMetadata
         } else {
             ExecutionRootCause::Unreachable
-        };
-        root_unavailable(checkout, cause)
+        }
     })?;
-    let projects = if let Some(lease) = lease {
+    if let Some(lease) = lease {
         let token = lease
             .get_or_issue(TIMEOUT)
-            .map_err(|_| root_unavailable(checkout, ExecutionRootCause::Unreachable))?;
-        match fetch_live_projects(&endpoint, &token.secret) {
-            Ok(projects) => projects,
+            .map_err(|_| ExecutionRootCause::Unreachable)?;
+        return match fetch_live_projects(&endpoint, &token.secret) {
             Err(ProjectsFetchError::Unauthorized) => {
                 lease.invalidate_if_matching(&token.secret);
                 let fresh = lease
                     .get_or_issue(TIMEOUT)
-                    .map_err(|_| root_unavailable(checkout, ExecutionRootCause::Unreachable))?;
+                    .map_err(|_| ExecutionRootCause::Unreachable)?;
                 fetch_live_projects(&endpoint, &fresh.secret)
-                    .map_err(|err| root_unavailable(checkout, err.into_cause()))?
             }
-            Err(err) => return Err(root_unavailable(checkout, err.into_cause())),
+            fetched => fetched,
         }
-    } else {
-        let token = Token::issue_scoped(
-            &Issuing::default(),
-            "orchestration:read",
-            "instrukt-project-snapshot",
-        )
-        .map_err(|_| root_unavailable(checkout, ExecutionRootCause::Unreachable))?;
-        let result = fetch_live_projects(&endpoint, &token.secret)
-            .map_err(|err| root_unavailable(checkout, err.into_cause()));
-        if let Err(cleanup) = token.revoke_quick() {
-            tracing::warn!(event = "t3_project_snapshot_token_cleanup_failed", %cleanup);
-        }
-        result?
-    };
-    exact_project_id_in(&projects, checkout)
+        .map_err(ProjectsFetchError::into_cause);
+    }
+    let token = Token::issue_scoped(
+        &Issuing::default(),
+        "orchestration:read",
+        "instrukt-project-snapshot",
+    )
+    .map_err(|_| ExecutionRootCause::Unreachable)?;
+    let fetched = fetch_live_projects(&endpoint, &token.secret);
+    if let Err(cleanup) = token.revoke_quick() {
+        tracing::warn!(event = "t3_project_snapshot_token_cleanup_failed", %cleanup);
+    }
+    fetched.map_err(ProjectsFetchError::into_cause)
 }
 
 pub(crate) fn resolve_launch(
@@ -448,12 +525,12 @@ pub(crate) fn launch(
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use instrukt_runtime::{ExecutionRootCause, RuntimeError};
+    use instrukt_runtime::{ExecutionRootCause, ExecutionRootMode, RuntimeError};
     use serde_json::json;
 
     use super::{
-        LiveProject, ProjectsFetchError, classify_projects_response, exact_project_id_in,
-        live_projects,
+        Listing, LiveProject, ProjectsFetchError, classify_projects_response, exact_project_id_in,
+        execution_roots, parse_live_projects,
     };
 
     fn snapshot_of(roots: &[(&str, &Path, bool)]) -> Vec<LiveProject> {
@@ -463,7 +540,7 @@ mod tests {
                 json!({"id": id, "workspaceRoot": root, "deletedAt": if *deleted { json!("2026-11-01T00:00:00Z") } else { json!(null) }})
             })
             .collect();
-        live_projects(&json!({ "projects": projects }).to_string()).unwrap()
+        parse_live_projects(&json!({ "projects": projects }).to_string()).unwrap()
     }
 
     #[test]
@@ -493,6 +570,40 @@ mod tests {
         let deleted = snapshot_of(&[("gone", &company, true)]);
         assert_eq!(exact_project_id_in(&deleted, &company).unwrap(), None);
         let _ = instrukt_core::fsx::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn roots_are_answered_from_one_listing_and_a_second_after_an_addition() {
+        let (kept, missing) = (Path::new("/srv/kept"), Path::new("/srv/missing"));
+        let listings = std::cell::Cell::new(0);
+        let list = || {
+            listings.set(listings.get() + 1);
+            let rows = [("kept", kept, false), ("new", missing, false)];
+            Listing(Ok(snapshot_of(&rows[..listings.get()])))
+        };
+        let refuse = |_: &Path| -> Result<bool, RuntimeError> { panic!("nothing is missing") };
+
+        // No root to ask about: T3 is not asked.
+        assert!(execution_roots(&[], ExecutionRootMode::Ensure, list, refuse).is_empty());
+        assert_eq!(listings.get(), 0);
+
+        let answers = execution_roots(&[kept, missing], ExecutionRootMode::Ensure, list, |root| {
+            assert_eq!(root, missing);
+            Ok(true)
+        });
+        let found: Vec<_> = answers
+            .into_iter()
+            .map(|answer| {
+                answer
+                    .map(|status| (status.project_id, status.created))
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [(Some("kept".into()), false), (Some("new".into()), true)]
+        );
+        assert_eq!(listings.get(), 2);
     }
 
     #[test]

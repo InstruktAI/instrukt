@@ -1,0 +1,10 @@
+---
+source: crates/instrukt-cli/tests/cases/github-record.rs
+expression: refused
+---
+instrukt: triggering comment `issue-comment:1017` writer `@writer_only` is not a project owner (must be a repository admin or a listed `github.approvers` collaborator with write access)
+instrukt: cited comment `issue-comment:1017` writer `@writer_only` is not a project owner (must be a repository admin or a listed `github.approvers` collaborator with write access)
+instrukt: cited comment `issue-comment:1016` writer `@writer_only` is not a project owner (must be a repository admin or a listed `github.approvers` collaborator with write access)
+instrukt: comment `issue-comment:1018` was never handed over as a mention for `gr8-todo`
+instrukt: comment `issue-comment:1025` was never handed over as a mention for `gr8-todo`
+instrukt: comment `issue-comment:1027` was never handed over as a mention for `gr8-todo`

@@ -42,10 +42,17 @@ impl Computer {
     }
 
     /// A published project that only consumes events. There is no upstream
-    /// checkout or watcher to initialize or scan on each tick.
+    /// checkout or watcher to initialize or scan on each tick, and no todo
+    /// work to look for.
     pub fn without_upstream(files: &[(&str, String)]) -> Self {
         let env = TestEnv::new();
-        let project = project(&env, "fork", files);
+        let layer = format!(
+            "schema_version: {}\nproject: fork\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        );
+        let mut documents = vec![("instrukt.yaml", layer)];
+        documents.extend_from_slice(files);
+        let project = project(&env, "fork", &documents);
         sync(&env, &project);
         Self {
             env,
@@ -65,7 +72,7 @@ impl Computer {
         std::fs::write(
             self.env.instrukt_home().join("instrukt.yaml"),
             format!(
-                "schema_version: {}\nrunner: {{runtime: t3}}\n{declaration}",
+                "schema_version: {}\nrunner: {{runtime: t3, disk_headroom_floor: 1}}\n{declaration}",
                 instrukt_core::config::GLOBAL_SCHEMA_VERSION
             ),
         )

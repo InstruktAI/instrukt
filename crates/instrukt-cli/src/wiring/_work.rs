@@ -3,11 +3,11 @@
 //! project; the runner's ports and the evidence read are always wired, and
 //! the runner gates each project by its own effective switch.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context as _;
 use instrukt_core::config::{self, Module};
-use instrukt_core::git;
 use instrukt_core::github::{AppError, Bot};
 use instrukt_core::ids::{RoleName, SessionRef};
 use instrukt_core::interfaces::{
@@ -29,11 +29,14 @@ pub(super) fn todo_target_workspace(
 
 /// Core's todo-existence question (docs pending slugs, repository
 /// `Todo:` trailers), for the project the caller stands in.
-pub(super) fn todo_existence(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn TodoExistence>>> {
-    if !enabled(ctx)? {
+pub(super) fn todo_existence(
+    ctx: &Ctx,
+    root: Option<&Path>,
+) -> anyhow::Result<Option<Arc<dyn TodoExistence>>> {
+    if !enabled(ctx, root)? {
         return Ok(None);
     }
-    available_todo_existence(ctx)
+    available_todo_existence(ctx, root)
 }
 
 /// Core's todo-existence question whatever the caller's working-tree
@@ -41,12 +44,13 @@ pub(super) fn todo_existence(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn TodoExi
 /// it publishes switches `todos` on.
 pub(super) fn available_todo_existence(
     ctx: &Ctx,
+    root: Option<&Path>,
 ) -> anyhow::Result<Option<Arc<dyn TodoExistence>>> {
-    let Some(root) = git::worktree_root(&ctx.cwd)? else {
+    let Some(root) = root else {
         return Ok(None);
     };
     let work = Arc::new(work(ctx)?);
-    let project = match work.project_at(&root) {
+    let project = match work.project_at(root) {
         Ok(project) => project,
         // No project slug to ask about: the core context's no-answer case.
         Err(WorkError::NoProject) => return Ok(None),
@@ -56,7 +60,7 @@ pub(super) fn available_todo_existence(
     // list, so on another one none is called unknown.
     let build_computer = config::Configuration::load_global(&ctx.home)?.runner_build_computer()?;
     if !instrukt_core::todo_lists::served_here(&ctx.home, build_computer, &project.slug)?
-        || work.runs_for_another(&root)?
+        || work.runs_for_another(root)?
     {
         return Ok(None);
     }
@@ -89,16 +93,22 @@ impl GitHubActors for HomeAuthor {
 /// Work's admission of a commit's exemption, for the repository's commit
 /// command: wired whenever the caller stands in an adopted project, whatever
 /// its todos switch, as `instrukt review exempt` is.
-pub(super) fn commit_exemption(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn CommitExemption>>> {
-    let Some(root) = git::worktree_root(&ctx.cwd)? else {
+pub(super) fn commit_exemption(
+    ctx: &Ctx,
+    root: Option<&Path>,
+) -> anyhow::Result<Option<Arc<dyn CommitExemption>>> {
+    let Some(root) = root else {
         return Ok(None);
     };
-    let Some(slug) = config::Configuration::load(&ctx.home, Some(&root))?.project()? else {
+    let Some(slug) = config::Configuration::load(&ctx.home, Some(root))?.project()? else {
         return Ok(None);
     };
     Ok(Some(Arc::new(ReviewExemption {
         work: work(ctx)?,
-        project: ProjectRef { slug, root },
+        project: ProjectRef {
+            slug,
+            root: root.to_path_buf(),
+        },
     })))
 }
 
@@ -245,8 +255,7 @@ pub(crate) fn work(ctx: &Ctx) -> anyhow::Result<Work> {
 }
 
 /// Whether `modules.todos` is on where the caller stands.
-fn enabled(ctx: &Ctx) -> anyhow::Result<bool> {
-    let root = git::worktree_root(&ctx.cwd)?;
-    config::module_enabled(&ctx.home, root.as_deref(), Module::Todos)
+fn enabled(ctx: &Ctx, root: Option<&Path>) -> anyhow::Result<bool> {
+    config::module_enabled(&ctx.home, root, Module::Todos)
         .context("cannot read the todos module switch")
 }

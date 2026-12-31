@@ -17,8 +17,7 @@ use super::{CheckoutRefusal, CheckoutStalled, UpkeepFact, UpkeepObservation, stu
 /// Builds a `checkout` stuck observation from a `synchronize_main` refusal,
 /// computing read-only clearability facts (`remote_holds_changes`, `clean`,
 /// `unique_commits`) only on refusal. Returns `None` when `error` is not a
-/// structured sync refusal or when local canonical branch metadata is
-/// unreadable.
+/// structured sync refusal.
 pub fn observe_checkout_sync_error(
     project: &ProjectSlug,
     root: &Path,
@@ -28,18 +27,7 @@ pub fn observe_checkout_sync_error(
     let SourceError::Sync { refusal, .. } = error else {
         return None;
     };
-    let branch = match git::default_branch(root, CANONICAL_REMOTE) {
-        Ok(branch) => branch,
-        Err(err) => {
-            tracing::warn!(
-                event = "maintenance_checkout_inspection_failed",
-                project = %project,
-                step = "default_branch",
-                error = %err
-            );
-            return None;
-        }
-    };
+    let branch = observed.canonical_branch.clone();
     let (checked_out, checked_out_error) = match current_branch(root) {
         Ok(branch_name) => (branch_name, None),
         Err(err) => {

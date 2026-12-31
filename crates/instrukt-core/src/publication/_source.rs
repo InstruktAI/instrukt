@@ -101,29 +101,14 @@ fn primary_worktree(worktree: &Path) -> Result<PathBuf, PublicationError> {
 /// The branch is `git::default_branch` through `origin`, the one rule for
 /// "main" every context shares.
 pub(super) fn canonical_main(primary: &Path) -> Result<(String, CommitSha), PublicationError> {
-    let branch = git::default_branch(primary, "origin")?;
-    if branch.is_empty() {
-        return Err(PublicationError::NoDefaultBranch {
-            dir: primary.to_path_buf(),
-        });
-    }
-    let reference = format!("refs/heads/{branch}");
-    let sha = git::run(
-        primary,
-        ["for-each-ref", "--format=%(objectname)", reference.as_str()],
-    )?;
-    let sha = sha.trim();
-    if sha.is_empty() {
-        return Err(PublicationError::MainHasNoCommit {
+    let (branch, tip) = git::default_branch_tip(primary, "origin")?;
+    match tip.and_then(|tip| CommitSha::parse(&tip).ok()) {
+        Some(commit) => Ok((branch, commit)),
+        None => Err(PublicationError::MainHasNoCommit {
             dir: primary.to_path_buf(),
             branch,
-        });
+        }),
     }
-    let commit = CommitSha::parse(sha).map_err(|_| PublicationError::MainHasNoCommit {
-        dir: primary.to_path_buf(),
-        branch: branch.clone(),
-    })?;
-    Ok((branch, commit))
 }
 
 /// The ordinary files of one view of a repository that publication reads:

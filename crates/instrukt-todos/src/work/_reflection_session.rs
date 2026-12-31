@@ -44,6 +44,8 @@ pub(super) enum Remote {
 /// Runner-only GitHub reflection pass for one project on one tick.
 pub(super) struct ReflectionSession<'w> {
     pub(super) session: Session<'w>,
+    /// The project's default branch as this pass found it.
+    base: String,
     api_url: String,
     pub(super) repository: String,
     clock: Clock,
@@ -79,6 +81,7 @@ impl<'w> ReflectionSession<'w> {
     /// selection, pickup, or flush (`dependencies-and-holds`, `github-record`).
     pub(super) fn begin(work: &'w Work, project: &ProjectRef) -> Result<Self, WorkError> {
         let (mut session, api_url, repository) = Session::open_parts(work, project, false)?;
+        let base = session.default_branch()?;
         let group_nodes: Vec<super::_graph::GroupNode> = session
             .items
             .iter()
@@ -97,6 +100,7 @@ impl<'w> ReflectionSession<'w> {
         let clock = Clock::starting(session.now);
         Ok(Self {
             session,
+            base,
             api_url,
             repository,
             clock,
@@ -752,7 +756,7 @@ impl<'w> ReflectionSession<'w> {
                             gh,
                             &mut reflected,
                             &self.session.project.root,
-                            &self.session.base,
+                            &self.base,
                             &mut flush_opts,
                         )),
                         _ => None,
@@ -888,7 +892,7 @@ impl<'w> ReflectionSession<'w> {
     /// Publishes the work branch of each repository todo still owed it
     /// (`github-record`, Issues and visible work), outside `reflection.lock`.
     fn publish(&mut self) -> Result<(), WorkError> {
-        let remote = github::tracked_remote(&self.session.project.root, &self.session.base)?;
+        let remote = github::tracked_remote(&self.session.project.root, &self.base)?;
         for index in 0..self.session.items.len() {
             let item = &self.session.items[index];
             let owed = super::_envelope::is_repository_work(item.record.kind)
@@ -923,7 +927,7 @@ impl<'w> ReflectionSession<'w> {
             let Some(remote) = remote.as_deref() else {
                 let why = format!(
                     "the default branch `{}` tracks no remote, so branch `{branch}` is not published",
-                    self.session.base
+                    self.base
                 );
                 if item.reflection.publication_outstanding.as_deref() != Some(why.as_str()) {
                     self.session

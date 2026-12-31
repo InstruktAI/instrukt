@@ -1,19 +1,25 @@
 ---
 source: crates/instrukt-cli/tests/cases/procedure-event-delivery.rs
-expression: "[first_wake, settled_wake, successor_opening, successor_wake].join(\"\\n---\\n\")"
+expression: "settings_and_revisions(&work::redact(&[of_the_first_agent.join(\"\\n---\\n\"),\nof_its_successor.join(\"\\n---\\n\")].join(\"\\n---\\n\")))"
 ---
-Entry: event:before-edit:reactions/procedure/respond:project:fork
-Fixed assignment facts: {"procedure":"reactions/procedure/respond","home":"project:fork","subject":null,"role":"responder","attendance":"attended","interruptible":false,"system_origin":true}
+Assignment facts: {"procedure":"reactions/procedure/respond","home":"project:fork","subject":null,"role":"responder","attendance":"attended","interruptible":false,"system_origin":true}
+Procedure `reactions/procedure/respond`: revision <revision 1>
+Entry: event:initial:reactions/procedure/respond:project:fork
+---
+Procedure `reactions/procedure/respond`: revision <revision 2>
 Entry: event:next:reactions/procedure/respond:project:fork
 Fixed assignment facts: {"procedure":"reactions/procedure/respond","home":"project:fork","subject":null,"role":"responder","attendance":"attended","interruptible":false,"system_origin":true}
 Entry: event:last:reactions/procedure/respond:project:fork
 Fixed assignment facts: {"procedure":"reactions/procedure/respond","home":"project:fork","subject":null,"role":"responder","attendance":"attended","interruptible":false,"system_origin":true}
 ---
+Procedure `reactions/procedure/respond`: revision <revision 2>
 Entry: event:settled-wake:reactions/procedure/respond:project:fork
 Fixed assignment facts: {"procedure":"reactions/procedure/respond","home":"project:fork","subject":null,"role":"responder","attendance":"attended","interruptible":false,"system_origin":true}
 ---
 Assignment facts: {"procedure":"reactions/procedure/respond","home":"project:fork","subject":null,"role":"responder","attendance":"attended","interruptible":true,"system_origin":true}
+Procedure `reactions/procedure/respond`: revision <revision 2>
 Entry: event:successor:reactions/procedure/respond:project:fork
 ---
+Procedure `reactions/procedure/respond`: revision <revision 2>
 Entry: event:successor-busy:reactions/procedure/respond:project:fork
 Fixed assignment facts: {"procedure":"reactions/procedure/respond","home":"project:fork","subject":null,"role":"responder","attendance":"attended","interruptible":true,"system_origin":true}

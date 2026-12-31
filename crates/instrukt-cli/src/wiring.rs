@@ -109,21 +109,28 @@ pub fn environment(ctx: &Ctx) -> anyhow::Result<instrukt_core::config::Env> {
     })
 }
 
+/// The working tree the caller stands in, if any: asked once for the slots one
+/// wiring fills, which act on nothing in between, and kept by none of them.
+fn caller_root(ctx: &Ctx) -> anyhow::Result<Option<PathBuf>> {
+    Ok(instrukt_core::git::worktree_root(&ctx.cwd)?)
+}
+
 /// The optional-module implementations for core contexts in this
 /// invocation. A module that is off leaves its slot empty. The flavor
 /// schema is always wired: authored workflow files are validated whether or
 /// not `todos` is on.
 pub fn core_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
+    let root = caller_root(ctx)?;
     Ok(CoreWiring {
         caller_identity: caller_lookup(ctx)?,
         github_actors: Some(ctx.github.clone()),
         session_role: Some(Arc::new(RecordedRole(ctx.home.clone()))),
-        todo_existence: _work::todo_existence(ctx)?,
+        todo_existence: _work::todo_existence(ctx, root.as_deref())?,
         todo_target_workspace: _work::todo_target_workspace(ctx)?,
-        commit_exemption: _work::commit_exemption(ctx)?,
-        flavor_roles: _workflow::flavor_roles(ctx)?,
+        commit_exemption: _work::commit_exemption(ctx, root.as_deref())?,
+        flavor_roles: _workflow::flavor_roles(ctx, root.as_deref())?,
         flavor_schema: Some(Arc::new(WorkflowSchema)),
-        graph_generation: _blueprint::graph_generation(ctx)?,
+        graph_generation: _blueprint::graph_generation(ctx, root.as_deref())?,
         configured_runtimes: None,
         proposal_recording: Some(Arc::new(instrukt_company::proposals::Recording::new(
             ctx.clock.shared(),
@@ -138,6 +145,7 @@ pub fn core_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
 /// switch, while preserving `commit_exemption` and the remaining core slots.
 pub fn commit_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
     let elsewhere = _work::commit_author(ctx)?;
+    let root = caller_root(ctx)?;
     Ok(CoreWiring {
         caller_identity: caller_lookup(ctx)?,
         github_actors: Some(match &elsewhere {
@@ -148,12 +156,12 @@ pub fn commit_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
             Some(author) => author,
             None => Arc::new(RecordedRole(ctx.home.clone())),
         }),
-        todo_existence: _work::available_todo_existence(ctx)?,
+        todo_existence: _work::available_todo_existence(ctx, root.as_deref())?,
         todo_target_workspace: None,
-        commit_exemption: _work::commit_exemption(ctx)?,
+        commit_exemption: _work::commit_exemption(ctx, root.as_deref())?,
         flavor_roles: Some(_workflow::available_flavor_roles(ctx)),
         flavor_schema: Some(Arc::new(WorkflowSchema)),
-        graph_generation: _blueprint::graph_generation(ctx)?,
+        graph_generation: _blueprint::graph_generation(ctx, root.as_deref())?,
         configured_runtimes: None,
         proposal_recording: None,
     })
@@ -163,16 +171,17 @@ pub fn commit_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
 /// `todos` wired whatever the caller's working tree switches, because
 /// publication decides from the committed configuration it publishes.
 pub fn publication_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
+    let root = caller_root(ctx)?;
     Ok(CoreWiring {
         caller_identity: caller_lookup(ctx)?,
         github_actors: Some(ctx.github.clone()),
         session_role: Some(Arc::new(RecordedRole(ctx.home.clone()))),
-        todo_existence: _work::available_todo_existence(ctx)?,
+        todo_existence: _work::available_todo_existence(ctx, root.as_deref())?,
         todo_target_workspace: None,
         commit_exemption: None,
         flavor_roles: Some(_workflow::available_flavor_roles(ctx)),
         flavor_schema: Some(Arc::new(WorkflowSchema)),
-        graph_generation: _blueprint::graph_generation(ctx)?,
+        graph_generation: _blueprint::graph_generation(ctx, root.as_deref())?,
         configured_runtimes: configured_runtimes(ctx)?,
         proposal_recording: None,
     })
@@ -392,6 +401,7 @@ where
         defer_runner_restart: false,
         meter: &ctx.meter,
         release_docs: Some(&release_docs),
+        registrations: installation::Registrations::default(),
     })
     .map_err(Into::into)
 }

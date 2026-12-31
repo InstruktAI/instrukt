@@ -1,6 +1,7 @@
 //! Workflow's implementations (`instrukt_todos::workflow`). Owned by the
 //! workflow builder in wave 3.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use instrukt_core::interfaces::FlavorRoles;
@@ -12,8 +13,11 @@ use crate::context::Ctx;
 /// Core's flavor-role lookup (docs procedure-role validation), only while
 /// `modules.todos` is on for the caller's project: with it off, no role
 /// membership is checked.
-pub(super) fn flavor_roles(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn FlavorRoles>>> {
-    if !todos_enabled(&ctx.home, &ctx.cwd)? {
+pub(super) fn flavor_roles(
+    ctx: &Ctx,
+    root: Option<&Path>,
+) -> anyhow::Result<Option<Arc<dyn FlavorRoles>>> {
+    if !todos_enabled(&ctx.home, root)? {
         return Ok(None);
     }
     Ok(Some(available_flavor_roles(ctx)))

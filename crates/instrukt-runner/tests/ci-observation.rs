@@ -285,6 +285,46 @@ fn synchronize_main_reports_advanced_on_fast_forward_and_up_to_date_when_current
 }
 
 #[test]
+fn synchronize_main_advances_the_branch_it_observed_when_the_default_branch_changes_after()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
+    let root = dir.path();
+    repo::git(
+        root,
+        ["init", "--bare", "--initial-branch=main", "origin.git"],
+    )?;
+    repo::git(root, ["clone", "origin.git", "local"])?;
+    let local = root.join("local");
+    repo::git(&local, ["config", "init.defaultBranch", "main"])?;
+    repo::git(&local, ["commit", "--allow-empty", "-m", "v1"])?;
+    repo::git(&local, ["push", "origin", "main"])?;
+    let first = CommitSha::parse(&repo::git(&local, ["rev-parse", "HEAD"])?)?;
+    repo::git(root, ["clone", "origin.git", "upstream"])?;
+    let upstream = root.join("upstream");
+    repo::git(&upstream, ["commit", "--allow-empty", "-m", "v2"])?;
+    repo::git(&upstream, ["push", "origin", "main"])?;
+    let second = CommitSha::parse(&repo::git(&upstream, ["rev-parse", "HEAD"])?)?;
+
+    let observed = observe_main(&local)?;
+    // Another default branch, with work of its own, takes over in between.
+    repo::git(&local, ["branch", "next"])?;
+    repo::git(&local, ["config", "init.defaultBranch", "next"])?;
+    repo::git(
+        &local,
+        ["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+    )
+    .ok();
+    assert_eq!(
+        synchronize_main(&local, &observed)?,
+        instrukt_runner::sources::MainSyncOutcome::Advanced {
+            previous: first,
+            head: second,
+        }
+    );
+    Ok(())
+}
+
+#[test]
 fn observe_main_gated_defects_on_missing_remote_canonical_branch_and_allows_no_remote()
 -> Result<(), Box<dyn std::error::Error>> {
     let local = TestRepo::new()?;

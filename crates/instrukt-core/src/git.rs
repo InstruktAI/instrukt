@@ -331,12 +331,91 @@ pub fn default_branch(dir: &Path, remote: &str) -> Result<String, GitError> {
         dir,
         ["for-each-ref", "--format=%(symref)", remote_head.as_str()],
     )?;
-    let prefix = format!("refs/remotes/{remote}/");
-    if let Some(branch) = target.trim().strip_prefix(prefix.as_str())
-        && !branch.is_empty()
-    {
-        return Ok(branch.to_owned());
+    match named_by_remote_head(target.trim(), remote) {
+        Some(branch) => Ok(branch.to_owned()),
+        None => configured_default_branch(dir),
     }
+}
+
+/// The [`default_branch`] of `dir` through `remote` and the commit that local
+/// branch stands at, `None` when it has none: both from one listing of the
+/// refs, so the commit is the one the branch had when it was named.
+pub fn default_branch_tip(dir: &Path, remote: &str) -> Result<(String, Option<String>), GitError> {
+    let refs = RefListing::read(dir, remote, &["refs/heads"])?;
+    let branch = refs.default_branch(dir)?;
+    let tip = refs.tip(&format!("refs/heads/{branch}")).map(str::to_owned);
+    Ok((branch, tip))
+}
+
+/// Refs of one repository and what `remote` says its default branch is, as
+/// one git call found them together.
+#[derive(Debug, Clone)]
+pub struct RefListing {
+    remote: String,
+    /// Each ref's name, the commit it stands at and the ref it points to when
+    /// it is symbolic.
+    refs: Vec<(String, String, String)>,
+}
+
+impl RefListing {
+    /// Lists the refs `names` name or lead to, and `remote`'s `HEAD`.
+    pub fn read(dir: &Path, remote: &str, names: &[&str]) -> Result<Self, GitError> {
+        let head = format!("refs/remotes/{remote}/HEAD");
+        let mut args = vec![
+            "for-each-ref",
+            "--format=%(refname) %(objectname) %(symref)",
+            head.as_str(),
+        ];
+        args.extend(names);
+        let refs = run(dir, args)?
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split(' ').map(str::to_owned);
+                Some((fields.next()?, fields.next()?, fields.next()?))
+            })
+            .collect();
+        Ok(Self {
+            remote: remote.to_owned(),
+            refs,
+        })
+    }
+
+    /// The commit the listed ref `name` stands at.
+    pub fn tip(&self, name: &str) -> Option<&str> {
+        self.refs
+            .iter()
+            .find(|(listed, ..)| listed == name)
+            .map(|(_, tip, _)| tip.as_str())
+    }
+
+    /// [`default_branch`] of `dir`, the repository listed, without asking for
+    /// the remote's `HEAD` again.
+    pub fn default_branch(&self, dir: &Path) -> Result<String, GitError> {
+        match self.remote_default() {
+            Some((branch, _)) => Ok(branch.to_owned()),
+            None => configured_default_branch(dir),
+        }
+    }
+
+    /// The branch the remote's `HEAD` names and the commit it was last seen
+    /// at there; `None` when it names none.
+    pub fn remote_default(&self) -> Option<(&str, &str)> {
+        let head = format!("refs/remotes/{}/HEAD", self.remote);
+        let (_, tip, target) = self.refs.iter().find(|(name, ..)| *name == head)?;
+        Some((named_by_remote_head(target, &self.remote)?, tip))
+    }
+}
+
+/// The branch `target`, what `refs/remotes/<remote>/HEAD` points at, names.
+fn named_by_remote_head<'a>(target: &'a str, remote: &str) -> Option<&'a str> {
+    target
+        .strip_prefix("refs/remotes/")?
+        .strip_prefix(remote)?
+        .strip_prefix('/')
+        .filter(|branch| !branch.is_empty())
+}
+
+fn configured_default_branch(dir: &Path) -> Result<String, GitError> {
     let configured = run(
         dir,
         ["config", "--default", "", "--get", "init.defaultBranch"],

@@ -67,11 +67,18 @@ pub(crate) fn observe(
             super::_provider::selected_workspace(evidence).and_then(|b| b.attempt.branch.as_deref())
         })
         .unwrap_or(slug.as_str());
-    let branch_head = resolve(project_root, &format!("refs/heads/{branch_name}"))?;
-    let remote_head = resolve(
-        project_root,
-        &format!("refs/remotes/{REMOTE}/{branch_name}"),
-    )?;
+    let local = format!("refs/heads/{branch_name}");
+    let published = format!("refs/remotes/{REMOTE}/{branch_name}");
+    let refs = git::RefListing::read(project_root, REMOTE, &[&local, &published])?;
+    let branch_head = listed(&refs, &local)?;
+    let remote_head = listed(&refs, &published)?;
+    let canonical = match refs.remote_default() {
+        Some((_, tip)) => Some(commit(tip, "origin/HEAD")?),
+        None => {
+            let main = refs.default_branch(project_root)?;
+            resolve(project_root, &format!("refs/remotes/{REMOTE}/{main}"))?
+        }
+    };
     let candidate = worktree
         .as_ref()
         .and_then(|tree| tree.head.as_ref())
@@ -89,9 +96,15 @@ pub(crate) fn observe(
         }
         _ => BTreeSet::new(),
     };
-    let owned_root = owned_snippet_root(project_root, evidence)?;
-    let (grounding, judged_grounding) =
-        grounding(home, project_root, &owned_root, evidence, prerequisites)?;
+    let owned_root = owned_snippet_root(project_root, evidence, worktree_dir.as_deref())?;
+    let (grounding, judged_grounding) = grounding(
+        home,
+        project_root,
+        &owned_root,
+        canonical,
+        evidence,
+        prerequisites,
+    )?;
     Ok(Observations {
         worktree_path: worktree_dir,
         worktree,
@@ -156,12 +169,20 @@ fn resolve(dir: &Path, revision: &str) -> Result<Option<CommitSha>, ObservationE
         return Ok(None);
     }
     let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    CommitSha::parse(&text)
-        .map(Some)
-        .map_err(|_| ObservationError::NotACommit {
-            value: text,
-            context: format!("rev-parse {revision}"),
-        })
+    commit(&text, &format!("rev-parse {revision}")).map(Some)
+}
+
+/// The commit the listed ref `name` stands at; `None` when there is no such
+/// ref.
+fn listed(refs: &git::RefListing, name: &str) -> Result<Option<CommitSha>, ObservationError> {
+    refs.tip(name).map(|tip| commit(tip, name)).transpose()
+}
+
+fn commit(text: &str, context: &str) -> Result<CommitSha, ObservationError> {
+    CommitSha::parse(text).map_err(|_| ObservationError::NotACommit {
+        value: text.to_owned(),
+        context: context.to_owned(),
+    })
 }
 
 /// What git's own merge of a merge commit's two parents says of the commit.
@@ -223,9 +244,11 @@ impl From<crate::work::_grounding::GroundingIoError> for ObservationError {
 
 /// The live checkout holding this todo's own pending snippets: the active
 /// work-lane or preparation-lane worktree when it exists, else `project_root`.
+/// `observed` is the worktree this observation already found to be one.
 fn owned_snippet_root(
     project_root: &Path,
     evidence: &TodoEvidence,
+    observed: Option<&Path>,
 ) -> Result<PathBuf, ObservationError> {
     let candidates = crate::work::_grounding::candidate_worktrees(
         evidence
@@ -236,19 +259,20 @@ fn owned_snippet_root(
     Ok(crate::work::_grounding::owned_snippet_root(
         project_root,
         &candidates,
+        observed,
     )?)
 }
 
-/// What each tracked artifact's current version's grounding shows now.
+/// What each tracked artifact's current version's grounding shows now, with
+/// `canonical` the published default branch's commit.
 fn grounding(
     home: &Home,
     project_root: &Path,
     owned_root: &Path,
+    canonical: Option<CommitSha>,
     evidence: &TodoEvidence,
     prerequisites: &[TodoEvidence],
 ) -> Result<(Changes, Changes), ObservationError> {
-    let main = git::default_branch(project_root, REMOTE)?;
-    let canonical = resolve(project_root, &format!("refs/remotes/{REMOTE}/{main}"))?;
     let mut reader = Current {
         home,
         project_root,

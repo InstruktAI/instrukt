@@ -691,13 +691,8 @@ mod tests {
         assert!(!watches_todos(&home_off, &global_off, true).unwrap());
     }
 
-    #[test]
-    fn declared_company_connectors_demand_local_nats_even_before_nats_is_written() {
-        let (_dir, home) = setup_home(&format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\n"
-        ));
-        let global = Configuration::load_global(&home).unwrap();
-        let demand = Demand {
+    fn no_demand() -> Demand {
+        Demand {
             work: vec![],
             todos: vec![],
             blueprint: vec![],
@@ -705,7 +700,7 @@ mod tests {
             history: vec![],
             history_search: vec![],
             sources: vec![],
-            conversations: vec!["company:acme".into()],
+            conversations: vec![],
             shared_todos: vec![],
             watched_todos: vec![],
             sign_in: vec![],
@@ -713,6 +708,72 @@ mod tests {
             unreadable_homes: vec![],
             complete: true,
             runtime_projects: vec![],
+        }
+    }
+
+    #[test]
+    fn the_todos_wake_up_alone_keeps_a_written_local_nats() {
+        let demand = Demand {
+            todos: vec!["demo".into()],
+            ..no_demand()
+        };
+        let demanded = |settings: &str| {
+            let (_dir, home) = setup_home(&format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\n{settings}"
+            ));
+            let global = Configuration::load_global(&home).unwrap();
+            demand
+                .messaging_for(&home, super::super::InstallScope::All, &global)
+                .unwrap()
+        };
+        let written =
+            "nats: {local: {url: 'nats://127.0.0.1:4222', owned: true}, seed: '${SEED}'}\n";
+
+        assert!(demanded(written));
+        assert!(!demanded(""), "one not written yet is not asked for");
+        assert!(!demanded(&format!("ticks: off\n{written}")));
+    }
+
+    #[test]
+    fn a_company_source_alone_demands_the_receiver_on_a_receive_only_ingress() {
+        let this = "0123456789abcdef";
+        let (_dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\ningress: {{computer: '{this}', reactions: 'fedcba9876543210', port: 8787}}\n"
+        ));
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        std::fs::write(home.machine_id_file(), format!("{this}\n")).unwrap();
+        let company = instrukt_core::ids::ProjectSlug::parse("acme").unwrap();
+        std::fs::create_dir_all(home.company_dir(&company)).unwrap();
+        std::fs::write(
+            home.company_dir(&company)
+                .join(instrukt_core::config::COMPANY_DOCUMENT),
+            format!(
+                "schema_version: {}\ncompany: acme\nwebhooks:\n  erp:\n    secret: '${{ERP_SECRET}}'\n",
+                instrukt_core::config::COMPANY_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        let mut report = Report::default();
+
+        let demand = read(&home, home.root(), &mut report, None).unwrap();
+
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        let sources = demand
+            .sources
+            .iter()
+            .map(|source| (source.kind, &source.slug));
+        assert_eq!(sources.collect::<Vec<_>>(), vec![("company", &company)]);
+    }
+
+    #[test]
+    fn declared_company_connectors_demand_local_nats_even_before_nats_is_written() {
+        let (_dir, home) = setup_home(&format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\n"
+        ));
+        let global = Configuration::load_global(&home).unwrap();
+        let demand = Demand {
+            conversations: vec!["company:acme".into()],
+            ..no_demand()
         };
         assert!(
             demand

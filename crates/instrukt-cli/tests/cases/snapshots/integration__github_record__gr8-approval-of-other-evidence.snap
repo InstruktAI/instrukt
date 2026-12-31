@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/github-record.rs
+expression: "String::from_utf8_lossy(&other_evidence.get_output().stderr)"
+---
+instrukt: stale `--digest` `deadbeef1234`: current gate evidence digest is `sha256:025603f36e37a913f1ae4b937ac0c74be70133c0aff49c78c38103af7443ddd0`

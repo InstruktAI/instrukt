@@ -744,9 +744,17 @@ pub fn last_run(
 /// The repository the worktree rooted at `root` belongs to: its git common
 /// directory, canonical, the same for every worktree of it.
 pub(crate) fn repository_of(root: &Path) -> Result<PathBuf, RepositoryError> {
-    let dir = _git::common_dir(root)?;
-    dir.canonicalize()
-        .map_err(|source| RepositoryError::Read { path: dir, source })
+    repository_at(_git::common_dir(root)?)
+}
+
+/// [`repository_of`] for a caller that already has the git common directory.
+pub(crate) fn repository_at(common_dir: PathBuf) -> Result<PathBuf, RepositoryError> {
+    common_dir
+        .canonicalize()
+        .map_err(|source| RepositoryError::Read {
+            path: common_dir,
+            source,
+        })
 }
 
 /// The key a repository's hook records are kept under: the first 16 hex

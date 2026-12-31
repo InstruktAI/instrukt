@@ -1,0 +1,10 @@
+---
+source: crates/instrukt-todos/tests/github-record.rs
+expression: "computer.description(\"dependent\")"
+---
+<!-- instrukt:todo:<id> -->
+**Kind:** change · **Status:** active
+
+## Intent
+
+Depends on two prerequisites.
