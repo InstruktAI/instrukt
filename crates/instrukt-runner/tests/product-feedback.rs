@@ -21,7 +21,8 @@ use instrukt_runner::keyed::{RuntimeInvocation, feedback_key, start_feedback};
 use instrukt_runner::runner::{RunnerContext, TickOutcome, tick};
 use instrukt_runner::runtime::RuntimeAssignment;
 use instrukt_runtime::{
-    InputState, RuntimeAdapter, RuntimeFactory, RuntimeRegistry, RuntimeStart, SessionState,
+    InputState, Presence, RuntimeAdapter, RuntimeFactory, RuntimeRegistry, RuntimeStart,
+    SessionState,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -133,13 +134,14 @@ impl Computer {
         Ok(start)
     }
 
-    /// What reading the start's session answers from now on; `None` cannot be read.
-    fn answers(&self, start: &Start, state: Option<SessionState>) -> TestResult {
+    /// What the runtime establishes of the start's thread from now on; `None`
+    /// cannot be read.
+    fn finds(&self, start: &Start, presence: Option<Presence>) -> TestResult {
         self.runtime
-            .sessions
+            .presences
             .lock()
             .map_err(|error| error.to_string())?
-            .insert(start.session.clone(), state);
+            .insert(start.session.clone(), presence);
         Ok(())
     }
 
@@ -183,7 +185,7 @@ fn an_absent_curator_start_past_max_age_retires_with_its_receipt_alone() -> Test
          VALUES('t3','instrukt:standing:other@platform','standing',NULL,'instrukt:standing:other@platform','t3:other','Standing',?1,1,1)",
         [computer.home.platform_dir().to_string_lossy()],
     )?;
-    computer.answers(&gone, Some(SessionState::Gone))?;
+    computer.finds(&gone, Some(Presence::Absent))?;
 
     computer.wake(PAST_MAX_AGE)?;
 
@@ -217,9 +219,10 @@ fn an_absent_curator_start_past_max_age_retires_with_its_receipt_alone() -> Test
 }
 
 #[test]
-fn a_curator_start_whose_thread_is_present_stays_with_its_age() -> TestResult {
+fn a_curator_start_whose_thread_is_archived_stays_with_its_age() -> TestResult {
     let computer = Computer::new()?;
     let start = computer.started('1')?;
+    computer.finds(&start, Some(Presence::Archived))?;
 
     computer.wake(PAST_MAX_AGE)?;
 
@@ -237,7 +240,7 @@ fn a_curator_start_whose_thread_is_present_stays_with_its_age() -> TestResult {
 fn a_curator_start_whose_thread_cannot_be_read_stays() -> TestResult {
     let computer = Computer::new()?;
     let start = computer.started('1')?;
-    computer.answers(&start, None)?;
+    computer.finds(&start, None)?;
 
     computer.wake(PAST_MAX_AGE)?;
 
@@ -249,7 +252,7 @@ fn a_curator_start_whose_thread_cannot_be_read_stays() -> TestResult {
 fn a_curator_start_with_an_unsettled_input_stays() -> TestResult {
     let computer = Computer::new()?;
     let start = computer.started('1')?;
-    computer.answers(&start, Some(SessionState::Gone))?;
+    computer.finds(&start, Some(Presence::Absent))?;
     StateDb::open(&computer.home)?.conn().execute(
         "INSERT INTO runtime_inputs(runtime,session,input_id,intent,content,state,kind,arrived_at,waiting)
          VALUES('t3',?1,'event:unresolved','asap','pending check','unconfirmed','event','2030-01-06T03:16:00Z',0)",
@@ -266,7 +269,7 @@ fn a_curator_start_with_an_unsettled_input_stays() -> TestResult {
 fn an_absent_curator_start_younger_than_max_age_stays() -> TestResult {
     let computer = Computer::new()?;
     let start = computer.started('1')?;
-    computer.answers(&start, Some(SessionState::Gone))?;
+    computer.finds(&start, Some(Presence::Absent))?;
 
     computer.wake("2030-01-13T03:15:00Z")?;
 
@@ -282,7 +285,7 @@ fn one_shot_wakes_reach_an_absent_start_behind_a_full_page_of_kept_ones() -> Tes
         .map(|digit| computer.started(digit))
         .collect::<TestResult<Vec<_>>>()?;
     let gone = computer.started('a')?;
-    computer.answers(&gone, Some(SessionState::Gone))?;
+    computer.finds(&gone, Some(Presence::Absent))?;
 
     for hour in 0..24 {
         computer.wake(&format!("2030-01-20T{hour:02}:00:00Z"))?;

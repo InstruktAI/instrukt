@@ -20,8 +20,9 @@ const PROJECT: &str = "project-1";
 pub(crate) struct StubAdapter {
     pub(crate) realization: DeliveryRealization,
     pub(crate) state: Mutex<SessionState>,
-    /// What reading one session answers instead of `state`; `None` cannot be read.
-    pub(crate) sessions: Mutex<BTreeMap<SessionRef, Option<SessionState>>>,
+    /// What reading one session establishes of its thread; `None` cannot be
+    /// read. A session without an entry is present unless `state` is gone.
+    pub(crate) presences: Mutex<BTreeMap<SessionRef, Option<Presence>>>,
     /// The sessions created here, each in [`PROJECT`].
     created: Mutex<BTreeSet<SessionRef>>,
     observe: Mutex<Result<InputState, ()>>,
@@ -34,7 +35,7 @@ impl StubAdapter {
         Self {
             realization: DeliveryRealization::Queued,
             state: Mutex::new(state),
-            sessions: Mutex::new(BTreeMap::new()),
+            presences: Mutex::new(BTreeMap::new()),
             created: Mutex::new(BTreeSet::new()),
             observe: Mutex::new(observe),
             sent: Mutex::new(Vec::new()),
@@ -196,24 +197,26 @@ impl RuntimeAdapter for StubAdapter {
     }
     fn read_state(&self, session: &SessionRef) -> Result<Thread, instrukt_runtime::RuntimeError> {
         let own = self
-            .sessions
+            .presences
             .lock()
             .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?
             .get(session)
             .copied();
-        let state = match own {
+        let state = *self
+            .state
+            .lock()
+            .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?;
+        let presence = match own {
             Some(answer) => answer.ok_or_else(|| {
                 instrukt_runtime::RuntimeError::Observation("the runtime is down".into())
             })?,
-            None => *self
-                .state
-                .lock()
-                .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?,
+            None if state == SessionState::Gone => Presence::Absent,
+            None => Presence::Present,
         };
-        let presence = if state == SessionState::Gone {
-            Presence::Absent
-        } else {
-            Presence::Present
+        // An archived thread's session is gone just as an absent one's is.
+        let state = match presence {
+            Presence::Present => state,
+            Presence::Archived | Presence::Absent => SessionState::Gone,
         };
         let turns = self
             .turns
