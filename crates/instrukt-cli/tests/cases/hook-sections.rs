@@ -499,3 +499,180 @@ fn a_commit_carries_the_agent_instructions_its_content_yields() {
         hooks_status(&env, &repo)
     );
 }
+
+/// A legacy shell hook containing a conditional failure guard, a heredoc
+/// mentioning `exit 0`, and an unconditional top-level `exit 0`.
+const OWN_EARLY_EXIT_PRE_PUSH: &str = "#!/bin/sh\n\
+if [ -f \"$(git rev-parse --git-dir)/block-push\" ]; then\n\
+  echo blocked >> \"$(git rev-parse --git-dir)/guard-ran\"\n\
+  exit 1\n\
+fi\n\
+cat <<'EOF' >/dev/null\n\
+exit 0\n\
+EOF\n\
+echo passed >> \"$(git rev-parse --git-dir)/guard-ran\"\n\
+exit 0\n";
+
+/// A legacy post-commit hook with a conditional guard and an unconditional
+/// top-level `exit 0`.
+const OWN_EARLY_EXIT_POST_COMMIT: &str = "#!/bin/sh\n\
+[ ! -f \"$(git rev-parse --git-dir)/skip-commit-hook\" ] || exit 0\n\
+echo ran >> \"$(git rev-parse --git-dir)/own-early-exit-ran\"\n\
+exit 0\n";
+
+// spec: project/instrukt/spec/feature/repository/hook-sections UC-HK8
+#[test]
+fn early_exit_hooks_place_section_before_unconditional_exit_and_surface_shadowed_sections() {
+    let env = machine();
+    let remote = env.bare_remote("origin");
+    let repo = project(&env, "demo");
+    repo.git([
+        std::ffi::OsStr::new("remote"),
+        std::ffi::OsStr::new("add"),
+        std::ffi::OsStr::new("origin"),
+        remote.as_os_str(),
+    ]);
+    repo.write(
+        "instrukt.yaml",
+        &format!("{}modules:\n  todos: true\n", repo.read("instrukt.yaml")),
+    );
+    repo.commit("switch todos on");
+
+    let post_commit = hook_path(&repo, "post-commit");
+    let pre_push = hook_path(&repo, "pre-push");
+    write_hook(&post_commit, OWN_EARLY_EXIT_POST_COMMIT, 0o755);
+    write_hook(&pre_push, OWN_EARLY_EXIT_PRE_PUSH, 0o755);
+
+    let installed = env.run(repo.path(), ["hooks", "install"]).success();
+    insta::assert_snapshot!(
+        "install-before-early-exit",
+        env.normalized_stdout(&installed)
+    );
+    let post_commit_installed = std::fs::read_to_string(&post_commit).unwrap();
+    let pre_push_installed = std::fs::read_to_string(&pre_push).unwrap();
+    assert!(
+        post_commit_installed.find("own-early-exit-ran").unwrap()
+            < post_commit_installed.find("# >>> instrukt >>>").unwrap(),
+        "conditional guard stays before instrukt's section:\n{post_commit_installed}"
+    );
+    assert!(
+        post_commit_installed.find("# <<< instrukt <<<").unwrap()
+            < post_commit_installed.rfind("exit 0").unwrap(),
+        "instrukt's section stays before unconditional exit:\n{post_commit_installed}"
+    );
+    assert!(
+        pre_push_installed.find("passed >>").unwrap()
+            < pre_push_installed.find("# >>> instrukt >>>").unwrap(),
+        "conditional failure guard and heredoc stay before instrukt's section:\n{pre_push_installed}"
+    );
+    assert!(
+        pre_push_installed.find("# <<< instrukt <<<").unwrap()
+            < pre_push_installed.rfind("exit 0").unwrap(),
+        "instrukt's pre-push section stays before unconditional exit:\n{pre_push_installed}"
+    );
+
+    // The developer's conditional failure guard still aborts a blocked push
+    // before instrukt's section runs.
+    let block_file = repo.path().join(".git/block-push");
+    std::fs::write(&block_file, "stop\n").unwrap();
+    env.git_command(repo.path())
+        .args(["push", "--quiet", "origin", "main"])
+        .assert()
+        .failure();
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join(".git/guard-ran")).unwrap(),
+        "blocked\n"
+    );
+    std::fs::remove_file(&block_file).unwrap();
+
+    // When the guard allows it, both the guard and instrukt's section run
+    // before the unconditional `exit 0`.
+    repo.write("notes.md", "early exit check\n");
+    repo.commit("trigger early-exit post-commit");
+    let head = repo.head();
+    wait_published(&env, "demo", &head);
+    env.finished_hook_run(repo.path(), Hook::PostCommit);
+    assert!(
+        repo.path().join(".git/own-early-exit-ran").exists(),
+        "the developer's post-commit hook ran"
+    );
+    git_returns(&env, &repo, &["push", "--quiet", "origin", "main"]);
+    assert!(
+        std::fs::read_to_string(repo.path().join(".git/guard-ran"))
+            .unwrap()
+            .contains("passed\n")
+    );
+
+    // Removing instrukt's hooks restores the developer's hook files byte for byte.
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(
+        std::fs::read_to_string(&post_commit).unwrap(),
+        OWN_EARLY_EXIT_POST_COMMIT
+    );
+    assert_eq!(
+        std::fs::read_to_string(&pre_push).unwrap(),
+        OWN_EARLY_EXIT_PRE_PUSH
+    );
+
+    // Shadowed existing sections (placed after unconditional `exit` or `exec`)
+    // are reported as shadowed by `hooks status` and relocated by `hooks install`.
+    let shadowed_post_commit = format!(
+        "{OWN_EARLY_EXIT_POST_COMMIT}# >>> instrukt >>>\ninstrukt hooks run post-commit \"$@\" || true\n# <<< instrukt <<<\n"
+    );
+    let post_merge = hook_path(&repo, "post-merge");
+    let own_post_merge_exec = "#!/bin/sh\nexec other-tool post-merge \"$@\"\n";
+    let shadowed_post_merge = format!(
+        "{own_post_merge_exec}# >>> instrukt >>>\ninstrukt hooks run post-merge \"$@\" || true\n# <<< instrukt <<<\n"
+    );
+    write_hook(&post_commit, &shadowed_post_commit, 0o755);
+    write_hook(&post_merge, &shadowed_post_merge, 0o755);
+
+    let shadowed_status = hooks_status(&env, &repo);
+    insta::assert_snapshot!("status-shadowed-sections", shadowed_status);
+
+    let status_output = env.run(repo.path(), ["status", "--json"]);
+    let status_json: serde_json::Value =
+        serde_json::from_slice(&status_output.get_output().stdout).unwrap();
+    let hooks_json = status_json["repository"]["hooks"].as_array().unwrap();
+    for name in ["post-commit", "post-merge"] {
+        let entry = hooks_json.iter().find(|item| item["hook"] == name).unwrap();
+        assert_eq!(entry["current"], serde_json::Value::Bool(false), "{name}");
+    }
+
+    let relocated = env.run(repo.path(), ["hooks", "install"]).success();
+    insta::assert_snapshot!(
+        "install-relocates-shadowed-sections",
+        env.normalized_stdout(&relocated)
+    );
+    let post_commit_relocated = std::fs::read_to_string(&post_commit).unwrap();
+    let post_merge_relocated = std::fs::read_to_string(&post_merge).unwrap();
+    insta::assert_snapshot!(
+        "status-after-relocating-shadowed-sections",
+        hooks_status(&env, &repo)
+    );
+
+    // Reinstalling after relocation is idempotent, and removing still restores
+    // the exact pre-install hook bytes.
+    let reinstalled = env.run(repo.path(), ["hooks", "install"]).success();
+    insta::assert_snapshot!(
+        "reinstall-after-relocating-shadowed-sections",
+        env.normalized_stdout(&reinstalled)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&post_commit).unwrap(),
+        post_commit_relocated
+    );
+    assert_eq!(
+        std::fs::read_to_string(&post_merge).unwrap(),
+        post_merge_relocated
+    );
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(
+        std::fs::read_to_string(&post_commit).unwrap(),
+        OWN_EARLY_EXIT_POST_COMMIT
+    );
+    assert_eq!(
+        std::fs::read_to_string(&post_merge).unwrap(),
+        own_post_merge_exec
+    );
+}

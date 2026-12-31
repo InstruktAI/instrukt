@@ -225,10 +225,27 @@ runner (`project/instrukt/spec/domain/runner`,
     after it the full ref list on stdin.
   - A section never fails the git operation. The `pre-commit` section waits
     for its staging; publication triggers remain detached.
+<!-- planned:hook-early-exit-shadowing -->
+  - In a shell hook file, a section is placed at top level before any
+    unconditional top-level `exit` or top-level `exec` command, never inside a
+    conditional branch, loop, `case` arm, function, subshell, heredoc or
+    multi-line string. An existing section preceded by an unconditional
+    top-level `exit` or `exec` command is reported as shadowed rather than
+    current, and `instrukt hooks install` relocates it without altering any
+    byte outside instrukt's section.
+<!-- /planned:hook-early-exit-shadowing -->
 - **Identifier:** the hook name within the repository's hooks directory.
+<!-- planned-change:hook-early-exit-shadowing -->
 - **Lifecycle:** written by `instrukt hooks install` or `instrukt init`;
   removed by `instrukt hooks remove`; lost when a hook manager regenerates the
   file, which `instrukt hooks status` reports.
+<!-- change:hook-early-exit-shadowing -->
+- **Lifecycle:** written by `instrukt hooks install` or `instrukt init`;
+  relocated by `instrukt hooks install` when shadowed; removed by
+  `instrukt hooks remove`; shadowed by an earlier unconditional `exit` or
+  `exec` or lost when a hook manager regenerates the file, both reported by
+  `instrukt hooks status`.
+<!-- /planned-change:hook-early-exit-shadowing -->
 
 #### Adoption (aggregate)
 

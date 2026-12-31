@@ -13,10 +13,10 @@ use instrukt_core::publication::{
     ClaimStatus, ClaimsPreview, EditorChange, EditorChangeKind, GlobalFiles, SCHEMAS_DIR,
 };
 use instrukt_core::repository::{
-    self, CommitRequest, GENERATED_FILE, GenerationOutcome, Hook, HookChange, HookInvocation,
-    HookRunRecord, HooksDir, HooksReport, InitPart, KEPT_INSTRUCTIONS, KeptInstructions,
-    NotWritten, PROJECT_DOCS, PartOutcome, RepositoryError, ReviewRouting, SectionChange,
-    SectionStatus, SyncOutcome,
+    self, CommitRequest, EarlyExit, EarlyExitSite, GENERATED_FILE, GenerationOutcome, Hook,
+    HookChange, HookInvocation, HookRunRecord, HooksDir, HooksReport, InitPart, KEPT_INSTRUCTIONS,
+    KeptInstructions, NotWritten, PROJECT_DOCS, PartOutcome, RepositoryError, ReviewRouting,
+    SectionChange, SectionStatus, SyncOutcome,
 };
 
 use crate::context::Ctx;
@@ -317,8 +317,8 @@ enum HooksCommand {
     /// the files themselves remain.
     Remove,
     /// Per hook: the hooks directory, whether the section is current,
-    /// outdated or absent (with the line to give a hook manager), and the
-    /// last run's outcome.
+    /// outdated, shadowed or absent (with the line to give a hook manager),
+    /// and the last run's outcome.
     Status,
     /// What a section calls: pre-commit stages the repository's generated
     /// root `AGENTS.md`, the removal of renderings left below it, and a
@@ -445,6 +445,15 @@ fn status(ctx: &mut Ctx) -> anyhow::Result<()> {
         let section = match &hook.section {
             SectionStatus::Current => "current".to_owned(),
             SectionStatus::Outdated => "outdated; `instrukt hooks install` updates it".to_owned(),
+            SectionStatus::Shadowed { line, kind } => {
+                let what = match kind {
+                    EarlyExit::Exec => "runs exec",
+                    EarlyExit::Exit => "exits",
+                };
+                format!(
+                    "shadowed: line {line} {what} before the instrukt section; `instrukt hooks install` moves it before that line"
+                )
+            }
             SectionStatus::Absent => "absent".to_owned(),
             SectionStatus::Damaged { reason } => format!("damaged: {reason}"),
         };
@@ -563,12 +572,23 @@ fn hooks_report_lines(report: &HooksReport) -> Vec<String> {
 }
 
 fn hook_change_line(change: &HookChange) -> String {
-    let mut text = match (&change.change, change.before_exec_line) {
-        (SectionChange::Written, Some(line)) => {
-            format!("written before the line running exec (line {line})")
+    let mut text = match (&change.change, change.before_early_exit) {
+        (SectionChange::Written, Some(EarlyExitSite { line, kind })) => {
+            let what = match kind {
+                EarlyExit::Exec => "exec",
+                EarlyExit::Exit => "exit",
+            };
+            format!("written before the line running {what} (line {line})")
         }
         (SectionChange::Written, None) => "written".to_owned(),
-        (SectionChange::Updated, _) => "updated".to_owned(),
+        (SectionChange::Updated, Some(EarlyExitSite { line, kind })) => {
+            let what = match kind {
+                EarlyExit::Exec => "exec",
+                EarlyExit::Exit => "exit",
+            };
+            format!("moved before the line running {what} (line {line})")
+        }
+        (SectionChange::Updated, None) => "updated".to_owned(),
         (SectionChange::AlreadyCurrent, _) => "already current".to_owned(),
         (SectionChange::Removed, _) => {
             "removed (blueprint is off because `modules.todos` is off)".to_owned()

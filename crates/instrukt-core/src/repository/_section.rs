@@ -3,6 +3,7 @@
 //! read and written by `_hooks`.
 
 use super::_hook::Hook;
+use super::_shell::{EarlyExitSite, first_install_barrier, first_shadowing_site};
 
 /// The line opening instrukt's section in a hook file.
 pub const SECTION_START: &str = "# >>> instrukt >>>";
@@ -84,29 +85,41 @@ struct Span {
 pub enum SectionState {
     Current,
     Outdated,
+    Shadowed(EarlyExitSite),
     Absent,
 }
 
 /// What installing the section does to a file's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Installed {
-    /// The section is current; the file stays as it is.
+    /// The section is current and reachable; the file stays as it is.
     Unchanged,
-    /// The section's content was replaced.
+    /// The section's content was replaced in place.
     Replaced(String),
+    /// An existing shadowed section was moved before an earlier `exit` or `exec`.
+    Relocated { text: String, before: EarlyExitSite },
     /// The section was appended after every existing line.
     Appended(String),
-    /// The section was inserted before the first line running `exec`
-    /// (1-based), so it runs before the hook is replaced.
-    BeforeExec { text: String, line: usize },
+    /// The section was inserted before an `exec` or unconditional top-level
+    /// `exit`, so it runs before the hook ends or replaces the shell.
+    BeforeEarlyExit { text: String, before: EarlyExitSite },
 }
 
 /// The state of `hook`'s section in `text`.
 pub(crate) fn state(text: &str, hook: Hook) -> Result<SectionState, SectionError> {
     Ok(match locate(text)? {
         None => SectionState::Absent,
-        Some(span) if span.holds(text, &section(hook)) => SectionState::Current,
-        Some(_) => SectionState::Outdated,
+        Some(span) => {
+            if foreign_interpreter(text).is_none()
+                && let Some(site) = first_shadowing_site(&text[..span.start])
+            {
+                SectionState::Shadowed(site)
+            } else if span.holds(text, &section(hook)) {
+                SectionState::Current
+            } else {
+                SectionState::Outdated
+            }
+        }
     })
 }
 
@@ -133,7 +146,18 @@ impl Span {
 /// removing it restores every byte.
 pub(crate) fn install(text: &str, hook: Hook) -> Result<Installed, SectionError> {
     let wanted = section(hook);
+    let is_shell = foreign_interpreter(text).is_none();
     if let Some(span) = locate(text)? {
+        if is_shell && first_shadowing_site(&text[..span.start]).is_some() {
+            let stripped = remove_span(text, span);
+            if let Some(barrier) = first_install_barrier(&stripped) {
+                let out = insert_before(&stripped, barrier.offset, &wanted);
+                return Ok(Installed::Relocated {
+                    text: out,
+                    before: barrier.site,
+                });
+            }
+        }
         if span.holds(text, &wanted) {
             return Ok(Installed::Unchanged);
         }
@@ -148,12 +172,12 @@ pub(crate) fn install(text: &str, hook: Hook) -> Result<Installed, SectionError>
         out.push_str(&text[span.end..]);
         return Ok(Installed::Replaced(out));
     }
-    if let Some((line, offset)) = first_exec_line(text) {
-        let mut out = String::with_capacity(text.len() + wanted.len());
-        out.push_str(&text[..offset]);
-        out.push_str(&wanted);
-        out.push_str(&text[offset..]);
-        return Ok(Installed::BeforeExec { text: out, line });
+    if is_shell && let Some(barrier) = first_install_barrier(text) {
+        let out = insert_before(text, barrier.offset, &wanted);
+        return Ok(Installed::BeforeEarlyExit {
+            text: out,
+            before: barrier.site,
+        });
     }
     let mut out = String::with_capacity(text.len() + wanted.len() + 1);
     out.push_str(text);
@@ -166,20 +190,30 @@ pub(crate) fn install(text: &str, hook: Hook) -> Result<Installed, SectionError>
     Ok(Installed::Appended(out))
 }
 
+fn insert_before(text: &str, offset: usize, wanted: &str) -> String {
+    let mut out = String::with_capacity(text.len() + wanted.len());
+    out.push_str(&text[..offset]);
+    out.push_str(wanted);
+    out.push_str(&text[offset..]);
+    out
+}
+
+fn remove_span(text: &str, span: Span) -> String {
+    let mut start = span.start;
+    if span.unterminated_at_end(text) && start > 0 && text[..start].ends_with('\n') {
+        start -= 1;
+    }
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..start]);
+    out.push_str(&text[span.end..]);
+    out
+}
+
 /// `text` without its section; `None` when it holds none. A section ending
 /// a file without a final newline takes the newline before it along, so
 /// the file ends as it did before the section was appended.
 pub(crate) fn remove(text: &str) -> Result<Option<String>, SectionError> {
-    Ok(locate(text)?.map(|span| {
-        let mut start = span.start;
-        if span.unterminated_at_end(text) && start > 0 && text[..start].ends_with('\n') {
-            start -= 1;
-        }
-        let mut out = String::with_capacity(text.len());
-        out.push_str(&text[..start]);
-        out.push_str(&text[span.end..]);
-        out
-    }))
+    Ok(locate(text)?.map(|span| remove_span(text, span)))
 }
 
 /// The interpreter a file names on its first line when it is not a shell
@@ -253,173 +287,11 @@ fn locate(text: &str) -> Result<Option<Span>, SectionError> {
     }
 }
 
-/// The first line that runs `exec`, with its number and byte offset.
-fn first_exec_line(text: &str) -> Option<(usize, usize)> {
-    lines(text)
-        .find(|(_, _, line)| execs_a_command(line))
-        .map(|(number, offset, _)| (number, offset))
-}
-
-/// Whether `line` runs a command through `exec`, replacing the shell, in
-/// any of its shell forms: at the start of the line or after `;`, `&&`,
-/// `||`, `&`, `|` or a keyword (`then`, `do`, `{` …), after assignment
-/// prefixes (`FOO=bar exec cmd`), after `exec`'s own options. An `exec`
-/// holding only redirections (`exec 1>&2`, `exec 0<"$file"`) keeps the
-/// shell, so the lines after it still run.
-fn execs_a_command(line: &str) -> bool {
-    shell_words(line)
-        .split(|word| matches!(word, Word::Separator))
-        .any(|command| {
-            let words: Vec<&str> = command
-                .iter()
-                .filter_map(|word| match word {
-                    Word::Text(text) => Some(text.as_str()),
-                    Word::Separator => None,
-                })
-                .collect();
-            let mut rest = words
-                .iter()
-                .copied()
-                .skip_while(|word| is_assignment(word) || KEYWORDS.contains(word));
-            rest.next() == Some("exec") && runs_command(rest)
-        })
-}
-
-/// Words after which a command starts.
-const KEYWORDS: [&str; 9] = [
-    "then", "else", "elif", "do", "if", "while", "until", "{", "!",
-];
-
-/// Whether the words after `exec` name a command, past its options and
-/// redirections.
-fn runs_command<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
-    let mut options = true;
-    while let Some(word) = words.next() {
-        if options && word == "--" {
-            options = false;
-            continue;
-        }
-        if options && word.starts_with('-') && word.len() > 1 {
-            if word == "-a" {
-                words.next();
-            }
-            continue;
-        }
-        match redirection(word) {
-            Some(Target::Next) => {
-                words.next();
-            }
-            Some(Target::Attached) => {}
-            None => return true,
-        }
-    }
-    false
-}
-
-/// `NAME=value`, a variable assignment prefixing a command.
-fn is_assignment(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(name, _)| {
-        name.chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    })
-}
-
-/// One shell word, quotes removed, or a command separator.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Word {
-    Text(String),
-    Separator,
-}
-
-/// The words of one line as the shell splits them: quotes group, `#` at a
-/// word's start begins a comment, and `;`, `&`, `|`, `(`, `)` separate
-/// commands unless they continue a redirection (`2>&1`, `>|`).
-fn shell_words(line: &str) -> Vec<Word> {
-    let mut words = Vec::new();
-    let mut current = String::new();
-    let mut in_word = false;
-    let mut chars = line.chars().peekable();
-    let flush = |words: &mut Vec<Word>, current: &mut String, in_word: &mut bool| {
-        if *in_word {
-            words.push(Word::Text(std::mem::take(current)));
-            *in_word = false;
-        }
-    };
-    while let Some(c) = chars.next() {
-        match c {
-            '\'' => {
-                in_word = true;
-                for quoted in chars.by_ref() {
-                    if quoted == '\'' {
-                        break;
-                    }
-                    current.push(quoted);
-                }
-            }
-            '"' => {
-                in_word = true;
-                while let Some(quoted) = chars.next() {
-                    match quoted {
-                        '"' => break,
-                        '\\' => current.extend(chars.next()),
-                        other => current.push(other),
-                    }
-                }
-            }
-            '\\' => {
-                in_word = true;
-                current.extend(chars.next());
-            }
-            '#' if !in_word => break,
-            '&' | '|' if current.ends_with(['<', '>']) => current.push(c),
-            ';' | '&' | '|' | '(' | ')' => {
-                flush(&mut words, &mut current, &mut in_word);
-                words.push(Word::Separator);
-            }
-            c if c.is_whitespace() => flush(&mut words, &mut current, &mut in_word),
-            other => {
-                in_word = true;
-                current.push(other);
-            }
-        }
-    }
-    flush(&mut words, &mut current, &mut in_word);
-    words
-}
-
-/// Where a redirection word's target is.
-enum Target {
-    /// In the word itself (`2>&1`, `0<"$f"`).
-    Attached,
-    /// In the next word (`> file`).
-    Next,
-}
-
-/// The target of `word` when it is a redirection; `None` when it is not
-/// one. A descriptor number or `{name}` may precede the operator.
-fn redirection(word: &str) -> Option<Target> {
-    let operator = match word.strip_prefix('{') {
-        Some(rest) => rest.split_once('}').map_or(word, |(_, after)| after),
-        None => word.trim_start_matches(|c: char| c.is_ascii_digit()),
-    };
-    ["<<-", "<<", ">>", "<&", ">&", "<>", ">|", "<", ">"]
-        .iter()
-        .find_map(|op| operator.strip_prefix(op))
-        .map(|target| {
-            if target.is_empty() {
-                Target::Next
-            } else {
-                Target::Attached
-            }
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
+    use super::super::_shell::EarlyExit;
     use super::*;
 
     const HOOK: Hook = Hook::PostCommit;
@@ -427,8 +299,9 @@ mod tests {
     fn installed_text(edit: Installed) -> String {
         match edit {
             Installed::Replaced(text)
+            | Installed::Relocated { text, .. }
             | Installed::Appended(text)
-            | Installed::BeforeExec { text, .. } => text,
+            | Installed::BeforeEarlyExit { text, .. } => text,
             Installed::Unchanged => String::new(),
         }
     }
@@ -445,14 +318,117 @@ mod tests {
     #[test]
     fn a_section_goes_before_the_first_line_running_exec() {
         let own = "#!/bin/sh\n# exec is mentioned here\nexecutable=1\nexec npx lint-staged\n";
-        let Installed::BeforeExec { text, line } = install(own, HOOK).unwrap() else {
+        let Installed::BeforeEarlyExit { text, before } = install(own, HOOK).unwrap() else {
             panic!("expected an insertion before exec");
         };
-        assert_eq!(line, 4);
+        assert_eq!(
+            before,
+            EarlyExitSite {
+                line: 4,
+                kind: EarlyExit::Exec
+            }
+        );
         assert_eq!(remove(&text).unwrap().as_deref(), Some(own));
         let exec_at = text.find("exec npx").unwrap();
         let section_at = text.find(SECTION_START).unwrap();
         assert!(section_at < exec_at);
+    }
+
+    #[test]
+    fn a_section_goes_before_an_unconditional_exit_and_after_conditional_guards() {
+        let own = "#!/bin/sh\nif ! check; then\n  exit 1\nfi\ncheck_two || exit 1\nexit 0\n";
+        let Installed::BeforeEarlyExit { text, before } = install(own, HOOK).unwrap() else {
+            panic!("expected an insertion before exit");
+        };
+        assert_eq!(
+            before,
+            EarlyExitSite {
+                line: 6,
+                kind: EarlyExit::Exit
+            }
+        );
+        assert_eq!(state(&text, HOOK).unwrap(), SectionState::Current);
+        assert_eq!(install(&text, HOOK).unwrap(), Installed::Unchanged);
+        assert_eq!(remove(&text).unwrap().as_deref(), Some(own));
+        let guard_at = text.find("check_two || exit 1").unwrap();
+        let section_at = text.find(SECTION_START).unwrap();
+        let exit_at = text.rfind("exit 0").unwrap();
+        assert!(guard_at < section_at);
+        assert!(section_at < exit_at);
+    }
+
+    #[test]
+    fn an_existing_section_after_unconditional_exit_is_shadowed_and_relocated_on_install() {
+        let shadowed = format!("#!/bin/sh\necho legacy\nexit 0\n{}", section(HOOK));
+        assert_eq!(
+            state(&shadowed, HOOK).unwrap(),
+            SectionState::Shadowed(EarlyExitSite {
+                line: 3,
+                kind: EarlyExit::Exit
+            })
+        );
+        let Installed::Relocated { text, before } = install(&shadowed, HOOK).unwrap() else {
+            panic!("expected relocation of shadowed section");
+        };
+        assert_eq!(
+            before,
+            EarlyExitSite {
+                line: 3,
+                kind: EarlyExit::Exit
+            }
+        );
+        assert_eq!(state(&text, HOOK).unwrap(), SectionState::Current);
+        assert_eq!(install(&text, HOOK).unwrap(), Installed::Unchanged);
+        assert_eq!(
+            remove(&text).unwrap().as_deref(),
+            Some("#!/bin/sh\necho legacy\nexit 0\n")
+        );
+    }
+
+    #[test]
+    fn an_existing_section_after_unconditional_exec_is_shadowed_and_relocated_on_install() {
+        let shadowed = format!("#!/bin/sh\nexec other-tool \"$@\"\n{}", section(HOOK));
+        assert_eq!(
+            state(&shadowed, HOOK).unwrap(),
+            SectionState::Shadowed(EarlyExitSite {
+                line: 2,
+                kind: EarlyExit::Exec
+            })
+        );
+        let Installed::Relocated { text, before } = install(&shadowed, HOOK).unwrap() else {
+            panic!("expected relocation of shadowed section");
+        };
+        assert_eq!(
+            before,
+            EarlyExitSite {
+                line: 2,
+                kind: EarlyExit::Exec
+            }
+        );
+        assert_eq!(state(&text, HOOK).unwrap(), SectionState::Current);
+        assert_eq!(install(&text, HOOK).unwrap(), Installed::Unchanged);
+        assert_eq!(
+            remove(&text).unwrap().as_deref(),
+            Some("#!/bin/sh\nexec other-tool \"$@\"\n")
+        );
+    }
+
+    #[test]
+    fn relocating_shadowed_section_without_final_newline_preserves_exact_bytes() {
+        let base = "#!/bin/sh\nexit 0";
+        let shadowed = format!("{base}\n{}", section(HOOK).trim_end_matches('\n'));
+        assert_eq!(
+            state(&shadowed, HOOK).unwrap(),
+            SectionState::Shadowed(EarlyExitSite {
+                line: 2,
+                kind: EarlyExit::Exit
+            })
+        );
+        let Installed::Relocated { text, .. } = install(&shadowed, HOOK).unwrap() else {
+            panic!("expected relocation");
+        };
+        assert_eq!(state(&text, HOOK).unwrap(), SectionState::Current);
+        assert_eq!(remove(&text).unwrap().as_deref(), Some(base));
     }
 
     #[test]
@@ -486,87 +462,25 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_exec_of_a_command_counts() {
-        assert!(execs_a_command("exec npx lint-staged"));
-    }
-
-    #[test]
-    fn an_exec_whose_redirections_precede_a_command_counts() {
-        assert!(execs_a_command("exec 2>&1 other-tool"));
-    }
-
-    #[test]
-    fn a_redirection_target_in_its_own_word_is_skipped_before_the_command() {
-        assert!(execs_a_command("exec > log other-tool"));
-    }
-
-    #[test]
-    fn an_assignment_prefixed_exec_counts() {
-        assert!(execs_a_command("FOO=bar exec sh -c 'x'"));
-    }
-
-    #[test]
-    fn a_quoted_assignment_value_stays_one_word() {
-        assert!(execs_a_command("HOOK=\"a b\" exec \"$tool\""));
-    }
-
-    #[test]
-    fn an_exec_after_a_command_separator_counts() {
-        assert!(execs_a_command("[ -x tool ] && exec tool"));
-    }
-
-    #[test]
-    fn an_exec_after_a_keyword_counts() {
-        assert!(execs_a_command("if true; then exec tool; fi"));
-    }
-
-    #[test]
-    fn an_exec_past_its_own_options_counts() {
-        assert!(execs_a_command("exec -a name tool"));
-    }
-
-    #[test]
-    fn a_redirection_only_exec_does_not_count() {
-        assert!(!execs_a_command("exec 1>&2"));
-    }
-
-    #[test]
-    fn redirections_with_separate_targets_alone_do_not_count() {
-        assert!(!execs_a_command("exec > log 2>&1"));
-    }
-
-    #[test]
-    fn a_bare_exec_does_not_count() {
-        assert!(!execs_a_command("exec"));
-    }
-
-    #[test]
-    fn an_exec_inside_quotes_does_not_count() {
-        assert!(!execs_a_command("echo 'exec tool'"));
-    }
-
-    #[test]
-    fn an_exec_in_a_comment_does_not_count() {
-        assert!(!execs_a_command("echo done # exec tool"));
-    }
-
-    #[test]
-    fn a_word_beginning_with_exec_is_not_exec() {
-        assert!(!execs_a_command("executable=1"));
-    }
-
-    #[test]
     fn the_pre_push_sections_own_redirection_is_not_taken_for_an_exec() {
-        assert_eq!(first_exec_line(&section(Hook::PrePush)), None);
+        assert_eq!(first_install_barrier(&section(Hook::PrePush)), None);
+        assert_eq!(first_shadowing_site(&section(Hook::PrePush)), None);
     }
 
     #[test]
     fn a_pre_push_section_goes_before_a_command_exec_and_after_a_redirection() {
         let own = "#!/bin/sh\nexec 1>&2\nexec other-tool pre-push \"$@\"\n";
-        let Installed::BeforeExec { text, line } = install(own, Hook::PrePush).unwrap() else {
+        let Installed::BeforeEarlyExit { text, before } = install(own, Hook::PrePush).unwrap()
+        else {
             panic!("expected an insertion before the command exec");
         };
-        assert_eq!(line, 3);
+        assert_eq!(
+            before,
+            EarlyExitSite {
+                line: 3,
+                kind: EarlyExit::Exec
+            }
+        );
         assert_eq!(state(&text, Hook::PrePush).unwrap(), SectionState::Current);
         assert_eq!(install(&text, Hook::PrePush).unwrap(), Installed::Unchanged);
         assert_eq!(remove(&text).unwrap().as_deref(), Some(own));

@@ -149,6 +149,10 @@ pub(crate) fn format_ineligible_hooks_reason(slug: &ProjectSlug, status: &HooksS
                 states.push("outdated");
                 needs_install = true;
             }
+            SectionStatus::Shadowed { .. } => {
+                states.push("shadowed");
+                needs_install = true;
+            }
             SectionStatus::Damaged { .. } => {
                 states.push("damaged");
                 has_damaged = true;
@@ -703,7 +707,7 @@ mod tests {
 
     #[test]
     fn format_ineligible_hooks_reason_names_states_and_remedies_without_paths() {
-        use instrukt_core::repository::{Hook, HookStatus, HooksDir};
+        use instrukt_core::repository::{EarlyExit, Hook, HookStatus, HooksDir};
 
         let slug = ProjectSlug::parse("instrukt").unwrap();
         let make_status = |from_hooks_path: bool, hooks: Vec<HookStatus>| HooksStatus {
@@ -778,5 +782,23 @@ mod tests {
         let empty = format_ineligible_hooks_reason(&slug, &make_status(false, vec![]));
         assert!(empty.contains("no hooks configured"), "{empty}");
         assert!(empty.contains("instrukt hooks install"), "{empty}");
+
+        let shadowed = format_ineligible_hooks_reason(
+            &slug,
+            &make_status(
+                false,
+                vec![make_hook(
+                    Hook::PrePush,
+                    SectionStatus::Shadowed {
+                        line: 4,
+                        kind: EarlyExit::Exit,
+                    },
+                    false,
+                )],
+            ),
+        );
+        assert!(shadowed.contains("pre-push: shadowed"), "{shadowed}");
+        assert!(shadowed.contains("instrukt hooks install"), "{shadowed}");
+        assert!(!shadowed.contains("/private/machine"), "{shadowed}");
     }
 }

@@ -71,12 +71,27 @@ lint or test hooks; projects keep their own tooling.
   setting itself is never changed — otherwise the repository's own.
 - **No file:** creates it, executable, with an interpreter line and the
   section.
+<!-- planned-change:hook-early-exit-shadowing -->
 - **A file without the section:** appends the section, leaving every existing
   line as it was. When the file contains a line that runs `exec`, the section
   is inserted before the first such line instead, and install reports that it
   did so.
 - **A file with the section:** replaces the section's content when it
   differs; otherwise changes nothing. Reinstalling is idempotent.
+<!-- change:hook-early-exit-shadowing -->
+- **A file without the section:** appends the section, leaving every existing
+  line as it was. When the file contains a top-level line that runs `exec`
+  (excluding redirection-only `exec`) or an unconditional top-level `exit`,
+  the section is inserted before the first such line — at the enclosing
+  top-level statement boundary so it is never placed inside a conditional
+  branch, loop, `case` arm, function, subshell, heredoc or multi-line string —
+  and install reports that it did so.
+- **A file with the section:** replaces the section's content when it differs,
+  and when an unconditional top-level `exit` or `exec` command precedes it in
+  a shell hook file, relocates the section before the first such line and
+  reports that it did so; otherwise changes nothing. Reinstalling is
+  idempotent.
+<!-- /planned-change:hook-early-exit-shadowing -->
 - Never overwrites a file and never touches a line outside its section, except
   a damaged instrukt marker line, kept as a comment as the repository context's
   hook-section invariants state (`project/instrukt/spec/domain/repository`).
@@ -91,9 +106,17 @@ lint or test hooks; projects keep their own tooling.
 
 ### `instrukt hooks status`
 
+<!-- planned-change:hook-early-exit-shadowing -->
 - Per hook of the table above: the hooks directory in use (and that
   `core.hooksPath` chose it), and whether the section is current, outdated or
   absent.
+<!-- change:hook-early-exit-shadowing -->
+- Per hook of the table above: the hooks directory in use (and that
+  `core.hooksPath` chose it), and whether the section is current, outdated,
+  shadowed (preceded by an unconditional top-level `exit` or `exec` command
+  in the shell hook file, naming that line and that `instrukt hooks install`
+  moves it before that line), or absent.
+<!-- /planned-change:hook-early-exit-shadowing -->
 - Reports each section's last run outcome, including a refused sync. The
   outcome belongs to the repository and all its worktrees, and is read
   without reading the repository's configuration, so a finding about a root
@@ -169,6 +192,21 @@ And they are told which lines were changed and which were kept, with a run line 
 And their hook status names the kept damaged marker until they remove it
 And their other hook files are installed as usual
 ```
+
+<!-- planned:hook-early-exit-shadowing -->
+### UC-HK8: A developer whose hook script exits early still runs instrukt's section and sees shadowed sections in status
+
+```gherkin
+Given a developer's repository with an existing shell hook containing a conditional failure guard and an unconditional early exit
+When the developer installs instrukt's hooks and triggers the hook
+Then the conditional failure guard runs before instrukt's section
+And instrukt's section runs before the unconditional early exit
+And removing instrukt's hooks restores the developer's hook file byte for byte
+But when an existing instrukt section appears after an unconditional early exit or exec command
+Then hook status reports the section as shadowed rather than current
+And reinstalling moves the section before that line so hook status reports it current
+```
+<!-- /planned:hook-early-exit-shadowing -->
 
 ## Known caveats
 

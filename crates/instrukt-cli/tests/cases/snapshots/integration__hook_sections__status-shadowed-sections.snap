@@ -1,0 +1,22 @@
+---
+source: crates/instrukt-cli/tests/cases/hook-sections.rs
+expression: shadowed_status
+---
+hooks directory: [TMP]/demo/.git/hooks
+runs recorded for the repository at [TMP]/demo/.git
+pre-commit: absent
+  add this line to the tool that manages [TMP]/demo/.git/hooks/pre-commit: instrukt hooks run pre-commit "$@" || true
+  last run: staged in committed form: instrukt.yaml
+post-commit: shadowed: line 4 exits before the instrukt section; `instrukt hooks install` moves it before that line
+  last run: sync succeeded
+post-merge: shadowed: line 2 runs exec before the instrukt section; `instrukt hooks install` moves it before that line
+  last run: none
+post-rewrite: absent
+  add this line to the tool that manages [TMP]/demo/.git/hooks/post-rewrite: instrukt hooks run post-rewrite "$@" || true
+  last run: none
+post-checkout: absent
+  add this line to the tool that manages [TMP]/demo/.git/hooks/post-checkout: instrukt hooks run post-checkout "$@" || true
+  last run: none
+pre-push: absent
+  add this line to the tool that manages [TMP]/demo/.git/hooks/pre-push: instrukt hooks run pre-push "$@" || true
+  last run: graph generation started for [SHA]
