@@ -1113,3 +1113,271 @@ fn syntax_error_after_section_reports_unparseable_and_blocks_current_status() {
     env.run(repo.path(), ["hooks", "install"]).success();
     assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), broken);
 }
+
+fn assert_pre_commit_pipestatus_hook_preserved(own_hook: &str) {
+    let env = machine();
+    let repo = project(&env, "demo");
+    let pre_commit = hook_path(&repo, "pre-commit");
+    write_hook(&pre_commit, own_hook, 0o755);
+    let fail_flag = repo.path().join(".git/fail-pipe");
+
+    // Baseline: guard refuses before install.
+    std::fs::write(&fail_flag, "block\n").unwrap();
+    repo.write("pipe-form.txt", "before install\n");
+    repo.git(["add", "pipe-form.txt"]);
+    let head_before = repo.head();
+    env.git_command(repo.path())
+        .args(["commit", "-m", "must fail before install"])
+        .assert()
+        .failure();
+    assert_eq!(repo.head(), head_before);
+
+    // Fresh install preserves refusal.
+    env.run(repo.path(), ["hooks", "install"]).success();
+    env.git_command(repo.path())
+        .args(["commit", "-m", "must fail after install"])
+        .assert()
+        .failure();
+    assert_eq!(repo.head(), head_before);
+
+    // Passing check succeeds and instrukt's pre-commit section runs.
+    std::fs::remove_file(&fail_flag).unwrap();
+    git_returns(&env, &repo, &["commit", "-m", "passes after install"]);
+    assert_ne!(repo.head(), head_before);
+    env.finished_hook_run(repo.path(), Hook::PreCommit);
+
+    // Remove restores exact pre-install bytes.
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), own_hook);
+
+    // Relocating a shadowed section appended at the end also preserves refusal.
+    let shadowed = format!(
+        "{own_hook}# >>> instrukt >>>\ninstrukt hooks run pre-commit \"$@\" || true\n# <<< instrukt <<<\n"
+    );
+    write_hook(&pre_commit, &shadowed, 0o755);
+    env.run(repo.path(), ["hooks", "install"]).success();
+    std::fs::write(&fail_flag, "block\n").unwrap();
+    repo.write("pipe-form.txt", "after relocation\n");
+    repo.git(["add", "pipe-form.txt"]);
+    let head_after_pass = repo.head();
+    env.git_command(repo.path())
+        .args(["commit", "-m", "must fail after relocation"])
+        .assert()
+        .failure();
+    assert_eq!(repo.head(), head_after_pass);
+
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), own_hook);
+}
+
+fn assert_pre_push_pipestatus_hook_preserved(own_hook: &str) {
+    let env = machine();
+    let remote = env.bare_remote("origin");
+    let repo = project(&env, "demo");
+    repo.git([
+        std::ffi::OsStr::new("remote"),
+        std::ffi::OsStr::new("add"),
+        std::ffi::OsStr::new("origin"),
+        remote.as_os_str(),
+    ]);
+    repo.write(
+        "instrukt.yaml",
+        &format!("{}modules:\n  todos: true\n", repo.read("instrukt.yaml")),
+    );
+    repo.commit("enable todos for pre-push pipestatus form");
+    git_returns(&env, &repo, &["push", "--quiet", "origin", "main"]);
+
+    let pre_push = hook_path(&repo, "pre-push");
+    write_hook(&pre_push, own_hook, 0o755);
+    let fail_flag = repo.path().join(".git/fail-pipe");
+
+    repo.write("push-pipe-form.txt", "before install\n");
+    repo.commit("commit guarded by pre-push pipestatus form");
+    let remote_before = env.git(&remote, ["rev-parse", "refs/heads/main"]);
+
+    // Baseline: guard refuses before install.
+    std::fs::write(&fail_flag, "block\n").unwrap();
+    env.git_command(repo.path())
+        .args(["push", "--quiet", "origin", "main"])
+        .assert()
+        .failure();
+
+    // Fresh install preserves refusal and leaves remote unchanged.
+    env.run(repo.path(), ["hooks", "install"]).success();
+    env.git_command(repo.path())
+        .args(["push", "--quiet", "origin", "main"])
+        .assert()
+        .failure();
+    assert_eq!(
+        env.git(&remote, ["rev-parse", "refs/heads/main"]),
+        remote_before
+    );
+
+    // Passing check pushes cleanly.
+    std::fs::remove_file(&fail_flag).unwrap();
+    git_returns(&env, &repo, &["push", "--quiet", "origin", "main"]);
+    assert_eq!(
+        env.git(&remote, ["rev-parse", "refs/heads/main"]),
+        repo.head()
+    );
+
+    // Remove restores exact pre-install bytes.
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_push).unwrap(), own_hook);
+
+    // Relocating a shadowed section appended at the end also preserves refusal.
+    let shadowed = format!(
+        "{own_hook}# >>> instrukt >>>\ninstrukt hooks run pre-push \"$@\" || true\n# <<< instrukt <<<\n"
+    );
+    write_hook(&pre_push, &shadowed, 0o755);
+    env.run(repo.path(), ["hooks", "install"]).success();
+    repo.write("push-pipe-form.txt", "after relocation\n");
+    repo.commit("second commit guarded after relocation");
+    let remote_after_pass = env.git(&remote, ["rev-parse", "refs/heads/main"]);
+    std::fs::write(&fail_flag, "block\n").unwrap();
+    env.git_command(repo.path())
+        .args(["push", "--quiet", "origin", "main"])
+        .assert()
+        .failure();
+    assert_eq!(
+        env.git(&remote, ["rev-parse", "refs/heads/main"]),
+        remote_after_pass
+    );
+
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_push).unwrap(), own_hook);
+}
+
+const PIPESTATUS_FORM_A: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "check() { [ ! -f \"$(git rev-parse --git-dir)/fail-pipe\" ]; }\n",
+    "check 2>&1 | tee \"$(git rev-parse --git-dir)/pipe.log\"\n",
+    "rc=${PIPESTATUS[0]}; exit $rc\n",
+);
+
+const PIPESTATUS_FORM_B: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "check() { [ ! -f \"$(git rev-parse --git-dir)/fail-pipe\" ]; }\n",
+    "check 2>&1 | tee \"$(git rev-parse --git-dir)/pipe.log\"\n",
+    "[ \"${PIPESTATUS[0]}\" -eq 0 ] || exit 1; exit 0\n",
+);
+
+const PIPESTATUS_FORM_C: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "check1() { [ ! -f \"$(git rev-parse --git-dir)/fail-pipe\" ]; }\n",
+    "check1 2>&1 | tee \"$(git rev-parse --git-dir)/pipe1.log\"\n",
+    "[ \"${PIPESTATUS[0]}\" -eq 0 ] || exit 1\n",
+    "if true | true && [ \"${PIPESTATUS[0]}\" -eq 0 ]; then\n",
+    "  exit 0\n",
+    "else\n",
+    "  exit 1\n",
+    "fi\n",
+);
+
+const PIPESTATUS_FORM_D: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "check() { [ ! -f \"$(git rev-parse --git-dir)/fail-pipe\" ]; }\n",
+    "check 2>&1 | tee \"$(git rev-parse --git-dir)/pipe.log\"\n",
+    "helper() { echo done; }\n",
+    "exit \"${PIPESTATUS[0]}\"\n",
+);
+
+#[test]
+fn pre_commit_same_line_pipestatus_assignment_and_exit_refuses_after_install_and_relocation() {
+    assert_pre_commit_pipestatus_hook_preserved(PIPESTATUS_FORM_A);
+}
+
+#[test]
+fn pre_push_same_line_pipestatus_assignment_and_exit_refuses_after_install_and_relocation() {
+    assert_pre_push_pipestatus_hook_preserved(PIPESTATUS_FORM_A);
+}
+
+#[test]
+fn pre_commit_same_line_pipestatus_guard_and_exit_refuses_after_install_and_relocation() {
+    assert_pre_commit_pipestatus_hook_preserved(PIPESTATUS_FORM_B);
+}
+
+#[test]
+fn pre_push_same_line_pipestatus_guard_and_exit_refuses_after_install_and_relocation() {
+    assert_pre_push_pipestatus_hook_preserved(PIPESTATUS_FORM_B);
+}
+
+#[test]
+fn pre_commit_pipestatus_guard_before_independent_if_pipeline_refuses_after_install_and_relocation()
+{
+    assert_pre_commit_pipestatus_hook_preserved(PIPESTATUS_FORM_C);
+}
+
+#[test]
+fn pre_push_pipestatus_guard_before_independent_if_pipeline_refuses_after_install_and_relocation() {
+    assert_pre_push_pipestatus_hook_preserved(PIPESTATUS_FORM_C);
+}
+
+#[test]
+fn pre_commit_function_definition_before_pipestatus_exit_refuses_after_install_and_relocation() {
+    assert_pre_commit_pipestatus_hook_preserved(PIPESTATUS_FORM_D);
+}
+
+#[test]
+fn pre_push_function_definition_before_pipestatus_exit_refuses_after_install_and_relocation() {
+    assert_pre_push_pipestatus_hook_preserved(PIPESTATUS_FORM_D);
+}
+
+#[test]
+fn existing_section_splitting_pipestatus_is_reported_misplaced_and_relocated() {
+    let env = machine();
+    let repo = project(&env, "demo");
+    let pre_commit = hook_path(&repo, "pre-commit");
+    let own_hook = concat!(
+        "#!/usr/bin/env bash\n",
+        "check() { [ ! -f \"$(git rev-parse --git-dir)/fail-pipe\" ]; }\n",
+        "check 2>&1 | tee \"$(git rev-parse --git-dir)/pipe.log\"\n",
+        "exit \"${PIPESTATUS[0]}\"\n",
+    );
+    let splitting = concat!(
+        "#!/usr/bin/env bash\n",
+        "check() { [ ! -f \"$(git rev-parse --git-dir)/fail-pipe\" ]; }\n",
+        "check 2>&1 | tee \"$(git rev-parse --git-dir)/pipe.log\"\n",
+        "# >>> instrukt >>>\n",
+        "instrukt_rc=$?\n",
+        "instrukt hooks run pre-commit \"$@\" || true\n",
+        "(exit \"$instrukt_rc\") && true\n",
+        "# <<< instrukt <<<\n",
+        "exit \"${PIPESTATUS[0]}\"\n",
+    );
+    write_hook(&pre_commit, splitting, 0o755);
+
+    let status_output = env.run(repo.path(), ["status", "--json"]);
+    let status_json: serde_json::Value =
+        serde_json::from_slice(&status_output.get_output().stdout).unwrap();
+    let pre_commit_json = status_json["repository"]["hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["hook"] == "pre-commit")
+        .unwrap();
+    assert_eq!(pre_commit_json["current"], serde_json::Value::Bool(false));
+
+    env.run(repo.path(), ["hooks", "install"]).success();
+    let relocated = std::fs::read_to_string(&pre_commit).unwrap();
+    assert!(
+        relocated.find("# <<< instrukt <<<").unwrap() < relocated.find("check 2>&1 | tee").unwrap(),
+        "splitting section must relocate before pipeline:\n{relocated}"
+    );
+    std::fs::write(repo.path().join(".git/fail-pipe"), "block\n").unwrap();
+    repo.write("splitting.txt", "blocked\n");
+    repo.git(["add", "splitting.txt"]);
+    let head_before = repo.head();
+    env.git_command(repo.path())
+        .args([
+            "commit",
+            "-m",
+            "must fail after relocating splitting section",
+        ])
+        .assert()
+        .failure();
+    assert_eq!(repo.head(), head_before);
+
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), own_hook);
+}

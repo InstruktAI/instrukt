@@ -91,20 +91,21 @@ lint or test hooks; projects keep their own tooling.
   unconditionally ends the hook along every path (top-level `exit`, `exec`
   command, or an exhaustive compound statement such as `if`/`elif`/`else` or
   `case` with a catch-all arm where every branch terminates), the section is
-  inserted before that enclosing top-level statement — never inside a
-  conditional branch, loop, `case` arm, function, subshell, heredoc or
-  multi-line string — and install reports that it did so. When that barrier
-  statement reads pipeline statuses (`PIPESTATUS` or `pipestatus`), the section
-  is inserted before the immediately preceding top-level statement so the
-  pipeline and the statement reading its pipe status stay adjacent. A shell hook
-  file whose syntax cannot be parsed is left untouched and reported with the
-  hook-run line to add.
+  inserted at the latest safe top-level complete-command boundary before that
+  barrier — never inside a conditional branch, loop, `case` arm, function,
+  subshell, heredoc or multi-line string, keeping indivisible same-line
+  commands intact, and walking back past preceding commands whenever subsequent
+  code, a called function, or an `EXIT` trap reads incoming pipeline statuses
+  (`PIPESTATUS` or `pipestatus`) before overwriting them — and install reports
+  that it did so. A shell hook file whose syntax cannot be parsed is left
+  untouched and reported with the hook-run line to add.
 - **A file with the section:** replaces the section's content when it differs,
   and when an earlier top-level statement unconditionally ends or replaces the
   shell along every path — or the existing section sits inside a nested block
-  of a valid shell file — relocates the section before the first top-level
-  barrier and reports that it did so; otherwise changes nothing. Reinstalling
-  is idempotent.
+  or splits a pipeline from a subsequent pipe-status consumer in a valid shell
+  file — relocates the section to the latest safe top-level boundary before the
+  first barrier and reports that it did so; otherwise changes nothing.
+  Reinstalling is idempotent.
 <!-- /planned-change:hook-early-exit-shadowing -->
 - Never overwrites a file and never touches a line outside its section, except
   a damaged instrukt marker line, kept as a comment as the repository context's
@@ -131,9 +132,10 @@ lint or test hooks; projects keep their own tooling.
   replaces the shell along every path — `exit`, `exec` command, or an
   exhaustive compound statement — naming that line and that
   `instrukt hooks install` moves it before that line), misplaced (inside a
-  nested shell block of a valid hook file, naming that `instrukt hooks install`
-  moves it to top level), unparseable (shell syntax in the hook file could not
-  be parsed), or absent.
+  nested shell block or splitting a pipeline from a subsequent pipe-status
+  consumer in a valid hook file, naming that `instrukt hooks install` moves it
+  to a safe top-level boundary), unparseable (shell syntax in the hook file
+  could not be parsed), or absent.
 <!-- /planned-change:hook-early-exit-shadowing -->
 - Reports each section's last run outcome, including a refused sync. The
   outcome belongs to the repository and all its worktrees, and is read

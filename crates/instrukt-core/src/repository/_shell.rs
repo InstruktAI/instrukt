@@ -8,12 +8,14 @@
 //! unconditional termination or reachable `exec <command>` without ever landing
 //! inside a branch, loop, `case` arm, function, subshell, heredoc, or string.
 
+use std::collections::HashSet;
+
 use brush_parser::ast::{
     self, AndOr, CaseItemPostAction, Command, CommandPrefixOrSuffixItem, CompoundCommand,
     CompoundList, CompoundListItem, IfClauseCommand, Pipeline, SeparatorOperator, SimpleCommand,
     SourceLocation as _,
 };
-use brush_parser::{Parser, ParserOptions, SourceSpan, unquote_str};
+use brush_parser::{Parser, ParserOptions, unquote_str};
 
 /// What on an earlier line stops execution before later lines run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,42 +50,82 @@ pub(crate) struct Barrier {
 #[error("{0}")]
 pub struct ShellParseError(pub String);
 
-/// Parses `text` as a POSIX/bash shell script and returns the first barrier
-/// that an installed hook section must precede: either a top-level statement
-/// that unconditionally terminates along every path (`exit`, `exec <command>`,
-/// exhaustive `if`/`elif`/`else`, exhaustive `case` with catch-all `*`, or
-/// terminating brace group), or a top-level statement containing a reachable
-/// `exec <command>` (outside functions, subshells, and multi-stage pipelines).
+/// Parses `text` as a POSIX/bash shell script and returns the latest safe
+/// top-level complete-command boundary before the first barrier that an
+/// installed hook section must precede: either a complete command containing an
+/// unconditional termination (`exit`, `exec <command>`, exhaustive
+/// `if`/`elif`/`else`, exhaustive `case` with catch-all `*`, or terminating
+/// brace group) or a reachable `exec <command>` (outside functions, subshells,
+/// and multi-stage pipelines), or EOF when an `EXIT` trap reads pipeline
+/// statuses. Walks backward over complete commands while incoming `PIPESTATUS`
+/// or `pipestatus` remains live across the candidate boundary.
 pub(crate) fn first_install_barrier(text: &str) -> Result<Option<Barrier>, ShellParseError> {
     let program = parse_shell(text)?;
-    let mut prev_end_line: Option<usize> = None;
-    let mut prev_insert_offset: usize = 0;
+    let cmds = &program.complete_commands;
+    let n = cmds.len();
+    let fns_reading = collect_pipe_status_functions(&program);
+    let exit_trap_site = find_pipe_status_exit_trap(&program);
+    let has_exit_trap = exit_trap_site.is_some();
 
-    for item in top_level_items(&program) {
-        let span = item.location();
-        let insert_offset =
-            safe_insert_offset(text, span.as_ref(), prev_end_line, prev_insert_offset);
-
-        let site = item_definitely_terminates(item).or_else(|| item_reachable_exec(item));
-        if let Some(site) = site {
-            // A barrier reading bash `PIPESTATUS` or zsh `pipestatus` inspects
-            // the immediately preceding pipeline. Back up before that preceding
-            // statement so instrukt's section never separates them.
-            let offset = if prev_end_line.is_some() && item_references_pipe_status(item) {
-                prev_insert_offset
-            } else {
-                insert_offset
-            };
-            return Ok(Some(Barrier { offset, site }));
-        }
-
-        if let Some(span) = span {
-            prev_end_line = Some(span.end.line);
-            prev_insert_offset = insert_offset;
+    let mut barrier_idx = n;
+    let mut barrier_site = None;
+    for (idx, cmd) in cmds.iter().enumerate() {
+        if let Some(site) = list_definitely_terminates(cmd).or_else(|| list_reachable_exec(cmd)) {
+            barrier_idx = idx;
+            barrier_site = Some(site);
+            break;
         }
     }
 
+    let suffix_effect = compute_suffix_effects(cmds, &fns_reading, has_exit_trap);
+    let mut k = barrier_idx;
+    while k > 0 && suffix_effect[k] == PipeStatusEffect::ReadsIncoming {
+        k -= 1;
+    }
+
+    if let Some(site) = barrier_site {
+        return Ok(Some(Barrier {
+            offset: complete_command_offset(text, &cmds[k]),
+            site,
+        }));
+    }
+    if k < n
+        && let Some(site) = exit_trap_site
+    {
+        return Ok(Some(Barrier {
+            offset: complete_command_offset(text, &cmds[k]),
+            site,
+        }));
+    }
+
     Ok(None)
+}
+
+/// Whether an existing section spanning `section_start..section_end` in a valid
+/// shell script `text` sits at an unsafe pipe-status boundary: at least one
+/// top-level command precedes the section, and the script after the section
+/// reads incoming `PIPESTATUS` or `pipestatus` before overwriting it.
+pub(crate) fn section_splits_pipe_status(
+    text: &str,
+    section_start: usize,
+    section_end: usize,
+) -> bool {
+    let Ok(prefix) = parse_shell(&text[..section_start]) else {
+        return false;
+    };
+    if prefix.complete_commands.is_empty() {
+        return false;
+    }
+    let Ok(whole) = parse_shell(text) else {
+        return false;
+    };
+    let Ok(suffix) = parse_shell(&text[section_end..]) else {
+        return false;
+    };
+    let fns_reading = collect_pipe_status_functions(&whole);
+    let has_exit_trap = find_pipe_status_exit_trap(&whole).is_some();
+    let effects = compute_suffix_effects(&suffix.complete_commands, &fns_reading, has_exit_trap);
+    effects[0] == PipeStatusEffect::ReadsIncoming
 }
 
 /// Parses `text` (typically the prefix before an existing instrukt section)
@@ -91,8 +133,8 @@ pub(crate) fn first_install_barrier(text: &str) -> Result<Option<Barrier>, Shell
 /// shell along every execution path.
 pub(crate) fn first_shadowing_site(text: &str) -> Result<Option<EarlyExitSite>, ShellParseError> {
     let program = parse_shell(text)?;
-    for item in top_level_items(&program) {
-        if let Some(site) = item_definitely_terminates(item) {
+    for cmd in &program.complete_commands {
+        if let Some(site) = list_definitely_terminates(cmd) {
             return Ok(Some(site));
         }
     }
@@ -106,31 +148,9 @@ fn parse_shell(text: &str) -> Result<ast::Program, ShellParseError> {
         .map_err(|err| ShellParseError(err.to_string()))
 }
 
-fn top_level_items(program: &ast::Program) -> impl Iterator<Item = &CompoundListItem> {
-    program
-        .complete_commands
-        .iter()
-        .flat_map(|cmd| cmd.0.iter())
-}
-
-/// Computes a safe top-level line boundary for inserting before `span`.
-/// If `span` begins on the same physical line where the previous top-level
-/// statement ended (for example `if ...; then ... fi; exit 0`), reuse the
-/// earlier statement's insertion offset so the section never splits a
-/// compound statement or line continuation.
-fn safe_insert_offset(
-    text: &str,
-    span: Option<&SourceSpan>,
-    prev_end_line: Option<usize>,
-    prev_insert_offset: usize,
-) -> usize {
-    let Some(span) = span else {
-        return prev_insert_offset;
-    };
-    if prev_end_line == Some(span.start.line) {
-        return prev_insert_offset;
-    }
-    line_start_offset(text, span.start.byte_offset)
+fn complete_command_offset(text: &str, cmd: &CompoundList) -> usize {
+    cmd.location()
+        .map_or(0, |span| line_start_offset(text, span.start.byte_offset))
 }
 
 /// Byte offset of the start of the line containing `byte_offset`, walking back
@@ -156,12 +176,518 @@ fn ends_with_unescaped_backslash(line: &str) -> bool {
     trailing_backslashes % 2 == 1
 }
 
-/// Whether `item`'s AST references bash `PIPESTATUS` or zsh `pipestatus`
-/// (comments are excluded by `CompoundListItem::Display`).
-fn item_references_pipe_status(item: &CompoundListItem) -> bool {
-    let rendered = item.to_string();
-    contains_shell_identifier(&rendered, "PIPESTATUS")
-        || contains_shell_identifier(&rendered, "pipestatus")
+/// Abstract transfer effect of a shell AST node on incoming pipeline-status
+/// arrays (`PIPESTATUS` in bash, `pipestatus` in zsh).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PipeStatusEffect {
+    /// Execution may read incoming `PIPESTATUS` / `pipestatus` before every
+    /// path overwrites it.
+    ReadsIncoming,
+    /// Execution is guaranteed to overwrite `PIPESTATUS` / `pipestatus` on
+    /// every path before reading it.
+    OverwritesFirst,
+    /// Execution neither reads incoming `PIPESTATUS` / `pipestatus` nor is
+    /// guaranteed to overwrite it across shells (for example function
+    /// definitions or bare variable assignments in zsh).
+    Transparent,
+}
+
+fn seq_pipe_status(a: PipeStatusEffect, b: PipeStatusEffect) -> PipeStatusEffect {
+    match a {
+        PipeStatusEffect::ReadsIncoming => PipeStatusEffect::ReadsIncoming,
+        PipeStatusEffect::OverwritesFirst => PipeStatusEffect::OverwritesFirst,
+        PipeStatusEffect::Transparent => b,
+    }
+}
+
+fn join_pipe_status(a: PipeStatusEffect, b: PipeStatusEffect) -> PipeStatusEffect {
+    match (a, b) {
+        (PipeStatusEffect::ReadsIncoming, _) | (_, PipeStatusEffect::ReadsIncoming) => {
+            PipeStatusEffect::ReadsIncoming
+        }
+        (PipeStatusEffect::OverwritesFirst, PipeStatusEffect::OverwritesFirst) => {
+            PipeStatusEffect::OverwritesFirst
+        }
+        _ => PipeStatusEffect::Transparent,
+    }
+}
+
+fn compute_suffix_effects(
+    cmds: &[CompoundList],
+    fns_reading: &HashSet<String>,
+    has_exit_trap: bool,
+) -> Vec<PipeStatusEffect> {
+    let n = cmds.len();
+    let mut suffix = vec![PipeStatusEffect::Transparent; n + 1];
+    if has_exit_trap {
+        suffix[n] = PipeStatusEffect::ReadsIncoming;
+    }
+    for i in (0..n).rev() {
+        let eff = list_pipe_status_effect(&cmds[i], fns_reading, has_exit_trap);
+        suffix[i] = seq_pipe_status(eff, suffix[i + 1]);
+    }
+    suffix
+}
+
+fn collect_pipe_status_functions(program: &ast::Program) -> HashSet<String> {
+    let mut defs: Vec<(String, &CompoundCommand)> = Vec::new();
+    for cmd in &program.complete_commands {
+        collect_function_defs_in_list(cmd, &mut defs);
+    }
+    let mut reading = HashSet::new();
+    loop {
+        let mut changed = false;
+        for (name, body) in &defs {
+            if !reading.contains(name)
+                && compound_pipe_status_effect(body, &reading, false)
+                    == PipeStatusEffect::ReadsIncoming
+            {
+                reading.insert(name.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    reading
+}
+
+fn collect_function_defs_in_list<'a>(
+    list: &'a CompoundList,
+    out: &mut Vec<(String, &'a CompoundCommand)>,
+) {
+    for item in &list.0 {
+        collect_function_defs_in_pipeline(&item.0.first, out);
+        for branch in &item.0.additional {
+            match branch {
+                AndOr::And(pipeline) | AndOr::Or(pipeline) => {
+                    collect_function_defs_in_pipeline(pipeline, out);
+                }
+            }
+        }
+    }
+}
+
+fn collect_function_defs_in_pipeline<'a>(
+    pipeline: &'a Pipeline,
+    out: &mut Vec<(String, &'a CompoundCommand)>,
+) {
+    for cmd in &pipeline.seq {
+        match cmd {
+            Command::Function(func) => {
+                out.push((unquote_str(&func.fname.value), &func.body.0));
+                collect_function_defs_in_compound(&func.body.0, out);
+            }
+            Command::Compound(compound, _) => collect_function_defs_in_compound(compound, out),
+            Command::Simple(_) => {}
+        }
+    }
+}
+
+fn collect_function_defs_in_compound<'a>(
+    compound: &'a CompoundCommand,
+    out: &mut Vec<(String, &'a CompoundCommand)>,
+) {
+    match compound {
+        CompoundCommand::BraceGroup(group) => collect_function_defs_in_list(&group.list, out),
+        CompoundCommand::Subshell(sub) => collect_function_defs_in_list(&sub.list, out),
+        CompoundCommand::IfClause(if_cmd) => {
+            collect_function_defs_in_list(&if_cmd.condition, out);
+            collect_function_defs_in_list(&if_cmd.then, out);
+            if let Some(elses) = &if_cmd.elses {
+                for clause in elses {
+                    if let Some(cond) = &clause.condition {
+                        collect_function_defs_in_list(cond, out);
+                    }
+                    collect_function_defs_in_list(&clause.body, out);
+                }
+            }
+        }
+        CompoundCommand::CaseClause(case_cmd) => {
+            for arm in &case_cmd.cases {
+                if let Some(body) = &arm.cmd {
+                    collect_function_defs_in_list(body, out);
+                }
+            }
+        }
+        CompoundCommand::ForClause(clause) => collect_function_defs_in_list(&clause.body.list, out),
+        CompoundCommand::ArithmeticForClause(clause) => {
+            collect_function_defs_in_list(&clause.body.list, out);
+        }
+        CompoundCommand::WhileClause(clause) | CompoundCommand::UntilClause(clause) => {
+            collect_function_defs_in_list(&clause.0, out);
+            collect_function_defs_in_list(&clause.1.list, out);
+        }
+        CompoundCommand::Coprocess(_)
+        | CompoundCommand::Arithmetic(_)
+        | CompoundCommand::ExtendedTest(_) => {}
+    }
+}
+
+/// Finds a `trap` command installing an `EXIT` (or `0`) trap whose action text
+/// references `PIPESTATUS` or `pipestatus`.
+fn find_pipe_status_exit_trap(program: &ast::Program) -> Option<EarlyExitSite> {
+    program
+        .complete_commands
+        .iter()
+        .find_map(find_pipe_status_exit_trap_in_list)
+}
+
+fn find_pipe_status_exit_trap_in_list(list: &CompoundList) -> Option<EarlyExitSite> {
+    for item in &list.0 {
+        if let Some(site) = find_pipe_status_exit_trap_in_pipeline(&item.0.first) {
+            return Some(site);
+        }
+        for branch in &item.0.additional {
+            let pipeline = match branch {
+                AndOr::And(p) | AndOr::Or(p) => p,
+            };
+            if let Some(site) = find_pipe_status_exit_trap_in_pipeline(pipeline) {
+                return Some(site);
+            }
+        }
+    }
+    None
+}
+
+fn find_pipe_status_exit_trap_in_pipeline(pipeline: &Pipeline) -> Option<EarlyExitSite> {
+    if pipeline.seq.len() != 1 {
+        return None;
+    }
+    match &pipeline.seq[0] {
+        Command::Simple(simple) => simple_pipe_status_exit_trap(simple),
+        Command::Function(_) => None,
+        Command::Compound(compound, _) => match compound {
+            CompoundCommand::BraceGroup(group) => find_pipe_status_exit_trap_in_list(&group.list),
+            CompoundCommand::IfClause(if_cmd) => {
+                find_pipe_status_exit_trap_in_list(&if_cmd.condition)
+                    .or_else(|| find_pipe_status_exit_trap_in_list(&if_cmd.then))
+                    .or_else(|| {
+                        if_cmd.elses.as_ref()?.iter().find_map(|clause| {
+                            clause
+                                .condition
+                                .as_ref()
+                                .and_then(find_pipe_status_exit_trap_in_list)
+                                .or_else(|| find_pipe_status_exit_trap_in_list(&clause.body))
+                        })
+                    })
+            }
+            CompoundCommand::CaseClause(case_cmd) => case_cmd.cases.iter().find_map(|arm| {
+                arm.cmd
+                    .as_ref()
+                    .and_then(find_pipe_status_exit_trap_in_list)
+            }),
+            CompoundCommand::ForClause(clause) => {
+                find_pipe_status_exit_trap_in_list(&clause.body.list)
+            }
+            CompoundCommand::ArithmeticForClause(clause) => {
+                find_pipe_status_exit_trap_in_list(&clause.body.list)
+            }
+            CompoundCommand::WhileClause(clause) | CompoundCommand::UntilClause(clause) => {
+                find_pipe_status_exit_trap_in_list(&clause.0)
+                    .or_else(|| find_pipe_status_exit_trap_in_list(&clause.1.list))
+            }
+            CompoundCommand::Subshell(_)
+            | CompoundCommand::Coprocess(_)
+            | CompoundCommand::Arithmetic(_)
+            | CompoundCommand::ExtendedTest(_) => None,
+        },
+    }
+}
+
+fn simple_pipe_status_exit_trap(simple: &SimpleCommand) -> Option<EarlyExitSite> {
+    let word = simple.word_or_name.as_ref()?;
+    if unquote_str(&word.value) != "trap" {
+        return None;
+    }
+    let suffix = simple.suffix.as_ref()?;
+    let words: Vec<String> = suffix
+        .0
+        .iter()
+        .filter_map(|item| match item {
+            CommandPrefixOrSuffixItem::Word(w) => Some(unquote_str(&w.value)),
+            _ => None,
+        })
+        .collect();
+    let mut non_option = words.iter().skip_while(|w| w.starts_with('-') && *w != "-");
+    if non_option.clone().next().is_some_and(|w| w == "--") {
+        non_option.next();
+    }
+    let action = non_option.next()?;
+    if !mentions_pipe_status(action) {
+        return None;
+    }
+    let targets_exit = non_option.any(|sig| sig.eq_ignore_ascii_case("EXIT") || sig == "0");
+    if targets_exit {
+        let line = word
+            .location()
+            .or_else(|| simple.location())
+            .map_or(1, |span| span.start.line);
+        Some(EarlyExitSite {
+            line,
+            kind: EarlyExit::Exit,
+        })
+    } else {
+        None
+    }
+}
+
+fn list_pipe_status_effect(
+    list: &CompoundList,
+    fns_reading: &HashSet<String>,
+    has_exit_trap: bool,
+) -> PipeStatusEffect {
+    let mut acc = PipeStatusEffect::Transparent;
+    for item in &list.0 {
+        let eff = item_pipe_status_effect(item, fns_reading, has_exit_trap);
+        acc = seq_pipe_status(acc, eff);
+        if acc != PipeStatusEffect::Transparent {
+            break;
+        }
+    }
+    acc
+}
+
+fn item_pipe_status_effect(
+    item: &CompoundListItem,
+    fns_reading: &HashSet<String>,
+    has_exit_trap: bool,
+) -> PipeStatusEffect {
+    let eff = and_or_pipe_status_effect(&item.0, fns_reading, has_exit_trap);
+    if matches!(item.1, SeparatorOperator::Async) {
+        match eff {
+            PipeStatusEffect::ReadsIncoming => PipeStatusEffect::ReadsIncoming,
+            PipeStatusEffect::OverwritesFirst | PipeStatusEffect::Transparent => {
+                PipeStatusEffect::Transparent
+            }
+        }
+    } else {
+        eff
+    }
+}
+
+fn and_or_pipe_status_effect(
+    and_or: &ast::AndOrList,
+    fns_reading: &HashSet<String>,
+    has_exit_trap: bool,
+) -> PipeStatusEffect {
+    let first = pipeline_pipe_status_effect(&and_or.first, fns_reading, has_exit_trap);
+    if first != PipeStatusEffect::Transparent {
+        return first;
+    }
+    let mut acc = PipeStatusEffect::Transparent;
+    for branch in &and_or.additional {
+        let pipeline = match branch {
+            AndOr::And(p) | AndOr::Or(p) => p,
+        };
+        let eff = pipeline_pipe_status_effect(pipeline, fns_reading, has_exit_trap);
+        acc = join_pipe_status(acc, eff);
+        if acc == PipeStatusEffect::ReadsIncoming {
+            break;
+        }
+    }
+    acc
+}
+
+fn pipeline_pipe_status_effect(
+    pipeline: &Pipeline,
+    fns_reading: &HashSet<String>,
+    has_exit_trap: bool,
+) -> PipeStatusEffect {
+    if pipeline.seq.len() == 1 {
+        return command_pipe_status_effect(&pipeline.seq[0], fns_reading, has_exit_trap);
+    }
+    for cmd in &pipeline.seq {
+        if command_pipe_status_effect(cmd, fns_reading, has_exit_trap)
+            == PipeStatusEffect::ReadsIncoming
+        {
+            return PipeStatusEffect::ReadsIncoming;
+        }
+    }
+    PipeStatusEffect::OverwritesFirst
+}
+
+fn command_pipe_status_effect(
+    cmd: &Command,
+    fns_reading: &HashSet<String>,
+    has_exit_trap: bool,
+) -> PipeStatusEffect {
+    match cmd {
+        Command::Simple(simple) => simple_pipe_status_effect(simple, fns_reading, has_exit_trap),
+        Command::Function(_) => PipeStatusEffect::Transparent,
+        Command::Compound(compound, redirects) => {
+            if let Some(redirs) = redirects
+                && mentions_pipe_status(&redirs.to_string())
+            {
+                return PipeStatusEffect::ReadsIncoming;
+            }
+            compound_pipe_status_effect(compound, fns_reading, has_exit_trap)
+        }
+    }
+}
+
+fn simple_pipe_status_effect(
+    simple: &SimpleCommand,
+    fns_reading: &HashSet<String>,
+    has_exit_trap: bool,
+) -> PipeStatusEffect {
+    let name = simple
+        .word_or_name
+        .as_ref()
+        .map(|word| unquote_str(&word.value));
+    if name.as_deref() == Some("trap") {
+        return PipeStatusEffect::OverwritesFirst;
+    }
+    if mentions_pipe_status(&simple.to_string()) {
+        return PipeStatusEffect::ReadsIncoming;
+    }
+    match name {
+        // Bare variable assignments (e.g. `x=ok`) preserve `pipestatus` in zsh.
+        None => PipeStatusEffect::Transparent,
+        Some(cmd_name) => {
+            if (has_exit_trap && cmd_name == "exit") || fns_reading.contains(&cmd_name) {
+                PipeStatusEffect::ReadsIncoming
+            } else {
+                PipeStatusEffect::OverwritesFirst
+            }
+        }
+    }
+}
+
+fn compound_pipe_status_effect(
+    compound: &CompoundCommand,
+    fns_reading: &HashSet<String>,
+    has_exit_trap: bool,
+) -> PipeStatusEffect {
+    match compound {
+        CompoundCommand::BraceGroup(group) => {
+            list_pipe_status_effect(&group.list, fns_reading, has_exit_trap)
+        }
+        CompoundCommand::Subshell(sub) => {
+            if list_pipe_status_effect(&sub.list, fns_reading, has_exit_trap)
+                == PipeStatusEffect::ReadsIncoming
+            {
+                PipeStatusEffect::ReadsIncoming
+            } else {
+                PipeStatusEffect::OverwritesFirst
+            }
+        }
+        CompoundCommand::IfClause(if_cmd) => {
+            let cond = list_pipe_status_effect(&if_cmd.condition, fns_reading, has_exit_trap);
+            if cond != PipeStatusEffect::Transparent {
+                return cond;
+            }
+            let mut acc = list_pipe_status_effect(&if_cmd.then, fns_reading, has_exit_trap);
+            let mut has_else = false;
+            if let Some(elses) = &if_cmd.elses {
+                for clause in elses {
+                    if let Some(c) = &clause.condition {
+                        let elif_cond = list_pipe_status_effect(c, fns_reading, has_exit_trap);
+                        let elif_body =
+                            list_pipe_status_effect(&clause.body, fns_reading, has_exit_trap);
+                        acc = join_pipe_status(acc, seq_pipe_status(elif_cond, elif_body));
+                    } else {
+                        has_else = true;
+                        let else_body =
+                            list_pipe_status_effect(&clause.body, fns_reading, has_exit_trap);
+                        acc = join_pipe_status(acc, else_body);
+                    }
+                }
+            }
+            if !has_else {
+                acc = join_pipe_status(acc, PipeStatusEffect::Transparent);
+            }
+            acc
+        }
+        CompoundCommand::CaseClause(case_cmd) => {
+            if mentions_pipe_status(&case_cmd.value.value) {
+                return PipeStatusEffect::ReadsIncoming;
+            }
+            let mut acc = None;
+            let mut has_catch_all = false;
+            for arm in &case_cmd.cases {
+                if arm.patterns.iter().any(|pat| pat.value == "*") {
+                    has_catch_all = true;
+                }
+                let eff = arm
+                    .cmd
+                    .as_ref()
+                    .map_or(PipeStatusEffect::Transparent, |cmd| {
+                        list_pipe_status_effect(cmd, fns_reading, has_exit_trap)
+                    });
+                acc = Some(acc.map_or(eff, |prev| join_pipe_status(prev, eff)));
+            }
+            let combined = acc.unwrap_or(PipeStatusEffect::Transparent);
+            if has_catch_all {
+                combined
+            } else {
+                join_pipe_status(combined, PipeStatusEffect::Transparent)
+            }
+        }
+        CompoundCommand::WhileClause(clause) | CompoundCommand::UntilClause(clause) => {
+            let cond = list_pipe_status_effect(&clause.0, fns_reading, has_exit_trap);
+            if cond != PipeStatusEffect::Transparent {
+                return cond;
+            }
+            join_pipe_status(
+                PipeStatusEffect::Transparent,
+                list_pipe_status_effect(&clause.1.list, fns_reading, has_exit_trap),
+            )
+        }
+        CompoundCommand::ForClause(clause) => {
+            if clause
+                .values
+                .as_ref()
+                .is_some_and(|vals| vals.iter().any(|w| mentions_pipe_status(&w.value)))
+            {
+                return PipeStatusEffect::ReadsIncoming;
+            }
+            join_pipe_status(
+                PipeStatusEffect::Transparent,
+                list_pipe_status_effect(&clause.body.list, fns_reading, has_exit_trap),
+            )
+        }
+        CompoundCommand::ArithmeticForClause(clause) => {
+            if clause
+                .initializer
+                .as_ref()
+                .is_some_and(|e| mentions_pipe_status(&e.value))
+                || clause
+                    .condition
+                    .as_ref()
+                    .is_some_and(|e| mentions_pipe_status(&e.value))
+            {
+                return PipeStatusEffect::ReadsIncoming;
+            }
+            PipeStatusEffect::OverwritesFirst
+        }
+        CompoundCommand::Arithmetic(arith) => {
+            if mentions_pipe_status(&arith.expr.value) {
+                PipeStatusEffect::ReadsIncoming
+            } else {
+                PipeStatusEffect::OverwritesFirst
+            }
+        }
+        CompoundCommand::ExtendedTest(test) => {
+            if mentions_pipe_status(&test.to_string()) {
+                PipeStatusEffect::ReadsIncoming
+            } else {
+                PipeStatusEffect::OverwritesFirst
+            }
+        }
+        CompoundCommand::Coprocess(coproc) => {
+            if mentions_pipe_status(&coproc.to_string()) {
+                PipeStatusEffect::ReadsIncoming
+            } else {
+                PipeStatusEffect::Transparent
+            }
+        }
+    }
+}
+
+fn mentions_pipe_status(text: &str) -> bool {
+    contains_shell_identifier(text, "PIPESTATUS") || contains_shell_identifier(text, "pipestatus")
 }
 
 fn contains_shell_identifier(text: &str, ident: &str) -> bool {
@@ -1066,5 +1592,104 @@ mod tests {
         );
         let barrier = first_install_barrier(script).unwrap().unwrap();
         assert_eq!(barrier.offset, script.find("exit 0").unwrap());
+    }
+
+    #[test]
+    fn same_line_assignment_and_exit_reading_pipestatus_backs_up_before_pipeline() {
+        let script = concat!(
+            "#!/usr/bin/env bash\n",
+            "check 2>&1 | tee log\n",
+            "rc=${PIPESTATUS[0]}; exit $rc\n",
+        );
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(barrier.offset, script.find("check 2>&1 | tee log").unwrap());
+    }
+
+    #[test]
+    fn same_line_guard_and_exit_reading_pipestatus_backs_up_before_pipeline() {
+        let script = concat!(
+            "#!/usr/bin/env bash\n",
+            "check 2>&1 | tee log\n",
+            "[ \"${PIPESTATUS[0]}\" -eq 0 ] || exit 1; exit 0\n",
+        );
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(barrier.offset, script.find("check 2>&1 | tee log").unwrap());
+    }
+
+    #[test]
+    fn independent_if_with_own_pipeline_does_not_back_up_into_earlier_guard() {
+        let script = concat!(
+            "#!/usr/bin/env bash\n",
+            "check1 2>&1 | tee log1\n",
+            "[ \"${PIPESTATUS[0]}\" -eq 0 ] || exit 1\n",
+            "if check2 | tee log2 && [ \"${PIPESTATUS[0]}\" -eq 0 ]; then\n",
+            "  exit 0\n",
+            "else\n",
+            "  exit 1\n",
+            "fi\n",
+        );
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(barrier.offset, script.find("if check2 | tee log2").unwrap());
+    }
+
+    #[test]
+    fn function_definition_between_pipeline_and_pipestatus_exit_backs_up_before_pipeline() {
+        let script = concat!(
+            "#!/usr/bin/env bash\n",
+            "check 2>&1 | tee log\n",
+            "helper() { echo hi; }\n",
+            "exit \"${PIPESTATUS[0]}\"\n",
+        );
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(barrier.offset, script.find("check 2>&1 | tee log").unwrap());
+    }
+
+    #[test]
+    fn bare_assignment_between_pipeline_and_zsh_pipestatus_backs_up_before_pipeline() {
+        let script = concat!(
+            "#!/usr/bin/env zsh\n",
+            "false | true\n",
+            "x=ok\n",
+            "exit \"$pipestatus[1]\"\n",
+        );
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(barrier.offset, script.find("false | true").unwrap());
+    }
+
+    #[test]
+    fn negated_single_command_before_pipestatus_exit_backs_up_before_command() {
+        let script = "#!/usr/bin/env bash\n! false\nexit \"${PIPESTATUS[0]}\"\n";
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(barrier.offset, script.find("! false").unwrap());
+    }
+
+    #[test]
+    fn function_call_reading_pipestatus_backs_up_before_preceding_pipeline() {
+        let script = concat!(
+            "#!/usr/bin/env bash\n",
+            "finish() { [ \"${PIPESTATUS[0]}\" -eq 0 ] || exit 1; }\n",
+            "check 2>&1 | tee log\n",
+            "finish; exit 0\n",
+        );
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(barrier.offset, script.find("check 2>&1 | tee log").unwrap());
+    }
+
+    #[test]
+    fn exit_trap_reading_pipestatus_backs_up_before_final_pipeline() {
+        let script = concat!(
+            "#!/usr/bin/env bash\n",
+            "trap 'exit \"${PIPESTATUS[0]}\"' EXIT\n",
+            "false | true\n",
+        );
+        let barrier = first_install_barrier(script).unwrap().unwrap();
+        assert_eq!(barrier.offset, script.find("false | true").unwrap());
+        assert_eq!(
+            barrier.site,
+            EarlyExitSite {
+                line: 2,
+                kind: EarlyExit::Exit
+            }
+        );
     }
 }

@@ -3,7 +3,9 @@
 //! read and written by `_hooks`.
 
 use super::_hook::Hook;
-use super::_shell::{EarlyExitSite, first_install_barrier, first_shadowing_site};
+use super::_shell::{
+    EarlyExitSite, first_install_barrier, first_shadowing_site, section_splits_pipe_status,
+};
 
 /// The line opening instrukt's section in a hook file.
 pub const SECTION_START: &str = "# >>> instrukt >>>";
@@ -134,7 +136,11 @@ pub(crate) fn state(text: &str, hook: Hook) -> Result<SectionState, SectionError
                 }
                 match first_shadowing_site(&text[..span.start]) {
                     Ok(Some(site)) => return Ok(SectionState::Shadowed(site)),
-                    Ok(None) => {}
+                    Ok(None) => {
+                        if section_splits_pipe_status(text, span.start, span.end) {
+                            return Ok(SectionState::Misplaced);
+                        }
+                    }
                     Err(err) => {
                         let stripped = remove_span(text, span);
                         if first_install_barrier(&stripped).is_ok() {
@@ -229,7 +235,26 @@ pub(crate) fn install(text: &str, hook: Hook) -> Result<Installed, SectionError>
                         }
                     }
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    if section_splits_pipe_status(text, span.start, span.end) {
+                        let stripped = remove_span(text, span);
+                        match first_install_barrier(&stripped) {
+                            Ok(Some(barrier)) => {
+                                let out = insert_before(&stripped, barrier.offset, &wanted);
+                                return Ok(Installed::Relocated {
+                                    text: out,
+                                    before: barrier.site,
+                                });
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                return Ok(Installed::Unparseable {
+                                    reason: err.to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
             }
         }
         if span.holds(text, &wanted) {
@@ -631,6 +656,33 @@ mod tests {
             panic!("expected relocation before pipeline");
         };
         assert_eq!(relocated, text);
+    }
+
+    #[test]
+    fn an_existing_section_splitting_pipeline_and_pipestatus_is_misplaced_and_relocated() {
+        let own = "#!/usr/bin/env bash\ncheck 2>&1 | tee log\nexit \"${PIPESTATUS[0]}\"\n";
+        let splitting = format!(
+            "#!/usr/bin/env bash\ncheck 2>&1 | tee log\n{}exit \"${{PIPESTATUS[0]}}\"\n",
+            section(Hook::PreCommit)
+        );
+        assert_eq!(
+            state(&splitting, Hook::PreCommit).unwrap(),
+            SectionState::Misplaced
+        );
+        let Installed::Relocated { text, .. } = install(&splitting, Hook::PreCommit).unwrap()
+        else {
+            panic!("expected section splitting pipeline and PIPESTATUS to relocate");
+        };
+        assert!(text.find(SECTION_START).unwrap() < text.find("check 2>&1 | tee log").unwrap());
+        assert_eq!(
+            state(&text, Hook::PreCommit).unwrap(),
+            SectionState::Current
+        );
+        assert_eq!(
+            install(&text, Hook::PreCommit).unwrap(),
+            Installed::Unchanged
+        );
+        assert_eq!(remove(&text).unwrap().as_deref(), Some(own));
     }
 
     #[test]

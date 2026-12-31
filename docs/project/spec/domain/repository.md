@@ -230,21 +230,23 @@ runner (`project/instrukt/spec/domain/runner`,
     section without ending the hook under `set -e` or `set -u`, so hook endings
     and guards reading `$?` keep the exact result of the developer's own
     commands.
-  - In a shell hook file, a section is placed at top level before the first
-    top-level statement that runs `exec` (excluding redirection-only `exec`,
-    functions and subshells) or unconditionally terminates along every path
-    (including top-level `exit`, `exec` command, and exhaustive `if`/`case`
-    blocks), never inside a conditional branch, loop, `case` arm, function,
-    subshell, heredoc or multi-line string; when that barrier statement reads
-    pipeline statuses (`PIPESTATUS` or `pipestatus`), the section is placed
-    before the immediately preceding top-level statement so the pipeline and
-    its status consumer stay adjacent. An existing section preceded by an
+  - In a shell hook file, a section is placed at the latest safe top-level
+    complete-command boundary before the first top-level command that runs
+    `exec` (excluding redirection-only `exec`, functions and subshells) or
+    unconditionally terminates along every path (including top-level `exit`,
+    `exec` command, and exhaustive `if`/`case` blocks), never inside a
+    conditional branch, loop, `case` arm, function, subshell, heredoc or
+    multi-line string, keeping indivisible same-line commands intact and never
+    separating a command or pipeline from subsequent code, a called function,
+    or an `EXIT` trap that reads its pipeline statuses (`PIPESTATUS` or
+    `pipestatus`) before overwriting them. An existing section preceded by an
     unconditionally terminating statement is reported as shadowed rather than
-    current, one sitting inside a nested block of a valid shell file is
-    reported as misplaced rather than current, a shell file that cannot be
-    parsed as a whole is reported as unparseable rather than current, and
-    `instrukt hooks install` relocates a shadowed or misplaced section without
-    altering any byte outside instrukt's section.
+    current, one sitting inside a nested block or splitting a pipeline from a
+    subsequent pipe-status consumer in a valid shell file is reported as
+    misplaced rather than current, a shell file that cannot be parsed as a
+    whole is reported as unparseable rather than current, and `instrukt hooks
+    install` relocates a shadowed or misplaced section without altering any
+    byte outside instrukt's section.
 <!-- /planned:hook-early-exit-shadowing -->
 - **Identifier:** the hook name within the repository's hooks directory.
 <!-- planned-change:hook-early-exit-shadowing -->
