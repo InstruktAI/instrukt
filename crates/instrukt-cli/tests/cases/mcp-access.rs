@@ -189,15 +189,16 @@ fn a_tool_call_in_a_members_turn_carries_that_members_own_login() {
         ),
     );
     let home = c.env.instrukt_home().join("companies").join(COMPANY);
-    // T3 projects each run as it moves: active, then completed. The runner
-    // dies as T3 starts Steven's session, before it records it.
+    // T3 projects each run as it moves: active, then completed. It starts
+    // Steven's session, but its answer is lost and it cannot be read, so the
+    // runner has not recorded the session.
     c.runtime.flag("lifecycle", true);
-    c.runtime.flag("die-after-start", true);
+    c.runtime.flag("silent-start", true);
+    c.runtime.flag("show-failure", true);
     c.run();
     let asked = c
         .slack
         .mention("C1", "USTEVEN", "<@UAGENT> Book the open invoice", None);
-    c.runner_ended();
     let session = c.session();
     // Working in the company's home with no binding recorded, the session's
     // call is refused naming the company, and reaches no server.
@@ -210,8 +211,9 @@ fn a_tool_call_in_a_members_turn_carries_that_members_own_login() {
     .failure();
     insta::assert_snapshot!("unbound-session-refused", common::stderr(&unbound));
     assert_eq!(erp.received().len(), 0);
-    // Started again, the runner records the session as the company's.
-    c.run();
+    // Once T3 can be read, the runner records the session as the company's.
+    c.runtime.flag("silent-start", false);
+    c.runtime.flag("show-failure", false);
     let state = instrukt_core::home::Home::at_user_home(c.env.home().into());
     let caller = instrukt_core::ids::SessionRef::parse(&format!("t3:{session}")).unwrap();
     // The runner has recorded the session as the conversation's: its start
