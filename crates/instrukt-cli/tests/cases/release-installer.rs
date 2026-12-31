@@ -5011,4 +5011,62 @@ fn stable_install_falls_back_to_newest_release_with_host_target_and_refuses_pinn
         "unexpected stderr: {malformed_err}"
     );
     assert_eq!(std::fs::read(release.installed()).unwrap(), installed_bytes);
+
+    // 5. On macOS without jq and with a non-functional python3 xcode-select shim,
+    //    install.sh uses built-in /usr/bin/osascript without ever invoking python3.
+    if Path::new("/usr/bin/osascript").exists() {
+        std::fs::write(
+            &api_page,
+            serde_json::json!([{
+                "tag_name": "v0.1.0",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {"name": "SHA256SUMS", "state": "uploaded"},
+                    {"name": "instrukt-v0.1.0-aarch64-apple-darwin.tar.gz", "state": "uploaded"}
+                ]
+            }])
+            .to_string(),
+        )
+        .unwrap();
+        let no_jq_bin = release.env.path("no-jq-bin");
+        std::fs::create_dir_all(&no_jq_bin).unwrap();
+        for tool in [
+            "tar", "mktemp", "awk", "sort", "cp", "mv", "chmod", "mkdir", "rm", "shasum", "cat",
+            "tail",
+        ] {
+            let dest = no_jq_bin.join(tool);
+            if !dest.exists() {
+                std::os::unix::fs::symlink(common::tool_executable(tool), &dest).unwrap();
+            }
+        }
+        std::fs::copy(release.bin.join("uname"), no_jq_bin.join("uname")).unwrap();
+        std::fs::copy(release.bin.join("curl"), no_jq_bin.join("curl")).unwrap();
+        let py_marker = release.env.path("python3-shim-invoked");
+        script(
+            &no_jq_bin.join("python3"),
+            &format!(
+                "#!/bin/sh\n: > '{}'\necho 'xcode-select: note: No developer tools were found.' >&2\nexit 1\n",
+                py_marker.display()
+            ),
+        );
+        std::fs::remove_file(release.installed()).unwrap();
+        let mac_out = release
+            .env
+            .command(Path::new("/bin/sh"), release.env.home())
+            .env("PATH", &no_jq_bin)
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install.sh"))
+            .output()
+            .unwrap();
+        assert!(
+            mac_out.status.success(),
+            "stock macOS fallback without jq/CLT failed: {}",
+            String::from_utf8_lossy(&mac_out.stderr)
+        );
+        assert!(
+            !py_marker.exists(),
+            "Darwin fallback must use /usr/bin/osascript without invoking python3 shim"
+        );
+        assert_eq!(release.installed_version().trim(), "instrukt 0.1.0");
+    }
 }

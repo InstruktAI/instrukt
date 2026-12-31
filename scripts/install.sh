@@ -82,34 +82,10 @@ parse_releases_page() {
                     and (($r.assets // []) | any(type == "object" and .name == ("instrukt-" + $r.tag_name + "-" + $target + ".tar.gz") and (.state == null or .state == "" or .state == "uploaded"))))
                 | "candidate " + $r.tag_name)
         ' "$1"
-    elif command -v python3 >/dev/null 2>&1; then
-        python3 -I - "$1" "$target" <<'PY'
-import json, re, sys
-with open(sys.argv[1], encoding="utf-8") as fh:
-    data = json.load(fh)
-if not isinstance(data, list):
-    sys.exit(1)
-target = sys.argv[2]
-semver = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
-print(f"count {len(data)}")
-for rel in data:
-    if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
-        continue
-    tag = rel.get("tag_name")
-    if not isinstance(tag, str) or not semver.match(tag):
-        continue
-    assets = rel.get("assets")
-    if not isinstance(assets, list):
-        continue
-    ready = {
-        a.get("name")
-        for a in assets
-        if isinstance(a, dict) and a.get("state") in (None, "", "uploaded")
-    }
-    if "SHA256SUMS" in ready and f"instrukt-{tag}-{target}.tar.gz" in ready:
-        print(f"candidate {tag}")
-PY
     elif [ "$os" = Darwin ] && [ -x /usr/bin/osascript ]; then
+        # Prefer macOS's built-in JavaScriptCore parser over python3 on Darwin
+        # because stock macOS ships /usr/bin/python3 as a non-functional
+        # xcode-select shim when Command Line Tools are not installed.
         /usr/bin/osascript -l JavaScript - "$1" "$target" <<'JS'
 ObjC.import("Foundation");
 function run(argv) {
@@ -139,6 +115,33 @@ function run(argv) {
   return out.join("\n");
 }
 JS
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -I - "$1" "$target" <<'PY'
+import json, re, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    data = json.load(fh)
+if not isinstance(data, list):
+    sys.exit(1)
+target = sys.argv[2]
+semver = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+print(f"count {len(data)}")
+for rel in data:
+    if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+        continue
+    tag = rel.get("tag_name")
+    if not isinstance(tag, str) or not semver.match(tag):
+        continue
+    assets = rel.get("assets")
+    if not isinstance(assets, list):
+        continue
+    ready = {
+        a.get("name")
+        for a in assets
+        if isinstance(a, dict) and a.get("state") in (None, "", "uploaded")
+    }
+    if "SHA256SUMS" in ready and f"instrukt-{tag}-{target}.tar.gz" in ready:
+        print(f"candidate {tag}")
+PY
     else
         fail "cannot parse GitHub Releases JSON: install jq or python3, or pass --version <tag>"
     fi
