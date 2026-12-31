@@ -512,7 +512,7 @@ Then the agent receives its event before that work has started
 
 ```gherkin
 Given a company operator or developer publishes a standing procedure whose author omitted shared event-handling required reads
-When the procedure activates on a schedule, on a matching event, or through a replacement successor under any configured role
+When the procedure activates on a schedule, on a matching event, through manual standing entry, or through a replacement successor under any configured role
 Then the opening assignment directs loading the applicable shared event-handling guidance alongside the procedure itself
 And an interruptible standing responsibility receives the interruptible event-handling guidance while an only-at-entry responsibility receives the common event-handling guidance alone
 When a later publication changes the shared event-handling guidance or one of its required reads
