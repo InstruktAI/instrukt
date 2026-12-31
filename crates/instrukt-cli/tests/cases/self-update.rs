@@ -77,11 +77,11 @@ fn stub_binary(reported_version: &str, log_path: &Path) -> String {
     format!(
         "#!/bin/sh\n\
          set -eu\n\
-         log=\"{log}\"\n\
          if [ \"${{1:-}}\" = \"--version\" ]; then\n\
            printf 'instrukt {ver}\\n'\n\
            exit 0\n\
          fi\n\
+         log=\"{log}\"\n\
          if [ \"${{1:-}}\" = \"install\" ] && [ \"${{2:-}}\" = \"--check\" ]; then\n\
            printf 'install-check\\n' >> \"$log\"\n\
            exit 0\n\
