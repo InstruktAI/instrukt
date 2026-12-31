@@ -10,7 +10,7 @@
 //! naming which side is outdated
 //! (`project/instrukt/spec/feature/runner/computer-fleet-compatibility`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,10 @@ pub(crate) const REQUEST_LIFETIME: Duration = Duration::from_secs(120);
 
 /// The longest deadline a consumer may ask with.
 pub const MAX_DEADLINE: Duration = REQUEST_LIFETIME;
+
+/// How long after a query began it still waits for computers that are away:
+/// time for one that just came back, or whose clock is far behind, to answer.
+const AWAY_WAIT: Duration = Duration::from_secs(10);
 
 /// The stream on the cluster endpoint that holds every kind's requests until
 /// the computer each names takes it.
@@ -151,6 +155,9 @@ pub enum Outcome {
     StoreFailed,
     /// No answer came before the deadline.
     NoAnswer,
+    /// No answer came, and the membership record shows its runner had
+    /// stopped keeping its entry before it was asked.
+    Away,
     /// It was not asked, or it refused, because the two computers cannot
     /// honour each other's request.
     Incompatible(CompatibilityRefusal),
@@ -216,6 +223,34 @@ pub struct QueryOptions<'a> {
     /// The membership record as the consumer already read it; a query
     /// requiring more than the baseline reads it itself when not given.
     pub members: Option<&'a Members>,
+    /// The asking computer's time, against which `members` shows who is
+    /// away; without it nobody is taken to be.
+    pub now: Option<jiff::Timestamp>,
+}
+
+/// Until when answers are awaited.
+#[derive(Clone, Copy)]
+struct Waits {
+    /// For a computer that is running, as far as is known.
+    answers: Instant,
+    /// For computers that are away, once every other one has answered.
+    away: Instant,
+}
+
+impl Waits {
+    /// Until when to wait for the computers in `pending`, those in `away`
+    /// being away.
+    fn until<'a>(
+        self,
+        mut pending: impl Iterator<Item = &'a MachineId>,
+        away: &BTreeSet<MachineId>,
+    ) -> Instant {
+        if pending.all(|computer| away.contains(computer)) {
+            self.away.min(self.answers)
+        } else {
+            self.answers
+        }
+    }
 }
 
 /// The protocol mismatch between this computer and a peer on `peer`, with
@@ -400,7 +435,9 @@ impl Fleet {
     /// Asks each of `computers` with `payload` as a request of `kind`, and
     /// waits for all their answers together until each has answered or
     /// `deadline` (at most [`MAX_DEADLINE`]) has passed. Returns what was
-    /// observed for every computer asked, by computer. The consumer leaves
+    /// observed for every computer asked, by computer. A computer that is away
+    /// is asked too, but holds the wait up for no more than the first
+    /// [`AWAY_WAIT`]. The consumer leaves
     /// its own computer out: it is never asked through the store. A computer
     /// the membership record shows cannot honour the request is not asked.
     pub fn ask_with<P: Serialize>(
@@ -411,10 +448,15 @@ impl Fleet {
         deadline: Duration,
         options: QueryOptions<'_>,
     ) -> Result<BTreeMap<MachineId, Outcome>, AskError> {
-        let deadline = Instant::now() + deadline.min(MAX_DEADLINE);
+        let began = Instant::now();
+        let waits = Waits {
+            answers: began + deadline.min(MAX_DEADLINE),
+            away: began + AWAY_WAIT,
+        };
         let QueryOptions {
             requirements,
             members,
+            now,
         } = options;
         let everyone = |outcome: Outcome, computers: &[MachineId]| {
             computers
@@ -441,6 +483,7 @@ impl Fleet {
             },
         };
         let mut observed = BTreeMap::new();
+        let mut away = BTreeSet::new();
         // Each request by its reply place, with the computer it is for.
         let mut requests: BTreeMap<String, (MachineId, Vec<u8>)> = BTreeMap::new();
         for computer in computers {
@@ -461,6 +504,11 @@ impl Fleet {
                 tracing::warn!(event = "computer_fleet_incompatible", kind = kind.name, %computer, ?refusal);
                 observed.insert(computer.clone(), Outcome::Incompatible(refusal));
                 continue;
+            }
+            if let (Some(member), Some(now)) = (entry, now)
+                && member.last_seen.is_away(now)
+            {
+                away.insert(computer.clone());
             }
             let reply = kind.reply(&machine::random_hex(16).map_err(AskError::Random)?);
             let expires = jiff::Timestamp::now().as_second()
@@ -512,7 +560,9 @@ impl Fleet {
         // healthy one's answer.
         let mut unanswered = Outcome::NoAnswer;
         while !pending.is_empty() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
+            let remaining = waits
+                .until(pending.values(), &away)
+                .saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
             }
@@ -535,7 +585,11 @@ impl Fleet {
             }
         }
         for computer in pending.into_values() {
-            observed.insert(computer, unanswered.clone());
+            let outcome = match &unanswered {
+                Outcome::NoAnswer if away.contains(&computer) => Outcome::Away,
+                other => other.clone(),
+            };
+            observed.insert(computer, outcome);
         }
         Ok(observed)
     }
@@ -575,11 +629,14 @@ mod tests {
     use super::super::_compatibility::{Advertisement, Capability};
     use super::super::_members::Compatibility;
     use super::{
-        CompatibilityRefusal, EVALUATION, HISTORY, Outcome, OutdatedSide, QueryRequirements, frame,
-        preflight, read_reply,
+        CompatibilityRefusal, EVALUATION, HISTORY, Outcome, OutdatedSide, QueryRequirements, Waits,
+        frame, preflight, read_reply,
     };
+    use instrukt_core::machine::MachineId;
     use serde::{Deserialize, Serialize};
     use serde_json::{Map, Value, json};
+    use std::collections::BTreeSet;
+    use std::time::{Duration, Instant};
 
     #[derive(Serialize)]
     struct HistoryPayload {
@@ -612,6 +669,35 @@ mod tests {
         QueryRequirements {
             required_capabilities: vec![Capability::parse("fleet.later.lock").unwrap()],
         }
+    }
+
+    #[test]
+    fn only_computers_that_are_away_end_the_wait_early() {
+        let id = |id: &str| MachineId::parse(id).unwrap();
+        let (running, gone) = (id("aaaaaaaaaaaaaaaa"), id("bbbbbbbbbbbbbbbb"));
+        let began = Instant::now();
+        let waits = Waits {
+            answers: began + Duration::from_secs(120),
+            away: began + Duration::from_secs(10),
+        };
+        let away = BTreeSet::from([gone.clone()]);
+        assert_eq!(
+            waits.until([&running, &gone].into_iter(), &away),
+            waits.answers
+        );
+        assert_eq!(waits.until([&gone].into_iter(), &away), waits.away);
+    }
+
+    #[test]
+    fn a_shorter_deadline_also_ends_the_wait_for_computers_that_are_away() {
+        let gone = MachineId::parse("bbbbbbbbbbbbbbbb").unwrap();
+        let began = Instant::now();
+        let waits = Waits {
+            answers: began + Duration::from_secs(2),
+            away: began + Duration::from_secs(10),
+        };
+        let away = BTreeSet::from([gone.clone()]);
+        assert_eq!(waits.until([&gone].into_iter(), &away), waits.answers);
     }
 
     #[test]
