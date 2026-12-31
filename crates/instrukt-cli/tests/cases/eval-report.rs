@@ -392,15 +392,14 @@ fn a_fleet_report_pools_every_computers_outcomes_by_eval_set_and_names_an_offlin
         "dddddddddddddddd",
     );
     // A asks; B runs `instrukt run` with history off; C only ticks; D
-    // ticked once and is offline since.
+    // ticked once and is offline since: nothing it recorded can be told.
     let mut a = Evaluated::on_computer("a");
     let mut b = Evaluated::on_computer("b");
     let mut c = Evaluated::on_computer("c");
-    let mut d = Evaluated::on_computer("d");
+    let mut d = common::TestEnv::new();
     let cluster = common::nats::NatsServer::new();
     records_work(&mut a, "a", "claude-opus 4.1", "claude-sonnet 4.5");
     records_work(&mut b, "b", "claude-opus 4.1", "claude-opus 4.1");
-    records_work(&mut c, "c", "claude-sonnet 4.5", "claude-sonnet 4.5");
     // B also records work in a project only B knows.
     let lists = b.lists.path().to_path_buf();
     b.at("2030-01-13T12:00:00Z");
@@ -410,7 +409,6 @@ fn a_fleet_report_pools_every_computers_outcomes_by_eval_set_and_names_an_offlin
         (&a.project.env, a_id),
         (&b.project.env, b_id),
         (&c.project.env, c_id),
-        (&d.project.env, d_id),
     ] {
         fleet::join_cluster(env, &cluster, id);
     }
@@ -418,15 +416,17 @@ fn a_fleet_report_pools_every_computers_outcomes_by_eval_set_and_names_an_offlin
     let mut layer = std::fs::read_to_string(&global).unwrap();
     layer.push_str("modules:\n  history: false\n");
     std::fs::write(&global, layer).unwrap();
-    d.at("2030-01-14T08:00:00Z");
-    documented::sync(&d.project.env, &d.project.repo);
-    d.project.env.run(d.project.env.home(), ["tick"]).success();
+    fleet::computer(&d, d_id);
+    fleet::configure_cluster(&d, &cluster);
+    d.set_env("INSTRUKT_NOW", "2030-01-14T08:00:00Z");
+    d.run(d.home(), ["tick"]).success();
     c.at("2030-01-15T08:59:00Z");
     c.project.env.run(c.project.env.home(), ["tick"]).success();
     b.at("2030-01-15T08:59:00Z");
     let _b_runner = fleet::evaluation_runner(&b.project.env);
 
-    // A reports on the whole fleet; C answers on its next tick.
+    // A reports on the whole fleet; C answers on its next tick, for which A
+    // waits. What C did is recorded meanwhile: A also gives D ten seconds.
     a.at("2030-01-15T09:00:00Z");
     let html = a.project.env.path("elsewhere/report.html");
     let asking = a
@@ -448,6 +448,8 @@ fn a_fleet_report_pools_every_computers_outcomes_by_eval_set_and_names_an_offlin
                 .is_ok_and(|request| request.is_some())
         },
     );
+    records_work(&mut c, "c", "claude-sonnet 4.5", "claude-sonnet 4.5");
+    c.at("2030-01-15T09:00:00Z");
     c.project.env.run(c.project.env.home(), ["tick"]).success();
     let output = asking.wait_with_output().unwrap();
 
@@ -458,10 +460,7 @@ fn a_fleet_report_pools_every_computers_outcomes_by_eval_set_and_names_an_offlin
     );
     let printed = a.without_tmp(&String::from_utf8(output.stdout).unwrap());
     let page = std::fs::read_to_string(&html).unwrap();
-    let page = redact(&a.without_tmp(&by_computer(
-        &page,
-        &[("a", &a), ("b", &b), ("c", &c), ("d", &d)],
-    )));
+    let page = redact(&a.without_tmp(&by_computer(&page, &[("a", &a), ("b", &b), ("c", &c)])));
     insta::assert_snapshot!("fleet-printed", printed);
     insta::assert_snapshot!("fleet-report", page);
 }
