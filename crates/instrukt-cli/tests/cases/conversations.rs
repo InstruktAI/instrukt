@@ -14,7 +14,7 @@ use instrukt_company::conversations::{
     EDIT_AFTER_ACCEPTANCE, EDIT_NOT_LATEST, NOTICE, TURN_AWAY, UNAVAILABLE, WORKING,
 };
 use instrukt_connector_slack::SLACK_MESSAGE_LIMIT;
-use instrukt_runner::transport::EventScope;
+use instrukt_runner::transport::{CONVERSATIONS_STREAM, EventScope};
 
 /// How many snapshot reads T3's readiness server served on sessions T3
 /// issued after its first `issued`: the reads of a runner started once that
@@ -229,7 +229,7 @@ fn two_members_in_one_conversation_each_have_their_own_turn_in_order() {
             c.nats
                 .as_ref()
                 .unwrap()
-                .reader("INSTRUKT_CONVERSATIONS", &consumer)
+                .reader(CONVERSATIONS_STREAM, &consumer)
                 .is_some_and(|reader| reader.in_flight == 3)
         },
     );
@@ -744,8 +744,7 @@ fn a_member_gets_the_answer_after_the_assistants_work_failed() {
 
     // The runner dies with three questions in hand: one T3 took, whose answer
     // is written while the runner is down, one waiting behind it, and one in a
-    // direct message that never reached T3. This one test waits for real until
-    // the messaging server offers a dead runner's messages again.
+    // direct message that never reached T3.
     let before = c.sessions();
     c.slack.direct("D30", "USTEVEN", "Is the plan ready?");
     let private = started(&c, &before);
@@ -754,15 +753,22 @@ fn a_member_gets_the_answer_after_the_assistants_work_failed() {
         c.answer_bodies().len() == 4 && all_turns_settled(&c)
     });
     c.runtime.project(&c.env, &private);
-    // T3's answer to the first send is lost: the runner looks back, sees the
-    // question was taken, and does not send it again.
+    let native = c.runtime.state_dir().to_path_buf();
+    let held = native.join(format!("{private}.submit-held"));
+    // T3's answer to one send is lost: the runner looks back, sees the
+    // question was taken, and does not send it again. In the direct message
+    // the first send never arrives, so it is sent again, and the runner dies
+    // while that second one is under way.
     c.runtime.hold_show_after_send(&session);
+    c.runtime.flag(&format!("{private}.lose-next-send"), true);
+    c.runtime.flag(&format!("{private}.hold-next-submit"), true);
     let taken = c.slack.mention(
         channel,
         "USTEVEN",
         "<@UAGENT> Who signs it off?",
         Some(&parent),
     );
+    let unseen = c.slack.direct("D30", "USTEVEN", "Where is the plan?");
     wait_for_answer_fixture("the look back after the lost answer", || {
         c.runtime.held_show_running(&session)
     });
@@ -775,30 +781,25 @@ fn a_member_gets_the_answer_after_the_assistants_work_failed() {
         "<@UAGENT> And on what date?",
         Some(&parent),
     );
-    let native = c.runtime.state_dir().to_path_buf();
-    let held = native.join(format!("{private}.submit-held"));
-    // Its first send never arrives, so it is sent again, and the runner dies
-    // while that second one is under way.
-    c.runtime.flag(&format!("{private}.lose-next-send"), true);
-    c.runtime.flag(&format!("{private}.hold-next-submit"), true);
-    let unseen = c.slack.direct("D30", "USTEVEN", "Where is the plan?");
     wait_for_answer_fixture("the request is held before T3 commits it", || held.exists());
     let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
     let computer = instrukt_core::machine::existing_machine_id(&home)
         .unwrap()
         .unwrap();
+    let reader = format!("company-conversations-{computer}");
     wait_for_answer_fixture("all three questions are in the runner's hands", || {
         c.nats
             .as_ref()
             .unwrap()
-            .reader(
-                "INSTRUKT_CONVERSATIONS",
-                &format!("company-conversations-{computer}"),
-            )
+            .reader(CONVERSATIONS_STREAM, &reader)
             .is_some_and(|reader| reader.in_flight == 3)
     });
     c.kill_runner();
     c.finish_turn(&session, 2, "Ada signs it off.");
+    c.nats
+        .as_ref()
+        .unwrap()
+        .offer_again(CONVERSATIONS_STREAM, &reader);
     assert_eq!(c.runtime.message_count(&private), 1);
     c.run();
     wait_for_answer_fixture("the request T3 never got is sent again", || {
