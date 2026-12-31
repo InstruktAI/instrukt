@@ -62,6 +62,17 @@ fn build_release_archive(
     Ok((archive_name, bytes, sha256))
 }
 
+/// `path`, directly in the test's own folder, as a stand-in program names it.
+/// The program finds the folder when it runs, so its text is the same in every
+/// test: macOS assesses a program whose text it has not seen before running it.
+fn found_by_program(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    format!(
+        "${{INSTRUKT_HOME%/home/.instrukt}}/{}",
+        name.to_string_lossy()
+    )
+}
+
 fn stub_binary(reported_version: &str, log_path: &Path) -> String {
     format!(
         "#!/bin/sh\n\
@@ -84,7 +95,7 @@ fn stub_binary(reported_version: &str, log_path: &Path) -> String {
            exit 0\n\
          fi\n\
          exit 0\n",
-        log = log_path.display(),
+        log = found_by_program(log_path),
         ver = reported_version,
     )
 }
@@ -164,10 +175,7 @@ fn write_notify_script(env: &TestEnv) -> Result<(PathBuf, PathBuf)> {
     let notify_script = env.path("notify.sh");
     std::fs::write(
         &notify_script,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"{}\"\n",
-            notify_log.display()
-        ),
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"${0%/*}/notify.log\"\n",
     )?;
     std::fs::set_permissions(&notify_script, std::fs::Permissions::from_mode(0o700))?;
     Ok((notify_log, notify_script))
@@ -523,7 +531,7 @@ fn publish_real_install_candidate(
         .map(|p| {
             format!(
                 "  [ \"${{2:-}}\" = \"--self-update-from-service\" ] && printf 'install-from-service\\n' >> \"{}\"\n",
-                p.display()
+                found_by_program(p)
             )
         })
         .unwrap_or_default();
@@ -545,7 +553,7 @@ fn publish_real_install_candidate(
            fi\n\
          fi\n\
          exec \"{real_bin}\" \"$@\"\n",
-        marker = marker.display(),
+        marker = found_by_program(&marker),
     );
     let (name, bytes, sha) = build_release_archive(&candidate, &wrapper)?;
     publish_release(
@@ -791,7 +799,7 @@ fn due_pass_reassesses_converge_failure_without_re_notifying_and_clears_when_hea
                exit 1\n\
              fi\n\
              exit 1\n",
-            flag = healthy_flag.display()
+            flag = found_by_program(&healthy_flag)
         ),
     )?;
     std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;

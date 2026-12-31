@@ -744,7 +744,7 @@ fn keyed_delivery_runs_distinct_keys_concurrently_serializes_same_key_fifo_and_y
     std::fs::write(
         home.root().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n{nats_decl}",
+            "schema_version: {}\nrunner: {{runtime: t3, disk_headroom_floor: 1}}\nmodules: {{history: false}}\n{nats_decl}",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -962,7 +962,7 @@ fn keyed_consumer_controlled_clock_retry_anchors_due_time_to_handler_scheduled_a
     std::fs::write(
         home.root().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n{nats_decl}",
+            "schema_version: {}\nrunner: {{runtime: t3, disk_headroom_floor: 1}}\nmodules: {{history: false}}\n{nats_decl}",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )

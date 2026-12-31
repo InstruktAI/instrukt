@@ -351,14 +351,34 @@ pub fn send(
     attempts: usize,
 ) -> Result<RemoteReply, RemoteError> {
     let body = serde_json::to_vec(&PeerMessage::Work(serde_json::to_value(request)?))?;
-    for _ in 0..attempts {
-        match peers.ask(home, body.clone(), patience) {
-            Ok(answer) => return Ok(serde_json::from_slice(&answer)?),
-            Err(PeerError::Unconfirmed) => {}
+    let answer = answered(
+        attempts,
+        || peers.ask(home, body.clone(), patience),
+        || std::thread::sleep(patience),
+    )?;
+    Ok(serde_json::from_slice(&answer)?)
+}
+
+/// The first answer to a question asked up to `attempts` times. When nobody
+/// listened, `pause` passes before it is asked again: the runner there may be
+/// starting again. The question is unconfirmed once any asking may have been
+/// heard, and `Away` when none was.
+fn answered(
+    attempts: usize,
+    mut ask: impl FnMut() -> Result<Vec<u8>, PeerError>,
+    mut pause: impl FnMut(),
+) -> Result<Vec<u8>, RemoteError> {
+    let mut outcome = RemoteError::Peer(PeerError::Away);
+    for attempt in 1..=attempts {
+        match ask() {
+            Ok(answer) => return Ok(answer),
+            Err(PeerError::Unconfirmed) => outcome = RemoteError::Unconfirmed,
+            Err(PeerError::Away) if attempt < attempts => pause(),
+            Err(PeerError::Away) => {}
             Err(error) => return Err(RemoteError::Peer(error)),
         }
     }
-    Err(RemoteError::Unconfirmed)
+    Err(outcome)
 }
 
 impl Work {
@@ -991,5 +1011,56 @@ fn drop_contents(record: &mut TodoRecord) {
         for version in versions.skip(usize::from(intent)) {
             version.content = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What asking as often as there are `replies` comes to, and how many
+    /// pauses it took.
+    fn asked(replies: Vec<Result<Vec<u8>, PeerError>>) -> (Result<Vec<u8>, RemoteError>, usize) {
+        let attempts = replies.len();
+        let mut replies = replies.into_iter();
+        let mut pauses = 0;
+        let outcome = answered(attempts, || replies.next().unwrap(), || pauses += 1);
+        (outcome, pauses)
+    }
+
+    #[test]
+    fn a_question_asked_once_ends_at_once_when_nobody_listens() {
+        let (outcome, pauses) = asked(vec![Err(PeerError::Away)]);
+
+        assert!(matches!(outcome, Err(RemoteError::Peer(PeerError::Away))));
+        assert_eq!(pauses, 0);
+    }
+
+    #[test]
+    fn a_question_nobody_heard_is_asked_again_after_a_pause() {
+        let restarted = vec![
+            Err(PeerError::Away),
+            Err(PeerError::Away),
+            Ok(b"done".to_vec()),
+        ];
+
+        let (outcome, pauses) = asked(restarted);
+
+        assert_eq!(outcome.unwrap(), b"done");
+        assert_eq!(pauses, 2);
+    }
+
+    #[test]
+    fn a_question_heard_without_an_answer_stays_unconfirmed_once_nobody_listens() {
+        let stopped = vec![
+            Err(PeerError::Unconfirmed),
+            Err(PeerError::Away),
+            Err(PeerError::Away),
+        ];
+
+        let (outcome, pauses) = asked(stopped);
+
+        assert!(matches!(outcome, Err(RemoteError::Unconfirmed)));
+        assert_eq!(pauses, 1);
     }
 }

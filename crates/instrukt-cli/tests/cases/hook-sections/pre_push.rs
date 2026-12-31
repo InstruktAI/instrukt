@@ -136,22 +136,20 @@ fn push_with_failing_step(failure: &Failure) {
                 .map(|dir| dir.join("mktemp"))
                 .find(|candidate| candidate.is_file())
                 .unwrap();
-            let made = env.path("pre-push-temporary-file");
+            // Both keep the name of that file beside themselves. A program's
+            // text stays the same in every test this way: macOS assesses one
+            // it has not seen before running it.
             fake(
                 "mktemp",
                 &format!(
                     "#!/bin/sh\nmade=\"$('{}' \"$@\")\" || exit 1\n\
-                     printf '%s\\n' \"$made\" > '{}'\nprintf '%s\\n' \"$made\"\n",
-                    mktemp.display(),
-                    made.display()
+                     printf '%s\\n' \"$made\" > \"${{0%/*}}/made\"\nprintf '%s\\n' \"$made\"\n",
+                    mktemp.display()
                 ),
             );
             fake(
                 "cat",
-                &format!(
-                    "#!/bin/sh\nread -r made < '{}'\n/bin/rm \"$made\"\n",
-                    made.display()
-                ),
+                "#!/bin/sh\nread -r made < \"${0%/*}/made\"\n/bin/rm \"$made\"\n",
             );
         }
         Failure::TemporaryFile => {

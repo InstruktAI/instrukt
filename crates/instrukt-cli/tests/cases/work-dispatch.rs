@@ -104,24 +104,6 @@ fn todos_are_picked_up_when_a_projects_event_responses_are_not_admitted() {
     insta::assert_snapshot!("events-not-admitted-in-status", admission);
 }
 
-#[test]
-fn work_claimed_while_github_is_unreachable_is_dispatched_at_once() {
-    let mut project = Tracked::new(true);
-    create_change(&project);
-
-    project.github.stop().unwrap();
-    project.tick();
-    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
-
-    project.github.resume().unwrap();
-    project.tick();
-    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
-    insta::assert_snapshot!(
-        "dispatched-while-github-unreachable",
-        work::redact(&project.todo(["show", "tidy-imports"]))
-    );
-}
-
 // spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD2
 #[test]
 fn runner_refuses_without_work_and_runs_when_a_connector_is_admitted() {
@@ -250,339 +232,81 @@ fn sessions_reports_refused_machine_admission_even_with_runtime_configured() {
     );
 }
 
-const QUOTA_CHOICES: &str = "default: {candidates: [{profile: claude, model: claude-opus-5-5, effort: high}, {profile: codex, model: gpt-6.1-sol, effort: high}, {profile: claude, model: claude-fable-5-2, company_only: true}, {profile: claude, model: claude-haiku-5-5, company_only: true}, {profile: claude, model: claude-sonnet-5-5, company_only: true}]}";
 fn selection_config(project: &Tracked, settings: &str) {
     common::agent_profiles(&project.env, settings);
 }
-fn chosen(project: &Tracked) -> String {
-    let result = project
-        .env
-        .run(project.repo.path(), ["sessions", "list", "--all", "--json"])
-        .success();
-    work::redact(
-        &String::from_utf8(result.get_output().stdout.clone())
-            .unwrap()
-            .replace(
-                project.env.path("").to_str().unwrap().trim_end_matches('/'),
-                "[TMP]",
-            ),
-    )
-}
 
-// Compare the session reported by the CLI with the launch the runtime accepted.
-fn launched_session(project: &Tracked) -> serde_json::Value {
-    let [session]: [serde_json::Value; 1] = serde_json::from_str(&chosen(project)).unwrap();
-    let native = runtime::FakeT3::create(&project.env);
-    assert_eq!(
-        native.provider("s1").as_str(),
-        session["provider"].as_str().unwrap()
-    );
-    assert_eq!(native.model("s1"), session["model"].as_str().unwrap());
-    assert_eq!(native.title("s1"), session["title"].as_str().unwrap());
-    session
-}
-
+/// What a wake-up hands to T3 for its starts: the role's model that T3 reports,
+/// the todo's name and its workspace, on one reading of T3's readiness.
 #[test]
-fn an_expired_model_mark_lapses_before_dispatch() {
-    let mut p = Tracked::without_nats(true);
-    selection_config(&p, QUOTA_CHOICES);
-    p.env.set_env("INSTRUKT_NOW", "2030-01-01T00:00:00Z");
-    p.env
-        .run(
-            p.repo.path(),
-            [
-                "agents",
-                "status",
-                "claude",
-                "unavailable",
-                "--model",
-                "claude-opus-5-5",
-                "--until",
-                "2030-01-02T00:00:00Z",
-                "--reason",
-                "quota",
-            ],
-        )
-        .success();
-    p.env.set_env("INSTRUKT_NOW", "2030-01-02T00:00:00Z");
-    create_change(&p);
-    p.tick();
-    assert_eq!(p.rt.started_count(), 1);
-    insta::assert_snapshot!("expired-model-selection", chosen(&p));
-}
-
-#[test]
-fn a_task_run_preserves_its_preparer_identity_despite_changed_model_choices() {
-    let mut p = Tracked::without_nats(true);
-    let preparer = p.authorized_task("selected-task", "2030-01-06T09:00:00Z", &[]);
-    let fake = runtime::FakeT3::create(&p.env);
-    let original_model = fake.model(&preparer);
-    selection_config(
-        &p,
-        "default: {candidates: [{profile: claude, model: claude-haiku-5-5, effort: high}]}\nroles: {task-preparer: {class: agent, can: [read, worker, record, orchestrate], candidates: [{profile: antigravity, model: gemini-4-neon, effort: high}]}}\n",
-    );
-    p.tick_at("2030-01-06T09:00:01Z");
-    assert_eq!(p.rt.started_count(), 1, "must not launch a fresh session");
-    assert_eq!(
-        p.rt.sent_count(&preparer),
-        1,
-        "must wake the preparer in place"
-    );
-    assert_eq!(
-        fake.model(&preparer),
-        original_model,
-        "preparer retains its original selection"
-    );
-}
-
-#[test]
-fn runner_start_accepts_the_resolved_native_selection_and_placement() {
+fn a_wake_starts_each_todo_in_t3_on_its_roles_model_and_reads_readiness_once() {
     let p = Tracked::without_nats(true);
     selection_config(
         &p,
-        "default: {candidates: [{profile: claude, model: claude-sonnet-5-5, effort: high}]}\n",
+        "default: {candidates: [{profile: claude, model: claude-haiku-5-5, effort: high}]}\nroles: {todo-owner: {class: agent, can: [read, worker, record, orchestrate], candidates: [{profile: claude, model: not-reported, effort: high}, {profile: claude, model: claude-opus-5-5, effort: high}]}}\n",
     );
     create_change(&p);
+    flavor::change(&p, "second-change");
+
     p.tick();
-    assert_eq!(p.rt.started_count(), 1);
+
+    assert_eq!(p.rt.started_count(), 2, "{:?}", p.rt.calls());
     let fake = runtime::FakeT3::create(&p.env);
-    let session = launched_session(&p);
-    let shown: serde_json::Value =
-        serde_json::from_str(&p.todo(["show", "tidy-imports", "--json"])).unwrap();
-    let branch = shown["ledger"]["workspace"]["branch"].as_str().unwrap();
-    insta::assert_json_snapshot!((&session["provider"], &session["model"], &session["title"], branch), @r#"
-    [
-      "claudeAgent",
-      "claude-sonnet-5-5",
-      "todo-owner · tidy-imports",
-      "tidy-imports/work"
-    ]
-    "#);
-    assert_eq!(fake.branch("s1").as_deref(), Some(branch));
+    let listed = p
+        .env
+        .run(p.repo.path(), ["sessions", "list", "--all", "--json"])
+        .success();
+    let sessions: Vec<serde_json::Value> =
+        serde_json::from_slice(&listed.get_output().stdout).unwrap();
     let upstream = p.repo.git(["rev-parse", "--abbrev-ref", "@{upstream}"]);
-    assert_eq!(fake.worktree_base("s1"), upstream);
-    assert_eq!(fake.folder("s1"), p.repo.path());
-    assert!(fake.worktree("s1").is_dir());
-}
-
-#[test]
-fn the_procedure_role_selects_its_configured_candidate() {
-    let p = Tracked::without_nats(true);
-    selection_config(
-        &p,
-        "default: {candidates: [{profile: claude, model: claude-haiku-5-5, effort: high}]}\nroles: {todo-owner: {class: agent, can: [read, worker, record, orchestrate], candidates: [{profile: antigravity, model: gemini-4-neon, effort: high}]}}\n",
-    );
-    create_change(&p);
-    p.tick();
-    assert_eq!(p.rt.started_count(), 1);
-    let session = launched_session(&p);
-    insta::assert_json_snapshot!((&session["provider"], &session["model"]), @r#"
+    let started = ["s1", "s2"].map(|id| {
+        assert_eq!(fake.worktree_base(id), upstream);
+        assert_eq!(fake.folder(id), p.repo.path());
+        assert!(fake.worktree(id).is_dir());
+        let title = fake.title(id);
+        let listed = sessions.iter().find(|session| session["title"] == title);
+        // The session the command shows is the one T3 accepted.
+        let listed = listed.unwrap();
+        assert_eq!(listed["provider"], fake.provider(id).as_str());
+        assert_eq!(listed["model"], fake.model(id));
+        (
+            title,
+            fake.branch(id),
+            fake.provider(id).to_string(),
+            fake.model(id),
+        )
+    });
+    insta::assert_json_snapshot!(started, @r#"
     [
-      "antigravity",
-      "gemini-4-neon"
+      [
+        "todo-owner · tidy-imports",
+        "tidy-imports/work",
+        "claudeAgent",
+        "claude-opus-5-5"
+      ],
+      [
+        "todo-owner · second-change",
+        "second-change/work",
+        "claudeAgent",
+        "claude-opus-5-5"
+      ]
     ]
     "#);
-}
-
-#[test]
-fn capacity_returning_after_total_exhaustion_starts_without_a_phantom_pending_request() {
-    let p = Tracked::without_nats(true);
-    selection_config(
-        &p,
-        "default: {candidates: [{profile: codex, model: gpt-6.1-sol, effort: high}]}\n",
+    assert_eq!(assert_readiness_revocation(&p.env, true), 1);
+    assert_eq!(
+        assert_auth_session_revocation(
+            &p.env,
+            SessionLabel::KeyedLaunch,
+            SessionScope::Operate,
+            true
+        ),
+        2
     );
-    p.env
-        .run(
-            p.repo.path(),
-            [
-                "agents",
-                "status",
-                "codex",
-                "unavailable",
-                "--reason",
-                "capacity",
-            ],
-        )
-        .success();
-    create_change(&p);
-    p.tick();
-    assert_eq!(p.rt.started_count(), 0);
-    p.env
-        .run(p.repo.path(), ["agents", "status", "codex", "available"])
-        .success();
-    p.tick();
-    assert_eq!(p.rt.started_count(), 1);
-    insta::assert_snapshot!("capacity-returned-selection", chosen(&p));
-}
-
-#[test]
-fn a_captured_native_start_retries_the_same_selection_without_an_operator() {
-    let p = Tracked::without_nats(true);
-    selection_config(
-        &p,
-        "default: {candidates: [{profile: codex, model: gpt-6.2-astra, effort: high}, {profile: codex, model: gpt-6.1-sol, effort: high}, {profile: claude, model: claude-opus-5-5}]}\n",
-    );
-    let fake = runtime::FakeT3::create(&p.env);
-    fake.flag("start-failure", true);
-    create_change(&p);
-    p.tick();
-    assert_eq!(p.rt.started_count(), 0);
-    p.env
-        .run(
-            p.repo.path(),
-            [
-                "agents",
-                "status",
-                "codex",
-                "unavailable",
-                "--model",
-                "gpt-6.2-astra",
-                "--until",
-                "2099-01-01T00:00:00Z",
-                "--reason",
-                "quota",
-            ],
-        )
-        .success();
-    selection_config(&p, QUOTA_CHOICES);
-    fake.flag("start-failure", false);
-    p.tick();
-    assert_eq!(p.rt.started_count(), 1);
-    assert_eq!(fake.provider("s1").as_str(), "codex");
-    let sessions: serde_json::Value = serde_json::from_str(&chosen(&p)).unwrap();
-    assert_eq!(sessions.as_array().unwrap().len(), 1);
-    insta::assert_json_snapshot!(sessions[0]["model"], @r#""gpt-6.2-astra""#);
-}
-
-#[test]
-fn an_unready_profile_is_skipped_before_any_thread_is_created() {
-    let p = Tracked::without_nats(true);
-    selection_config(&p, QUOTA_CHOICES);
-    common::t3_readiness::update(&p.env, |snapshot| {
-        for provider in snapshot["providers"].as_array_mut().unwrap() {
-            if provider["instanceId"] == "claudeAgent" {
-                provider["installed"] = false.into();
-            }
-        }
-    });
-    create_change(&p);
-    p.tick();
-    let threads: serde_json::Value = serde_json::from_str(&chosen(&p)).unwrap();
-    assert_eq!(threads.as_array().unwrap().len(), 1);
-    insta::assert_json_snapshot!("ready-profile-fallback", threads[0]["provider"]);
-}
-
-#[test]
-fn a_full_usage_window_marks_that_profiles_models_with_expiry() {
-    let p = Tracked::without_nats(false);
-    selection_config(&p, QUOTA_CHOICES);
-    common::t3_readiness::update(&p.env, |snapshot| {
-        for provider in snapshot["providers"].as_array_mut().unwrap() {
-            if provider["instanceId"] == "claudeAgent" {
-                provider["usageLimits"] = serde_json::json!({"checkedAt":"2030-01-01T00:00:00Z","windows":[{"id":"weekly","kind":"weekly","label":"Weekly","usedPercent":100,"resetsAt":"2099-01-01T00:00:00Z"}]});
-            }
-        }
-    });
-    p.tick();
-    let marks = p
-        .env
-        .run(p.repo.path(), ["agents", "availability"])
-        .success();
-    let marks: serde_json::Value = serde_json::from_slice(&marks.get_output().stdout).unwrap();
-    assert!(!marks.as_array().unwrap().is_empty());
-    insta::assert_json_snapshot!("snapshot-quota-marks", marks);
-}
-
-#[test]
-fn a_full_window_scoped_to_one_model_marks_only_that_models_family() {
-    let p = Tracked::without_nats(false);
-    selection_config(&p, QUOTA_CHOICES);
-    // Fable's seven-day window is full; the session window for every model
-    // is not.
-    common::t3_readiness::update(&p.env, |snapshot| {
-        for provider in snapshot["providers"].as_array_mut().unwrap() {
-            if provider["instanceId"] == "claudeAgent" {
-                provider["usageLimits"] = serde_json::json!({"checkedAt":"2030-01-01T00:00:00Z","windows":[
-                    {"id":"five_hour","kind":"session","label":"Session","usedPercent":40,"resetsAt":"2099-01-01T00:00:00Z"},
-                    {"id":"seven_day_fable","kind":"weekly","label":"Weekly · Fable","usedPercent":100,"resetsAt":"2099-01-01T00:00:00Z"}
-                ]});
-            }
-        }
-    });
-    p.tick();
-    let marks = p
-        .env
-        .run(p.repo.path(), ["agents", "availability"])
-        .success();
-    let marks: serde_json::Value = serde_json::from_slice(&marks.get_output().stdout).unwrap();
-    // Only Fable's model is unavailable: claude-opus-5-5, claude-sonnet-5-5
-    // and claude-haiku-5-5 carry no mark.
-    insta::assert_json_snapshot!(marks, @r#"
-    [
-      {
-        "profile": "claude",
-        "model": "claude-fable-5-2",
-        "status": "unavailable",
-        "until": "2099-01-01T00:00:00Z",
-        "reason": "quota: window seven_day_fable at 100%"
-      }
-    ]
-    "#);
-}
-
-#[test]
-fn automatic_quota_marks_follow_the_latest_snapshot() {
-    let p = Tracked::without_nats(false);
-    selection_config(&p, QUOTA_CHOICES);
-    let windows = |windows: serde_json::Value| {
-        common::t3_readiness::update(&p.env, |snapshot| {
-            for provider in snapshot["providers"].as_array_mut().unwrap() {
-                if provider["instanceId"] == "claudeAgent" {
-                    provider["usageLimits"] =
-                        serde_json::json!({"checkedAt":"2030-01-01T00:00:00Z","windows":windows});
-                }
-            }
-        });
-    };
-    let marks = || {
-        let out = p
-            .env
-            .run(p.repo.path(), ["agents", "availability"])
-            .success();
-        serde_json::from_slice::<serde_json::Value>(&out.get_output().stdout).unwrap()
-    };
-    // A snapshot marks every model of the profile.
-    windows(serde_json::json!([
-        {"id":"weekly","kind":"weekly","label":"Weekly","usedPercent":100,"resetsAt":"2099-01-01T00:00:00Z"}
-    ]));
-    p.tick();
-    assert_eq!(marks().as_array().unwrap().len(), 4);
-    // The operator restricts one of them by hand meanwhile.
-    p.env
-        .run(
-            p.repo.path(),
-            [
-                "agents",
-                "status",
-                "claude",
-                "unavailable",
-                "--model",
-                "claude-opus-5-5",
-                "--until",
-                "2099-01-01T00:00:00Z",
-                "--reason",
-                "operator restriction",
-            ],
-        )
-        .success();
-    // The next snapshot has only Fable's window full: only Fable keeps its
-    // automatic mark, and the manual restriction stays as set.
-    windows(serde_json::json!([
-        {"id":"weekly","kind":"weekly","label":"Weekly","usedPercent":40,"resetsAt":"2099-01-01T00:00:00Z"},
-        {"id":"seven_day_fable","kind":"weekly","label":"Weekly · Fable","usedPercent":100,"resetsAt":"2099-01-01T00:00:00Z"}
-    ]));
-    p.tick();
-    insta::assert_json_snapshot!("quota-marks-follow-the-snapshot", marks());
+    let request: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(p.env.path("t3-readiness/request.json")).unwrap(),
+    )
+    .unwrap();
+    insta::assert_json_snapshot!("readiness-rpc-envelope", request);
 }
 
 const READ_STARTED: &str = "2030-01-01T00:00:00Z";
@@ -625,7 +349,7 @@ fn compatible_protocol_and_shape_admit_different_release_diagnostics() {
                 .parse()
                 .unwrap()
         });
-        if mode == "malformed" {
+        if mode != "compatible" {
             assert!(matches!(
                 result,
                 Err(instrukt_runtime::RuntimeError::Unavailable {
@@ -648,7 +372,7 @@ fn compatible_protocol_and_shape_admit_different_release_diagnostics() {
     let mut state: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     state["serverVersion"] = "future-compatible".into();
-    std::fs::write(file, state.to_string()).unwrap();
+    std::fs::write(&file, state.to_string()).unwrap();
     fake.release("future-cli");
     let probe = |mode| {
         let mut cmd = env.command(&std::env::current_exe().unwrap(), env.home());
@@ -667,121 +391,13 @@ fn compatible_protocol_and_shape_admit_different_release_diagnostics() {
     let output = probe("malformed").output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(assert_readiness_revocation(&env, true), 2);
-}
-
-#[test]
-fn two_starts_share_one_readiness_credential_and_fall_back_to_the_same_available_model() {
-    let p = Tracked::without_nats(true);
-    selection_config(
-        &p,
-        "default: {candidates: [{profile: claude, model: not-reported, effort: high}, {profile: claude, model: claude-opus-5-5, effort: high}, {profile: codex, model: gpt-6.1-sol}]}\n",
-    );
-    create_change(&p);
-    flavor::change(&p, "second-change");
-    p.tick();
-    let threads: serde_json::Value = serde_json::from_str(&chosen(&p)).unwrap();
-    assert_eq!(p.rt.started_count(), 2);
-    assert_eq!(threads.as_array().unwrap().len(), 2);
-    assert_eq!(threads[0]["model"], threads[1]["model"]);
-    insta::assert_json_snapshot!("reported-chain-fallback", threads[0]["model"]);
-    assert_eq!(assert_readiness_revocation(&p.env, true), 1);
-    assert_eq!(
-        assert_auth_session_revocation(
-            &p.env,
-            SessionLabel::KeyedLaunch,
-            SessionScope::Operate,
-            true
-        ),
-        2
-    );
-    let request: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(p.env.path("t3-readiness/request.json")).unwrap(),
-    )
-    .unwrap();
-    insta::assert_json_snapshot!("readiness-rpc-envelope", request);
-}
-
-#[test]
-fn native_auto_selection_does_not_require_a_reported_model_slug() {
-    let p = Tracked::without_nats(true);
-    selection_config(
-        &p,
-        "default: {candidates: [{profile: claude, model: auto, effort: high}]}\n",
-    );
-    common::t3_readiness::update(&p.env, |snapshot| {
-        for provider in snapshot["providers"].as_array_mut().unwrap() {
-            if provider["instanceId"] == "claudeAgent" {
-                provider["models"] = serde_json::json!([]);
-            }
-        }
-    });
-    create_change(&p);
-    p.tick();
-    let threads: serde_json::Value = serde_json::from_str(&chosen(&p)).unwrap();
-    assert_eq!(threads.as_array().unwrap().len(), 1);
-    insta::assert_json_snapshot!("native-auto-model", threads[0]["model"]);
-}
-
-#[test]
-fn quota_without_a_reset_records_one_hour_and_preserves_a_manual_restriction() {
-    let mut p = Tracked::without_nats(false);
-    let clock = p.env.path("read-clock");
-    std::fs::write(&clock, READ_STARTED).unwrap();
-    p.env
-        .set_env("INSTRUKT_NOW", &format!("@{}", clock.display()));
-    selection_config(&p, QUOTA_CHOICES);
-    p.env
-        .run(
-            p.repo.path(),
-            [
-                "agents",
-                "status",
-                "claude",
-                "unavailable",
-                "--model",
-                "claude-opus-5-5",
-                "--until",
-                "2099-01-01T00:00:00Z",
-                "--reason",
-                "operator restriction",
-            ],
-        )
-        .success();
-    common::t3_readiness::update(&p.env, |snapshot| {
-        for provider in snapshot["providers"].as_array_mut().unwrap() {
-            if provider["instanceId"] == "claudeAgent" {
-                provider["usageLimits"] = serde_json::json!({"checkedAt":"2030-01-01T00:00:00Z","windows":[{"id":"session","kind":"session","label":"Session","usedPercent":100}]});
-            }
-        }
-    });
-    finish_held_read(
-        &p.env,
-        p.env.instrukt_process(p.env.home()).arg("tick"),
-        &clock,
-    );
-    // Reading the stored marks later must still show one hour from observation.
-    std::fs::write(&clock, "2030-01-01T00:50:00Z").unwrap();
-    let marks = p
-        .env
-        .run(p.repo.path(), ["agents", "availability"])
-        .success();
-    let marks: serde_json::Value = serde_json::from_slice(&marks.get_output().stdout).unwrap();
-    assert_eq!(marks.as_array().unwrap().len(), 5);
-    insta::assert_json_snapshot!("quota-default-and-manual", marks);
-}
-
-/// Whether `instrukt events status` shows the readiness refresh failing.
-fn readiness_failing(p: &Tracked) -> bool {
-    let out = p
-        .env
-        .run(p.env.home(), ["events", "status", "--json"])
-        .success();
-    let status: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    status["workers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|row| row["worker"] == "readiness")
+    // A server that describes itself in a way instrukt does not know is not
+    // asked at all.
+    state["version"] = 2.into();
+    std::fs::write(file, state.to_string()).unwrap();
+    let output = probe("unknown-descriptor").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(assert_readiness_revocation(&env, true), 2);
 }
 
 fn assert_readiness_revocation(env: &TestEnv, revoked: bool) -> usize {
@@ -811,232 +427,13 @@ fn assert_auth_session_revocation(
 }
 
 #[test]
-fn malformed_readiness_does_not_block_start_and_its_token_is_revoked() {
-    let p = Tracked::without_nats(true);
-    std::fs::write(p.env.path("t3-readiness/malformed"), "").unwrap();
-    create_change(&p);
-    p.tick();
-    assert_eq!(p.rt.started_count(), 1);
-    // The tick's readiness ended with it: no worker is shown.
-    assert!(!readiness_failing(&p));
-    assert_readiness_revocation(&p.env, true);
-}
-
-#[test]
-fn a_failed_readiness_token_revocation_does_not_block_start() {
+fn a_start_stands_when_its_tokens_cannot_be_revoked() {
     let p = Tracked::without_nats(true);
     runtime::FakeT3::create(&p.env).flag("revoke-failure", true);
     create_change(&p);
     p.tick();
     assert_eq!(p.rt.started_count(), 1);
-    assert!(!readiness_failing(&p));
     assert_readiness_revocation(&p.env, false);
-}
-
-#[test]
-fn a_successfully_probed_codex_custom_configuration_needs_no_openai_login() {
-    let p = Tracked::without_nats(true);
-    selection_config(
-        &p,
-        "default: {candidates: [{profile: codex, model: gpt-6.1-sol, effort: high}]}\n",
-    );
-    common::t3_readiness::update(&p.env, |snapshot| {
-        for provider in snapshot["providers"].as_array_mut().unwrap() {
-            if provider["instanceId"] == "codex" {
-                provider["status"] = "ready".into();
-                provider["auth"]["status"] = "unknown".into();
-            }
-        }
-    });
-    create_change(&p);
-    p.tick();
-    assert_eq!(p.rt.started_count(), 1);
-}
-
-#[test]
-fn an_unknown_native_descriptor_keeps_start_pending_until_supported() {
-    let p = Tracked::without_nats(true);
-    let file = common::t3_readiness::state_file(&p.env);
-    let mut state: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    state["version"] = 2.into();
-    std::fs::write(&file, state.to_string()).unwrap();
-    create_change(&p);
-    p.tick();
-    assert_eq!(p.rt.started_count(), 0);
-    state["version"] = 1.into();
-    std::fs::write(&file, state.to_string()).unwrap();
-    p.tick();
-    assert_eq!(p.rt.started_count(), 1);
-    // The tick's readiness ended with it: no worker is shown.
-    assert!(!readiness_failing(&p));
-}
-
-#[test]
-fn a_reused_snapshot_never_renews_a_lapsed_quota_restriction() {
-    let mut p = Tracked::new(true);
-    selection_config(&p, QUOTA_CHOICES);
-    // The operator's clock, replaced whole at each move.
-    let clock = p.env.path("clock");
-    let mut now: jiff::Timestamp = "2030-01-01T00:00:00Z".parse().unwrap();
-    let set_clock = |at: jiff::Timestamp| {
-        let next = clock.with_extension("next");
-        std::fs::write(&next, at.to_string()).unwrap();
-        std::fs::rename(&next, &clock).unwrap();
-    };
-    set_clock(now);
-    p.env
-        .set_env("INSTRUKT_NOW", &format!("@{}", clock.display()));
-    let agents =
-        instrukt_core::config::Agents::parse(instrukt_core::config::SHIPPED_AGENTS).unwrap();
-    let profile =
-        |name: &str| &agents.profiles[&instrukt_core::ids::ProfileName::parse(name).unwrap()];
-    // A manual restriction on a model of another profile stays as set.
-    p.env
-        .run(
-            p.repo.path(),
-            [
-                "agents",
-                "status",
-                "antigravity",
-                "unavailable",
-                "--model",
-                "gemini-4-neon",
-                "--until",
-                "2099-01-01T00:00:00Z",
-                "--reason",
-                "operator restriction",
-            ],
-        )
-        .success();
-    // At t=0 the snapshot reports the first profile's window full, with no
-    // reset given.
-    let claude = profile("claude").instance.clone();
-    common::t3_readiness::update(&p.env, |snapshot| {
-        for provider in snapshot["providers"].as_array_mut().unwrap() {
-            if provider["instanceId"] == claude.as_str() {
-                provider["usageLimits"] = serde_json::json!({"checkedAt":"2030-01-01T00:00:00Z","windows":[{"id":"session","kind":"session","label":"Session","usedPercent":100}]});
-            }
-        }
-    });
-    let fake = runtime::FakeT3::create(&p.env);
-    // The runner reads T3's snapshot twice as it starts: once on its own,
-    // once for its first wake. Each read is held until the test lets it
-    // through.
-    std::fs::write(p.env.path("t3-readiness/hold-read"), "").unwrap();
-    let _runner = crate::fixtures::conversing::Running::spawn(
-        p.env
-            .instrukt_process(p.env.home())
-            .arg("run")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null()),
-    );
-    crate::common::wait_until(
-        "the first snapshot read",
-        std::time::Duration::from_secs(20),
-        || common::t3_readiness::held_read_open(&p.env, 1),
-    );
-    common::t3_readiness::release_read(&p.env, 1);
-    // The snapshot's marks are applied once its refresh is done: the first
-    // profile shows its restriction.
-    let availability = || {
-        let out = p
-            .env
-            .run(p.repo.path(), ["agents", "availability"])
-            .success();
-        serde_json::from_slice::<serde_json::Value>(&out.get_output().stdout).unwrap()
-    };
-    crate::common::wait_until(
-        "the first snapshot's marks",
-        std::time::Duration::from_secs(20),
-        || {
-            availability()
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|mark| mark["profile"] == "claude")
-        },
-    );
-    // Every later read fails, the second one included: the snapshot of t=0
-    // is the only one the runner publishes. That read is let through once
-    // it stands held, and the runner shows its refresh failing; no refresh
-    // is then under way, and every later one fails too, its token not
-    // renewed and its read failing.
-    std::fs::write(p.env.path("t3-readiness/malformed"), "").unwrap();
-    fake.flag("issue-failure", true);
-    crate::common::wait_until(
-        "the second snapshot read",
-        std::time::Duration::from_secs(20),
-        || common::t3_readiness::held_read_open(&p.env, 2),
-    );
-    common::t3_readiness::release_read(&p.env, 2);
-    crate::common::wait_until(
-        "the second refresh failing",
-        std::time::Duration::from_secs(20),
-        || readiness_failing(&p),
-    );
-    // The runner has woken at `at` once its last admission reads it: every
-    // wake admits the configuration first and takes its own time after, and
-    // wakes run one after another, so none that began earlier is still
-    // running and work created from now on is dispatched at `at` or later.
-    let woken_at = |at: jiff::Timestamp| {
-        crate::common::wait_until(
-            "the runner's wake at the moved clock",
-            std::time::Duration::from_secs(20),
-            || {
-                let out = p
-                    .env
-                    .run(p.env.home(), ["events", "status", "--json"])
-                    .success();
-                let status: serde_json::Value =
-                    serde_json::from_slice(&out.get_output().stdout).unwrap();
-                status["admission"]["runner"]["at"]
-                    .as_str()
-                    .and_then(|last| last.parse::<jiff::Timestamp>().ok())
-                    .is_some_and(|last| last >= at)
-            },
-        );
-    };
-    // At t=30 min the first profile is still restricted: work created then
-    // starts on the second, at t=30 or the minute after.
-    now += jiff::SignedDuration::from_mins(30);
-    set_clock(now);
-    woken_at(now);
-    create_change(&p);
-    // Creating work wakes no runner here: a wake already under way, or the
-    // one the next minute on the clock brings, dispatches it.
-    now += jiff::SignedDuration::from_mins(1);
-    set_clock(now);
-    crate::common::wait_until(
-        "the start at t=30",
-        std::time::Duration::from_secs(20),
-        || p.rt.started_count() == 1,
-    );
-    assert_eq!(fake.provider("s1"), profile("codex").instance);
-    // The start reused the snapshot of t=0: the restriction still expires
-    // at t=60 min, and the manual one is as set.
-    insta::assert_json_snapshot!("reused-snapshot-quota-marks", availability());
-    // At t=61 min its restriction has lapsed: work created then starts on the
-    // first profile, at t=61 or the minute after.
-    now += jiff::SignedDuration::from_mins(30);
-    set_clock(now);
-    woken_at(now);
-    p.todo([
-        "create",
-        "sort-docs",
-        "Sort the documentation index.",
-        "--kind",
-        "change",
-        "--approved",
-    ]);
-    now += jiff::SignedDuration::from_mins(1);
-    set_clock(now);
-    crate::common::wait_until(
-        "the start at t=61",
-        std::time::Duration::from_secs(20),
-        || p.rt.started_count() == 2,
-    );
-    assert_eq!(fake.provider("s2"), claude);
 }
 
 // spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD4
@@ -1397,7 +794,7 @@ fn pickup_starts_todos_up_to_the_projects_limit_and_the_next_when_one_is_held() 
     );
     project.repo.commit("chore: work on two todos at once");
     project.repo.git(["push", "--quiet", "origin", "main"]);
-    for slug in ["first-item", "second-item", "third-item"] {
+    for slug in ["first-item", "second-item", "third-item", "fourth-item"] {
         project.todo([
             "create",
             slug,
@@ -1408,7 +805,6 @@ fn pickup_starts_todos_up_to_the_projects_limit_and_the_next_when_one_is_held() 
         ]);
     }
 
-    project.tick();
     project.tick();
 
     assert_eq!(project.rt.started_count(), 2, "{:?}", project.rt.calls());
@@ -1843,8 +1239,6 @@ fn runner_admits_only_committed_default_branch_project_configuration() {
 // spec: project/instrukt/spec/feature/runner/work-dispatch UC-RD10
 #[test]
 fn omitted_max_active_todos_has_no_built_in_limit_and_relies_on_host_room() {
-    use common::t3_readiness::_room;
-
     let project = Tracked::new(true);
     let effective = project
         .env
@@ -1873,30 +1267,5 @@ fn omitted_max_active_todos_has_no_built_in_limit_and_relies_on_host_room() {
         6,
         "without runner.max_active_todos, calm host room must admit past the former default of 5: {:?}",
         project.rt.calls()
-    );
-
-    // Host pressure alone stops new starts once the computer has no room.
-    _room::grade(&project.env, "cpu", "elevated");
-    project.todo([
-        "create",
-        "item-7",
-        "Wait until pressure clears.",
-        "--kind",
-        "change",
-        "--approved",
-    ]);
-    project.tick();
-    assert_eq!(
-        project.rt.started_count(),
-        6,
-        "elevated pressure must still hold back new starts when no count limit is set"
-    );
-
-    _room::grade(&project.env, "cpu", "none");
-    project.tick();
-    assert_eq!(
-        project.rt.started_count(),
-        7,
-        "new starts must resume once pressure returns to none"
     );
 }

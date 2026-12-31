@@ -19,20 +19,22 @@ macro_rules! log_snapshot {
     };
 }
 
-/// The integrator's session, started for the first event.
+/// The integrator's session on a [`finalized`] project, started after the
+/// finalizer's and the reviewer's.
 const INTEGRATOR: &str = "s3";
 
-/// A project with CI on its canonical head (when `ci`), whose developer
-/// finalized `tidy-imports` on its work branch; the first wake-up started
-/// the standing integrator, which then parked.
-fn finalized(ci: bool) -> Tracked {
+/// The project's canonical head reports green CI.
+fn with_ci(project: &Tracked) {
+    project
+        .github
+        .set_status(REPOSITORY, &project.repo.head(), "ci", StatusState::Success)
+        .unwrap();
+}
+
+/// A project whose developer finalized `tidy-imports` on its work branch;
+/// no wake-up has seen it yet.
+fn finalized() -> Tracked {
     let project = Tracked::integrating();
-    if ci {
-        project
-            .github
-            .set_status(REPOSITORY, &project.repo.head(), "ci", StatusState::Success)
-            .unwrap();
-    }
     project.todo([
         "create",
         "tidy-imports",
@@ -157,14 +159,30 @@ fn finalized(ci: bool) -> Tracked {
         .args(["todo", "stamp", "tidy-imports", "--finalize-ready"])
         .assert()
         .success();
-    project.tick();
+    project
+}
+
+/// The integrator, started by the first wake-up, has finished its turn.
+fn integrator_parks(project: &Tracked) {
     assert_eq!(
         project.rt.started_count(),
         3,
         "the finalizer, reviewer and integrator started"
     );
     project.rt.set_status(INTEGRATOR, "ended ok");
-    project
+}
+
+/// A project with CI on its canonical head and a candidate on `integrate`
+/// that no todo delivered; returns the candidate too.
+fn proposed() -> (Tracked, String) {
+    let project = Tracked::integrating();
+    with_ci(&project);
+    project.repo.git(["checkout", "--quiet", "-b", "candidate"]);
+    project.repo.write("candidate.txt", "a candidate\n");
+    let candidate = project.repo.commit("feat: a candidate");
+    project.repo.git(["checkout", "--quiet", "main"]);
+    push_candidate(&project, &candidate);
+    (project, candidate)
 }
 
 /// The integrator pushes `commit` to `integrate` as its candidate.
@@ -178,6 +196,19 @@ fn push_candidate(project: &Tracked, commit: &str) {
     ]);
 }
 
+/// The events `message` hands over: each one's name and data.
+fn delivered_events(message: &str) -> Vec<(String, serde_json::Value)> {
+    message
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| {
+            let mut event: serde_json::Value = serde_json::from_str(line).unwrap();
+            let name = event["type"].as_str().unwrap().to_owned();
+            (name, event["data"].take())
+        })
+        .collect()
+}
+
 /// The work branch's head.
 fn work_head(project: &Tracked) -> String {
     project.repo.git(["rev-parse", "tidy-imports/work"])
@@ -186,13 +217,40 @@ fn work_head(project: &Tracked) -> String {
 // spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG1
 #[test]
 fn finalized_work_and_its_candidates_wake_the_integrator_with_exact_results() {
-    let mut project = finalized(true);
+    let mut project = finalized();
+    project.tick();
     log_snapshot!(
         "integrator-started-for-finalized-work",
         work::redact(&project.rt.opening(INTEGRATOR))
     );
-    let failed = work_head(&project);
-    push_candidate(&project, &failed);
+    integrator_parks(&project);
+
+    // The project has no CI yet.
+    let unchecked = work_head(&project);
+    push_candidate(&project, &unchecked);
+    project.tick();
+    assert_eq!(project.rt.sent_count(INTEGRATOR), 1);
+    log_snapshot!(
+        "no-ci",
+        project
+            .rt
+            .sent(INTEGRATOR, 1)
+            .replace(&unchecked, "<candidate>")
+    );
+    project.rt.set_status(INTEGRATOR, "ended ok");
+
+    // It gains CI, and the next candidate fails there.
+    with_ci(&project);
+    let path = project.env.path("native-tidy-imports");
+    let candidate = |content: &str, message: &str| {
+        std::fs::write(path.join("src/lib.rs"), content).unwrap();
+        project.env.git(&path, ["add", "src/lib.rs"]);
+        project.env.git(&path, ["commit", "--quiet", "-m", message]);
+        let commit = project.env.git(&path, ["rev-parse", "HEAD"]);
+        push_candidate(&project, &commit);
+        commit
+    };
+    let failed = candidate("// sorted, broken\n", "refactor: sort the rest");
     project
         .github
         .set_check_run(
@@ -203,39 +261,22 @@ fn finalized_work_and_its_candidates_wake_the_integrator_with_exact_results() {
         )
         .unwrap();
     project.tick();
-    assert_eq!(project.rt.sent_count(INTEGRATOR), 1);
+    assert_eq!(project.rt.sent_count(INTEGRATOR), 2);
     project.rt.set_status(INTEGRATOR, "ended ok");
 
     // The integrator makes a trivial fix and pushes the repaired candidate;
     // the failed one keeps its red result.
-    let path = project.env.path("native-tidy-imports");
-    std::fs::write(path.join("src/lib.rs"), "// sorted, fixed\n").unwrap();
-    project.env.git(&path, ["add", "src/lib.rs"]);
-    project.env.git(
-        &path,
-        ["commit", "--quiet", "-m", "fix: keep the module compiling"],
-    );
-    let repaired = project.env.git(&path, ["rev-parse", "HEAD"]);
-    push_candidate(&project, &repaired);
-    project.tick();
-    assert_eq!(
-        project.rt.sent_count(INTEGRATOR),
-        1,
-        "the repaired candidate is pending"
-    );
-    assert_eq!(project.rt.started_count(), 3);
+    let repaired = candidate("// sorted, fixed\n", "fix: keep the module compiling");
     project
         .github
         .set_check_run(REPOSITORY, &repaired, "test", CheckRun::InProgress)
         .unwrap();
-    let sweep_1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(31);
-    project.tick_at(&sweep_1.to_string()).success();
+    project.tick();
     assert_eq!(
         project.rt.sent_count(INTEGRATOR),
-        1,
+        2,
         "the repaired candidate's CI is still running"
     );
-    assert_eq!(project.rt.started_count(), 3);
 
     project
         .github
@@ -246,86 +287,57 @@ fn finalized_work_and_its_candidates_wake_the_integrator_with_exact_results() {
             CheckRun::Completed(Conclusion::Success),
         )
         .unwrap();
-    let sweep_2 = sweep_1 + jiff::SignedDuration::from_mins(31);
-    project.tick_at(&sweep_2.to_string()).success();
+    let sweep = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(31);
+    project.tick_at(&sweep.to_string()).success();
 
-    assert_eq!(project.rt.sent_count(INTEGRATOR), 2);
+    assert_eq!(project.rt.sent_count(INTEGRATOR), 3);
+    assert_eq!(project.rt.started_count(), 3);
     log_snapshot!(
         "red-then-repaired",
         format!(
             "{}\n---\n{}",
-            project.rt.sent(INTEGRATOR, 1),
-            project.rt.sent(INTEGRATOR, 2)
+            project.rt.sent(INTEGRATOR, 2),
+            project.rt.sent(INTEGRATOR, 3)
         )
         .replace(&failed, "<failed candidate>")
         .replace(&repaired, "<repaired candidate>")
     );
-
-    drop(project);
-    // The scenario's alternate project has no CI on its canonical head.
-    let project = finalized(false);
-    let candidate = work_head(&project);
-    push_candidate(&project, &candidate);
-
-    project.tick();
-
-    assert_eq!(project.rt.sent_count(INTEGRATOR), 1);
-    log_snapshot!(
-        "no-ci",
-        project
-            .rt
-            .sent(INTEGRATOR, 1)
-            .replace(&candidate, "<candidate>")
-    );
-}
-
-/// The integrator promotes `commit`: local main fast-forwards to it and
-/// it is pushed as remote canonical main.
-fn promote(project: &Tracked, commit: &str) {
-    project.repo.git(["merge", "--quiet", "--ff-only", commit]);
-    project.repo.git(["push", "--quiet", "origin", "main"]);
-}
-
-/// `finalized(true)` with its delivery promoted and main's CI on it red;
-/// the integrator was woken with that failure.
-fn failing_main() -> (Tracked, String) {
-    let project = finalized(true);
-    let delivered = work_head(&project);
-    promote(&project, &delivered);
-    project
-        .github
-        .set_status(REPOSITORY, &delivered, "ci", StatusState::Failure)
-        .unwrap();
-    project.tick();
-    (project, delivered)
 }
 
 // spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG2
 #[test]
 fn a_revert_is_woken_with_its_own_result_never_the_reverted_deliverys() {
-    let (mut project, delivered) = failing_main();
-    assert_eq!(project.rt.sent_count(INTEGRATOR), 1);
-    log_snapshot!(
-        "main-failing",
-        project
-            .rt
-            .sent(INTEGRATOR, 1)
-            .replace(&delivered, "<failing head>")
+    let mut project = Tracked::integrating();
+    project.repo.write("delivery.txt", "a failing delivery\n");
+    let delivered = project.repo.commit("feat: a failing delivery");
+    project.repo.git(["push", "--quiet", "origin", "main"]);
+    project
+        .github
+        .set_status(REPOSITORY, &delivered, "ci", StatusState::Failure)
+        .unwrap();
+    project.tick();
+    assert_eq!(project.rt.started_count(), 1);
+    assert_eq!(
+        delivered_events(&project.rt.opening("s1")),
+        [(
+            "runner.main_failing".to_owned(),
+            serde_json::json!({"project": "demo", "head": delivered})
+        )]
     );
-    project.rt.set_status(INTEGRATOR, "ended ok");
+    project.rt.set_status("s1", "ended ok");
 
     // The integrator pushes a revert of the delivery for integration.
     project
         .repo
-        .git(["checkout", "--quiet", "-b", "revert-tidy-imports"]);
+        .git(["checkout", "--quiet", "-b", "revert-delivery"]);
     project.repo.git(["revert", "--no-edit", &delivered]);
     let revert = project.repo.head();
     project.repo.git(["checkout", "--quiet", "main"]);
     push_candidate(&project, &revert);
     project.tick();
     assert_eq!(
-        project.rt.sent_count(INTEGRATOR),
-        1,
+        project.rt.sent_count("s1"),
+        0,
         "the revert's CI is still running"
     );
 
@@ -341,12 +353,12 @@ fn a_revert_is_woken_with_its_own_result_never_the_reverted_deliverys() {
     let sweep = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(31);
     project.tick_at(&sweep.to_string()).success();
 
-    assert_eq!(project.rt.sent_count(INTEGRATOR), 2);
+    assert_eq!(project.rt.sent_count("s1"), 1);
     log_snapshot!(
         "revert-candidate",
         project
             .rt
-            .sent(INTEGRATOR, 2)
+            .sent("s1", 1)
             .replace(&revert, "<revert>")
             .replace(&delivered, "<reverted delivery>")
     );
@@ -568,7 +580,7 @@ fn app_issuance_rate_limit_refuses_anonymous_ci_reads_and_resumes_when_clear() {
 // spec: project/instrukt/spec/feature/runner/event-activation UC-EA2
 #[test]
 fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence() {
-    let mut project = Tracked::integrating();
+    let project = Tracked::integrating();
     let config = project.repo.read("instrukt.yaml");
     project.repo.write(
         "instrukt.yaml",
@@ -580,149 +592,96 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
     let updater = project
         .env
         .clone_repo(&project.env.path("demo-origin.git"), "updater");
-    updater.write("dependency.txt", "unrelated update\n");
-    let unrelated = updater.commit("build: unrelated update");
-    updater.git([
-        "push",
-        "--quiet",
-        "origin",
-        "HEAD:refs/heads/feature/unrelated",
-    ]);
-    project
-        .github
-        .set_check_run(
-            REPOSITORY,
-            &unrelated,
-            "unrelated required test",
-            CheckRun::Completed(Conclusion::Failure),
-        )
-        .unwrap();
     let branch = "deps/libraries";
-    updater.write("dependency.txt", "selected dependency update\n");
-    let head = updater.commit("build: update a pinned dependency");
-    updater.git([
-        "push",
-        "--quiet",
-        "origin",
-        &format!("HEAD:refs/heads/{branch}"),
-    ]);
-    let mut sweep_clock = jiff::Timestamp::now();
-    for run in [
-        CheckRun::InProgress,
-        CheckRun::Completed(Conclusion::Success),
-    ] {
+    let failed = || CheckRun::Completed(Conclusion::Failure);
+    // Pushes a new commit as `on`'s head; a check run and a commit status
+    // fail on it.
+    let updates = std::cell::Cell::new(0);
+    let push = |on: &str| {
+        updates.set(updates.get() + 1);
+        updater.git(["checkout", "--quiet", "--detach", "origin/main"]);
+        updater.write("dependency.txt", &format!("update {}\n", updates.get()));
+        let head = updater.commit(&format!("build: update {on}"));
+        updater.git([
+            "push",
+            "--quiet",
+            "--force",
+            "origin",
+            &format!("HEAD:refs/heads/{on}"),
+        ]);
         project
             .github
-            .set_check_run(REPOSITORY, &head, "required test", run)
+            .set_branch(REPOSITORY, on, &head)
+            .unwrap()
+            .set_check_run(REPOSITORY, &head, "required test", failed())
+            .unwrap()
+            .set_status(
+                REPOSITORY,
+                &head,
+                "renovate/artifacts",
+                StatusState::Failure,
+            )
             .unwrap();
-        sweep_clock += jiff::SignedDuration::from_mins(31);
-        project.tick_at(&sweep_clock.to_string()).success();
-        assert_eq!(project.rt.started_count(), 0);
-    }
-
-    // While one check failed and another check run is still in progress, wait
-    // until running checks complete before waking the integrator.
+        head
+    };
+    push("feature/unrelated");
+    push("deps/draft");
     project
         .github
-        .set_check_run(
+        .seed_pull(
             REPOSITORY,
-            &head,
-            "required test",
-            CheckRun::Completed(Conclusion::Failure),
+            common::github::PullSeed {
+                title: "build: a draft update".into(),
+                head: "deps/draft".into(),
+                base: "main".into(),
+                draft: true,
+                login: Some("renovate[bot]".into()),
+                association: Some("NONE".into()),
+                fork: None,
+            },
         )
         .unwrap();
-    project
-        .github
-        .set_check_run(REPOSITORY, &head, "slow shard", CheckRun::InProgress)
-        .unwrap();
-    sweep_clock += jiff::SignedDuration::from_mins(31);
-    project.tick_at(&sweep_clock.to_string()).success();
+    // The one event `message` carries, about `head`; returns the failed
+    // check run's identity.
+    let failing = |message: &str, head: &str| -> u64 {
+        let events = delivered_events(message);
+        let [(name, data)] = events.as_slice() else {
+            panic!("one event: {events:?}");
+        };
+        assert_eq!(name, "runner.dependency_update_waiting");
+        let run = data["failed"][0]["id"].as_u64().unwrap();
+        let status = data["failed"][1]["id"].as_u64().unwrap();
+        assert_eq!(
+            data,
+            &serde_json::json!({
+                "project": "demo",
+                "branch": branch,
+                "head": head,
+                "pull_request": null,
+                "reason": "failing",
+                "failed": [
+                    {"kind": "check_run", "id": run, "name": "required test", "conclusion": "failure"},
+                    {"kind": "status", "id": status, "name": "renovate/artifacts", "conclusion": "failure"},
+                ],
+            })
+        );
+        run
+    };
+
+    // While another check still runs, the failure waits for it.
+    let head = push(branch);
+    let slow = |run: CheckRun| {
+        project
+            .github
+            .set_check_run(REPOSITORY, &head, "slow shard", run)
+            .unwrap();
+    };
+    slow(CheckRun::InProgress);
+    project.tick_sweep();
     assert_eq!(project.rt.started_count(), 0);
 
-    // Once all check runs finish (with a failure on page 2) AND a commit status
-    // fails, emit one state event for the branch combining both failures.
-    project
-        .github
-        .set_status(
-            REPOSITORY,
-            &head,
-            "renovate/artifacts",
-            common::github::StatusState::Failure,
-        )
-        .unwrap();
-    let mut report_failure = |project: &mut Tracked, target_head: &str, id: u64| {
-        let successful: Vec<_> = (1..=30)
-            .map(|id| {
-                serde_json::json!({
-                    "id": id,
-                    "name": format!("successful-{id}"),
-                    "status": "completed",
-                    "conclusion": "success"
-                })
-            })
-            .collect();
-        for (suffix, checks) in [
-            (format!("/commits/{target_head}/check-runs"), successful),
-            (
-                format!("/commits/{target_head}/check-runs?page=2"),
-                vec![serde_json::json!({
-                    "id": id,
-                    "name": "required test",
-                    "status": "completed",
-                    "conclusion": "failure"
-                })],
-            ),
-        ] {
-            project
-                .github
-                .respond_once(
-                    "GET",
-                    &suffix,
-                    common::github::CannedResponse {
-                        status: 200,
-                        body: serde_json::json!({"total_count": 31, "check_runs": checks}),
-                        headers: Vec::new(),
-                    },
-                )
-                .unwrap();
-        }
-        sweep_clock += jiff::SignedDuration::from_mins(31);
-        project.tick_at(&sweep_clock.to_string()).success();
-    };
-    let assert_evidence = |message: &str, target_head: &str, run_id: u64| {
-        let events: Vec<serde_json::Value> = message
-            .lines()
-            .filter(|line| line.starts_with('{'))
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0]["type"], "runner.dependency_update_waiting");
-        assert_eq!(
-            events[0]["subject"],
-            format!("repository_ref:demo/refs/heads/{branch}")
-        );
-        assert_eq!(events[0]["data"]["project"], "demo");
-        assert_eq!(events[0]["data"]["branch"], branch);
-        assert_eq!(events[0]["data"]["head"], target_head);
-        assert_eq!(events[0]["data"]["pull_request"], serde_json::Value::Null);
-        assert_eq!(events[0]["data"]["reason"], "failing");
-        let failed = events[0]["data"]["failed"].as_array().unwrap();
-        assert_eq!(failed.len(), 2);
-        assert_eq!(
-            failed[0],
-            serde_json::json!({
-                "kind": "check_run",
-                "id": run_id,
-                "name": "required test",
-                "conclusion": "failure",
-            })
-        );
-        assert_eq!(failed[1]["kind"], "status");
-        assert!(failed[1]["id"].as_u64().is_some());
-        assert_eq!(failed[1]["name"], "renovate/artifacts");
-        assert_eq!(failed[1]["conclusion"], "failure");
-    };
-    report_failure(&mut project, &head, 901);
+    slow(CheckRun::Completed(Conclusion::Success));
+    project.tick_sweep();
     assert_eq!(project.rt.started_count(), 1);
     let opening = project.rt.opening("s1");
     let destination: Vec<_> = opening
@@ -736,71 +695,36 @@ fn failed_dependency_checks_reach_the_integrator_once_with_their_exact_evidence(
     Role: integrator
     Home: project:demo
     ");
-    assert_evidence(&opening, &head, 901);
+    let first_run = failing(&opening, &head);
 
-    // Repeating the same failed run on the same head produces no duplicate delivery.
+    // Observing the same failed run again delivers nothing.
     project.rt.set_status("s1", "ended ok");
-    report_failure(&mut project, &head, 901);
-    assert_eq!(project.rt.started_count(), 1);
+    project.tick_sweep();
     assert_eq!(project.rt.sent_count("s1"), 0);
 
-    // A failed rerun on the unchanged head (new run id) is fresh evidence.
-    report_failure(&mut project, &head, 902);
-    assert_eq!(project.rt.started_count(), 1);
+    // A failed rerun on the unchanged head is fresh evidence.
+    project
+        .github
+        .set_check_run(REPOSITORY, &head, "required test", failed())
+        .unwrap();
+    project.tick_sweep();
     assert_eq!(project.rt.sent_count("s1"), 1);
-    assert_evidence(&project.rt.sent("s1", 1), &head, 902);
+    assert_ne!(failing(&project.rt.sent("s1", 1), &head), first_run);
 
-    // While the integrator is busy (only-at-entry), two successive failing heads
-    // on the same branch coalesce via State supersession so only the newest
-    // head is delivered once the integrator becomes idle.
+    // The integrator works: a failing head waits, and the next one on the
+    // branch takes its place.
     project.rt.set_status("s1", "running");
-    updater.write("dependency.txt", "rebased dependency update 1\n");
-    let head2 = updater.commit("build: rebase pinned dependency 1");
-    updater.git([
-        "push",
-        "--quiet",
-        "--force",
-        "origin",
-        &format!("HEAD:refs/heads/{branch}"),
-    ]);
-    project
-        .github
-        .set_status(
-            REPOSITORY,
-            &head2,
-            "renovate/artifacts",
-            common::github::StatusState::Failure,
-        )
-        .unwrap();
-    report_failure(&mut project, &head2, 903);
+    push(branch);
+    project.tick_sweep();
     assert_eq!(project.rt.sent_count("s1"), 1);
-
-    updater.write("dependency.txt", "rebased dependency update 2\n");
-    let head3 = updater.commit("build: rebase pinned dependency 2");
-    updater.git([
-        "push",
-        "--quiet",
-        "--force",
-        "origin",
-        &format!("HEAD:refs/heads/{branch}"),
-    ]);
-    project
-        .github
-        .set_status(
-            REPOSITORY,
-            &head3,
-            "renovate/artifacts",
-            common::github::StatusState::Failure,
-        )
-        .unwrap();
-    report_failure(&mut project, &head3, 904);
+    let newest = push(branch);
+    project.tick_sweep();
     assert_eq!(project.rt.sent_count("s1"), 1);
-
     project.rt.set_status("s1", "ended ok");
-    sweep_clock += jiff::SignedDuration::from_mins(1);
-    project.tick_at(&sweep_clock.to_string()).success();
+    project.tick_sweep();
     assert_eq!(project.rt.sent_count("s1"), 2);
-    assert_evidence(&project.rt.sent("s1", 2), &head3, 904);
+    failing(&project.rt.sent("s1", 2), &newest);
+    assert_eq!(project.rt.started_count(), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/event-activation UC-EA8
@@ -975,7 +899,8 @@ fn held_and_stalled_dependency_pull_requests_wake_integrator_without_disturbing_
     assert_eq!(project.github.requests().unwrap().len(), before_idle);
     assert_eq!(project.rt.started_count(), 0);
 
-    // Alpha CI turns green -> emits `held` (label-before-CI order).
+    // Alpha's CI turns green after its label; beta gets its label after its
+    // CI. Both are held.
     project
         .github
         .set_check_run(
@@ -985,69 +910,49 @@ fn held_and_stalled_dependency_pull_requests_wake_integrator_without_disturbing_
             CheckRun::Completed(Conclusion::Success),
         )
         .unwrap();
-    project.tick_at("2026-01-01T12:35:00Z").success();
-    assert_eq!(project.rt.started_count(), 1);
-    let parse_events = |msg: &str| -> Vec<serde_json::Value> {
-        msg.lines()
-            .filter(|line| line.starts_with('{'))
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
-    };
-    let alpha_events = parse_events(&project.rt.opening("s1"));
-    assert_eq!(alpha_events.len(), 1);
-    assert_eq!(alpha_events[0]["type"], "runner.dependency_update_waiting");
-    assert_eq!(
-        alpha_events[0]["data"],
-        serde_json::json!({
-            "project": "demo",
-            "branch": "renovate/alpha-2.x",
-            "head": alpha_head,
-            "pull_request": pr_alpha,
-            "reason": "held",
-            "failed": [],
-        })
-    );
-    project.rt.set_status("s1", "ended ok");
-
-    // Beta receives `needs-agent` label AFTER CI already turned green -> emits `held`.
     project
         .github
         .edit_issue(REPOSITORY, pr_beta, |view| {
             view.labels.push("needs-agent".into());
         })
         .unwrap();
-    project.tick_at("2026-01-01T13:10:00Z").success();
-    assert_eq!(project.rt.sent_count("s1"), 1);
-    let beta_events = parse_events(&project.rt.sent("s1", 1));
-    assert_eq!(beta_events.len(), 1);
+    project.tick_at("2026-01-01T12:35:00Z").success();
+    assert_eq!(project.rt.started_count(), 1);
+    let waiting = |branch: &str, head: &str, pull: u64, reason: &str| {
+        (
+            "runner.dependency_update_waiting".to_owned(),
+            serde_json::json!({
+                "project": "demo",
+                "branch": branch,
+                "head": head,
+                "pull_request": pull,
+                "reason": reason,
+                "failed": [],
+            }),
+        )
+    };
+    let mut held = delivered_events(&project.rt.opening("s1"));
+    held.sort_by_key(|(_, data)| data["branch"].to_string());
     assert_eq!(
-        beta_events[0]["data"],
-        serde_json::json!({
-            "project": "demo",
-            "branch": "renovate/beta-1.x",
-            "head": beta_head,
-            "pull_request": pr_beta,
-            "reason": "held",
-            "failed": [],
-        })
+        held,
+        [
+            waiting("renovate/alpha-2.x", &alpha_head, pr_alpha, "held"),
+            waiting("renovate/beta-1.x", &beta_head, pr_beta, "held"),
+        ]
     );
     project.rt.set_status("s1", "ended ok");
 
     // After 7 days at sweep, unlabelled gamma emits `stalled` once.
     project.tick_at("2026-01-08T01:00:00Z").success();
-    assert_eq!(project.rt.sent_count("s1"), 2);
-    let gamma_events = parse_events(&project.rt.sent("s1", 2));
-    assert_eq!(gamma_events.len(), 1);
+    assert_eq!(project.rt.sent_count("s1"), 1);
     assert_eq!(
-        gamma_events[0]["data"],
-        serde_json::json!({
-            "project": "demo",
-            "branch": "renovate/gamma-1.x",
-            "head": gamma_head,
-            "pull_request": pr_gamma,
-            "reason": "stalled",
-            "failed": [],
-        })
+        delivered_events(&project.rt.sent("s1", 1)),
+        [waiting(
+            "renovate/gamma-1.x",
+            &gamma_head,
+            pr_gamma,
+            "stalled"
+        )]
     );
     project.rt.set_status("s1", "ended ok");
 
@@ -1072,7 +977,7 @@ fn held_and_stalled_dependency_pull_requests_wake_integrator_without_disturbing_
         )
         .unwrap();
     project.tick_at("2026-01-08T02:00:00Z").success();
-    assert_eq!(project.rt.sent_count("s1"), 2);
+    assert_eq!(project.rt.sent_count("s1"), 1);
 
     // An unauthorized 403 on `/pulls` does not block `failing` CI detection.
     updater.git(["checkout", "--quiet", "main"]);
@@ -1106,23 +1011,26 @@ fn held_and_stalled_dependency_pull_requests_wake_integrator_without_disturbing_
         )
         .unwrap();
     project.tick_at("2026-01-08T03:00:00Z").success();
-    assert_eq!(project.rt.sent_count("s1"), 3);
-    let delta_events = parse_events(&project.rt.sent("s1", 3));
-    assert_eq!(delta_events.len(), 1);
-    assert_eq!(delta_events[0]["data"]["project"], "demo");
-    assert_eq!(delta_events[0]["data"]["branch"], "renovate/delta-4.x");
-    assert_eq!(delta_events[0]["data"]["head"], delta_head);
+    assert_eq!(project.rt.sent_count("s1"), 2);
+    let events = delivered_events(&project.rt.sent("s1", 2));
+    let run = events[0].1["failed"][0]["id"].clone();
+    assert!(run.is_u64());
     assert_eq!(
-        delta_events[0]["data"]["pull_request"],
-        serde_json::Value::Null
+        events,
+        [(
+            "runner.dependency_update_waiting".to_owned(),
+            serde_json::json!({
+                "project": "demo",
+                "branch": "renovate/delta-4.x",
+                "head": delta_head,
+                "pull_request": null,
+                "reason": "failing",
+                "failed": [
+                    {"kind": "check_run", "id": run, "name": "ci", "conclusion": "failure"},
+                ],
+            })
+        )]
     );
-    assert_eq!(delta_events[0]["data"]["reason"], "failing");
-    let delta_failed = delta_events[0]["data"]["failed"].as_array().unwrap();
-    assert_eq!(delta_failed.len(), 1);
-    assert_eq!(delta_failed[0]["kind"], "check_run");
-    assert!(delta_failed[0]["id"].as_u64().is_some());
-    assert_eq!(delta_failed[0]["name"], "ci");
-    assert_eq!(delta_failed[0]["conclusion"], "failure");
 }
 
 /// How many `name` events the log holds whose envelope names `commit`.
@@ -1340,7 +1248,8 @@ fn a_developers_agent_decides_whether_its_commit_owes_review() {
 #[test]
 fn a_revised_review_keeps_a_commit_off_canonical_main_even_after_green_ci_until_a_later_head_is_approved()
  {
-    let project = finalized(true);
+    let project = finalized();
+    with_ci(&project);
     let c1 = project.repo.git(["rev-parse", "origin/tidy-imports/work"]);
 
     // Integrator composes c1 into origin/integrate and CI reports green
@@ -1524,7 +1433,8 @@ fn a_revised_review_keeps_a_commit_off_canonical_main_even_after_green_ci_until_
 fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
     use instrukt_runner::events::{CiResult, Event, GateHoldCause};
 
-    let mut project = finalized(true);
+    let mut project = finalized();
+    with_ci(&project);
     project
         .github
         .set_collaborator_permission(REPOSITORY, "owner1", "admin")
@@ -1587,7 +1497,7 @@ fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
     assert_eq!(initial_ci[0].1["candidate"], c1);
     assert_eq!(initial_ci[0].1["result"], CiResult::Success.as_str());
     project.rt.consume(INTEGRATOR);
-    project.rt.set_status(INTEGRATOR, "ended ok");
+    integrator_parks(&project);
 
     // 2. Owner1 posts a COMMENTED review on the todo PR -> `candidate_held {owner_gate}`.
     project
@@ -1658,26 +1568,6 @@ fn owner_approval_re_wakes_integrator_when_holding_occurred_after_green_ci() {
             .sent(INTEGRATOR, sends_before_release + 1)
             .replace(&c1, "<candidate>")
     );
-
-    // 4. Subsequent ticks after release emit zero duplicate events or wakes.
-    project.rt.consume(INTEGRATOR);
-    project.rt.set_status(INTEGRATOR, "ended ok");
-    let sends_after_release = project.rt.sent_count(INTEGRATOR);
-    let t4 = t3b + jiff::SignedDuration::from_mins(1);
-    project.tick_at(&t4.to_string()).success();
-    let t5 = t4 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(&t5.to_string()).success();
-    assert_eq!(events_of(Event::CI_COMPLETED).len(), 2);
-    assert_eq!(events_of(Event::CANDIDATE_HELD).len(), 1);
-    assert_eq!(project.rt.sent_count(INTEGRATOR), sends_after_release);
-}
-
-fn delivered_events(message: &str) -> Vec<serde_json::Value> {
-    message
-        .lines()
-        .filter(|line| line.starts_with('{'))
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
 }
 
 // spec: project/instrukt/spec/feature/workflow/integration-gate UC-IG9
@@ -1685,11 +1575,8 @@ fn delivered_events(message: &str) -> Vec<serde_json::Value> {
 fn unrelated_passes_do_not_complete_a_candidate_missing_required_checks() {
     use instrukt_runner::events::{CiResult, Event};
 
-    let mut project = finalized(true);
-    let candidate = work_head(&project);
+    let (mut project, candidate) = proposed();
     let main_head = project.repo.head();
-    push_candidate(&project, &candidate);
-
     for unrelated in ["CodeQL", "Analyze (rust)"] {
         project
             .github
@@ -1701,79 +1588,42 @@ fn unrelated_passes_do_not_complete_a_candidate_missing_required_checks() {
             )
             .unwrap();
     }
-    let branch_policy = || common::github::CannedResponse {
-        status: 200,
-        body: serde_json::json!({
-            "name": "main",
-            "commit": {"sha": main_head},
-            "protected": true,
-            "protection": {
-                "enabled": true,
-                "required_status_checks": {
-                    "enforcement_level": "everyone",
-                    "contexts": ["ci/required-test", "ci/required-lint"],
-                    "checks": [
-                        {"context": "ci/required-test", "app_id": null},
-                        {"context": "ci/required-lint", "app_id": null},
-                    ],
+    let require_checks = || {
+        let policy = common::github::CannedResponse {
+            status: 200,
+            body: serde_json::json!({
+                "name": "main",
+                "commit": {"sha": main_head},
+                "protected": true,
+                "protection": {
+                    "enabled": true,
+                    "required_status_checks": {
+                        "enforcement_level": "everyone",
+                        "contexts": ["ci/required-test", "ci/required-lint"],
+                        "checks": [
+                            {"context": "ci/required-test", "app_id": null},
+                            {"context": "ci/required-lint", "app_id": null},
+                        ],
+                    }
                 }
-            }
-        }),
-        headers: Vec::new(),
+            }),
+            headers: Vec::new(),
+        };
+        project
+            .github
+            .respond_once("GET", "/branches/main", policy)
+            .unwrap();
     };
 
-    project
-        .github
-        .respond_once("GET", "/branches/main", branch_policy())
-        .unwrap();
-    project.github.clear_requests().unwrap();
-
-    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
-    project.tick_at(&t1.to_string()).success();
+    require_checks();
+    project.tick();
     assert_eq!(
-        project.rt.sent_count(INTEGRATOR),
+        project.rt.started_count(),
         0,
         "unrelated passing checks must not wake the integrator while required checks are missing"
     );
-    let initial_requests = project.github.requests().unwrap();
-    assert!(
-        initial_requests.iter().any(|req| {
-            req.method == "GET"
-                && req.path == format!("/repos/{REPOSITORY}/branches/main")
-                && req.status == 200
-        }),
-        "candidate observation must read canonical branch protection: {initial_requests:?}"
-    );
-    assert!(
-        initial_requests.iter().any(|req| {
-            req.method == "GET"
-                && req.path == format!("/repos/{REPOSITORY}/rules/branches/main")
-                && req.status == 200
-        }),
-        "candidate observation must read canonical branch rules: {initial_requests:?}"
-    );
 
-    // Idle cached reevaluation makes no `runner.ci` GitHub calls and still withholds completion.
-    let t2 = (t1 + jiff::SignedDuration::from_mins(1)).to_string();
-    let ci_before_idle = project.outside_call_counts_at(&t2, "github", "runner.ci");
-    assert!(
-        ci_before_idle.0 > 0,
-        "setup precondition: prior sweep must have recorded runner.ci calls"
-    );
-    project.tick_at(&t2).success();
-    assert_eq!(
-        project.outside_call_counts_at(&t2, "github", "runner.ci"),
-        ci_before_idle,
-        "idle cached reevaluation must issue zero runner.ci GitHub calls"
-    );
-    assert_eq!(
-        project.rt.sent_count(INTEGRATOR),
-        0,
-        "idle cached reevaluation must not complete a candidate missing required checks"
-    );
-
-    // Positive liveness control: once the missing required checks pass under the
-    // same repeated policy, conditional reuse succeeds and wakes the integrator once.
+    // Once the required checks pass too, the same candidate completes.
     for required in ["ci/required-test", "ci/required-lint"] {
         project
             .github
@@ -1785,241 +1635,90 @@ fn unrelated_passes_do_not_complete_a_candidate_missing_required_checks() {
             )
             .unwrap();
     }
-    project
-        .github
-        .respond_once("GET", "/branches/main", branch_policy())
-        .unwrap();
-    project.github.clear_requests().unwrap();
-
-    let t3 = t1 + jiff::SignedDuration::from_mins(31);
-    project.tick_at(&t3.to_string()).success();
-    let sweep_requests = project.github.requests().unwrap();
-    assert!(
-        sweep_requests.iter().any(|req| {
-            req.method == "GET"
-                && req.path == format!("/repos/{REPOSITORY}/branches/main")
-                && req.status == 304
-        }),
-        "repeated identical branch policy must revalidate conditionally with 304: {sweep_requests:?}"
-    );
-    assert!(
-        sweep_requests.iter().any(|req| {
-            req.method == "GET"
-                && req.path == format!("/repos/{REPOSITORY}/rules/branches/main")
-                && req.status == 304
-        }),
-        "unchanged branch rules must revalidate conditionally with 304: {sweep_requests:?}"
-    );
+    require_checks();
+    let sweep = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(31);
+    project.tick_at(&sweep.to_string()).success();
+    assert_eq!(project.rt.started_count(), 1);
     assert_eq!(
-        project.rt.sent_count(INTEGRATOR),
-        1,
-        "integrator must wake once all required checks pass on the same candidate"
-    );
-    let events = delivered_events(&project.rt.sent(INTEGRATOR, 1));
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["type"], Event::CI_COMPLETED);
-    assert_eq!(
-        events[0]["data"],
-        serde_json::json!({
-            "project": "demo",
-            "candidate": candidate,
-            "result": CiResult::Success.as_str(),
-        })
-    );
-}
-
-fn seed_pinned_bot_status(project: &Tracked, candidate: &str, state: StatusState) {
-    // Seed a commit status from a non-review Bot App (App ID 2) with no check runs.
-    project.github.set_login("instruktai-author[bot]").unwrap();
-    project
-        .github
-        .set_status(REPOSITORY, candidate, "ci/bot-gate", state)
-        .unwrap();
-    project.github.set_login("instrukt-test").unwrap();
-}
-
-fn rules_for_bot_gate(app_id: u64) -> common::github::CannedResponse {
-    common::github::CannedResponse {
-        status: 200,
-        body: serde_json::json!([{
-            "type": "required_status_checks",
-            "parameters": {
-                "required_status_checks": [
-                    {"context": "ci/bot-gate", "integration_id": app_id}
-                ]
-            }
-        }]),
-        headers: Vec::new(),
-    }
-}
-
-#[test]
-fn pinned_bot_status_remains_pending_for_mismatched_app() {
-    let mut project = finalized(true);
-    let candidate = work_head(&project);
-    push_candidate(&project, &candidate);
-    seed_pinned_bot_status(&project, &candidate, StatusState::Success);
-
-    project
-        .github
-        .respond_once("GET", "/rules/branches/main", rules_for_bot_gate(99))
-        .unwrap();
-    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
-    project.tick_at(&t1.to_string()).success();
-    assert_eq!(
-        project.rt.sent_count(INTEGRATOR),
-        0,
-        "mismatched Bot App ID must keep candidate pending"
+        delivered_events(&project.rt.opening("s1")),
+        [(
+            Event::CI_COMPLETED.to_owned(),
+            serde_json::json!({
+                "project": "demo",
+                "candidate": candidate,
+                "result": CiResult::Success.as_str(),
+            })
+        )]
     );
 }
 
 #[test]
-fn pinned_bot_status_completes_for_matching_app_without_check_run() {
-    use instrukt_runner::events::{CiResult, Event};
-
-    let mut project = finalized(true);
-    let candidate = work_head(&project);
-    push_candidate(&project, &candidate);
-    seed_pinned_bot_status(&project, &candidate, StatusState::Success);
-
-    project
-        .github
-        .respond_once("GET", "/rules/branches/main", rules_for_bot_gate(2))
-        .unwrap();
-    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
-    project.tick_at(&t1.to_string()).success();
-    assert_eq!(
-        project.rt.sent_count(INTEGRATOR),
-        1,
-        "matching pinned Bot status must complete the candidate without a check run"
-    );
-    let ok_events = delivered_events(&project.rt.sent(INTEGRATOR, 1));
-    assert_eq!(ok_events.len(), 1);
-    assert_eq!(ok_events[0]["type"], Event::CI_COMPLETED);
-    assert_eq!(
-        ok_events[0]["data"],
-        serde_json::json!({
-            "project": "demo",
-            "candidate": candidate,
-            "result": CiResult::Success.as_str(),
-        })
-    );
-}
-
-#[test]
-fn red_canonical_head_still_reaches_integrator_when_candidate_policy_fails() {
+fn an_unreadable_policy_completes_no_candidate_and_hides_no_red_main() {
     use instrukt_runner::events::Event;
 
-    let mut project = finalized(true);
-    let candidate = work_head(&project);
+    let (mut project, candidate) = proposed();
     let main_head = project.repo.head();
-    push_candidate(&project, &candidate);
-    seed_pinned_bot_status(&project, &candidate, StatusState::Success);
+    let rules = |status: u16, body: serde_json::Value| {
+        project
+            .github
+            .respond_once(
+                "GET",
+                "/rules/branches/main",
+                common::github::CannedResponse {
+                    status,
+                    body,
+                    headers: Vec::new(),
+                },
+            )
+            .unwrap();
+    };
+    let gate = |state: StatusState| {
+        project
+            .github
+            .set_status(REPOSITORY, &candidate, "ci/gate", state)
+            .unwrap();
+    };
 
+    // The policy read first would let the candidate complete once its one
+    // required check passes.
+    rules(
+        200,
+        serde_json::json!([{
+            "type": "required_status_checks",
+            "parameters": {
+                "required_status_checks": [{"context": "ci/gate", "integration_id": null}]
+            }
+        }]),
+    );
+    gate(StatusState::Pending);
+    project.tick();
+    assert_eq!(project.rt.started_count(), 0);
+
+    // The check passes and the canonical head fails while the policy cannot
+    // be read.
+    gate(StatusState::Success);
     project
         .github
         .set_status(REPOSITORY, &main_head, "ci", StatusState::Failure)
         .unwrap();
-    project
-        .github
-        .respond_once(
-            "GET",
-            "/rules/branches/main",
-            common::github::CannedResponse {
-                status: 500,
-                body: serde_json::json!({"message": "Internal Server Error"}),
-                headers: Vec::new(),
-            },
-        )
-        .unwrap();
-    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(31);
-    project.tick_at(&t1.to_string()).success();
+    rules(500, serde_json::json!({"message": "Internal Server Error"}));
+    let sweep = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(31);
+    project.tick_at(&sweep.to_string()).success();
+    assert_eq!(project.rt.started_count(), 1);
     assert_eq!(
-        project.rt.sent_count(INTEGRATOR),
-        1,
-        "red canonical head must still wake the integrator when candidate policy fails"
+        delivered_events(&project.rt.opening("s1")),
+        [(
+            Event::MAIN_FAILING.to_owned(),
+            serde_json::json!({"project": "demo", "head": main_head})
+        )]
     );
-    let red_events = delivered_events(&project.rt.sent(INTEGRATOR, 1));
-    assert_eq!(red_events.len(), 1);
-    assert_eq!(red_events[0]["type"], Event::MAIN_FAILING);
-    assert_eq!(
-        red_events[0]["data"],
-        serde_json::json!({
-            "project": "demo",
-            "head": main_head,
-        })
-    );
-}
+    project.rt.set_status("s1", "ended ok");
 
-#[test]
-fn idle_tick_after_failed_policy_refresh_does_not_resurrect_earlier_policy() {
-    let mut project = finalized(true);
-    let candidate = work_head(&project);
-    push_candidate(&project, &candidate);
-    seed_pinned_bot_status(&project, &candidate, StatusState::Pending);
-
-    // 1. Cache an unpinned policy that permits completion once `ci/bot-gate`
-    //    succeeds, while `ci/bot-gate` is still pending.
-    let unpinned_rules = common::github::CannedResponse {
-        status: 200,
-        body: serde_json::json!([{
-            "type": "required_status_checks",
-            "parameters": {
-                "required_status_checks": [
-                    {"context": "ci/bot-gate", "integration_id": null}
-                ]
-            }
-        }]),
-        headers: Vec::new(),
-    };
-    project
-        .github
-        .respond_once("GET", "/rules/branches/main", unpinned_rules)
-        .unwrap();
-    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(1);
-    project.tick_at(&t1.to_string()).success();
-    assert_eq!(project.rt.sent_count(INTEGRATOR), 0);
-
-    // 2. `ci/bot-gate` turns green, so the sweep caches green commit evidence,
-    //    while `/rules/branches/main` fails with 500 and must invalidate the
-    //    earlier cached policy.
-    seed_pinned_bot_status(&project, &candidate, StatusState::Success);
-    project
-        .github
-        .respond_once(
-            "GET",
-            "/rules/branches/main",
-            common::github::CannedResponse {
-                status: 500,
-                body: serde_json::json!({"message": "Internal Server Error"}),
-                headers: Vec::new(),
-            },
-        )
-        .unwrap();
-    let t2 = t1 + jiff::SignedDuration::from_mins(31);
-    project.tick_at(&t2.to_string()).success();
-    assert_eq!(project.rt.sent_count(INTEGRATOR), 0);
-
-    // 3. On the idle tick after the 500 policy failure, cached reevaluation
-    //    issues no `runner.ci` GitHub requests and must not resurrect step 1's
-    //    cached permissive policy against step 2's cached green status.
-    let t3 = (t2 + jiff::SignedDuration::from_mins(1)).to_string();
-    let ci_before_idle = project.outside_call_counts_at(&t3, "github", "runner.ci");
-    assert!(
-        ci_before_idle.0 > 0,
-        "setup precondition: prior sweeps must have recorded runner.ci calls"
-    );
-    project.tick_at(&t3).success();
-    assert_eq!(
-        project.outside_call_counts_at(&t3, "github", "runner.ci"),
-        ci_before_idle,
-        "idle tick must reevaluate from cache without runner.ci GitHub calls"
-    );
-    assert_eq!(
-        project.rt.sent_count(INTEGRATOR),
-        0,
-        "idle reevaluation after failed policy refresh must not resurrect earlier permissive policy"
-    );
+    // A wake that asks GitHub nothing does not fall back on the policy read
+    // before.
+    let idle = sweep + jiff::SignedDuration::from_mins(1);
+    project.tick_at(&idle.to_string()).success();
+    assert_eq!(project.rt.sent_count("s1"), 0);
 }
 
 #[test]

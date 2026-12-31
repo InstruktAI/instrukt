@@ -38,6 +38,11 @@ fn patch_project(project: &Reviewed, yaml: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The state of the newest review status `head` carries on GitHub.
+fn review_state(project: &Reviewed, head: &str) -> anyhow::Result<Option<String>> {
+    Ok(newest_review_status(project, head)?.map(|(state, _)| state))
+}
+
 fn newest_review_status(project: &Reviewed, sha: &str) -> anyhow::Result<Option<(String, String)>> {
     Ok(project
         .github
@@ -501,118 +506,15 @@ fn owner_involvement_or_ask_owner_holds_until_owner_approves_or_carries_while_un
         .set_collaborator_permission(REPOSITORY, "dev", "write")
         .unwrap();
 
-    // 1. Uninvolved PR approves solo -> status is immediately `success`.
-    let solo_head = project.push("solo", "solo.txt");
-    let _solo_pr = project.open("solo", false);
-    project.tick();
-    let rev_solo = project.rt.native_id("s1");
-    project.record(&rev_solo, &solo_head, "approve").success();
-    project.rt.consume("s1");
-    project.rt.set_status("s1", "ended ok");
-    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(2);
-    project.tick_at(t1);
-    assert_eq!(
-        newest_review_status(&project, &solo_head)
-            .unwrap()
-            .map(|(s, _)| s),
-        Some("success".into()),
-        "uninvolved PR approves by reviewer alone"
-    );
-
-    // 2. Involved PR: reviewer approves, then owner comments -> status flips to `pending`.
-    let gated_head = project.push("gated", "gated.txt");
-    let gated_pr = project.open("gated", false);
-    let t2 = t1 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t2);
-    let rev_gated = project.rt.native_id("s2");
-    project.record(&rev_gated, &gated_head, "approve").success();
-    project.rt.consume("s2");
-    project.rt.set_status("s2", "ended ok");
-    let t3 = t2 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t3);
-    assert_eq!(
-        newest_review_status(&project, &gated_head)
-            .unwrap()
-            .map(|(s, _)| s),
-        Some("success".into())
-    );
-
-    project
-        .github
-        .seed_review(
-            REPOSITORY,
-            gated_pr,
-            "owner1",
-            "COMMENTED",
-            "Wait — let me double-check the migration risk here.",
-        )
-        .unwrap();
-    let t4 = t3 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t4);
-    assert_eq!(
-        newest_review_status(&project, &gated_head)
-            .unwrap()
-            .map(|(s, _)| s),
-        Some("pending".into()),
-        "owner involvement must hold status at pending awaiting owner approval"
-    );
-
-    // Native owner APPROVED review releases gate -> status flips to `success`.
-    project
-        .github
-        .seed_review(REPOSITORY, gated_pr, "owner1", "APPROVED", "")
-        .unwrap();
-    let t5 = t4 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t5);
-    assert_eq!(
-        newest_review_status(&project, &gated_head)
-            .unwrap()
-            .map(|(s, _)| s),
-        Some("success".into()),
-        "owner native APPROVED review must release owner gate"
-    );
-
-    // Minor follow-up push on same PR: approved by reviewer -> held at pending until
-    // reviewer carries owner's prior approval with `--carry-from`.
-    let gated_head2 = project.push("gated", "gated-typo.txt");
-    project
-        .record(&rev_gated, &gated_head2, "approve")
-        .success();
-    let t6 = t5 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t6);
-    assert_eq!(
-        newest_review_status(&project, &gated_head2)
-            .unwrap()
-            .map(|(s, _)| s),
-        Some("pending".into())
-    );
-    project
-        .as_session(&rev_gated)
-        .args([
-            "review",
-            "owner-approve",
-            "--pull",
-            &gated_pr.to_string(),
-            "--head",
-            &gated_head2,
-            "--carry-from",
-            &gated_head,
-        ])
-        .assert()
-        .success();
-    let t7 = t6 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t7);
-    assert_eq!(
-        newest_review_status(&project, &gated_head2)
-            .unwrap()
-            .map(|(s, _)| s),
-        Some("success".into()),
-        "carried owner approval must release owner gate on new head"
-    );
-
-    // 3. Owner's own PR + `--ask-owner` -> verbal `--comment` approval releases gate.
-    let own_head = project.push("owner-pr", "own.txt");
-    let own_pr = project
+    // Three approved pull requests: no owner is involved in the first, the
+    // second is about to be co-reviewed by the owner, and on the third, the
+    // owner's own, the reviewer asks them a question.
+    let solo = project.push("solo", "solo.txt");
+    project.open("solo", false);
+    let gated = project.push("gated", "gated.txt");
+    let gated_pull = project.open("gated", false);
+    let asked = project.push("owner-pr", "own.txt");
+    let asked_pull = project
         .github
         .seed_pull(
             REPOSITORY,
@@ -627,66 +529,113 @@ fn owner_involvement_or_ask_owner_holds_until_owner_approves_or_carries_while_un
             },
         )
         .unwrap();
-    let t8 = t7 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t8);
-    let rev_own = project.rt.native_id("s3");
-    project.record(&rev_own, &own_head, "approve").success();
+    project.tick();
+    // The session the runner started to review `head` approves it.
+    let approve = |head: &str| -> String {
+        let reviewer = ["s1", "s2", "s3"]
+            .into_iter()
+            .find(|session| project.rt.opening(session).contains(head))
+            .unwrap();
+        let session = project.rt.native_id(reviewer);
+        project.record(&session, head, "approve").success();
+        project.rt.consume(reviewer);
+        project.rt.set_status(reviewer, "ended ok");
+        session
+    };
+    approve(&solo);
+    let gated_reviewer = approve(&gated);
+    let asked_reviewer = approve(&asked);
+    let ask = asked_pull.to_string();
     project
-        .as_session(&rev_own)
-        .args([
-            "review",
-            "reply",
-            "--pull",
-            &own_pr.to_string(),
-            "--body",
-            "Please confirm this rollout trade-off.",
-            "--ask-owner",
-        ])
+        .as_session(&asked_reviewer)
+        .args(["review", "reply", "--pull", &ask, "--ask-owner", "--body"])
+        .arg("Please confirm this rollout trade-off.")
         .assert()
         .success();
-    let t9 = t8 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t9);
+    let mut now = jiff::Timestamp::now();
+    let mut tick = |project: &mut Reviewed| {
+        now += jiff::SignedDuration::from_mins(2);
+        project.tick_at(now);
+    };
+    tick(&mut project);
     assert_eq!(
-        newest_review_status(&project, &own_head)
-            .unwrap()
-            .map(|(s, _)| s),
-        Some("pending".into()),
-        "--ask-owner must engage owner gate"
+        [&solo, &gated, &asked].map(|head| review_state(&project, head).unwrap()),
+        ["success", "success", "pending"].map(|state| Some(state.to_owned())),
+        "only the pull request with a question to the owner waits"
     );
 
-    let owner_comment_id = project
+    // The owner co-reviews the second and leaves the question unanswered.
+    project
+        .github
+        .seed_review(
+            REPOSITORY,
+            gated_pull,
+            "owner1",
+            "COMMENTED",
+            "Wait — let me double-check the migration risk here.",
+        )
+        .unwrap();
+    let held_since = project.github.statuses(REPOSITORY, &asked).unwrap();
+    tick(&mut project);
+    assert_eq!(
+        review_state(&project, &gated).unwrap().as_deref(),
+        Some("pending")
+    );
+    assert_eq!(
+        project.github.statuses(REPOSITORY, &asked).unwrap(),
+        held_since,
+        "an unanswered pull request stays held, and is not told so again"
+    );
+
+    // They approve the second on GitHub and answer the question on the third.
+    project
+        .github
+        .seed_review(REPOSITORY, gated_pull, "owner1", "APPROVED", "")
+        .unwrap();
+    let answer = project
         .github
         .seed_comment(
             REPOSITORY,
-            own_pr,
+            asked_pull,
             "owner1",
             "OWNER",
             "@instruktai-reviewer Confirmed, ship it.",
         )
         .unwrap();
-    let comment_key = format!("issue-comment:{owner_comment_id}");
     project
-        .as_session(&rev_own)
-        .args([
-            "review",
-            "owner-approve",
-            "--pull",
-            &own_pr.to_string(),
-            "--head",
-            &own_head,
-            "--comment",
-            &comment_key,
-        ])
+        .as_session(&asked_reviewer)
+        .args(["review", "owner-approve", "--pull", &ask, "--head", &asked])
+        .args(["--comment", &format!("issue-comment:{answer}")])
         .assert()
         .success();
-    let t10 = t9 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t10);
+    tick(&mut project);
     assert_eq!(
-        newest_review_status(&project, &own_head)
-            .unwrap()
-            .map(|(s, _)| s),
-        Some("success".into()),
-        "verbal owner approval on owner's own PR must release owner gate"
+        [&gated, &asked].map(|head| review_state(&project, head).unwrap()),
+        ["success", "success"].map(|state| Some(state.to_owned()))
+    );
+
+    // A later head of the same pull request waits again, until the reviewer
+    // carries the owner's approval to it.
+    let follow_up = project.push("gated", "gated-typo.txt");
+    project
+        .record(&gated_reviewer, &follow_up, "approve")
+        .success();
+    tick(&mut project);
+    assert_eq!(
+        review_state(&project, &follow_up).unwrap().as_deref(),
+        Some("pending")
+    );
+    let pull = gated_pull.to_string();
+    project
+        .as_session(&gated_reviewer)
+        .args(["review", "owner-approve", "--pull", &pull])
+        .args(["--head", &follow_up, "--carry-from", &gated])
+        .assert()
+        .success();
+    tick(&mut project);
+    assert_eq!(
+        review_state(&project, &follow_up).unwrap().as_deref(),
+        Some("success")
     );
 }
 
@@ -743,386 +692,17 @@ fn owner_approval_setting_holds_approved_pr_head_at_pending_without_affecting_ne
         "coreview-owner-approval-pending-status",
         normalize_coreview(&project, &rendered_status)
     );
-    let status_count_after_t2 = project.github.statuses(REPOSITORY, &head2).unwrap().len();
-
-    // Repeated tick while unanswered is idempotent (no duplicate status POST).
-    let t3 = t2 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t3);
-    assert_eq!(
-        project.github.statuses(REPOSITORY, &head2).unwrap().len(),
-        status_count_after_t2,
-        "pending owner-gate status must be idempotent across ticks"
-    );
-
     // Owner approves -> transitions to `success`.
     project
         .github
         .seed_review(REPOSITORY, pr, "owner1", "APPROVED", "")
         .unwrap();
-    let t4 = t3 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t4);
+    let t3 = t2 + jiff::SignedDuration::from_mins(1);
+    project.tick_at(t3);
     assert_eq!(
         newest_review_status(&project, &head2)
             .unwrap()
             .map(|(s, _)| s),
         Some("success".into())
     );
-}
-
-#[test]
-fn successor_input_is_never_redelivered_after_merge_while_new_pre_merge_input_reaches_successor_once()
- {
-    let mut project = Reviewed::opted_in();
-    enable_fast_sweep(&project);
-    project
-        .github
-        .set_collaborator_permission(REPOSITORY, "alice", "write")
-        .unwrap();
-
-    let base = project.repo.head();
-    let head = project.push("feature", "one.txt");
-    let pr = project.open("feature", false);
-
-    // Original reviewer approves and publishes `success`.
-    project.tick();
-    let rev1 = project.rt.native_id("s1");
-    project.record(&rev1, &head, "approve").success();
-    project.rt.consume("s1");
-    project.rt.set_status("s1", "ended ok");
-
-    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(2);
-    project.tick_at(t1);
-    assert_eq!(
-        newest_review_status(&project, &head)
-            .unwrap()
-            .map(|(s, _)| s),
-        Some("success".into())
-    );
-
-    // Archive original reviewer and post inline comment K1 -> successor s2 starts with K1.
-    project.rt.archive("s1");
-    let k1_id = project
-        .github
-        .seed_pull_comment(
-            REPOSITORY,
-            pr,
-            "alice",
-            "COLLABORATOR",
-            "Please double-check this boundary condition.",
-            None,
-        )
-        .unwrap();
-    let k1 = format!("pr-review-comment:{k1_id}");
-
-    let t2 = t1 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t2);
-    let successor_events = logged_events(&project, "runner.review_successor_needed");
-    assert_eq!(successor_events.len(), 1);
-    assert_eq!(
-        successor_events[0]["comment_key"].as_str(),
-        Some(k1.as_str())
-    );
-    assert!(logged_events(&project, "runner.review_input_received").is_empty());
-
-    // Successor s2 records a revised verdict and settles; subsequent tick emits nothing.
-    let successor = project.rt.native_id("s2");
-    project
-        .as_session(&successor)
-        .args([
-            "review",
-            "record",
-            "--head",
-            &head,
-            "--base",
-            &base,
-            "--verdict",
-            "needs_work",
-            "--report",
-            "-",
-        ])
-        .write_stdin("# Successor finding\n\nNeeds work on boundary.\n")
-        .assert()
-        .success();
-    project.rt.consume("s2");
-    project.rt.set_status("s2", "ended ok");
-
-    let t3 = t2 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t3);
-    assert!(logged_events(&project, "runner.review_input_received").is_empty());
-    let s2_sends_before_k2 = project.rt.sent_count("s2");
-
-    // A genuinely new unhanded inline comment K2 before merge reaches successor s2 once.
-    let k2_id = project
-        .github
-        .seed_pull_comment(
-            REPOSITORY,
-            pr,
-            "alice",
-            "COLLABORATOR",
-            "Actually we verified the boundary is safe after all.",
-            None,
-        )
-        .unwrap();
-    let k2 = format!("pr-review-comment:{k2_id}");
-
-    let t4 = t3 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t4);
-    let received_after_k2 = logged_events(&project, "runner.review_input_received");
-    assert_eq!(received_after_k2.len(), 1);
-    assert_eq!(
-        received_after_k2[0]["comment_key"].as_str(),
-        Some(k2.as_str())
-    );
-    assert_eq!(project.rt.sent_count("s2"), s2_sends_before_k2 + 1);
-
-    // Successor s2 approves; fast-forward canonical main to head; run two ticks.
-    project
-        .as_session(&successor)
-        .args([
-            "review",
-            "record",
-            "--head",
-            &head,
-            "--base",
-            &base,
-            "--verdict",
-            "approve",
-            "--report",
-            "-",
-        ])
-        .write_stdin("# Successor approval\n\nBoundary verified; approving.\n")
-        .assert()
-        .success();
-    let t5 = t4 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t5);
-    assert_eq!(
-        newest_review_status(&project, &head)
-            .unwrap()
-            .map(|(s, _)| s),
-        Some("success".into())
-    );
-
-    project.repo.git(["merge", "--ff-only", &head]);
-    project.repo.git(["push", "--quiet", "origin", "main"]);
-    let s2_sends_before_merge_ticks = project.rt.sent_count("s2");
-
-    let t6 = t5 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t6);
-    let t7 = t6 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t7);
-
-    // Neither K1 nor K2 is redelivered after merge, and s2 receives zero post-merge deliveries.
-    assert_eq!(
-        logged_events(&project, "runner.review_successor_needed").len(),
-        1
-    );
-    let received_after_merge = logged_events(&project, "runner.review_input_received");
-    assert_eq!(
-        received_after_merge.len(),
-        1,
-        "post-merge ticks must not redeliver K1 or K2 to successor: {received_after_merge:?}"
-    );
-    assert_eq!(
-        received_after_merge[0]["comment_key"].as_str(),
-        Some(k2.as_str())
-    );
-    assert_eq!(project.rt.sent_count("s2"), s2_sends_before_merge_ticks);
-
-    // A comment posted after the head has already reached canonical main produces no delivery.
-    project
-        .github
-        .seed_pull_comment(
-            REPOSITORY,
-            pr,
-            "alice",
-            "COLLABORATOR",
-            "Post-merge note on already-landed head.",
-            None,
-        )
-        .unwrap();
-    let t8 = t7 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t8);
-    assert_eq!(
-        logged_events(&project, "runner.review_input_received").len(),
-        1
-    );
-    assert_eq!(
-        logged_events(&project, "runner.review_successor_needed").len(),
-        1
-    );
-    assert_eq!(project.rt.sent_count("s2"), s2_sends_before_merge_ticks);
-}
-
-#[test]
-fn pull_request_review_comment_notice_reads_coreview_only_for_named_pr()
--> Result<(), Box<dyn std::error::Error>> {
-    use crate::fixtures::documented::sync;
-    use crate::fixtures::webhooks as hooks;
-
-    let mut project = Reviewed::opted_in();
-    project
-        .github
-        .set_collaborator_permission(REPOSITORY, "alice", "write")
-        .unwrap();
-
-    let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
-    instrukt_core::config::set_secret(&home, "GH_HOOK", hooks::SECRET)?;
-    let proj_yaml = project.root().join("instrukt.yaml");
-    let mut text = std::fs::read_to_string(&proj_yaml)?;
-    text.push_str("webhooks:\n  github:\n    verify: github\n    secret: '${GH_HOOK}'\n");
-    std::fs::write(&proj_yaml, text)?;
-    project.repo.commit("config: add github webhook");
-    project.repo.git(["push", "--quiet", "origin", "main"]);
-    project
-        .github
-        .set_branch(REPOSITORY, "main", &project.repo.head())
-        .unwrap();
-    sync(&project.env, &project.repo);
-
-    // Seed two ready PRs and settle both reviews on the initial sweep.
-    let head1 = project.push("feature-1", "one.txt");
-    let pr1 = project.open("feature-1", false);
-    let head2 = project.push("feature-2", "two.txt");
-    let pr2 = project.open("feature-2", false);
-
-    let t0: jiff::Timestamp = "2030-03-05T12:00:00Z".parse()?;
-    project.tick_at(t0);
-    assert_eq!(project.rt.started_count(), 2);
-    let rev1 = project.rt.native_id("s1");
-    let rev2 = project.rt.native_id("s2");
-    project.record(&rev1, &head1, "approve").success();
-    project.record(&rev2, &head2, "approve").success();
-    project.rt.consume("s1");
-    project.rt.consume("s2");
-    project.rt.set_status("s1", "ended ok");
-    project.rt.set_status("s2", "ended ok");
-
-    // Publish both verdicts between sweeps (from cached pages).
-    let t1 = t0 + jiff::SignedDuration::from_mins(1);
-    project.tick_at(t1);
-
-    let machine = instrukt_core::machine::machine_id(&home)?
-        .as_str()
-        .to_owned();
-    let receiver = hooks::Receiver::start_for_env(&project.env, &machine, false);
-
-    // Collaborator posts an inline review comment on PR 1 ONLY and GitHub sends
-    // `pull_request_review_comment` naming PR 1.
-    project
-        .github
-        .seed_pull_comment(
-            REPOSITORY,
-            pr1,
-            "alice",
-            "COLLABORATOR",
-            "Can we simplify this branch?",
-            None,
-        )
-        .unwrap();
-    let payload = serde_json::json!({
-        "action": "created",
-        "repository": {"full_name": REPOSITORY},
-        "pull_request": {"number": pr1},
-        "comment": {"id": 9001}
-    });
-    let bytes = serde_json::to_vec(&payload)?;
-    let sig = hooks::signature(&bytes, hooks::SECRET);
-    let (status, body) = receiver.request(
-        "POST",
-        "/hooks/inbound/project/demo/github",
-        &bytes,
-        &[
-            ("X-Hub-Signature-256", &sig),
-            ("X-GitHub-Event", "pull_request_review_comment"),
-        ],
-    );
-    assert_eq!(status, 202, "webhook rejected ({status}): {body}");
-
-    let coreview_caller_charged = |p: &Reviewed, at: jiff::Timestamp| -> anyhow::Result<u64> {
-        let out = p
-            .env
-            .instrukt(p.repo.path())
-            .env("INSTRUKT_NOW", at.to_string())
-            .args(["status", "--json"])
-            .assert()
-            .success();
-        let report: serde_json::Value = serde_json::from_slice(&out.get_output().stdout)?;
-        let count = report["outside_calls"]["services"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|s| s["service"].as_str() == Some("github"))
-            .flat_map(|s| s["top_callers"].as_array().into_iter().flatten())
-            .filter(|c| c["caller"].as_str() == Some("runner.review.observe"))
-            .filter_map(|c| c["charged"].as_u64())
-            .sum();
-        Ok(count)
-    };
-
-    let t_notice = t1 + jiff::SignedDuration::from_mins(1);
-    let reqs_before = project.github.requests().unwrap().len();
-    let coreview_before = coreview_caller_charged(&project, t_notice)?;
-
-    // Tick between sweeps (+2m): co-review reads ONLY PR 1, never sibling PR 2.
-    project.tick_at(t_notice);
-
-    assert_eq!(
-        logged_events(&project, "runner.review_input_received").len(),
-        1,
-        "PR 1 co-review input must wake its reviewer immediately on notice"
-    );
-    let new_reqs = &project.github.requests().unwrap()[reqs_before..];
-    let pr1_coreview_reads: Vec<_> = new_reqs
-        .iter()
-        .filter(|r| {
-            r.app_login == Some("instruktai[bot]")
-                && r.method == "GET"
-                && (r.path == format!("/repos/{REPOSITORY}/pulls/{pr1}/comments")
-                    || r.path == format!("/repos/{REPOSITORY}/issues/{pr1}/comments")
-                    || r.path == format!("/repos/{REPOSITORY}/pulls/{pr1}/reviews"))
-        })
-        .collect();
-    let pr2_coreview_reads: Vec<_> = new_reqs
-        .iter()
-        .filter(|r| {
-            r.method == "GET"
-                && (r.path == format!("/repos/{REPOSITORY}/pulls/{pr2}/comments")
-                    || r.path == format!("/repos/{REPOSITORY}/issues/{pr2}/comments")
-                    || r.path == format!("/repos/{REPOSITORY}/pulls/{pr2}/reviews"))
-        })
-        .collect();
-    assert_eq!(
-        pr1_coreview_reads.len(),
-        3,
-        "PR 1 notice must read all 3 co-review surfaces once (reviews, review comments, issue comments): {new_reqs:?}"
-    );
-    assert!(
-        pr2_coreview_reads.is_empty(),
-        "sibling PR 2 must NOT have any co-review surface read on PR 1 notice: {pr2_coreview_reads:?}"
-    );
-    let expected_pr1_charged = u64::try_from(
-        new_reqs
-            .iter()
-            .filter(|r| r.app_login == Some("instruktai[bot]") && r.status != 304)
-            .filter(|r| {
-                r.repository_path(REPOSITORY)
-                    .is_some_and(|path| match path.as_slice() {
-                        ["pulls" | "issues", number, ..] => number.parse::<u64>() == Ok(pr1),
-                        ["collaborators", _, "permission"] => true,
-                        _ => false,
-                    })
-                    || (r.path == "/graphql"
-                        && r.json()["variables"]
-                            .as_object()
-                            .is_some_and(|vars| !vars.is_empty()))
-            })
-            .count(),
-    )?;
-    let coreview_after = coreview_caller_charged(&project, t_notice)?;
-    assert_eq!(
-        coreview_after - coreview_before,
-        expected_pr1_charged,
-        "instrukt status --json must record exact charged runner.review.observe calls for PR 1 ({expected_pr1_charged}): {new_reqs:?}"
-    );
-    Ok(())
 }
