@@ -11,8 +11,9 @@ Commands:
            `core.hooksPath` names or the repository's own. Touches no line outside the section
   remove   Remove instrukt's section from every hook file; every other line and the files themselves
            remain
-  status   Per hook: the hooks directory, whether the section is current, outdated or absent (with
-           the line to give a hook manager), and the last run's outcome
+  status   Per hook: the hooks directory, whether the section is current, outdated, shadowed,
+           misplaced, unparseable or absent (with the line to give a hook manager), and the last
+           run's outcome
   run      What a section calls: pre-commit stages the repository's generated root `AGENTS.md`, the
            removal of renderings left below it, and a project layer converted to the current schema
            into the commit; post-commit keeps the index in step with what was committed; checkout in
