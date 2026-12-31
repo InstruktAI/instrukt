@@ -105,7 +105,7 @@ jobs:
       reason: ${{ steps.changes.outputs.reason }}
       status_note: ${{ steps.changes.outputs.status_note }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Check pull-request verification proof
@@ -143,7 +143,7 @@ jobs:
         env:
           STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
         run: 'printf "%s: %s\n" "shellcheck" "$STATUS_NOTE"'
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.shell != 'false' }}
       - name: Read pinned test tools
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.shell != 'false' }}
@@ -179,7 +179,7 @@ jobs:
       record: ${{ steps.record.outputs.record }}
       embedded_docs: ${{ steps.embedded-docs.outputs.embedded_docs }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           components: rustfmt, clippy
@@ -273,7 +273,7 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.suite != 'false') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Read pinned test tools
@@ -331,7 +331,7 @@ jobs:
       shard_7: ${{ steps.shard.outputs.shard_7 }}
       shard_8: ${{ steps.shard.outputs.shard_8 }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read pinned test tools
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
@@ -385,7 +385,7 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: scripts
       # The upstream results and outputs reach the script through the
@@ -431,7 +431,7 @@ jobs:
         env:
           STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
         run: 'printf "%s: %s\n" "dependency audit" "$STATUS_NOTE"'
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
@@ -465,7 +465,7 @@ jobs:
         env:
           STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
         run: 'printf "%s: %s\n" "pinned Graphify contract" "$STATUS_NOTE"'
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
@@ -510,7 +510,7 @@ jobs:
         env:
           STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
         run: 'printf "%s: %s\n" "pinned T3 contract" "$STATUS_NOTE"'
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
