@@ -18,14 +18,14 @@ use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
 use instrukt_core::todo_lists::Keeper;
 use instrukt_runner::computer_fleet;
 use instrukt_runner::interfaces::{ClaimOutcome, ProjectRef};
-use instrukt_runner::transport::peers::Peers;
+use instrukt_runner::transport::peers::{PeerError, Peers};
 use instrukt_runner::worktree_submission::{self, WorktreeSubmission};
 use serde::de::DeserializeOwned;
 
 use super::_error::WorkError;
 use super::_model::{TodoAddress, TodoId, TodoRecord};
 use super::_placement::Stay;
-use super::_remote::{self, RemoteOperation, RemoteReply, RemoteRequest};
+use super::_remote::{self, RemoteError, RemoteOperation, RemoteReply, RemoteRequest};
 use super::{
     _handover, AttemptRequest, AttemptResolution, Binding, Checkout, Checkouts, CommitAuthor,
     CreateRequest, DriverPlacement, GitHubCommentStampRequest, GitHubReplyOutcome, Listing,
@@ -401,8 +401,13 @@ impl Elsewhere<'_> {
             operation if operation.acts_outside() => (PATIENCE, 1),
             _ => (PATIENCE, ATTEMPTS),
         };
-        let reply = _remote::send(&peers, &self.home, &request, patience, attempts)
-            .map_err(|error| WorkError::refused(error.to_string()))?;
+        let reply =
+            _remote::send(&peers, &self.home, &request, patience, attempts).map_err(|error| {
+                match error {
+                    RemoteError::Peer(PeerError::Away) => unreachable("it is not listening".into()),
+                    error => WorkError::refused(error.to_string()),
+                }
+            })?;
         match reply {
             RemoteReply::Done { result } => serde_json::from_value(result)
                 .map(Answer::Done)

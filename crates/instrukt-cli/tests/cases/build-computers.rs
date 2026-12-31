@@ -348,6 +348,8 @@ fn an_orchestrator_on_a_build_computer_works_as_one_at_home() -> anyhow::Result<
     assert_eq!(exchanged().lines().count(), 1, "{}", exchanged());
     instrukt(&["todo", "update", "there", "--unclaim"]).success();
     drop((home_service, laptop_service));
+    // With home gone a command given once says that nobody received it.
+    insta::assert_snapshot!(refusal(raise("there"))?, @"instrukt: your home computer keeps the todos of `demo` and cannot be reached: it is not listening; nothing was recorded");
     laptop.rt.set_status(&session, "ended ok");
     home.repo.git(["fetch", "-q", "origin"]);
     home.todo(["deliver", "there", "--commit", built.trim()]);
