@@ -121,8 +121,10 @@ lint or test hooks; projects keep their own tooling.
   shadowed (preceded by a top-level statement that unconditionally ends or
   replaces the shell along every path — `exit`, `exec` command, or an
   exhaustive compound statement — naming that line and that
-  `instrukt hooks install` moves it before that line), unparseable (shell
-  syntax before the section could not be parsed), or absent.
+  `instrukt hooks install` moves it before that line), misplaced (inside a
+  nested shell block of a valid hook file, naming that `instrukt hooks install`
+  moves it to top level), unparseable (shell syntax in the hook file could not
+  be parsed), or absent.
 <!-- /planned-change:hook-early-exit-shadowing -->
 - Reports each section's last run outcome, including a refused sync. The
   outcome belongs to the repository and all its worktrees, and is read

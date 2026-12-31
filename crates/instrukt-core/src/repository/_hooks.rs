@@ -73,7 +73,10 @@ pub enum SectionStatus {
         line: usize,
         kind: EarlyExit,
     },
-    /// Shell syntax before the section could not be parsed, so reachability
+    /// The section sits inside a nested shell block (such as an `if` branch)
+    /// in an otherwise valid shell hook file rather than at top level.
+    Misplaced,
+    /// Shell syntax in the hook file could not be parsed, so reachability
     /// cannot be verified.
     Unparseable {
         reason: String,
@@ -111,8 +114,8 @@ pub struct HooksStatus {
 
 impl HooksStatus {
     /// Whether every hook in use has a current, reachable, executable instrukt
-    /// section. Empty, absent, outdated, shadowed, unparseable, damaged, or
-    /// non-executable sections fail this check.
+    /// section. Empty, absent, outdated, shadowed, misplaced, unparseable,
+    /// damaged, or non-executable sections fail this check.
     pub fn all_current_and_executable(&self) -> bool {
         !self.hooks.is_empty()
             && self
@@ -288,6 +291,7 @@ pub fn hooks_status(home: &Home, cwd: &Path) -> Result<HooksStatus, RepositoryEr
                     line: site.line,
                     kind: site.kind,
                 },
+                Ok(SectionState::Misplaced) => SectionStatus::Misplaced,
                 Ok(SectionState::Unparseable { reason }) => SectionStatus::Unparseable { reason },
                 Ok(SectionState::Absent) => SectionStatus::Absent,
                 Err(err) => SectionStatus::Damaged {
@@ -516,6 +520,9 @@ mod tests {
                 false
             )])
             .all_current_and_executable()
+        );
+        assert!(
+            !status_with(vec![hook(SectionStatus::Misplaced, false)]).all_current_and_executable()
         );
         assert!(
             !status_with(vec![hook(

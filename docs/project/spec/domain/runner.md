@@ -1863,8 +1863,8 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
 <!-- change:hook-early-exit-shadowing -->
   - Checkout eligibility distinguishes an absent or unrelated registration
     (published-only), a present matching checkout whose required hooks are
-    absent, outdated, shadowed, unparseable, damaged, or non-executable (hooks
-    blocked), and an unreadable matching checkout. Scanning scans every
+    absent, outdated, shadowed, misplaced, unparseable, damaged, or
+    non-executable (hooks blocked), and an unreadable matching checkout. Scanning scans every
     admitted project: any eligible matching checkout wins; otherwise a known
     hook obstruction takes precedence over an unreadable secondary checkout.
     When a host has no Rust toolchain, a hook-blocked checkout still remains

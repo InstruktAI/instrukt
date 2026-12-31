@@ -87,8 +87,8 @@ standing `installation-inspector` agent on that machine.
 - **Present checkout with ineligible hooks:** on an `edge` host with a Rust
   toolchain and a present registered local `instrukt` checkout that fails
   local-build eligibility solely because one or more required hook sections
-  are absent, outdated, shadowed, unparseable, damaged, or non-executable,
-  self-update does not silently treat the host as checkout-less. It makes no
+  are absent, outdated, shadowed, misplaced, unparseable, damaged, or
+  non-executable, self-update does not silently treat the host as checkout-less. It makes no
   canonical Git fetch, leaves the checkout working tree untouched, surfaces
   the condition as a local `install` obstruction in local update standing
   (naming the affected hooks, their state, and the repair remedy including

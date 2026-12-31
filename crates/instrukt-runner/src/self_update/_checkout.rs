@@ -154,6 +154,10 @@ pub(crate) fn format_ineligible_hooks_reason(slug: &ProjectSlug, status: &HooksS
                 states.push("shadowed");
                 needs_install = true;
             }
+            SectionStatus::Misplaced => {
+                states.push("misplaced");
+                needs_install = true;
+            }
             SectionStatus::Unparseable { .. } => {
                 states.push("unparseable");
                 has_unparseable = true;
@@ -808,6 +812,18 @@ mod tests {
         assert!(shadowed.contains("pre-push: shadowed"), "{shadowed}");
         assert!(shadowed.contains("instrukt hooks install"), "{shadowed}");
         assert!(!shadowed.contains("/private/machine"), "{shadowed}");
+
+        let misplaced = format_ineligible_hooks_reason(
+            &slug,
+            &make_status(
+                false,
+                vec![make_hook(Hook::PreCommit, SectionStatus::Misplaced, false)],
+            ),
+        );
+        assert!(misplaced.contains("pre-commit: misplaced"), "{misplaced}");
+        assert!(misplaced.contains("instrukt hooks install"), "{misplaced}");
+        assert!(!misplaced.contains("syntax"), "{misplaced}");
+        assert!(!misplaced.contains("/private/machine"), "{misplaced}");
 
         let unparseable = format_ineligible_hooks_reason(
             &slug,

@@ -317,8 +317,8 @@ enum HooksCommand {
     /// the files themselves remain.
     Remove,
     /// Per hook: the hooks directory, whether the section is current,
-    /// outdated, shadowed, unparseable or absent (with the line to give a
-    /// hook manager), and the last run's outcome.
+    /// outdated, shadowed, misplaced, unparseable or absent (with the line to
+    /// give a hook manager), and the last run's outcome.
     Status,
     /// What a section calls: pre-commit stages the repository's generated
     /// root `AGENTS.md`, the removal of renderings left below it, and a
@@ -454,8 +454,11 @@ fn status(ctx: &mut Ctx) -> anyhow::Result<()> {
                     "shadowed: line {line} {what} before the instrukt section; `instrukt hooks install` moves it before that line"
                 )
             }
+            SectionStatus::Misplaced => {
+                "misplaced: the instrukt section is inside a nested shell block; `instrukt hooks install` moves it to top level".to_owned()
+            }
             SectionStatus::Unparseable { reason } => format!(
-                "unparseable: shell syntax before the instrukt section could not be parsed ({reason})"
+                "unparseable: shell syntax could not be parsed ({reason})"
             ),
             SectionStatus::Absent => "absent".to_owned(),
             SectionStatus::Damaged { reason } => format!("damaged: {reason}"),

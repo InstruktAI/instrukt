@@ -233,10 +233,11 @@ runner (`project/instrukt/spec/domain/runner`,
     blocks), never inside a conditional branch, loop, `case` arm, function,
     subshell, heredoc or multi-line string. An existing section preceded by an
     unconditionally terminating statement is reported as shadowed rather than
-    current, a shell file whose prefix cannot be parsed is reported as
-    unparseable rather than current, and `instrukt hooks install` relocates a
-    shadowed or misplaced section without altering any byte outside instrukt's
-    section.
+    current, one sitting inside a nested block of a valid shell file is
+    reported as misplaced rather than current, a shell file that cannot be
+    parsed as a whole is reported as unparseable rather than current, and
+    `instrukt hooks install` relocates a shadowed or misplaced section without
+    altering any byte outside instrukt's section.
 <!-- /planned:hook-early-exit-shadowing -->
 - **Identifier:** the hook name within the repository's hooks directory.
 <!-- planned-change:hook-early-exit-shadowing -->
@@ -247,8 +248,9 @@ runner (`project/instrukt/spec/domain/runner`,
 - **Lifecycle:** written by `instrukt hooks install` or `instrukt init`;
   relocated by `instrukt hooks install` when shadowed or misplaced inside a
   nested block; removed by `instrukt hooks remove`; shadowed by an earlier
-  unconditionally terminating statement, rendered unparseable, or lost when a
-  hook manager regenerates the file, all reported by `instrukt hooks status`.
+  unconditionally terminating statement, misplaced inside a nested block,
+  unparseable, or lost when a hook manager regenerates the file, all reported
+  by `instrukt hooks status`.
 <!-- /planned-change:hook-early-exit-shadowing -->
 
 #### Adoption (aggregate)

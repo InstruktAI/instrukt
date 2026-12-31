@@ -86,6 +86,7 @@ pub enum SectionState {
     Current,
     Outdated,
     Shadowed(EarlyExitSite),
+    Misplaced,
     Unparseable { reason: String },
     Absent,
 }
@@ -121,6 +122,10 @@ pub(crate) fn state(text: &str, hook: Hook) -> Result<SectionState, SectionError
                     Ok(Some(site)) => return Ok(SectionState::Shadowed(site)),
                     Ok(None) => {}
                     Err(err) => {
+                        let stripped = remove_span(text, span);
+                        if first_install_barrier(&stripped).is_ok() {
+                            return Ok(SectionState::Misplaced);
+                        }
                         return Ok(SectionState::Unparseable {
                             reason: err.to_string(),
                         });
@@ -563,10 +568,10 @@ mod tests {
             1,
         );
         assert_ne!(misplaced, pre_commit_hook);
-        assert!(matches!(
+        assert_eq!(
             state(&misplaced, Hook::PreCommit).unwrap(),
-            SectionState::Unparseable { .. }
-        ));
+            SectionState::Misplaced
+        );
         let Installed::Relocated { text, before } = install(&misplaced, Hook::PreCommit).unwrap()
         else {
             panic!("expected misplaced section to be relocated before `if`");

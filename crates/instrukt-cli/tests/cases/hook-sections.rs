@@ -718,4 +718,27 @@ fn pre_commit_style_exhaustive_if_places_section_before_if_and_runs_both_hooks()
         std::fs::read_to_string(&post_commit).unwrap(),
         pre_commit_style
     );
+
+    // A legacy section previously placed inside the `if` branch is reported as
+    // misplaced (not unparseable) by `hooks status` and relocated to top level
+    // by `hooks install`.
+    let misplaced = pre_commit_style.replacen(
+        "exec /nonexistent/venv/python",
+        "# >>> instrukt >>>\ninstrukt hooks run post-commit \"$@\" || true\n# <<< instrukt <<<\nexec /nonexistent/venv/python",
+        1,
+    );
+    assert_ne!(misplaced, pre_commit_style);
+    write_hook(&post_commit, &misplaced, 0o755);
+    insta::assert_snapshot!("status-misplaced-section", hooks_status(&env, &repo));
+    env.run(repo.path(), ["hooks", "install"]).success();
+    let relocated = std::fs::read_to_string(&post_commit).unwrap();
+    assert!(
+        relocated.find("# >>> instrukt >>>").unwrap() < relocated.find("if [ -x").unwrap(),
+        "misplaced section relocated before `if`:\n{relocated}"
+    );
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(
+        std::fs::read_to_string(&post_commit).unwrap(),
+        pre_commit_style
+    );
 }
