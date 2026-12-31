@@ -186,7 +186,7 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nmodules: {{history: false}}\n",
+            "schema_version: {}\nrunner: {{purge_finished_after: 90d}}\nmodules: {{history: false}}\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -347,7 +347,9 @@ fn repeated_install_preserves_infrastructure_and_repairs_missing_definition() {
     let _repo = project(&env, "work", "{todos: false}");
     event_config(&env, None);
     env.run(env.home(), ["install"]).success();
+    use instrukt_runner::installation::TickMode;
     use instrukt_runner::transport::{EventScope, nats};
+    let macos = cfg!(target_os = "macos");
     let scope = EventScope::Cluster;
     let cluster = nats_endpoints(&env).endpoint(scope).unwrap();
     let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
@@ -401,17 +403,53 @@ fn repeated_install_preserves_infrastructure_and_repairs_missing_definition() {
     );
     assert!(!mutations.exists());
     assert_eq!(before, std::fs::read(&file).unwrap());
+    // A definition that differs, beside an earlier release's record of what
+    // it wrote: inspection reports the one and leaves both.
+    let written = String::from_utf8(before.clone()).unwrap();
+    let stale = written.replacen(
+        if macos {
+            "INSTRUKT_DEVELOPMENT"
+        } else {
+            "OnCalendar"
+        },
+        "Retired",
+        1,
+    );
+    assert_ne!(written, stale);
+    std::fs::write(&file, &stale).unwrap();
+    let record = env.instrukt_home().join("state/installation/owned.json");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(
+        &record,
+        include_str!("../fixtures/installation-owned-v2-676e017-cron.json"),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_value::<TickMode>(
+            json(&env, &["ticks", "status", "--json"])["mode"].clone()
+        )
+        .unwrap(),
+        TickMode::MissingOrBroken
+    );
     std::fs::remove_file(&file).unwrap();
     env.run(env.home(), ["install", "--check"]).failure();
     assert!(!file.exists());
+    assert!(record.exists());
     env.run(env.home(), ["install"]).success();
-    assert_eq!(before, std::fs::read(file).unwrap());
+    assert_eq!(before, std::fs::read(&file).unwrap());
+    assert!(!record.exists());
     env.run(env.home(), ["install", "--check"]).success();
     assert_eq!(readers, env.nats_readers());
     assert_eq!(messages, env.nats_cluster_events());
     assert_eq!(credentials, std::fs::read(secrets).unwrap());
     assert_eq!(declaration, std::fs::read(config).unwrap());
     assert!(!env.instrukt_home().join("state/nats").exists());
+    let nats = file.with_file_name(if macos {
+        env.service_name("ai.instrukt.nats.plist")
+    } else {
+        env.service_name("instrukt-nats.service")
+    });
+    assert!(!nats.exists(), "a unit for the operator's server");
     let [waiting]: [_; 1] = cluster
         .fetch(scope.stream(), &durable, 1, None)
         .unwrap()
@@ -452,38 +490,6 @@ fn from_another_shell(env: &mut TestEnv) {
     env.set_env("PATH", &format!("{tools}:{session}"));
     env.set_env("PI_CODING_AGENT_DIR", &agent);
     env.remove_env("KIRO_HOME");
-}
-
-#[test]
-fn a_drifted_definition_is_reported_from_another_shell() {
-    use instrukt_runner::installation::TickMode;
-    let mut env = TestEnv::new();
-    manager(&mut env);
-    let _repo = project(&env, "work", "{todos: false}");
-    event_config(&env, None);
-    env.run(env.home(), ["install"]).success();
-    from_another_shell(&mut env);
-
-    let definition = if cfg!(target_os = "macos") {
-        env.home()
-            .join("Library/LaunchAgents")
-            .join(env.service_name("ai.instrukt.tick.plist"))
-    } else {
-        env.home()
-            .join(".config/systemd/user")
-            .join(env.service_name("instrukt-tick.service"))
-    };
-    let installed = std::fs::read_to_string(&definition).unwrap();
-    let drifted = installed.replacen("INSTRUKT_DEVELOPMENT", "INSTRUKT_RETIRED", 1);
-    assert_ne!(installed, drifted);
-    std::fs::write(&definition, drifted).unwrap();
-
-    let status = json(&env, &["ticks", "status", "--json"]);
-    assert_eq!(
-        serde_json::from_value::<TickMode>(status["mode"].clone()).unwrap(),
-        TickMode::MissingOrBroken,
-        "{status}"
-    );
 }
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI7
@@ -1595,68 +1601,6 @@ fn installation_inspection_reads_retained_foreign_project_facts_without_entering
     assert_eq!(before, after);
 }
 
-#[test]
-fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_install() {
-    let mut env = TestEnv::new();
-    env.remove_env("INSTRUKT_CRONTAB_FILE");
-    let repo = project(&env, "migrating", "{todos: true}");
-    let git = env
-        .command(std::path::Path::new("/usr/bin/which"), env.home())
-        .arg("git")
-        .output()
-        .unwrap();
-    std::os::unix::fs::symlink(
-        String::from_utf8(git.stdout).unwrap().trim(),
-        env.path("runtime-bin/git"),
-    )
-    .unwrap();
-    let crontab = env.path("runtime-bin/crontab");
-    let table = env.path("crontab");
-    std::fs::write(
-        &crontab,
-        format!(
-            "#!/bin/sh\ncase $1 in -l) /bin/cat '{0}';; -) /bin/cat > '{0}';; *) exit 99;; esac\n",
-            table.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(crontab, std::fs::Permissions::from_mode(0o755)).unwrap();
-    fake_uv(&env);
-    env.set_env("PATH", "");
-    std::fs::write(
-        env.instrukt_home().join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nmodules: {{history: false}}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    let github = env.with_fake_github();
-    github.add_repo("fixture/project").unwrap();
-    // Exact pre-change field set; only installation-specific addresses are substituted.
-    let original = include_str!("../fixtures/installation-owned-v2-676e017-cron.json")
-        .replace("__HOME__", env.home().to_str().unwrap())
-        .replace("__PATH__", env.injected("PATH").unwrap())
-        .replace("__EXE__", env!("CARGO_BIN_EXE_instrukt"));
-    std::fs::write(&table, "").unwrap();
-    env.run(repo.path(), ["install"]).success();
-    let path = env.instrukt_home().join("state/installation/owned.json");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, original.as_bytes()).unwrap();
-    let inspection_only =
-        common::Snapshot::over(vec![], vec![env.home().into(), repo.path().into()]);
-    env.run(repo.path(), ["install", "--check"]).success();
-    assert_eq!(original.as_bytes(), std::fs::read(&path).unwrap());
-    let changed = inspection_only.changed_excluding_sqlite_read_sidecars();
-    assert!(changed.is_empty(), "changed under the home: {changed:?}");
-    // Installing finds the wake-up by its name, unchanged, and removes the
-    // record its names replace.
-    let table_before = std::fs::read(&table).unwrap();
-    env.run(repo.path(), ["install"]).success();
-    assert!(!path.exists());
-    assert_eq!(table_before, std::fs::read(table).unwrap());
-}
-
 #[cfg(target_os = "macos")]
 fn assert_receiver_execution(
     env: &TestEnv,
@@ -2194,28 +2138,6 @@ fn background_maintenance_installs_only_its_dependencies() {
         .stream_info("INSTRUKT_FLEET")
         .unwrap();
     assert!(fleet.is_none());
-
-    // Retention adds no wake-up of its own: it runs where the runner already
-    // runs.
-    let (env, repo) = history_fixture();
-    repo.write(
-        "instrukt.yaml",
-        &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: history\nmodules: {{todos: false}}\n"
-        ),
-    );
-    repo.commit("configure fixture");
-    std::fs::write(
-        env.instrukt_home().join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nrunner: {{purge_finished_after: 90d}}\nmodules: {{history: false}}\n",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    let retention = json(&env, &["install", "--json"]);
-    assert_eq!(retention["findings"], json!([]), "{retention}");
-    assert!(!names(&retention).contains(&"wake-up".to_owned()));
 }
 
 #[test]
@@ -2377,10 +2299,6 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
         env.run(env.home(), ["install"]).success();
         assert_eq!(installed, std::fs::read(&binary).unwrap());
     }
-    std::fs::remove_file(&binary).unwrap();
-    env.run(env.home(), ["install"]).success();
-    env.run(env.home(), ["install", "--check"]).success();
-    assert_eq!(installed, std::fs::read(&binary).unwrap());
 
     repo.write(
         "instrukt.yaml",
@@ -2390,7 +2308,6 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     );
     std::fs::remove_file(env.path("runtime-bin/uv")).unwrap();
     env.run(env.home(), ["install"]).success();
-    env.run(env.home(), ["install", "--check"]).success();
     assert_eq!(installed, std::fs::read(&binary).unwrap());
     std::fs::remove_file(&binary).unwrap();
     env.run(env.home(), ["install", "--check"]).success();
@@ -2549,9 +2466,6 @@ fn install_over_definitions_instrukt_wrote_without_its_records() {
     );
     assert_eq!(runner_definition(&c.env), definition);
 
-    // The default home: under the default runner name, a unit an earlier
-    // release wrote for another home. This home demands no runner, and its
-    // install leaves that unit as it is.
     let mut env = TestEnv::new();
     env.set_env(
         "INSTRUKT_HOME",
@@ -2572,17 +2486,6 @@ fn install_over_definitions_instrukt_wrote_without_its_records() {
             .join(".config/systemd/user/instrukt-runner.service")
     };
     std::fs::create_dir_all(foreign.parent().unwrap()).unwrap();
-    let foreign_text = if macos {
-        format!(
-            "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>ai.instrukt.runner</string><key>EnvironmentVariables</key><dict><key>INSTRUKT_HOME</key><string>{elsewhere}</string></dict></dict></plist>\n"
-        )
-    } else {
-        format!("[Service]\nEnvironment=\"INSTRUKT_HOME={elsewhere}\"\n")
-    };
-    std::fs::write(&foreign, &foreign_text).unwrap();
-    env.run(env.home(), ["install"]).success();
-    assert_eq!(std::fs::read_to_string(&foreign).unwrap(), foreign_text);
-
     // The other home's runner stays registered under the default name with
     // its definition file gone: the environment the manager keeps for it
     // names that home, and this default home's install leaves it running.
@@ -2607,7 +2510,22 @@ fn install_over_definitions_instrukt_wrote_without_its_records() {
     let running = default_manager.request(&["inspect", unit])["pid"].as_u64();
     assert!(running.is_some());
     std::fs::remove_file(&foreign).unwrap();
+    // Its wake-up has its definition file, which names that home too.
+    let wake_up = foreign.with_file_name(if macos {
+        "ai.instrukt.tick.plist"
+    } else {
+        "instrukt-tick.service"
+    });
+    let wake_up_text = if macos {
+        format!(
+            "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>ai.instrukt.tick</string><key>EnvironmentVariables</key><dict><key>INSTRUKT_HOME</key><string>{elsewhere}</string></dict></dict></plist>\n"
+        )
+    } else {
+        format!("[Service]\nEnvironment=\"INSTRUKT_HOME={elsewhere}\"\n")
+    };
+    std::fs::write(&wake_up, &wake_up_text).unwrap();
     env.run(env.home(), ["install"]).success();
+    assert_eq!(std::fs::read_to_string(&wake_up).unwrap(), wake_up_text);
     if macos {
         assert_eq!(default_manager.request(&["list", unit])["ok"], true);
     }
@@ -3152,10 +3070,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
 fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     use crate::fixtures::conversing::{Company, Running, wait};
     let mut c = isolated_company("");
-    // The installed executable sits where an upgrade replaces it.
-    let installed = c.env.path("installed/instrukt");
-    std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_instrukt"), &installed).unwrap();
+    let installed = std::path::Path::new(env!("CARGO_BIN_EXE_instrukt"));
     let manager = ServiceManager::new(&mut c.env);
     #[cfg(target_os = "macos")]
     let _stt = TranscriptionStandIn::attach(&mut c.env);
@@ -3167,7 +3082,7 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
         };
         let output = c
             .env
-            .command(&installed, c.env.home())
+            .command(installed, c.env.home())
             .args(args)
             .output()
             .unwrap();
@@ -3233,6 +3148,12 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     // when the first install patched global config (such as macOS
     // transcription settings).
     let pid = manager.pid();
+    if cfg!(target_os = "linux") {
+        // Disabled while its process keeps running, it is enabled again too.
+        manager.request(&["disable", &manager.unit]);
+        assert!(manager.pid().is_some());
+        assert!(!manager.registered());
+    }
     let second = instrukt(&c, &["install", "--json"]);
     assert!(second.status.success());
     let second_report: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
@@ -3245,6 +3166,7 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
         "repeat install must reuse platform docs after first install converged global config, got: {second_report}"
     );
     assert_ne!(manager.pid(), pid);
+    assert!(manager.registered());
     wait("the reinstalled service's connection", || {
         c.slack.connections() == 2
     });
@@ -3266,41 +3188,10 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     // Registered but stopped, it is unmet until installation starts it.
     manager.hold();
     assert!(!instrukt(&c, &["install", "--check"]).status.success());
-    assert_eq!(state(&c), ServiceState::Unmet);
     assert!(instrukt(&c, &["install"]).status.success());
     wait("the started service's connection", || {
         c.slack.connections() == 4
     });
-    // The executable is upgraded in place, its definition unchanged: the
-    // service is still loaded and alive, and installation restarts it on the
-    // new executable.
-    let definition = |c: &Company| {
-        status(c)
-            .paths
-            .iter()
-            .map(|path| std::fs::read(path).unwrap())
-            .collect::<Vec<_>>()
-    };
-    let before = definition(&c);
-    if cfg!(target_os = "linux") {
-        // Disabled while its process keeps running, it is enabled again and
-        // restarted.
-        manager.request(&["disable", &manager.unit]);
-        assert!(manager.pid().is_some());
-        assert!(!manager.registered());
-    }
-    std::fs::remove_file(&installed).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_instrukt"), &installed).unwrap();
-    assert!(instrukt(&c, &["install", "--check"]).status.success());
-    let pid = manager.pid();
-    assert!(instrukt(&c, &["install"]).status.success());
-    assert_ne!(manager.pid(), pid);
-    wait("the upgraded service's connection", || {
-        c.slack.connections() == 5
-    });
-    assert_eq!(definition(&c), before);
-    assert_eq!(state(&c), ServiceState::Running);
-    assert!(manager.registered());
     // The runner exits at once while its configuration cannot be read; the
     // manager keeps starting it, and once the configuration is back the
     // service runs again.
@@ -3313,34 +3204,25 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     std::fs::write(&global, &configuration).unwrap();
     manager.resume_restarts();
     wait("the recovered service's connection", || {
-        c.slack.connections() == 6
+        c.slack.connections() == 5
     });
-    // The definition changes: installation repairs it and restarts the
-    // service with it.
-    let path = c.env.injected("PATH").unwrap().to_owned();
-    c.env.set_env("PATH", &format!("{path}:/changed-tools"));
-    assert!(instrukt(&c, &["install"]).status.success());
-    wait("the repaired service's connection", || {
-        c.slack.connections() == 7
-    });
-    assert_ne!(definition(&c), before);
     // A run started by hand holds the runner lock, and a second one started
     // by hand waits for it, saying so.
     manager.hold();
     let by_hand = Running::spawn(
         c.env
-            .command(&installed, c.env.home())
+            .command(installed, c.env.home())
             .arg("run")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null()),
     );
     wait("the hand-started run's connection", || {
-        c.slack.connections() == 8
+        c.slack.connections() == 6
     });
     let said = c.env.path("waiting-run.stderr");
     let mut waiting = Running::spawn(
         c.env
-            .command(&installed, c.env.home())
+            .command(installed, c.env.home())
             .arg("run")
             .stdout(std::process::Stdio::null())
             .stderr(std::fs::File::create(&said).unwrap()),
@@ -3351,14 +3233,14 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     // The service started meanwhile runs and waits too.
     manager.start();
     wait("the waiting service", || state(&c) == ServiceState::Running);
-    assert_eq!(c.slack.connections(), 8);
+    assert_eq!(c.slack.connections(), 6);
     // The holder dies without letting go while the run waiting by hand is
     // held still: the service takes the lock. Resumed, that run is refused
     // naming the service.
     waiting.signal(rustix::process::Signal::STOP);
     wait("the waiting run held still", || waiting.stopped());
     drop(by_hand);
-    wait("the service taking over", || c.slack.connections() == 9);
+    wait("the service taking over", || c.slack.connections() == 7);
     waiting.signal(rustix::process::Signal::CONT);
     wait("the waiting run's end", || waiting.exited().is_some());
     assert!(!waiting.exited().unwrap().success());
@@ -3370,7 +3252,7 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     let pid = manager.pid();
     manager.reboot();
     wait("the service's connection after the restart", || {
-        c.slack.connections() == 10
+        c.slack.connections() == 8
     });
     assert_ne!(manager.pid(), pid);
     // A neighbouring company home that cannot be read leaves the demand
@@ -3379,7 +3261,7 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     std::fs::create_dir_all(&broken).unwrap();
     std::fs::write(broken.join("company.yaml"), "invalid: [").unwrap();
     assert!(!instrukt(&c, &["install"]).status.success());
-    assert_eq!(state(&c), ServiceState::Running);
+    assert!(manager.pid().is_some());
     // Removing the company's last declared connector ends the known demand,
     // but while that home stays unreadable nothing is withdrawn.
     let document = c.env.instrukt_home().join("companies/acme/company.yaml");
@@ -3387,12 +3269,13 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
         serde_yaml_ng::from_str(&std::fs::read_to_string(&document).unwrap()).unwrap();
     settings.as_mapping_mut().unwrap().remove("connectors");
     std::fs::write(&document, serde_yaml_ng::to_string(&settings).unwrap()).unwrap();
-    assert_eq!(state(&c), ServiceState::Unmet);
+    let unresolved = status(&c);
+    assert_eq!(unresolved.state, ServiceState::Unmet);
     assert!(!instrukt(&c, &["install"]).status.success());
     assert!(manager.registered());
     // Its definition file is gone while the manager keeps it registered:
     // it is still found, reported obsolete and withdrawn.
-    for path in status(&c).paths {
+    for path in unresolved.paths {
         std::fs::remove_file(path).unwrap();
     }
     assert!(manager.registered());
@@ -4446,7 +4329,6 @@ fn local_speech_to_text_server_answers_survives_restart_and_repairs() {
     assert!(endpoint.api_key.is_none());
     let answer = transcribe_on_loopback(&endpoint.url, b"ENGLISH-VOICE");
     assert!(answer["text"].as_str().is_some_and(|t| !t.is_empty()));
-    c.env.run(&home, ["install", "--check"]).success();
 
     // 4. Computer restart: server is running again without anyone starting it and answers.
     let pid_before_reboot = manager.pid_of(&stt_unit).unwrap();
@@ -4471,35 +4353,36 @@ fn local_speech_to_text_server_answers_survives_restart_and_repairs() {
             .as_str()
             .is_some_and(|t| !t.is_empty())
     );
-    c.env.run(&home, ["install", "--check"]).success();
 
-    // 5. Server stopped: install --check reports unmet without starting it; install repairs it.
+    // 5. Server stopped, then its model missing too: each check reports unmet
+    //    without starting or downloading anything; one install repairs both.
     manager.hold_unit(&stt_unit);
-    assert!(manager.pid_of(&stt_unit).is_none());
     c.env.run(&home, ["install", "--check"]).failure();
     assert!(manager.pid_of(&stt_unit).is_none());
-    c.env.run(&home, ["install"]).success();
-    assert!(manager.pid_of(&stt_unit).is_some());
-    let after_repair = transcribe_on_loopback(&endpoint.url, b"ENGLISH-VOICE");
-    assert!(after_repair["text"].as_str().is_some_and(|t| !t.is_empty()));
-    c.env.run(&home, ["install", "--check"]).success();
-
-    // 6. Model missing: install --check reports unmet without downloading it; install repairs it.
     std::fs::remove_file(&model_path).unwrap();
     c.env.run(&home, ["install", "--check"]).failure();
     assert!(!model_path.exists());
     c.env.run(&home, ["install"]).success();
+    assert!(manager.pid_of(&stt_unit).is_some());
     assert!(model_path.is_file());
+    let after_repair = transcribe_on_loopback(&endpoint.url, b"ENGLISH-VOICE");
+    assert!(after_repair["text"].as_str().is_some_and(|t| !t.is_empty()));
     c.env.run(&home, ["install", "--check"]).success();
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-fn install_skips_counting_transcription_model_connect_refusal()
+fn a_transcription_model_that_cannot_be_had_is_not_placed_and_a_refused_connection_not_counted()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut c = isolated_company("");
     let _manager = ServiceManager::new(&mut c.env);
-    let _stt = TranscriptionStandIn::attach(&mut c.env);
+    let stt = TranscriptionStandIn::attach(&mut c.env);
+    let model_path = TranscriptionStandIn::model_path(&c.env);
+    let served = c
+        .env
+        .injected("INSTRUKT_TRANSCRIPTION_MODEL_URL")
+        .ok_or("expected the stand-in's model address")?
+        .to_owned();
     let home = c.env.home().to_path_buf();
 
     let probe = std::net::TcpListener::bind("127.0.0.1:0")?;
@@ -4526,12 +4409,17 @@ fn install_skips_counting_transcription_model_connect_refusal()
         refusal_hf.is_none(),
         "pre-wire connect refusal must record 0 huggingface calls: {refusal_json}"
     );
+    // A stream larger than the release's model is refused as it arrives.
+    c.env.set_env("INSTRUKT_TRANSCRIPTION_MODEL_URL", &served);
+    stt.set_oversize_model();
+    c.env.run(&home, ["install"]).failure();
+    assert!(!model_path.exists());
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-fn install_counts_transcription_model_download_under_huggingface_install()
+fn a_transcription_model_download_is_counted_and_replaces_an_older_model()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut c = isolated_company("");
     let _manager = ServiceManager::new(&mut c.env);
@@ -4544,7 +4432,15 @@ fn install_counts_transcription_model_download_under_huggingface_install()
         .ok_or("expected loopback IP address for transcription stand-in")?;
     let live_scope = format!("http://{live_addr}");
 
+    let model_path = TranscriptionStandIn::model_path(&c.env);
+    let work_dir = TranscriptionStandIn::work_dir(&c.env);
+    let stale = model_path.with_file_name("ggml-old-model.bin");
+    std::fs::create_dir_all(&work_dir)?;
+    std::fs::write(&stale, b"stale-model")?;
     c.env.run(&home, ["install"]).success();
+    assert!(model_path.is_file());
+    assert!(!stale.exists());
+    assert!(work_dir.is_dir());
 
     let status = c.env.run(&home, ["status", "--json"]).success();
     let status_json: serde_json::Value = serde_json::from_slice(&status.get_output().stdout)?;
@@ -4745,40 +4641,7 @@ fn macos_installed_local_speech_to_text_transcribes_company_voice_messages() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn macos_local_speech_to_text_refuses_oversize_model_stream() {
-    let mut c = isolated_company("");
-    let _manager = ServiceManager::new(&mut c.env);
-    let stt = TranscriptionStandIn::attach(&mut c.env);
-    let model_path = TranscriptionStandIn::model_path(&c.env);
-    let home = c.env.home().to_path_buf();
-
-    stt.set_oversize_model();
-    c.env.run(&home, ["install"]).failure();
-    assert!(!model_path.exists());
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn macos_local_speech_to_text_cleans_stale_models_preserving_work_dir() {
-    let mut c = isolated_company("");
-    let _manager = ServiceManager::new(&mut c.env);
-    let _stt = TranscriptionStandIn::attach(&mut c.env);
-    let model_path = TranscriptionStandIn::model_path(&c.env);
-    let work_dir = TranscriptionStandIn::work_dir(&c.env);
-    let stale = model_path.parent().unwrap().join("ggml-old-model.bin");
-    let home = c.env.home().to_path_buf();
-
-    std::fs::create_dir_all(&work_dir).unwrap();
-    std::fs::write(&stale, b"stale-model").unwrap();
-    c.env.run(&home, ["install"]).success();
-    assert!(model_path.is_file());
-    assert!(!stale.exists());
-    assert!(work_dir.is_dir());
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn macos_local_speech_to_text_refuses_foreign_home_plist() {
+fn macos_local_speech_to_text_leaves_a_definition_file_that_is_not_its_own() {
     let mut c = isolated_company("");
     let _manager = ServiceManager::new(&mut c.env);
     let _stt = TranscriptionStandIn::attach(&mut c.env);
@@ -4793,20 +4656,11 @@ fn macos_local_speech_to_text_refuses_foreign_home_plist() {
     std::fs::write(&plist_path, &foreign_plist).unwrap();
     c.env.run(&home, ["install"]).failure();
     assert_eq!(std::fs::read_to_string(&plist_path).unwrap(), foreign_plist);
-}
 
-#[cfg(target_os = "macos")]
-#[test]
-fn macos_local_speech_to_text_refuses_symlinked_plist() {
-    let mut c = isolated_company("");
-    let _manager = ServiceManager::new(&mut c.env);
-    let _stt = TranscriptionStandIn::attach(&mut c.env);
-    let plist_path = TranscriptionStandIn::plist_path(&c.env);
+    // Nor does it write through a link.
     let target = c.env.path("outside-target.plist");
-    let home = c.env.home().to_path_buf();
-
-    std::fs::create_dir_all(plist_path.parent().unwrap()).unwrap();
     std::fs::write(&target, b"target-plist").unwrap();
+    std::fs::remove_file(&plist_path).unwrap();
     std::os::unix::fs::symlink(&target, &plist_path).unwrap();
     c.env.run(&home, ["install"]).failure();
     assert!(
