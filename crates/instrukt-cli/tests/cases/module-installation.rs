@@ -479,6 +479,27 @@ fn a_working_installation_checks_the_same_from_another_shell() {
         "{status}"
     );
     env.run(env.home(), ["install", "--check"]).success();
+
+    // A definition that really differs is still reported from there.
+    let definition = if cfg!(target_os = "macos") {
+        env.home()
+            .join("Library/LaunchAgents")
+            .join(env.service_name("ai.instrukt.tick.plist"))
+    } else {
+        env.home()
+            .join(".config/systemd/user")
+            .join(env.service_name("instrukt-tick.service"))
+    };
+    let installed = std::fs::read_to_string(&definition).unwrap();
+    let drifted = installed.replacen("INSTRUKT_DEVELOPMENT", "INSTRUKT_RETIRED", 1);
+    assert_ne!(installed, drifted);
+    std::fs::write(&definition, drifted).unwrap();
+    let status = json(&env, &["ticks", "status", "--json"]);
+    assert_eq!(
+        serde_json::from_value::<TickMode>(status["mode"].clone()).unwrap(),
+        TickMode::MissingOrBroken,
+        "{status}"
+    );
 }
 
 /// Later commands run in a shell whose `PATH` has one more directory, which
@@ -4354,14 +4375,23 @@ fn local_speech_to_text_server_answers_survives_restart_and_repairs() {
             .is_some_and(|t| !t.is_empty())
     );
 
-    // 5. Server stopped, then its model missing too: each check reports unmet
-    //    without starting or downloading anything; one install repairs both.
+    c.env.run(&home, ["install", "--check"]).success();
+
+    // 5. Model missing beside the running server, then the server stopped with
+    //    its model in place: each check reports its own fault unmet without
+    //    downloading or starting anything.
+    let aside = c.env.path("model-aside");
+    std::fs::rename(&model_path, &aside).unwrap();
+    assert!(manager.pid_of(&stt_unit).is_some());
+    c.env.run(&home, ["install", "--check"]).failure();
+    assert!(!model_path.exists());
+    std::fs::rename(&aside, &model_path).unwrap();
     manager.hold_unit(&stt_unit);
     c.env.run(&home, ["install", "--check"]).failure();
     assert!(manager.pid_of(&stt_unit).is_none());
+
+    // 6. With both faults, one install repairs both.
     std::fs::remove_file(&model_path).unwrap();
-    c.env.run(&home, ["install", "--check"]).failure();
-    assert!(!model_path.exists());
     c.env.run(&home, ["install"]).success();
     assert!(manager.pid_of(&stt_unit).is_some());
     assert!(model_path.is_file());
