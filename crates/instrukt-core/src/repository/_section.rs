@@ -29,6 +29,13 @@ fn hook_run_call(hook: Hook) -> String {
 
 /// The whole section for `hook`, markers included, ending in a newline.
 ///
+/// Every section captures the incoming exit status (`instrukt_rc=$?`) and
+/// restores it at the end with `(exit "$instrukt_rc") && true`. Because the
+/// subshell is the left operand of an AND-OR list, POSIX shells preserve the
+/// exact exit code (`0..255`) in `$?` without triggering `set -e`, so a hook
+/// that ends with `exit $?`, bare `exit`, a status check on `$?`, or an
+/// implicit final-command exit keeps the preceding command's result.
+///
 /// Git passes pre-push its ref list on stdin, which every section of the
 /// hook may need. The pre-push section copies it to a temporary file, feeds
 /// that file to the hook run, then restores the hook's stdin from the file
@@ -53,7 +60,9 @@ pub(crate) fn section(hook: Hook) -> String {
         .join("\n"),
         _ => hook_run_line(hook),
     };
-    format!("{SECTION_START}\n{body}\n{SECTION_END}\n")
+    format!(
+        "{SECTION_START}\ninstrukt_rc=$?\n{body}\n(exit \"$instrukt_rc\") && true\n{SECTION_END}\n"
+    )
 }
 
 /// A hook file instrukt creates: an interpreter line and the section.
@@ -527,7 +536,13 @@ mod tests {
     #[test]
     fn a_second_section_is_refused() {
         let twice = format!("{}{}", section(HOOK), section(HOOK));
-        assert_eq!(locate(&twice), Err(SectionError::Duplicate { line: 4 }));
+        assert_eq!(locate(&twice), Err(SectionError::Duplicate { line: 6 }));
+    }
+
+    #[test]
+    fn the_standard_sections_status_restoration_is_not_taken_for_an_early_exit() {
+        assert_eq!(first_install_barrier(&section(HOOK)), Ok(None));
+        assert_eq!(first_shadowing_site(&section(HOOK)), Ok(None));
     }
 
     #[test]

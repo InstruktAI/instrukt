@@ -56,6 +56,12 @@ lint or test hooks; projects keep their own tooling.
   call `instrukt hooks run <hook>`.
 - Never `exec`s a command (never replaces the shell) and never ends the hook,
   so every section after it runs; a redirection-only `exec` is allowed.
+<!-- planned:hook-early-exit-shadowing -->
+- Preserves the preceding command's exit status `$?` across the section
+  without ending the hook under `set -e` or `set -u`, so an ending or guard
+  that reads `$?` (`exit $?`, bare `exit`, conditional branches on `$?`, or an
+  implicit final exit) keeps the exact result of the developer's own commands.
+<!-- /planned:hook-early-exit-shadowing -->
 - **Pre-push stdin.** Git passes pre-push its ref list on stdin, which every
   section of the hook may need. The pre-push section copies stdin to a
   temporary file, runs `instrukt hooks run pre-push` with that file on its

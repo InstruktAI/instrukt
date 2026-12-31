@@ -226,6 +226,10 @@ runner (`project/instrukt/spec/domain/runner`,
   - A section never fails the git operation. The `pre-commit` section waits
     for its staging; publication triggers remain detached.
 <!-- planned:hook-early-exit-shadowing -->
+  - A section preserves the preceding command's exit status `$?` across the
+    section without ending the hook under `set -e` or `set -u`, so hook endings
+    and guards reading `$?` keep the exact result of the developer's own
+    commands.
   - In a shell hook file, a section is placed at top level before the first
     top-level statement that runs `exec` (excluding redirection-only `exec`,
     functions and subshells) or unconditionally terminates along every path
