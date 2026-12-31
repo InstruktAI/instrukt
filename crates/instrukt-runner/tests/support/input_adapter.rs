@@ -1,4 +1,5 @@
 //! Recording runtime boundary shared by the runner input tests.
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -13,9 +14,16 @@ use instrukt_runtime::{
 };
 use jiff::Timestamp;
 
+/// The runtime project of every session created here.
+const PROJECT: &str = "project-1";
+
 pub(crate) struct StubAdapter {
     pub(crate) realization: DeliveryRealization,
     pub(crate) state: Mutex<SessionState>,
+    /// What reading one session answers instead of `state`; `None` cannot be read.
+    pub(crate) sessions: Mutex<BTreeMap<SessionRef, Option<SessionState>>>,
+    /// The sessions created here, each in [`PROJECT`].
+    created: Mutex<BTreeSet<SessionRef>>,
     observe: Mutex<Result<InputState, ()>>,
     pub(crate) sent: Mutex<Vec<String>>,
     pub(crate) turns: Mutex<Vec<ObservedTurn>>,
@@ -26,6 +34,8 @@ impl StubAdapter {
         Self {
             realization: DeliveryRealization::Queued,
             state: Mutex::new(state),
+            sessions: Mutex::new(BTreeMap::new()),
+            created: Mutex::new(BTreeSet::new()),
             observe: Mutex::new(observe),
             sent: Mutex::new(Vec::new()),
             turns: Mutex::new(Vec::new()),
@@ -66,7 +76,11 @@ impl RuntimeAdapter for StubAdapter {
         request: &RuntimeStart,
         _existing: Option<&SessionRef>,
     ) -> Result<RuntimeStart, instrukt_runtime::RuntimeError> {
-        Ok(request.clone())
+        let mut resolved = request.clone();
+        if let Some(native) = resolved.native_launch.as_mut() {
+            native.project_id = PROJECT.into();
+        }
+        Ok(resolved)
     }
     fn accepted_start(
         &self,
@@ -76,10 +90,20 @@ impl RuntimeAdapter for StubAdapter {
     }
     fn create_thread(
         &self,
-        _request: &RuntimeStart,
+        request: &RuntimeStart,
         _files: &[instrukt_runtime::TurnFile],
     ) -> Result<SessionRef, instrukt_runtime::RuntimeError> {
-        Err(instrukt_runtime::RuntimeError::Refused("unused".into()))
+        let native = request
+            .native_launch
+            .as_ref()
+            .ok_or_else(|| instrukt_runtime::RuntimeError::Refused("no native launch".into()))?;
+        let session = SessionRef::parse(&format!("t3:{}", native.thread_id))
+            .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?;
+        self.created
+            .lock()
+            .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?
+            .insert(session.clone());
+        Ok(session)
     }
     fn verify_start(
         &self,
@@ -171,10 +195,21 @@ impl RuntimeAdapter for StubAdapter {
         Ok(())
     }
     fn read_state(&self, session: &SessionRef) -> Result<Thread, instrukt_runtime::RuntimeError> {
-        let state = *self
-            .state
+        let own = self
+            .sessions
             .lock()
-            .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?;
+            .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?
+            .get(session)
+            .copied();
+        let state = match own {
+            Some(answer) => answer.ok_or_else(|| {
+                instrukt_runtime::RuntimeError::Observation("the runtime is down".into())
+            })?,
+            None => *self
+                .state
+                .lock()
+                .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?,
+        };
         let presence = if state == SessionState::Gone {
             Presence::Absent
         } else {
@@ -188,9 +223,14 @@ impl RuntimeAdapter for StubAdapter {
         let active = turns
             .iter()
             .find(|turn| matches!(turn.state, TurnState::Active { .. }));
+        let created = self
+            .created
+            .lock()
+            .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?
+            .contains(session);
         Ok(Thread {
             session: session.clone(),
-            project_id: None,
+            project_id: created.then(|| PROJECT.into()),
             title: None,
             lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(state, presence, None)?,
             branch: None,
