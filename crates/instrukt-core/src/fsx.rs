@@ -600,13 +600,12 @@ pub(crate) fn walk_error_message(err: &walkdir::Error) -> String {
     }
 }
 
-/// Converts a `walkdir::Error` into an `io::Error` whose `Display` preserves
-/// the underlying OS cause (falling back to `io::Error::other` for symlink
-/// loop errors that carry no `io::Error`).
+/// Converts a `walkdir::Error` into an `io::Error` preserving both its
+/// `io::ErrorKind` and full display text (failing path and underlying OS
+/// cause, or symlink loop description).
 pub(crate) fn walk_error_into_io(err: walkdir::Error) -> io::Error {
-    let fallback = err.to_string();
-    err.into_io_error()
-        .unwrap_or_else(|| io::Error::other(fallback))
+    let kind = err.io_error().map_or(io::ErrorKind::Other, io::Error::kind);
+    io::Error::new(kind, walk_error_message(&err))
 }
 
 #[cfg(test)]
@@ -790,27 +789,77 @@ mod tests {
     }
 
     #[test]
-    fn walk_error_helpers_preserve_underlying_os_cause() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("does-not-exist");
+    fn walk_error_helpers_preserve_failing_path_and_os_cause() {
+        use std::os::unix::fs::PermissionsExt as _;
 
-        let err = walkdir::WalkDir::new(&missing)
+        let dir = tempfile::tempdir().unwrap();
+
+        // Nonexistent root: verifies OS cause and ErrorKind preservation under any UID.
+        let missing = dir.path().join("does-not-exist");
+        let missing_err = walkdir::WalkDir::new(&missing)
             .into_iter()
             .next()
             .unwrap()
             .unwrap_err();
-        let expected_os = err.io_error().unwrap().to_string();
-        let message = walk_error_message(&err);
+        let expected_os = missing_err.io_error().unwrap().to_string();
+        let message = walk_error_message(&missing_err);
         assert!(
-            message.contains(&expected_os),
-            "walk_error_message dropped OS cause `{expected_os}`: `{message}`"
+            message.contains(&missing.display().to_string()) && message.contains(&expected_os),
+            "walk_error_message dropped path or OS cause: `{message}`"
         );
-
-        let io = walk_error_into_io(err);
+        let io = walk_error_into_io(missing_err);
         assert_eq!(io.kind(), io::ErrorKind::NotFound);
         assert!(
-            io.to_string().contains(&expected_os),
-            "walk_error_into_io dropped OS cause `{expected_os}`: `{io}`"
+            io.to_string().contains(&missing.display().to_string())
+                && io.to_string().contains(&expected_os),
+            "walk_error_into_io dropped path or OS cause: `{io}`"
+        );
+
+        // Nested child failure below the walk root: verifies the failing child
+        // path and OS cause survive conversion even when a caller only holds
+        // the converted io::Error.
+        let nested_parent = dir.path().join("nested");
+        let locked = nested_parent.join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let nested_err = walkdir::WalkDir::new(&nested_parent)
+            .into_iter()
+            .find_map(Result::err);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if let Some(err) = nested_err {
+            let child_os = err.io_error().unwrap().to_string();
+            let child_path = locked.display().to_string();
+            let child_msg = walk_error_message(&err);
+            assert!(
+                child_msg.contains(&child_path) && child_msg.contains(&child_os),
+                "nested walk_error_message dropped child path or OS cause: `{child_msg}`"
+            );
+            let child_io = walk_error_into_io(err);
+            assert_eq!(child_io.kind(), io::ErrorKind::PermissionDenied);
+            assert!(
+                child_io.to_string().contains(&child_path)
+                    && child_io.to_string().contains(&child_os),
+                "nested walk_error_into_io dropped child path or OS cause: `{child_io}`"
+            );
+        }
+
+        // Symlink loop below the walk root: works under any UID and preserves the child path.
+        let loop_root = dir.path().join("loop-root");
+        std::fs::create_dir(&loop_root).unwrap();
+        let loop_link = loop_root.join("back");
+        std::os::unix::fs::symlink(&loop_root, &loop_link).unwrap();
+        let loop_err = walkdir::WalkDir::new(&loop_root)
+            .follow_links(true)
+            .into_iter()
+            .find_map(Result::err)
+            .unwrap();
+        let loop_io = walk_error_into_io(loop_err);
+        assert_eq!(loop_io.kind(), io::ErrorKind::Other);
+        assert!(
+            loop_io
+                .to_string()
+                .contains(&loop_link.display().to_string()),
+            "loop walk_error_into_io dropped child path: `{loop_io}`"
         );
     }
 }

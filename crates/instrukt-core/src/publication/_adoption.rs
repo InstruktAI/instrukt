@@ -221,7 +221,7 @@ pub(super) fn holds_files(dir: &Path) -> Result<bool, PublicationError> {
     }
     for entry in walkdir::WalkDir::new(dir) {
         let entry = entry.map_err(|err| PublicationError::Io {
-            path: dir.to_path_buf(),
+            path: err.path().unwrap_or(dir).to_path_buf(),
             source: crate::fsx::walk_error_into_io(err),
         })?;
         if !entry.file_type().is_dir() {
