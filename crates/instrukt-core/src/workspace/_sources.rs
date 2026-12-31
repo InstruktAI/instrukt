@@ -63,8 +63,8 @@ impl ContentIdentity {
             }
             hasher.update(&buf[..n]);
         }
-        let digest = hasher.finalize();
-        Ok(Self(format!("{SHA256_PREFIX}{digest:x}")))
+        let digest = hex::encode(hasher.finalize());
+        Ok(Self(format!("{SHA256_PREFIX}{digest}")))
     }
 
     pub fn as_str(&self) -> &str {

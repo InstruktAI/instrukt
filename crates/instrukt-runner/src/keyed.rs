@@ -113,8 +113,8 @@ pub(super) fn try_acquire_key_os_lock(
     key: &str,
 ) -> Result<Option<LockGuard>, StateError> {
     use sha2::{Digest, Sha256};
-    let name = Sha256::digest(format!("{runtime}:{key}").as_bytes());
-    let path = home.state_dir().join(format!("runtime-key-{name:x}.lock"));
+    let name = hex::encode(Sha256::digest(format!("{runtime}:{key}").as_bytes()));
+    let path = home.state_dir().join(format!("runtime-key-{name}.lock"));
     LockGuard::try_acquire(&path).map_err(StateError::from)
 }
 
@@ -280,7 +280,7 @@ pub(super) fn native_identity(
     .map_err(|error| {
         SessionsError::Refused(format!("cannot encode native execution scope: {error}"))
     })?;
-    let command_id = format!("instrukt:launch:{:x}", Sha256::digest(&scope));
+    let command_id = format!("instrukt:launch:{}", hex::encode(Sha256::digest(&scope)));
     Ok(crate::runtime::NativeLaunch {
         thread_id: command_id.clone(),
         command_id,
@@ -1591,9 +1591,9 @@ pub fn followup(
     }
     use sha2::{Digest, Sha256};
     let id = format!(
-        "followup:{}:{:x}",
+        "followup:{}:{}",
         assignment.request.key,
-        Sha256::digest(assignment.request.brief.as_bytes())
+        hex::encode(Sha256::digest(assignment.request.brief.as_bytes()))
     );
     crate::inputs::enqueue(
         assignment.invocation,

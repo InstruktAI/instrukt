@@ -38,7 +38,7 @@ pub fn occurrence_id(parts: &[&str]) -> String {
         digest.update((part.len() as u64).to_be_bytes());
         digest.update(part.as_bytes());
     }
-    format!("{:x}", digest.finalize())
+    hex::encode(digest.finalize())
 }
 
 /// A validated timestamp retaining its original offset and precision on the

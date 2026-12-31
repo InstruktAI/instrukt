@@ -230,7 +230,7 @@ fn verification_schemes_keep_identical_facts_and_their_claims_distinct() {
         "{github: {verify: github, secret: '${HOOK_KEY}'}}",
     );
     // Match the native digest identity so only the scheme separates the claims.
-    let delivery = format!("{:x}", Sha256::digest(body));
+    let delivery = hex::encode(Sha256::digest(body));
     assert_eq!(
         receiver
             .signed(

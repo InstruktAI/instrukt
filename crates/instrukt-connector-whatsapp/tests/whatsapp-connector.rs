@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use instrukt_connector::{
     Admission, AnswerDisposition, Attachment, AttachmentFetchError, CallMode, ConnectorError,
     ContextDecision, ContextSelector, Declared, EarlierFact, IngressHttpRequest, IngressOutcome,
