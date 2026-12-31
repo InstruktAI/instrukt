@@ -41,7 +41,7 @@ pub fn run(command: FlowCommand, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let ports = work_ports(ctx)?;
     let env = crate::wiring::environment(ctx)?;
     let workflow = Workflow::new(ctx.home.clone(), evidence, env.clone());
-    let config = instrukt_core::config::Configuration::load_at(&ctx.home, &ctx.cwd)?;
+    let config = instrukt_core::config::Configuration::load(&ctx.home, ctx.root()?.as_deref())?;
     let work = instrukt_todos::work::Work::new(
         ctx.home.clone(),
         env.clone(),

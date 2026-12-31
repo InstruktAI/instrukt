@@ -20,10 +20,10 @@ impl CommandDemand {
     pub fn require(
         self,
         home: &Home,
-        cwd: &Path,
+        root: Option<&Path>,
         conversations: impl FnOnce(&Admitted) -> bool,
     ) -> Result<Configuration, RunnerError> {
-        let config = Configuration::load_at(home, cwd)?;
+        let config = Configuration::load(home, root)?;
         let admitted = Admitted::load(home)
             .map_err(|error| match self {
                 Self::Sessions => RunnerError::from(error),
