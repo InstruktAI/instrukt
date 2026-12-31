@@ -826,8 +826,9 @@ fn external_state_configuration_requires_the_payload_subject_declaration() {
 fn scoped_bearer_webhook_raises_only_its_configured_event_and_isolates_credentials() {
     let computer = Computer::new();
     let nats = NatsServer::new();
+    let studio_token = format!("studio-bearer-current-{}", std::process::id());
     for (name, value) in [
-        ("STUDIO_TOKEN", "studio-bearer-current-token"),
+        ("STUDIO_TOKEN", studio_token.as_str()),
         ("STUDIO_OLD", "studio-bearer-previous-token"),
         ("OTHER_TOKEN", "other-bearer-dedicated-token"),
     ] {
@@ -846,18 +847,16 @@ fn scoped_bearer_webhook_raises_only_its_configured_event_and_isolates_credentia
     let receiver = Receiver::start_with_https_url(&computer, &nats);
     let studio = "/hooks/inbound/project/fork/studio";
     let other = "/hooks/inbound/project/fork/other";
-    let auth = "Bearer studio-bearer-current-token";
+    let auth = format!("Bearer {studio_token}");
+    let auth = auth.as_str();
+    let basic_auth = format!("Basic {studio_token}");
+    let double_space_auth = format!("Bearer  {studio_token}");
 
     // Reject missing, wrong-scheme, malformed, duplicate, and wrong tokens before body parsing/sizing.
     assert_eq!(receiver.request("POST", studio, b"{", &[]).0, 401);
     assert_eq!(
         receiver
-            .request(
-                "POST",
-                studio,
-                b"{",
-                &[("Authorization", "Basic studio-bearer-current-token")]
-            )
+            .request("POST", studio, b"{", &[("Authorization", &basic_auth)])
             .0,
         401
     );
@@ -867,7 +866,7 @@ fn scoped_bearer_webhook_raises_only_its_configured_event_and_isolates_credentia
                 "POST",
                 studio,
                 b"{",
-                &[("Authorization", "Bearer  studio-bearer-current-token")]
+                &[("Authorization", &double_space_auth)]
             )
             .0,
         401
@@ -910,12 +909,7 @@ fn scoped_bearer_webhook_raises_only_its_configured_event_and_isolates_credentia
             .0,
         401
     );
-    assert_eq!(
-        receiver
-            .signed(studio, b"{}", "studio-bearer-current-token", &[])
-            .0,
-        401
-    );
+    assert_eq!(receiver.signed(studio, b"{}", &studio_token, &[]).0, 401);
     assert_eq!(
         receiver
             .request("POST", other, b"{}", &[("Authorization", auth)])
