@@ -114,7 +114,7 @@ tracing = "=0.1.45"
 walkdir = "=2.5.0"
 
 # test-only
-aws-lc-rs = "=1.19.0"
+aws-lc-rs = "=1.20.0"
 instrukt-test-support = { path = "crates/instrukt-test-support", version = "0.1.0" }
 assert_cmd = "=2.2.2"
 insta = { version = "=1.49.0", features = ["yaml", "json", "filters"] }
