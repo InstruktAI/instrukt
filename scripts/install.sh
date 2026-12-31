@@ -28,14 +28,22 @@ esac
 if command -v curl >/dev/null 2>&1; then downloader=curl
 elif command -v wget >/dev/null 2>&1; then downloader=wget
 else fail 'missing curl or wget'; fi
-for tool in tar mktemp awk cp mv chmod mkdir rm; do command -v "$tool" >/dev/null 2>&1 || fail "missing $tool"; done
+for tool in tar mktemp awk sort cp mv chmod mkdir rm; do command -v "$tool" >/dev/null 2>&1 || fail "missing $tool"; done
 if command -v sha256sum >/dev/null 2>&1; then digest=sha256sum
 elif command -v shasum >/dev/null 2>&1; then digest=shasum
 else fail 'missing sha256sum or shasum'; fi
 base=https://github.com/InstruktAI/instrukt/releases
+api_base=https://api.github.com/repos/InstruktAI/instrukt/releases
 fetch() {
     if [ "$downloader" = curl ]; then curl --proto '=https' --tlsv1.2 -fsSL "$1"
     else wget --https-only -qO- "$1"; fi
+}
+fetch_api() {
+    if [ "$downloader" = curl ]; then
+        curl --proto '=https' --tlsv1.2 -fsSL -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$1"
+    else
+        wget --https-only -qO- --header='Accept: application/vnd.github+json' --header='X-GitHub-Api-Version: 2022-11-28' "$1"
+    fi
 }
 private_tmp() {
     umask 077
@@ -45,6 +53,144 @@ private_tmp() {
     trap 'exit 1' HUP INT TERM
 }
 cleanup() { rm -rf "$tmp"; if [ -n "$staged" ]; then rm -f "$staged"; fi; }
+
+# Lookup a single checksum entry for $1 in $2; prints "<count> <sha256>".
+lookup_checksum() {
+    awk -v file="$1" '
+        $2 == file { sum = $1; n++ }
+        END { printf "%d %s\n", n + 0, sum }
+    ' "$2"
+}
+
+# Parse one GitHub Releases API JSON page using a conforming JSON parser
+# (`jq`, `python3`, or macOS built-in `osascript -l JavaScript`). Fails closed
+# on malformed JSON or non-array payloads. Prints:
+#   count <N>
+#   candidate <tag>
+# for every non-draft, non-prerelease strict SemVer vX.Y.Z release carrying both
+# SHA256SUMS and a ready archive for $target.
+parse_releases_page() {
+    if command -v jq >/dev/null 2>&1; then
+        jq -er --arg target "$target" '
+            if type != "array" then error("expected JSON array") else . end |
+            ("count " + (length | tostring)),
+            (.[]
+                | select(type == "object" and ((.draft // false) | not) and ((.prerelease // false) | not))
+                | select((.tag_name | type) == "string" and (.tag_name | test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")))
+                | . as $r
+                | select((($r.assets // []) | any(type == "object" and .name == "SHA256SUMS" and (.state == null or .state == "" or .state == "uploaded")))
+                    and (($r.assets // []) | any(type == "object" and .name == ("instrukt-" + $r.tag_name + "-" + $target + ".tar.gz") and (.state == null or .state == "" or .state == "uploaded"))))
+                | "candidate " + $r.tag_name)
+        ' "$1"
+    elif [ "$os" = Darwin ] && [ -x /usr/bin/osascript ]; then
+        # Prefer macOS's built-in JavaScriptCore parser over python3 on Darwin
+        # because stock macOS ships /usr/bin/python3 as a non-functional
+        # xcode-select shim when Command Line Tools are not installed.
+        /usr/bin/osascript -l JavaScript - "$1" "$target" <<'JS'
+ObjC.import("Foundation");
+function run(argv) {
+  var raw = $.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null);
+  if (raw.isNil()) throw new Error("read failed");
+  var data = JSON.parse(ObjC.unwrap(raw));
+  if (!Array.isArray(data)) throw new Error("expected JSON array");
+  var target = argv[1];
+  var re = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+  var out = ["count " + data.length];
+  for (var i = 0; i < data.length; i++) {
+    var rel = data[i];
+    if (!rel || typeof rel !== "object" || rel.draft || rel.prerelease) continue;
+    if (typeof rel.tag_name !== "string" || !re.test(rel.tag_name)) continue;
+    var assets = Array.isArray(rel.assets) ? rel.assets : [];
+    var hasSums = false, hasArchive = false;
+    var want = "instrukt-" + rel.tag_name + "-" + target + ".tar.gz";
+    for (var j = 0; j < assets.length; j++) {
+      var a = assets[j];
+      if (!a || typeof a !== "object") continue;
+      if (a.state && a.state !== "uploaded") continue;
+      if (a.name === "SHA256SUMS") hasSums = true;
+      if (a.name === want) hasArchive = true;
+    }
+    if (hasSums && hasArchive) out.push("candidate " + rel.tag_name);
+  }
+  return out.join("\n");
+}
+JS
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -I - "$1" "$target" <<'PY'
+import json, re, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    data = json.load(fh)
+if not isinstance(data, list):
+    sys.exit(1)
+target = sys.argv[2]
+semver = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+print(f"count {len(data)}")
+for rel in data:
+    if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+        continue
+    tag = rel.get("tag_name")
+    if not isinstance(tag, str) or not semver.match(tag):
+        continue
+    assets = rel.get("assets")
+    if not isinstance(assets, list):
+        continue
+    ready = {
+        a.get("name")
+        for a in assets
+        if isinstance(a, dict) and a.get("state") in (None, "", "uploaded")
+    }
+    if "SHA256SUMS" in ready and f"instrukt-{tag}-{target}.tar.gz" in ready:
+        print(f"candidate {tag}")
+PY
+    else
+        fail "cannot parse GitHub Releases JSON: install jq or python3, or pass --version <tag>"
+    fi
+}
+
+sort_semver_tags_desc() {
+    awk '
+        {
+            v = substr($0, 2)
+            split(v, p, ".")
+            printf "%010d %010d %010d %s\n", p[1] + 0, p[2] + 0, p[3] + 0, $0
+        }
+    ' "$1" | sort -r | awk '!seen[$4]++ { print $4 }'
+}
+
+resolve_stable_for_target() {
+    : > "$tmp/stable-candidates"
+    page=1
+    while [ "$page" -le 10 ]; do
+        fetch_api "$api_base?per_page=100&page=$page" > "$tmp/releases-page.json" \
+            || fail "cannot list stable releases for $target"
+        parse_releases_page "$tmp/releases-page.json" > "$tmp/parsed-page" \
+            || fail "cannot parse stable releases for $target"
+        awk '$1 == "candidate" { print $2 }' "$tmp/parsed-page" >> "$tmp/stable-candidates"
+        page_count=$(awk '$1 == "count" { print $2 }' "$tmp/parsed-page")
+        [ "${page_count:-0}" -eq 100 ] || break
+        page=$((page + 1))
+    done
+    sort_semver_tags_desc "$tmp/stable-candidates" > "$tmp/stable-sorted"
+    while IFS= read -r cand_tag || [ -n "$cand_tag" ]; do
+        [ -n "$cand_tag" ] || continue
+        cand_asset="instrukt-$cand_tag-$target.tar.gz"
+        if fetch "$base/download/$cand_tag/SHA256SUMS" > "$tmp/cand-SHA256SUMS" 2>/dev/null; then
+            cand_found=$(lookup_checksum "$cand_asset" "$tmp/cand-SHA256SUMS")
+            cand_count=${cand_found%% *}
+            if [ "$cand_count" -eq 1 ]; then
+                mv "$tmp/cand-SHA256SUMS" "$tmp/SHA256SUMS"
+                printf '%s\n' "$cand_tag"
+                return 0
+            fi
+        fi
+    done < "$tmp/stable-sorted"
+    return 0
+}
+
+pinned=false
+[ -z "$tag" ] || pinned=true
+sums_loaded=false
+
 if [ "$channel" = edge ]; then
     # The edge SHA256SUMS names the current build: read it once, before any
     # archive, and verify the archive against that same line.
@@ -73,7 +219,8 @@ if [ "$channel" = edge ]; then
     asset=${entry%% *}
     version=${entry#* }
     name=${asset%.tar.gz}
-elif [ -z "$tag" ]; then
+    sums_loaded=true
+elif [ "$pinned" = false ]; then
     if [ "$downloader" = curl ]; then
         latest=$(curl --proto '=https' --tlsv1.2 -fsSL -o /dev/null -w '%{url_effective}' "$base/latest") || fail 'cannot resolve latest release'
     else
@@ -81,12 +228,40 @@ elif [ -z "$tag" ]; then
     fi
     tag=${latest##*/}
 fi
+
 if [ "$channel" = stable ]; then
     case $tag in v*) ;; *) tag=v$tag ;; esac
     version=${tag#v}
     case $version in ''|*[!0-9A-Za-z.+-]*) fail "invalid release tag $tag" ;; esac
     [ "$version" != "$tag" ] || fail "invalid release tag $tag"
+    private_tmp
+    name=instrukt-$tag-$target
+    asset=$name.tar.gz
+    if [ "$pinned" = false ]; then
+        fetch "$base/download/$tag/SHA256SUMS" > "$tmp/SHA256SUMS" || fail "download failed: SHA256SUMS for $asset"
+        found=$(lookup_checksum "$asset" "$tmp/SHA256SUMS")
+        found_count=${found%% *}
+        expected=${found#* }
+        if [ "$found_count" -eq 1 ]; then
+            sums_loaded=true
+        elif [ "$found_count" -gt 1 ]; then
+            fail "checksum entry duplicated: $asset"
+        else
+            # Latest release has no build for this target yet (for example,
+            # macOS while the newest stable release carries only Linux builds).
+            fallback_tag=$(resolve_stable_for_target)
+            [ -n "$fallback_tag" ] || fail "no published stable release has a verified build for $target yet"
+            tag=$fallback_tag
+            version=${tag#v}
+            name=instrukt-$tag-$target
+            asset=$name.tar.gz
+            found=$(lookup_checksum "$asset" "$tmp/SHA256SUMS")
+            expected=${found#* }
+            sums_loaded=true
+        fi
+    fi
 fi
+
 dir=${INSTRUKT_INSTALL_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}
 report() {
     printf 'instrukt %s installed at %s/instrukt\n' "$version" "$dir"
@@ -111,16 +286,20 @@ macos_signed_correctly() {
 if [ -x "$dir/instrukt" ] && [ "$("$dir/instrukt" --version 2>/dev/null || :)" = "instrukt $version" ] && macos_signed_correctly "$dir/instrukt"; then
     printf 'Already installed: instrukt %s\n' "$version"; report; exit 0
 fi
-if [ "$channel" = stable ]; then
-    private_tmp
-    name=instrukt-$tag-$target
-    asset=$name.tar.gz
-fi
-fetch "$base/download/$tag/$asset" > "$tmp/$asset" || fail "download failed: $asset"
-if [ "$channel" = stable ]; then
+
+if [ "$channel" = stable ] && [ "$sums_loaded" != true ]; then
     fetch "$base/download/$tag/SHA256SUMS" > "$tmp/SHA256SUMS" || fail "download failed: SHA256SUMS for $asset"
-    expected=$(awk -v file="$asset" '$2 == file {print $1; n++} END {if (n != 1) exit 1}' "$tmp/SHA256SUMS") || fail "checksum entry missing or duplicated: $asset"
+    found=$(lookup_checksum "$asset" "$tmp/SHA256SUMS")
+    found_count=${found%% *}
+    expected=${found#* }
+    if [ "$found_count" -eq 0 ]; then
+        fail "release $tag does not have a verified build for $target yet"
+    elif [ "$found_count" -gt 1 ]; then
+        fail "checksum entry duplicated: $asset"
+    fi
 fi
+
+fetch "$base/download/$tag/$asset" > "$tmp/$asset" || fail "download failed: $asset"
 if [ "$digest" = sha256sum ]; then actual=$(sha256sum "$tmp/$asset")
 else actual=$(shasum -a 256 "$tmp/$asset"); fi
 actual=${actual%% *}

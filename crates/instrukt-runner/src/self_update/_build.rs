@@ -379,7 +379,8 @@ pub(crate) fn build_and_verify_local(
         }
     }
 
-    // 4. Offline workspace version discovery on pinned source.
+    // 4. Offline workspace version discovery on pinned source, floored by the
+    //    highest canonical `vX.Y.Z` release tag reachable from `req.commit`.
     let workspace_version =
         match discover_workspace_version(req.toolchain, &src_build, &clean_build_env, req.limit) {
             Ok(ver) => ver,
@@ -390,19 +391,38 @@ pub(crate) fn build_and_verify_local(
                 };
             }
         };
-    let expected_identity = format!("{workspace_version}+local.{}", req.commit);
+    let workspace_semver = match Version::parse(&workspace_version) {
+        Ok(ver) => ver,
+        Err(err) => {
+            return LocalBuildOutcome::Failed {
+                cause: LocalFailureCause::Build,
+                reason: format!("pinned workspace version is invalid: {err}"),
+            };
+        }
+    };
+    let effective_version = match repo.highest_reachable_stable_version(req.commit, req.limit) {
+        Ok(Some(tag_ver)) if tag_ver > workspace_semver => tag_ver.to_string(),
+        Ok(_) => workspace_version.clone(),
+        Err(reason) => {
+            return LocalBuildOutcome::Failed {
+                cause: LocalFailureCause::Build,
+                reason,
+            };
+        }
+    };
+    let expected_identity = format!("{effective_version}+local.{}", req.commit);
     match parse_build_identity(&expected_identity) {
         Ok(parsed) if parsed.core() >= req.active_core => {}
         Ok(_) => {
             return LocalBuildOutcome::Failed {
                 cause: LocalFailureCause::Build,
-                reason: "canonical main workspace version is below active SemVer core".into(),
+                reason: "canonical main version is below active SemVer core".into(),
             };
         }
         Err(err) => {
             return LocalBuildOutcome::Failed {
                 cause: LocalFailureCause::Build,
-                reason: format!("pinned workspace version is invalid: {err}"),
+                reason: format!("pinned release version is invalid: {err}"),
             };
         }
     }
@@ -434,6 +454,9 @@ pub(crate) fn build_and_verify_local(
             "--bin",
             "instrukt",
         ]);
+    if effective_version != workspace_version {
+        build_cmd.env("INSTRUKT_RELEASE_VERSION", &effective_version);
+    }
     if req.destination.is_live() {
         let canonical_src = match std::fs::canonicalize(&src_build) {
             Ok(p) => p,

@@ -4,9 +4,9 @@
 # back: move this multi-target Rust build into InstruktAI/workflows when a
 # second Rust binary repository needs it.
 #
-# Builds and packages the release binaries for both channels. release.yml
-# (stable) always builds every supported target; edge-release.yml (edge) builds
-# the Linux and macOS targets in separate calls.
+# Builds and packages the release binaries for both channels. Both release.yml
+# (stable) and edge-release.yml (edge) build the Linux and macOS targets in
+# separate calls so a macOS outage never holds back Linux.
 name: build-release
 
 on:
@@ -20,8 +20,18 @@ on:
         description: The archive label, v<version> or v<version>-edge.<sha12>.
         required: true
         type: string
+      release_version:
+        description: Optional canonical stable SemVer override compiled into BUILD_VERSION.
+        required: false
+        type: string
+        default: ""
       edge_sha:
-        description: The 40-character commit of an edge build on main; empty builds stable at github.sha.
+        description: The 40-character commit of an edge build on main; empty builds stable.
+        required: false
+        type: string
+        default: ""
+      source_sha:
+        description: Optional 40-character commit on main for stable builds; empty uses github.sha.
         required: false
         type: string
         default: ""
@@ -58,16 +68,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - name: Check out verified edge commit on main
-        if: inputs.edge_sha != ''
+      - name: Check out verified commit on main
+        if: inputs.edge_sha != '' || inputs.source_sha != ''
         env:
-          EDGE_SHA: ${{ inputs.edge_sha }}
-        run: scripts/checkout-edge-commit.sh "$EDGE_SHA"
-      - name: Verify release version
-        if: inputs.edge_sha == ''
-        env:
-          RELEASE_LABEL: ${{ inputs.release_label }}
-        run: scripts/check-release-version.sh "$RELEASE_LABEL"
+          TARGET_SHA: ${{ inputs.edge_sha || inputs.source_sha }}
+        run: scripts/checkout-edge-commit.sh "$TARGET_SHA"
       - name: Resolve checked-out source commit
         id: source
         run: echo "sha=$(git rev-parse --verify 'HEAD^{commit}')" >> "$GITHUB_OUTPUT"
@@ -92,8 +97,9 @@ jobs:
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-          # crates/instrukt-core/build.rs compiles it into instrukt --version.
+          # crates/instrukt-core/build.rs compiles these into instrukt --version.
           INSTRUKT_EDGE_SHA: ${{ inputs.edge_sha }}
+          INSTRUKT_RELEASE_VERSION: ${{ inputs.release_version }}
           # Exact checked-out commit compiled into BUILD_SOURCE_COMMIT (for
           # release-carried platform docs provenance and eval fingerprints on
           # both stable tags and edge revisions older than main's tip).
@@ -109,6 +115,7 @@ jobs:
         env:
           DEBIAN_IMAGE_CACHE_FILE: ${{ runner.temp }}/debian-12-slim.tar
           INSTRUKT_EDGE_SHA: ${{ inputs.edge_sha }}
+          INSTRUKT_RELEASE_VERSION: ${{ inputs.release_version }}
           INSTRUKT_SOURCE_SHA: ${{ steps.source.outputs.sha }}
           INSTRUKT_RELEASE_BUILD: "1"
         run: scripts/build-linux-arm64-gnu.sh
@@ -124,6 +131,6 @@ jobs:
         run: scripts/verify-linux-arm64-gnu-archive.sh "instrukt-${RELEASE_LABEL}-${ARCHIVE_TARGET}.tar.gz" "$RELEASE_LABEL" "$EDGE_SHA"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: instrukt-${{ matrix.target }}
+          name: instrukt-${{ inputs.release_label }}-${{ matrix.target }}
           path: instrukt-*.tar.gz
           retention-days: 5

@@ -351,20 +351,25 @@ impl PrivateCanonicalRepo {
             git_bin: git_bin.to_path_buf(),
             path_env: path_env.to_owned(),
         };
-        repo.fetch_refspec(
-            "+refs/heads/main:refs/remotes/canonical/main",
+        repo.fetch_refspecs(
+            &[
+                "+refs/heads/main:refs/remotes/canonical/main",
+                "+refs/tags/v*:refs/tags/v*",
+            ],
             gate,
             meter,
             limit,
         )?;
         let fetched_main = repo.resolve_ref("refs/remotes/canonical/main^{commit}")?;
 
-        if let Some(tag) = stable_tag {
+        if let Some(tag) = stable_tag
+            && !tag.starts_with('v')
+        {
             let refspec = format!("+refs/tags/{tag}:refs/tags/{tag}");
             // Missing remote tag is tolerated here so ancestry fails closed
             // without misreporting an outage.
             if let Err(err @ GitRemoteError::TemporaryUnavailable(_)) =
-                repo.fetch_refspec(&refspec, gate, meter, limit)
+                repo.fetch_refspecs(&[&refspec], gate, meter, limit)
             {
                 return Err(err);
             }
@@ -375,6 +380,43 @@ impl PrivateCanonicalRepo {
 
     pub(crate) fn git_dir(&self) -> &Path {
         &self.git_dir
+    }
+
+    /// Returns the highest canonical `v<major>.<minor>.<patch>` release tag
+    /// reachable from `commit` in this private canonical repository.
+    pub(crate) fn highest_reachable_stable_version(
+        &self,
+        commit: &Sha1Commit,
+        limit: Limit,
+    ) -> Result<Option<semver::Version>, String> {
+        let timeout = limit.remaining().min(LOCAL_MATERIALIZE_TIMEOUT);
+        if timeout.is_zero() {
+            return Err("local build time limit expired before inspecting release tags".into());
+        }
+        let out = git::run_isolated_output(
+            &self.git_bin,
+            &self.git_dir,
+            ["tag", "--merged", commit.as_str(), "--list", "v*"],
+            Some(&self.path_env),
+            timeout,
+        )
+        .map_err(|err| format!("git tag --merged failed: {err}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git tag --merged failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        let mut best: Option<semver::Version> = None;
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let Some(ver) = super::_admit::parse_stable_tag(line.trim()) else {
+                continue;
+            };
+            if best.as_ref().is_none_or(|cur| ver > *cur) {
+                best = Some(ver);
+            }
+        }
+        Ok(best)
     }
 
     /// Materializes a fresh clean detached working tree at `commit` in
@@ -487,8 +529,8 @@ impl PrivateCanonicalRepo {
         if &current_tip == pinned_commit {
             return Ok(true);
         }
-        self.fetch_refspec(
-            "+refs/heads/main:refs/remotes/canonical/main",
+        self.fetch_refspecs(
+            &["+refs/heads/main:refs/remotes/canonical/main"],
             gate,
             meter,
             limit,
@@ -507,9 +549,9 @@ impl PrivateCanonicalRepo {
         }
     }
 
-    fn fetch_refspec(
+    fn fetch_refspecs(
         &self,
-        refspec: &str,
+        refspecs: &[&str],
         gate: Option<&Gate>,
         meter: Option<&CallMeter>,
         limit: Limit,
@@ -525,25 +567,26 @@ impl PrivateCanonicalRepo {
                 let key = CallKey::new("git", CANONICAL_REMOTE_URL, GIT_CALLER);
                 meter.record_call(&key, "", true, meter.now());
             }
+            let mut args = vec![
+                "-c",
+                "credential.helper=",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "submodule.recurse=false",
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--no-recurse-submodules",
+                CANONICAL_REMOTE_URL,
+            ];
+            args.extend_from_slice(refspecs);
             let out = git::run_isolated_output(
                 &self.git_bin,
                 &self.git_dir,
-                [
-                    "-c",
-                    "credential.helper=",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                    "-c",
-                    "core.fsmonitor=false",
-                    "-c",
-                    "submodule.recurse=false",
-                    "fetch",
-                    "--quiet",
-                    "--no-tags",
-                    "--no-recurse-submodules",
-                    CANONICAL_REMOTE_URL,
-                    refspec,
-                ],
+                args,
                 Some(&self.path_env),
                 timeout,
             )

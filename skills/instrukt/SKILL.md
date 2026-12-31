@@ -3,24 +3,20 @@ name: instrukt
 description: Install, set up, extend or change instrukt, or inspect what instrukt is doing on this computer, including before it is installed or configured. Read current state first; instrukt -h lists commands.
 license: FSL-1.1-ALv2
 compatibility: Requires the instrukt binary (installed below when absent) and a POSIX shell; skill installation uses npx.
-metadata:
-  version: "0.1.0"
 ---
 
 # Instrukt cockpit
 
-Use this skill's `metadata.version` above for `<version>` in commands and source
-URLs below. Start every visit with `instrukt status --json`. If the binary is
-absent, install this skill's release, then read the state:
+Start every visit with `instrukt status --json`. If the binary is absent,
+install the latest stable release for this computer, then read the state:
 
 ```sh
-curl -fsSL https://github.com/InstruktAI/instrukt/releases/download/v<version>/install.sh | sh -s -- --version v<version>
+curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh
 ```
 
-When the binary is older than this skill's release, report the difference and
-offer that pinned installer; upgrade after the human accepts. Use `instrukt -h`
-and the relevant command's help to discover its current surface. If a required
-command is unavailable, report that prerequisite and keep the unfinished part pending.
+Use `instrukt -h` and the relevant command's help to discover its current
+surface. If a required command is unavailable, report that prerequisite and
+keep the unfinished part pending.
 
 Guide the human's request from the observed state:
 
@@ -73,8 +69,10 @@ Guide the human's request from the observed state:
   its first line states.
 - **Reconfigure:** read current settings and revision, patch the owning layer,
   and validate. For account profiles, role candidates, classes, capabilities and GitHub
-  Apps, read the configuration skill of this release at
-  `https://raw.githubusercontent.com/InstruktAI/instrukt/v<version>/skills/instrukt-configure/SKILL.md`.
+  Apps, read the configuration skill at
+  `https://raw.githubusercontent.com/InstruktAI/instrukt/<ref>/skills/instrukt-configure/SKILL.md`,
+  using `v<version>` from the installed stable binary in `instrukt status --json`
+  (or `main` when running `edge` or a development build).
   It discovers existing ACP instances and guides provider login. Keep agent
   runtimes' provider creation with T3 and their model-provider keys with their
   harness. Reuse configured GitHub Apps or guide creation/installation of the
@@ -108,5 +106,5 @@ npx skills add InstruktAI/instrukt@v<version> --skill instrukt -g -y
 ```
 
 An agent CLI loads an installed skill in its next session. The release installer
-prints the matching pinned skill command; installing another release's skill
-updates the cockpit, whose next visit offers the matching binary.
+prints the matching pinned skill command for the installed release, and
+self-update keeps the installed binary current on its channel.

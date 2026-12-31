@@ -338,7 +338,7 @@ async fn open_session(
     let transport = StreamableHttpClientTransport::with_client(client, config);
     let client_config = ClientConfig::new(
         ClientCapabilities::default(),
-        Implementation::new("instrukt", env!("CARGO_PKG_VERSION")),
+        Implementation::new("instrukt", instrukt_core::BUILD_VERSION),
     )
     .with_protocol_version(ProtocolVersion::V_2025_11_25);
 

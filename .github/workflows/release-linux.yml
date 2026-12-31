@@ -1,0 +1,137 @@
+# Reusable Linux-first stable release workflow called by release.yml under its
+# own non-cancelling concurrency group so queued or failing macOS runs never
+# block Linux releases (project/instrukt/spec/domain/distribution).
+name: release-linux
+
+on:
+  workflow_call:
+    inputs:
+      operation:
+        description: Release operation (release or dry-run)
+        required: true
+        type: string
+      version:
+        description: Optional explicit stable SemVer (requires summary)
+        required: false
+        type: string
+        default: ''
+      summary:
+        description: User-facing release summary (requires version)
+        required: false
+        type: string
+        default: ''
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      operation: ${{ steps.plan.outputs.operation }}
+      version: ${{ steps.plan.outputs.version }}
+      summary: ${{ steps.plan.outputs.summary }}
+      workspace_version: ${{ steps.plan.outputs.workspace_version }}
+      target_commit: ${{ steps.plan.outputs.target_commit }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: plan Linux stable release action
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_OPERATION: ${{ inputs.operation }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_SUMMARY: ${{ inputs.summary }}
+        run: scripts/plan-release.sh --plan-linux
+
+  judge:
+    needs: [plan]
+    if: ${{ needs.plan.outputs.action == 'judge' }}
+    permissions:
+      contents: read
+    uses: InstruktAI/workflows/.github/workflows/judged-release.yml@v1
+    with:
+      operation: ${{ needs.plan.outputs.operation }}
+      version: ${{ needs.plan.outputs.version }}
+      summary: ${{ needs.plan.outputs.summary }}
+      initial-version: ${{ needs.plan.outputs.workspace_version }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  # Full Linux checks on the exact judged main commit with pull-request proof
+  # reuse disabled so every numbered release runs the complete Linux suite.
+  checks:
+    needs: [judge]
+    if: ${{ !cancelled() && needs.judge.outputs.released == 'true' && needs.judge.outputs.dry-run != 'true' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      force_full: true
+
+  build-linux:
+    needs: [judge, checks]
+    if: ${{ !cancelled() && needs.judge.outputs.released == 'true' && needs.judge.outputs.dry-run != 'true' && needs.checks.result == 'success' }}
+    uses: ./.github/workflows/build-release.yml
+    with:
+      targets: linux
+      release_label: ${{ needs.judge.outputs.tag }}
+      release_version: ${{ needs.judge.outputs.version }}
+      source_sha: ${{ needs.judge.outputs.commit }}
+
+  publish-linux:
+    needs: [judge, checks, build-linux]
+    if: ${{ !cancelled() && needs.judge.outputs.released == 'true' && needs.judge.outputs.dry-run != 'true' && needs.checks.result == 'success' && needs.build-linux.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.judge.outputs.commit }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: instrukt-${{ needs.judge.outputs.tag }}-*-linux-*
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.judge.outputs.notes-artifact }}
+          path: ${{ runner.temp }}/release-handoff
+      - name: publish Linux stable release
+        env:
+          RELEASE_TAG: ${{ needs.judge.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.judge.outputs.commit }}
+          EXPECTED_COMMIT: ${{ github.sha }}
+          RELEASE_HANDOFF_DIR: ${{ runner.temp }}/release-handoff
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/publish-release.sh --publish-linux
+
+  finish-draft:
+    needs: [plan]
+    if: ${{ needs.plan.outputs.action == 'finish-draft' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.plan.outputs.target_commit }}
+          fetch-depth: 0
+      - name: publish complete Linux draft release
+        env:
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.plan.outputs.target_commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/publish-release.sh --finish-draft

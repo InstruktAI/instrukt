@@ -380,7 +380,16 @@ pub fn poll_channel(
             record_poll_scope(state, channel, &api_url);
             state.last_checked_at = Some(now);
             state.next_poll_at = Some(next_poll_at);
-            match evaluate_stable(active_release, &releases) {
+            let target = match host_target_triple() {
+                Ok(target) => target,
+                Err(error) => {
+                    state.etag = None;
+                    let redacted = _state::redact_error(&error.to_string());
+                    record_poll_failure(state, &redacted, now);
+                    return PollAction::Failed(redacted);
+                }
+            };
+            match evaluate_stable(active_release, &releases, target) {
                 Ok(decision) => {
                     if let Some(breaking) = &decision.breaking {
                         record_breaking_hold(cx, state, active_release, breaking);

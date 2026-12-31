@@ -1788,9 +1788,33 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   requests (`If-None-Match` carrying the persisted ETag scoped to
   `(channel, api_url)`, `Accept: application/vnd.github+json`,
   `X-GitHub-Api-Version: 2022-11-28`, `User-Agent: instrukt/<BUILD_VERSION>`):
-  - On `stable`: `GET {api_url}/repos/InstruktAI/instrukt/releases?per_page=30`,
+  - On `stable`: `GET {api_url}/repos/InstruktAI/instrukt/releases?per_page=100`,
     filtering to non-draft, non-prerelease valid `v<major>.<minor>.<patch>`
-    SemVer tags.
+    SemVer tags that carry both `SHA256SUMS` and an uploaded archive for this
+    host's target. Pagination stops as soon as a page yields a ready published
+    release for this host's target (bounded at `MAX_STABLE_PAGES = 10`,
+    metered, and URL-confined).
+    - **Stable polling cost** (`sdlc/policy/outside-call-cost`): because
+      `stable` polling is unauthenticated, GitHub REST API counts every
+      request — including `304 Not Modified` — against the 60-request/hour
+      unauthenticated allowance (`ChargeRule::GitHubUnauthenticated` charges
+      every status; GitHub exempts `304` only on authenticated requests). When
+      idle and page 1 carries a host-target release, each due poll sends 1
+      charged conditional `GET /releases?per_page=100` (`If-None-Match` ->
+      `304 Not Modified`, avoiding response-body transfer while costing 1
+      charged request), bounded by `MIN_POLL_CADENCE` (300 s, at most 12
+      charged requests per hour per computer) and server `Retry-After` /
+      `x-ratelimit-reset` / `X-Poll-Interval`. Per change on page 1 (new
+      release or macOS join), the poll makes 1 charged `200` list request plus
+      at most 1 `SHA256SUMS` download and 1 archive download (release-asset
+      downloads, not REST API calls) when an update is admitted. Growth is
+      `O(1)` (1 charged list request per due poll, preserving page-1 ETag) with
+      total historical releases whenever any of the newest 100 releases carries
+      the host target; only while all newest `100 * k` releases lack the host
+      target does a due poll follow `Link: rel="next"` onto later pages up to
+      `MAX_STABLE_PAGES` (10), withholding page-1's ETag only while
+      `pages_fetched > 1` (at most `k <= 10` charged list requests per due poll
+      until a host-target release appears on page 1 again).
   - On `edge`: `GET {api_url}/repos/InstruktAI/instrukt/releases/tags/edge`,
     requiring non-draft tag `edge` and reading its `SHA256SUMS` asset (the
     single authoritative manifest of the current `edge` build per
@@ -1832,17 +1856,26 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     only for a settled comparison that still applies. Never acknowledge a
     deferred publication as installed. A local failure leaves an eligible
     publication first in line on the next due pass.
-  - On `stable`: by true SemVer ordering against the active binary's SemVer
-    core, the runner selects the highest strictly newer compatible release
-    within the active compatibility series (patch within `0.x.*` while
-    `major == 0`; same major from `1.0` onward) and, independently, the highest
-    strictly newer breaking release crossing that series (`major == 0` with
-    higher `minor` or `major >= 1`; `major >= 1` with higher `major`). When
-    both exist, the compatible release still applies while the breaking release
-    is held. Older or equal releases (including after an `edge` → `stable`
-    channel switch while active SemVer equals or exceeds the latest `stable`
-    release) produce no reinstall and no downgrade
+  - On `stable`: after filtering to published releases that carry both
+    `SHA256SUMS` and an uploaded archive for this host's target, by true SemVer
+    ordering against the active binary's SemVer core, the runner selects the
+    highest strictly newer compatible release within the active compatibility
+    series (patch within `0.x.*` while `major == 0`; same major from `1.0`
+    onward) and, independently, the highest strictly newer breaking release
+    crossing that series (`major == 0` with higher `minor` or `major >= 1`;
+    `major >= 1` with higher `major`). Releases lacking this host's target are
+    ignored for both auto-update and breaking-release holds until that target
+    joins. When both exist, the compatible release still applies while the
+    breaking release is held. Older or equal releases (including after an
+    `edge` → `stable` channel switch while active SemVer equals or exceeds the
+    latest `stable` release) produce no reinstall and no downgrade
     (`sdlc/policy/backward-compatibility-hygiene`).
+  - On `edge` local builds: the compiled numeric SemVer core is the greater of
+    the checkout's workspace version and the highest canonical `v<version>`
+    release tag reachable from the pinned commit, fetched alongside canonical
+    `main` in the same private Git fetch, keeping local and published `edge`
+    builds aligned with numbered releases without writing `Cargo.toml` on
+    `main`.
 - **Preparing a local candidate** (`project/instrukt/policy/deployment-authority`,
   `general/policy/shared-machine-resources`):
   - A local install requires `edge`, an adopted checkout of this repository

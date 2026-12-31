@@ -1,5 +1,7 @@
 ---
 description: The instrukt skill — one cockpit skill in instrukt's own repository, installed into every agent CLI on a computer with one skills command pinned to a release; it reads `instrukt status` and then adopts a repository, switches on a module or reconfigures through an interview the agent guides.
+binding_reservations:
+  UC-CP6: numbered-release-per-platform
 ---
 # Agent Skill — Spec
 
@@ -24,12 +26,13 @@ reads it.
 | `skills/instrukt/SKILL.md` | the cockpit skill |
 
 - Its frontmatter carries only fields the Agent Skills specification
-  defines: `name: instrukt`, `description`, `license: FSL-1.1-ALv2`,
+  defines: `name: instrukt`, `description`, `license: FSL-1.1-ALv2`, and
   `compatibility` (needs the `instrukt` binary, which the skill installs, and
-  a POSIX shell), and `metadata.version`, the instrukt release it belongs
-  to, without the `v`.
-- `metadata.version` changes only in a release commit, so a release tag pins
-  the skill and the binary of one release together
+  a POSIX shell).
+- The release tag `v<version>` points directly to the released `main` commit
+  without mutating `main`, so the cockpit skill is version-neutral: it installs
+  the newest verified `stable` binary available for the computer's platform and
+  reads the installed version from `instrukt status --json`
   (`project/instrukt/spec/feature/distribution/release-installer`).
 - The repository holds no plugin manifest, marketplace file or hook for any
   agent CLI.
@@ -62,9 +65,10 @@ way, whatever was done before:
 
 1. **Read the state.** Run `instrukt status --json`
    (`project/instrukt/spec/feature/publication/instrukt-status`).
-   When there is no binary, install it with the release installer pinned to
-   the skill's `metadata.version`, then read the state. When the binary is
-   older than the skill's release, say so and offer the same pinned install.
+   When there is no binary, install the newest verified `stable` release for
+   the computer through the release installer, then read the state. For
+   reconfiguration, read the configuration skill matching the installed
+   binary's `v<version>` (or `main` when running `edge` or a development build).
 2. **Act on what the human asked**, against that state:
    - **Adopt this repository.** When status reports it adopted, say so and
      what it publishes. Otherwise run `instrukt init` and show what it wrote and
@@ -142,8 +146,8 @@ changing instrukt.
 ### Updates
 
 `npx skills add InstruktAI/instrukt@v<version> --skill instrukt -g -y` with a
-newer release replaces the installed skill; its cockpit then offers the
-matching binary. The skill never upgrades the binary on its own.
+newer release replaces the installed skill. The skill never upgrades an already
+installed binary on its own.
 
 ## Use cases
 
@@ -197,7 +201,7 @@ And the skill itself is unchanged, and opening it again shows the new state
 ```gherkin
 Given a developer installed the instrukt skill but not the instrukt binary
 When they ask their agent anything about instrukt
-Then the agent installs the binary of the skill's release and reports instrukt's state
+Then the agent installs the newest verified stable binary for their platform and reports instrukt's state
 ```
 
 ## Known caveats

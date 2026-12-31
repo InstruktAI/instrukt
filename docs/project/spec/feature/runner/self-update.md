@@ -82,19 +82,25 @@ standing `installation-inspector` agent on that machine.
   a Rust toolchain or without a present matching checkout remain cleanly
   published-only. Once the hooks are current and executable again, a later due
   pass admits the checkout normally and clears the obstruction.
-- **`stable` channel (default):** every published SemVer release strictly newer
-  than the active release within the active release's compatibility series —
-  patch releases within `0.x.*` while the active release is below `1.0`, and
+- **`stable` channel (default):** only published non-draft, non-prerelease
+  SemVer releases carrying both `SHA256SUMS` and an uploaded archive for this
+  computer's target are eligible. Among eligible releases strictly newer than
+  the active release within the active release's compatibility series — patch
+  releases within `0.x.*` while the active release is below `1.0`, and
   same-major releases from `1.0` onward, with no manual series pinning
-  (`sdlc/policy/backward-compatibility-hygiene`) — is admitted and applied
-  automatically without operator action.
-- **Breaking `stable` release:** any published `stable` release that crosses
-  the active release's compatibility series (a minor increase below `1.0`, or a
-  major increase from `1.0` onward) is never auto-installed. The runner records
-  the release as held, keeps the active release running, and emits a local
-  platform event activating the machine's standing `installation-inspector`
-  agent on that computer, including on hosts without a local `instrukt` git
-  checkout (`project/instrukt/spec/feature/runner/procedure-standing-agent`).
+  (`sdlc/policy/backward-compatibility-hygiene`) — the highest release is
+  admitted and applied automatically without operator action. A newer release
+  published for other platforms only (such as Linux before macOS joins) is
+  skipped without error until this computer's target joins it.
+- **Breaking `stable` release:** any eligible published `stable` release
+  carrying this computer's target that crosses the active release's
+  compatibility series (a minor increase below `1.0`, or a major increase from
+  `1.0` onward) is never auto-installed. The runner records the release as
+  held, keeps the active release running, and emits a local platform event
+  activating the machine's standing `installation-inspector` agent on that
+  computer, including on hosts without a local `instrukt` git checkout
+  (`project/instrukt/spec/feature/runner/procedure-standing-agent`). A breaking
+  release lacking this computer's target is not held until that target joins.
   The hold clears once the held release (or a newer release) becomes active.
 
 ### Convergence, post-install assessment, idempotency, and failure preservation
@@ -247,6 +253,17 @@ And local update standing records a local install obstruction naming the missing
 And newer published edge releases remain eligible as fallback
 When the missing hook section is restored and a later due pass runs
 Then the checkout regains local-build eligibility and the obstruction clears
+```
+
+### UC-SU9: Skip stable releases lacking this platform's build and adopt them once they join
+
+```gherkin
+Given an operator's supported computer runs a stable release
+And a newer compatible stable release carries a verified build for this computer's platform while an even newer compatible or breaking stable release carries only other platforms' builds
+When periodic release polling evaluates published stable releases
+Then the computer installs the newest compatible release carrying its platform without recording a failure or holding an unavailable breaking release
+When the newer release later gains a verified build for this computer's platform and the next due poll runs
+Then the computer applies or holds that release according to its compatibility series
 ```
 
 ## Known caveats
