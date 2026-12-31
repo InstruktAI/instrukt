@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use walkdir::os::unix::PermissionsExt as _;
 
 use common::TestEnv;
 use instrukt_core::repository::{Hook, SyncOutcome};
