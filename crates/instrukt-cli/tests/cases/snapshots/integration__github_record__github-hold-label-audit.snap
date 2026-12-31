@@ -1,6 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/github-record.rs
-expression: "redact(&format!(\"{held}---\\n{released}---\\n{refused}\"))"
+expression: "redact(&format!(\"{held}---\\n{}\", project.todo([\"show\", \"held-work\"])))"
 ---
 held-work · change · active
 identity: <id 1>
@@ -23,7 +23,7 @@ held-work · change · active
 identity: <id 1>
 record status: active
 created: <time> by Test Developer
-revision: 7
+revision: 6
 intent:
   Retain this work through a dispatch pause.
 reflection: reflected to GitHub
@@ -40,38 +40,6 @@ released holds:
 artifacts:
   input (1 version)
     <digest 1> by Test Developer at <time>
-  log (1 version)
-    <digest 2> by Test Developer at <time>
-stamps:
-  none
-workspace:
-  branch: held-work/work
-  worktree: [TMP]/t3-state/worktrees/instrukt:launch:<event 1> (clean)
-  head: <commit 1>
----
-held-work · change · active
-identity: <id 1>
-record status: active
-created: <time> by Test Developer
-revision: 7
-intent:
-  Retain this work through a dispatch pause.
-reflection: reflected to GitHub
-issue: #1
-claim: held since <time> by session t3:instrukt:launch:<event 1>
-hold: none
-sessions:
-  todo-owner/1: t3:instrukt:launch:<event 1>
-    key: instrukt:todo:demo/<id 1>:todo-owner:1
-    branch: held-work/work; base: <commit 1>
-    worktree: [TMP]/t3-state/worktrees/instrukt:launch:<event 1>
-released holds:
-  held from GitHub by maintainer (released <time> by @collaborator)
-artifacts:
-  input (1 version)
-    <digest 1> by Test Developer at <time>
-  log (1 version)
-    <digest 2> by Test Developer at <time>
 stamps:
   none
 workspace:

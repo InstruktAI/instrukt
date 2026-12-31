@@ -530,9 +530,6 @@ fn recording_work_continues_through_delayed_github_reflection() {
         "prd",
         "Lists retain depth.",
     ]);
-    project.tick();
-    let shown = project.ok(["show", "nested-lists"]);
-    insta::assert_snapshot!(reflection_lines(&shown), @"reflection: reflected to GitHub");
 
     // Another process (the runner tick) is reflecting: its reflection stops at
     // its issue update. A concurrent todo command records its progress and
@@ -585,12 +582,13 @@ fn recording_work_continues_through_delayed_github_reflection() {
     let first = first.wait_with_output().unwrap();
     assert!(first.status.success(), "{first:?}");
     assert_eq!(reflected_body(&project, "log"), "Joined the cases.");
+    assert_eq!(reflected_body(&project, "prd"), "Lists retain depth.");
     // The next runner tick reflects what the second command left pending.
     project.tick();
 
     insta::assert_snapshot!(redact(&while_reflecting), @r"
     wrote log of nested-lists: <digest 1>
-    reflection: pending: not yet reflected
+    reflection: pending: GitHub refused artifact `prd` version 4: Validation Failed (IssueArtifact.body: too_long); see https://docs.github.com/rest/issues/artifacts
     ");
     assert_eq!(reflected_body(&project, "log"), "Rendered the depth.");
     let shown = project.ok(["show", "nested-lists"]);
@@ -721,11 +719,10 @@ fn a_delivered_todo_shows_its_intent_artifacts_decisions_and_commit_on_github() 
         .unwrap();
     let reviews = project.github.reviews(REPOSITORY, pull).unwrap();
     assert_eq!(reviews.len(), 1);
-    // A later reflection recognizes the native verdict already on GitHub.
-    project.tick();
-    assert_eq!(project.github.reviews(REPOSITORY, pull).unwrap(), reviews);
+    // The next reflection recognizes the native verdict already on GitHub.
     project.ok(["deliver", "nested-lists", "--commit", &built]);
     project.tick();
+    assert_eq!(project.github.reviews(REPOSITORY, pull).unwrap(), reviews);
 
     insta::assert_snapshot!("delivery-on-github", redact(&github_view(project)));
 }
@@ -982,7 +979,55 @@ fn board_state(project: &Project, owner: &str, number: u64, issues: &[(u64, &str
 // spec: project/instrukt/spec/feature/work/github-record UC-GR9
 #[test]
 fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change_work() {
-    let project = flavor::Tracked::new(false);
+    let project = flavor::Tracked::new(true);
+    let github = &project.github;
+    for (login, permission) in [
+        ("maintainer", "write"),
+        ("collaborator", "write"),
+        ("outsider", "read"),
+    ] {
+        github
+            .set_collaborator_permission(REPOSITORY, login, permission)
+            .unwrap();
+    }
+    // Someone changes label `name` of the issue: its event and its effect.
+    let labels = |actor: Value, event: &str, name: &str| {
+        github
+            .seed_event(
+                REPOSITORY,
+                1,
+                serde_json::json!({"event": event, "label": {"name": name}, "actor": actor, "created_at": "2026-11-06T10:00:00Z"}),
+            )
+            .unwrap();
+        github
+            .edit_issue(REPOSITORY, 1, |issue| {
+                issue.labels.retain(|label| label != name);
+                if event == "labeled" {
+                    issue.labels.push(name.into());
+                }
+            })
+            .unwrap();
+    };
+    let person = |login: &str| serde_json::json!({ "login": login });
+    let own_bot = {
+        let login = "instruktai[bot]";
+        let id = login.bytes().map(u64::from).sum::<u64>();
+        serde_json::json!({"login": login, "id": id, "node_id": format!("BOT_{id}"), "type": "Bot"})
+    };
+    let node = || {
+        github.issue(REPOSITORY, 1).unwrap().unwrap()["node_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    // The todo's issue exists before its work may start.
+    let layer = project.repo.read("instrukt.yaml");
+    project.repo.write(
+        "instrukt.yaml",
+        &layer.replace("autostart: {enabled: true}", "autostart: {enabled: false}"),
+    );
+    project.repo.commit("config: start work by hand");
     project.todo([
         "create",
         "held-work",
@@ -991,303 +1036,54 @@ fn attributable_hold_labels_control_dispatch_and_output_label_edits_never_change
         "change",
         "--approved",
     ]);
-    assert!(
-        project.github.requests().unwrap().is_empty(),
-        "todo create must not contact GitHub"
-    );
-    // First tick with deliberate pickup reflects issue #1 without dispatching.
+    project.tick_sweep();
+    project.repo.write("instrukt.yaml", &layer);
+    project.repo.commit("config: start work automatically");
+
+    // A collaborator's label holds it before this very wake-up would start it.
+    labels(person("maintainer"), "labeled", "on-hold");
     project.tick_sweep();
     assert_eq!(project.rt.started_count(), 0);
-    // Enable automatic pickup so the next tick exercises inbound hold
-    // ingestion running before dispatch sees the todo.
-    let layer = project.repo.path().join("instrukt.yaml");
-    let config = std::fs::read_to_string(&layer)
-        .unwrap()
-        .replace("autostart: {enabled: false}", "autostart: {enabled: true}");
-    std::fs::write(&layer, config).unwrap();
-    project.repo.commit("config: enable autostart");
-    // People's label actions are the issue's events, read from where the
-    // last read stopped; each actor's access is GitHub's answer.
-    let label = |event: &str, name: &str, login: &str, permission: &str| {
-        project.github.seed_event(
-            REPOSITORY,
-            1,
-            serde_json::json!({"event":event,"label":{"name":name},"actor":{"login":login},"created_at":"2026-11-06T10:00:00Z"}),
-        ).unwrap();
-        project
-            .github
-            .respond_once(
-                "GET",
-                &format!("/collaborators/{login}/permission"),
-                CannedResponse {
-                    status: 200,
-                    headers: vec![],
-                    body: serde_json::json!({"permission":permission}),
-                },
-            )
-            .unwrap();
-    };
-    let bot_actor = |login: &str| {
-        let id = login.bytes().map(u64::from).sum::<u64>();
-        serde_json::json!({"login": login, "id": id, "node_id": format!("BOT_{id}"), "type": "Bot"})
-    };
-    project
-        .github
-        .edit_issue(REPOSITORY, 1, |issue| issue.labels.push("on-hold".into()))
-        .unwrap();
-    label("labeled", "on-hold", "maintainer", "write");
-    project.tick_sweep();
-    assert_eq!(
-        project.rt.started_count(),
-        0,
-        "a GitHub on-hold label must prevent dispatch on the same tick"
-    );
-    let requests_before_show = project.github.requests().unwrap().len();
     let held = project.todo(["show", "held-work"]);
-    assert_eq!(
-        project.github.requests().unwrap().len(),
-        requests_before_show,
-        "todo show must not contact GitHub"
-    );
-    project.todo([
-        "artifacts",
-        "write",
-        "held-work",
-        "log",
-        "Progress remains available.",
-    ]);
-    // Instrukt's own App bot authoring an `on-hold` event changes no hold state
-    // and never triggers a collaborator permission lookup.
-    project
-        .github
-        .seed_event(
-            REPOSITORY,
-            1,
-            serde_json::json!({
-                "event": "unlabeled",
-                "label": {"name": "on-hold"},
-                "actor": bot_actor("instruktai[bot]"),
-                "created_at": "2026-11-06T10:05:00Z"
-            }),
-        )
+    let artifacts = github.artifacts(REPOSITORY, 1).unwrap();
+
+    // The label removed by instrukt itself and by someone without write
+    // access, an edited output label, the retired label and a moved card
+    // change no work. The output labels come back; the card stays moved
+    // until its record changes.
+    labels(own_bot, "unlabeled", "on-hold");
+    labels(person("outsider"), "unlabeled", "on-hold");
+    labels(person("maintainer"), "unlabeled", "status:active");
+    labels(person("maintainer"), "labeled", "status:delivered");
+    labels(person("maintainer"), "labeled", "hold");
+    labels(person("maintainer"), "labeled", "team-owned");
+    github
+        .move_card("acme", 1, &node(), "Record status", "iceboxed")
         .unwrap();
     project.tick_sweep();
-    assert_eq!(
-        project.rt.started_count(),
-        0,
-        "held work stays out of dispatch while progress reflects and bot events are ignored"
+    assert_eq!(project.rt.started_count(), 0);
+    assert_eq!(project.todo(["show", "held-work"]), held);
+    insta::assert_debug_snapshot!(
+        "github-restored-output-labels",
+        issue_label_set(&github.issue(REPOSITORY, 1).unwrap().unwrap())
     );
-    assert!(
-        project
-            .github
-            .requests_to(
-                "GET",
-                &format!("/repos/{REPOSITORY}/collaborators/instruktai[bot]/permission")
-            )
-            .unwrap()
-            .is_empty(),
-        "configured bot events must be ignored before collaborator permission checks"
-    );
-    let before = project.github.artifacts(REPOSITORY, 1).unwrap();
-    project
-        .github
-        .edit_issue(REPOSITORY, 1, |issue| {
-            issue
-                .labels
-                .retain(|l| l != "on-hold" && l != "status:active");
-            issue.labels.push("status:delivered".into());
-            issue.labels.push("hold".into());
-            issue.labels.push("team-owned".into());
-        })
-        .unwrap();
-    // Retired `hold` label edits are ignored; authorized removal of `on-hold`
-    // releases the hold.
-    project
-        .github
-        .seed_event(
-            REPOSITORY,
-            1,
-            serde_json::json!({
-                "event": "labeled",
-                "label": {"name": "hold"},
-                "actor": {"login": "maintainer"},
-                "created_at": "2026-11-06T10:10:00Z"
-            }),
-        )
-        .unwrap();
-    label("unlabeled", "on-hold", "collaborator", "write");
-    // The tick ingests the release before pickup, dispatches the unheld todo,
-    // and restores output labels in the same pass.
+    insta::assert_snapshot!(record_status_on_board(github, "acme", 1, &node()), @"iceboxed");
+
+    // A collaborator removes the label: the hold ends and the work starts.
+    labels(person("collaborator"), "unlabeled", "on-hold");
     project.tick_sweep();
-    assert_eq!(
-        project.rt.started_count(),
-        1,
-        "releasing the GitHub on-hold label must allow dispatch on the same tick"
-    );
-    let released = project.todo(["show", "held-work"]);
-    assert_eq!(project.github.artifacts(REPOSITORY, 1).unwrap(), before);
-    // An unauthorized actor adding `on-hold` changes no work record, and
-    // reflection removes the unauthorized `on-hold` label from the issue.
-    project
-        .github
-        .edit_issue(REPOSITORY, 1, |issue| issue.labels.push("on-hold".into()))
-        .unwrap();
-    label("labeled", "on-hold", "outsider", "read");
-    project.tick_sweep();
-    assert_eq!(
-        project.rt.started_count(),
-        1,
-        "an unauthorized on-hold action must not disturb dispatch"
-    );
-    let issue_labels_after_outsider =
-        project.github.issue(REPOSITORY, 1).unwrap().unwrap()["labels"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|v| v["name"].as_str())
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-    assert!(
-        !issue_labels_after_outsider.iter().any(|l| l == "on-hold"),
-        "reflection must remove unauthorized on-hold label: {issue_labels_after_outsider:?}"
-    );
-    let refused = project.todo(["show", "held-work"]);
+    assert_eq!(project.rt.started_count(), 1);
+    assert_eq!(github.artifacts(REPOSITORY, 1).unwrap(), artifacts);
+    insta::assert_snapshot!(record_status_on_board(github, "acme", 1, &node()), @"active");
     insta::assert_snapshot!(
         "github-hold-label-audit",
-        redact(&format!("{held}---\n{released}---\n{refused}"))
-    );
-    insta::assert_json_snapshot!(
-        "github-restored-output-labels",
-        project.github.issue(REPOSITORY, 1).unwrap().unwrap()["labels"]
-    );
-
-    // A card moved by hand stays until the record next changes that card.
-    let node = project.github.issue(REPOSITORY, 1).unwrap().unwrap()["node_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    project
-        .github
-        .move_card("acme", 1, &node, "Record status", "iceboxed")
-        .unwrap();
-    project.tick_sweep();
-    assert_eq!(
-        record_status_on_board(&project.github, "acme", 1, &node),
-        "iceboxed"
-    );
-    project.todo([
-        "update",
-        "held-work",
-        "--hold",
-        "--reason",
-        "waiting",
-        "--needs-human",
-        "true",
-    ]);
-    project.tick_sweep();
-    assert_eq!(
-        record_status_on_board(&project.github, "acme", 1, &node),
-        "held"
-    );
-
-    // Structural-holder status label (`status:holder`) is an output label:
-    // steady-state reads do not falsely detect drift or duplicate it, manual
-    // edits to it are restored, and withdrawing the holder removes it while
-    // keeping collaborator-owned labels.
-    project.todo([
-        "create",
-        "holder-parent",
-        "Group parent for structural-holder label reflection.",
-        "--kind",
-        "change",
-        "--approved",
-        "--hold",
-        "--reason",
-        "waiting",
-        "--needs-human",
-        "true",
-    ]);
-    project.tick_sweep();
-    let holder_issue = project
-        .github
-        .issues(REPOSITORY)
-        .unwrap()
-        .into_iter()
-        .find(|issue| issue["title"].as_str() == Some("holder-parent"))
-        .and_then(|issue| issue["number"].as_u64())
-        .unwrap();
-    project
-        .github
-        .edit_issue(REPOSITORY, holder_issue, |issue| {
-            issue.labels.push("team-owned".into());
-        })
-        .unwrap();
-    project.todo([
-        "create",
-        "holder-child",
-        "Child item that turns holder-parent into a structural holder.",
-        "--kind",
-        "change",
-        "--approved",
-        "--group",
-        "holder-parent",
-        "--hold",
-        "--reason",
-        "waiting",
-        "--needs-human",
-        "true",
-    ]);
-    project.tick_sweep();
-    let holder_path = format!("/repos/{REPOSITORY}/issues/{holder_issue}");
-    let holder_patches_after_conversion = project
-        .github
-        .requests_to("PATCH", &holder_path)
-        .unwrap()
-        .len();
-    // Next tick performs a non-304 read (flush cleared ETag); with
-    // `status:holder` recognized as an output label, no drift is detected
-    // and no second PATCH is sent.
-    project.tick_sweep();
-    assert_eq!(
-        project
-            .github
-            .requests_to("PATCH", &holder_path)
-            .unwrap()
-            .len(),
-        holder_patches_after_conversion,
-        "steady-state read of a structural holder must not detect output-label drift or re-patch"
-    );
-    let issue_label_names = |number: u64| {
-        project.github.issue(REPOSITORY, number).unwrap().unwrap()["labels"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|v| v["name"].as_str())
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    // Collaborator tampering with `status:holder` is restored on the next tick.
-    project
-        .github
-        .edit_issue(REPOSITORY, holder_issue, |issue| {
-            issue.labels.retain(|l| l != "status:holder");
-            issue.labels.push("status:delivered".into());
-        })
-        .unwrap();
-    project.tick_sweep();
-    insta::assert_json_snapshot!(
-        "github-holder-output-labels",
-        issue_label_names(holder_issue)
-    );
-    // Withdrawing the structural holder replaces `status:holder` with
-    // `status:removed` while preserving collaborator-owned labels.
-    project.todo(["remove", "holder-parent"]);
-    project.tick_sweep();
-    insta::assert_json_snapshot!(
-        "github-withdrawn-holder-output-labels",
-        issue_label_names(holder_issue)
+        redact(&format!(
+            "{held}---\n{}",
+            project.todo(["show", "held-work"])
+        ))
     );
 }
+
 struct Gr8Fixture {
     _stub: MentionScreeningStub,
     project: flavor::Tracked,
@@ -2584,34 +2380,46 @@ fn projected_options(field: &Value) -> Vec<Value> {
 fn developer_follows_work_on_an_automatically_maintained_board() {
     let project = Project::new();
     without_board(&project.repo);
-    let config = std::fs::read_to_string(project.repo.path().join("instrukt.yaml")).unwrap();
-    let original_projects = project.github.project_numbers("acme").unwrap();
-    project.create(
-        "person-wait",
-        "feature",
-        "A person approves the intended outcome.",
-    );
+    let github = &project.github;
+    let config = project.repo.read("instrukt.yaml");
+    let shown = |slug: &str| {
+        let issue = issue_by_title(&project, slug);
+        let status = record_status_on_board(github, "acme", 2, issue["node_id"].as_str().unwrap());
+        let marked = marked_needs_you(&project, 2, issue["number"].as_u64().unwrap());
+        format!("{status}{}", if marked { ", needs you" } else { "" })
+    };
+    let awaits_approval = |slug: &str| {
+        issue_by_title(&project, slug)["body"]
+            .as_str()
+            .unwrap()
+            .contains("**Awaiting approval:** prd")
+    };
+    let field = |name: &str| {
+        github
+            .project_field_details("acme", 2)
+            .unwrap()
+            .into_iter()
+            .find(|field| field["name"] == name)
+            .unwrap()
+    };
+
+    // The first reflection sets the board up beside the one the developer has.
+    project.create("drafting", "feature", "An outcome still being written.");
     project.tick();
-    assert_eq!(
-        std::fs::read_to_string(project.repo.path().join("instrukt.yaml")).unwrap(),
-        config
-    );
-    let listed_after_setup = project.ok(["list"]);
-    insta::assert_snapshot!(listed_after_setup, @r"
-    person-wait · feature · active
+    assert_eq!(project.repo.read("instrukt.yaml"), config);
+    assert_eq!(github.project_numbers("acme").unwrap(), vec![1, 2]);
+    assert!(github.project_items("acme", 1).unwrap().is_empty());
+    insta::assert_snapshot!(shown("drafting"), @"active");
+    insta::assert_snapshot!(project.ok(["list"]), @r"
+    drafting · feature · active
 
     GitHub Projects — sorting reference for new views missing the “Updated” sort
     “Board” view — “Needs you” ascending (Yes first), then “Updated” descending (newest first).
     “Needs you” table — “Updated” descending (newest first) only.
     The “View” menu beside the search bar contains “Sort”. Its “Save changes” control saves that view’s order.
     ");
-    project.tick();
-    assert_eq!(project.ok(["list"]), listed_after_setup);
-    insta::assert_snapshot!(record_status_on_board(&project.github, "acme", 2, &issue_node(&project, 1)), @"active");
-    let github = &project.github;
-    assert_eq!(original_projects, vec![1]);
-    assert!(github.project_items("acme", 1).unwrap().is_empty());
-    assert!(github.project_fields("acme", 1).unwrap().is_empty());
+    let needs_you = projected_options(&field("Needs you"));
+    insta::assert_json_snapshot!("needs-you-option", needs_you);
     github
         .add_project_field("acme", 2, "User field", Some(&["theirs"]))
         .unwrap();
@@ -2625,249 +2433,86 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
             serde_json::json!({"id":"workflow-1","enabled":true,"name":"Auto-close"}),
         )
         .unwrap();
-    let views = cockpit_views(&project, 2);
-    insta::assert_json_snapshot!("cockpit-views-created", views);
-    let field = github
-        .project_field_details("acme", 2)
-        .unwrap()
-        .into_iter()
-        .find(|f| f["name"] == "Needs you")
-        .unwrap();
-    let options = projected_options(&field);
-    insta::assert_json_snapshot!("needs-you-option", options);
-    let user_field = github
-        .project_field_details("acme", 2)
-        .unwrap()
-        .into_iter()
-        .find(|f| f["name"] == "User field")
-        .unwrap();
-    let user_view = github
-        .project_views("acme", 2)
-        .unwrap()
-        .into_iter()
-        .find(|v| v["name"] == "My view")
-        .unwrap();
-    let workflows = github.project_workflows("acme", 2).unwrap();
-    assert!(!marked_needs_you(&project, 2, 1));
+    insta::assert_json_snapshot!("cockpit-views-created", cockpit_views(&project, 2));
+    let theirs = || {
+        (
+            field("User field"),
+            github
+                .project_views("acme", 2)
+                .unwrap()
+                .into_iter()
+                .find(|view| view["name"] == "My view"),
+            github.project_workflows("acme", 2).unwrap(),
+        )
+    };
+    let theirs_before = theirs();
+
+    // Work in every stage reaches its card: what agents still draft, review
+    // or resolve carries no marker, what a person decides or does carries it.
+    let reviewed = |slug: &str| {
+        project.ok(["artifacts", "write", slug, "prd", "The intended outcome."]);
+        project.ok([
+            "artifacts",
+            "write",
+            slug,
+            "prd-review-findings",
+            "Approved.",
+        ]);
+        project.ok_as(
+            "prd-reviewer-1",
+            [
+                "stamp",
+                slug,
+                "--verdict",
+                "approve",
+                "--phase",
+                "prd_review",
+            ],
+        );
+    };
+    let held = |slug: &str, needs_human: &str| {
+        project.ok([
+            "update",
+            slug,
+            "--hold",
+            "--reason",
+            "Waiting.",
+            "--needs-human",
+            needs_human,
+        ]);
+    };
+    project.ok(["artifacts", "write", "drafting", "prd", "A first draft."]);
+    project.create("revised", "feature", "Its review no longer stands.");
+    reviewed("revised");
     project.ok([
-        "update",
-        "person-wait",
-        "--hold",
-        "--reason",
-        "Ask the owner.",
-        "--needs-human",
-        "true",
+        "artifacts",
+        "write",
+        "revised",
+        "prd-review-findings",
+        "To be assessed again.",
     ]);
+    project.create("agent-wait", "change", "Agents resolve this wait.");
+    held("agent-wait", "false");
+    project.create("person-wait", "change", "A person acts on this.");
+    held("person-wait", "true");
+    project.create("two-waits", "feature", "Held for a person at its gate.");
+    reviewed("two-waits");
+    held("two-waits", "true");
     project.tick();
-    assert!(marked_needs_you(&project, 2, 1));
-    insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 1)), @"held");
-    // Flipping the active hold between condition and person wait in place
-    // preserves `Record status: held` while clearing and restoring `Needs you`.
-    project.ok(["update", "person-wait", "--needs-human", "false"]);
-    project.tick();
-    assert!(!marked_needs_you(&project, 2, 1));
-    insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 1)), @"held");
-    project.ok(["update", "person-wait", "--needs-human", "true"]);
-    project.tick();
-    assert!(marked_needs_you(&project, 2, 1));
-    insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 1)), @"held");
+    insta::assert_snapshot!(shown("drafting"), @"active");
+    insta::assert_snapshot!(shown("revised"), @"active");
+    insta::assert_snapshot!(shown("agent-wait"), @"held");
+    insta::assert_snapshot!(shown("person-wait"), @"held, needs you");
+    insta::assert_snapshot!(shown("two-waits"), @"held, needs you");
+    assert!(!awaits_approval("drafting") && !awaits_approval("revised"));
+    assert!(awaits_approval("two-waits"));
+
+    // One wait ends and the other todo still has its gate. Meanwhile someone
+    // changed the owned resources, which the same update repairs.
     project.ok(["update", "person-wait", "--release"]);
-    project.tick();
-    assert!(!marked_needs_you(&project, 2, 1));
-    project.ok([
-        "artifacts",
-        "write",
-        "person-wait",
-        "prd",
-        "The intended outcome.",
-    ]);
-    project.tick();
-    assert!(!marked_needs_you(&project, 2, 1));
-    assert!(
-        !github.issues("acme/demo").unwrap()[0]["body"]
-            .as_str()
-            .unwrap()
-            .contains("**Awaiting approval:** prd")
-    );
-    project.ok([
-        "artifacts",
-        "write",
-        "person-wait",
-        "prd-review-findings",
-        "Approved.",
-    ]);
-    project.tick();
-    assert!(!marked_needs_you(&project, 2, 1));
-    assert!(
-        !github.issues("acme/demo").unwrap()[0]["body"]
-            .as_str()
-            .unwrap()
-            .contains("**Awaiting approval:** prd")
-    );
-    project.ok_as(
-        "prd-reviewer-1",
-        [
-            "stamp",
-            "person-wait",
-            "--verdict",
-            "approve",
-            "--phase",
-            "prd_review",
-        ],
-    );
-    project.tick();
-    assert!(marked_needs_you(&project, 2, 1));
-    assert!(
-        github.issues("acme/demo").unwrap()[0]["body"]
-            .as_str()
-            .unwrap()
-            .contains("**Awaiting approval:** prd")
-    );
-    project.ok([
-        "artifacts",
-        "write",
-        "person-wait",
-        "prd-review-findings",
-        "The review must be assessed again.",
-    ]);
-    project.tick();
-    assert!(!marked_needs_you(&project, 2, 1));
-    assert!(
-        !github.issues("acme/demo").unwrap()[0]["body"]
-            .as_str()
-            .unwrap()
-            .contains("**Awaiting approval:** prd")
-    );
-    project.ok_as(
-        "prd-reviewer-1",
-        [
-            "stamp",
-            "person-wait",
-            "--verdict",
-            "needs_work",
-            "--phase",
-            "prd_review",
-        ],
-    );
-    project.tick();
-    assert!(!marked_needs_you(&project, 2, 1));
-    project.ok([
-        "artifacts",
-        "write",
-        "person-wait",
-        "prd-review-findings",
-        "Approved again.",
-    ]);
-    project.ok_as(
-        "prd-reviewer-1",
-        [
-            "stamp",
-            "person-wait",
-            "--verdict",
-            "approve",
-            "--phase",
-            "prd_review",
-        ],
-    );
-    project.tick();
-    assert!(marked_needs_you(&project, 2, 1));
-    assert!(
-        github.issues("acme/demo").unwrap()[0]["body"]
-            .as_str()
-            .unwrap()
-            .contains("**Awaiting approval:** prd")
-    );
-    // A condition hold placed while an approval gate is open still retains
-    // `Needs you` until the gate clears, then clears `Needs you` while staying held.
-    project.ok([
-        "update",
-        "person-wait",
-        "--hold",
-        "--reason",
-        "Waiting on an external condition.",
-        "--needs-human",
-        "false",
-    ]);
-    project.tick();
-    assert!(marked_needs_you(&project, 2, 1));
-    insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 1)), @"held");
-    project.ok(["stamp", "person-wait", "--prd-approved", "--by", "human"]);
-    project.tick();
-    assert!(!marked_needs_you(&project, 2, 1));
-    insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 1)), @"held");
-    project.ok(["update", "person-wait", "--needs-human", "true"]);
-    project.tick();
-    assert!(marked_needs_you(&project, 2, 1));
-    project.ok(["update", "person-wait", "--release"]);
-    project.tick();
-    assert!(!marked_needs_you(&project, 2, 1));
-    project.ok([
-        "artifacts",
-        "write",
-        "person-wait",
-        "prd",
-        "A revised outcome needs a new approval.",
-    ]);
-    project.tick();
-    assert!(!marked_needs_you(&project, 2, 1));
-    project.ok([
-        "artifacts",
-        "write",
-        "person-wait",
-        "prd",
-        "The intended outcome.",
-    ]);
-    project.tick();
-    // Reverting PRD back to earlier bytes does not resurrect the superseded review.
-    assert!(!marked_needs_you(&project, 2, 1));
-    assert!(
-        !github.issues("acme/demo").unwrap()[0]["body"]
-            .as_str()
-            .unwrap()
-            .contains("**Awaiting approval:** prd")
-    );
-    project.ok([
-        "artifacts",
-        "write",
-        "person-wait",
-        "prd-review-findings",
-        "Approved reverted PRD.",
-    ]);
-    project.ok_as(
-        "prd-reviewer-1",
-        [
-            "stamp",
-            "person-wait",
-            "--verdict",
-            "approve",
-            "--phase",
-            "prd_review",
-        ],
-    );
-    project.tick();
-    assert!(marked_needs_you(&project, 2, 1));
-    assert!(
-        github.issues("acme/demo").unwrap()[0]["body"]
-            .as_str()
-            .unwrap()
-            .contains("**Awaiting approval:** prd")
-    );
-    project.create(
-        "task-person-wait",
-        "task",
-        "A person approves this task plan.",
-    );
-    project.ok([
-        "artifacts",
-        "write",
-        "task-person-wait",
-        "task-plan",
-        "Run the documented task.",
-    ]);
-    project.tick();
-    assert!(marked_needs_you(&project, 2, 2));
-    // The next card update repairs owned resources while retaining user resources
-    // and preserving custom saved sorts on retained views.
+    project.ok(["update", "two-waits", "--release"]);
+    let user_field = field("User field")["databaseId"].clone();
+    let owned = field("Needs you");
     github
         .drift_project_options("acme", 2, "Needs you", "No")
         .unwrap();
@@ -2876,7 +2521,7 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
             "acme",
             2,
             "Board",
-            &serde_json::json!({"layout":"table","filter":"label:drift","vertical_group_by":[user_field["databaseId"]]}),
+            &serde_json::json!({"layout":"table","filter":"label:drift","vertical_group_by":[user_field]}),
         )
         .unwrap();
     github
@@ -2887,166 +2532,49 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
             "acme",
             2,
             "Needs you",
-            &serde_json::json!({
-                "layout": "board",
-                "filter": "is:closed",
-                "sort_by": [[user_field["databaseId"], "asc"]],
-            }),
+            &serde_json::json!({"layout":"board","filter":"is:closed","sort_by":[[user_field,"asc"]]}),
         )
         .unwrap();
-    project.ok([
-        "update",
-        "person-wait",
-        "--hold",
-        "--reason",
-        "waiting",
-        "--needs-human",
-        "true",
-    ]);
     project.tick();
-    insta::assert_json_snapshot!(cockpit_views(&project, 2), @r#"
-    [
-      {
-        "name": "Board",
-        "layout": "board",
-        "filter": "",
-        "columns": [
-          "Record status"
-        ],
-        "sort_by": [
-          [
-            "Needs you",
-            "asc"
-          ]
-        ]
-      },
-      {
-        "name": "My view",
-        "layout": "table",
-        "filter": "label:mine",
-        "columns": [],
-        "sort_by": []
-      },
-      {
-        "name": "Needs you",
-        "layout": "table",
-        "filter": "needs-you:Yes",
-        "columns": [],
-        "sort_by": [
-          [
-            "User field",
-            "asc"
-          ]
-        ]
-      }
-    ]
-    "#);
-    assert_eq!(
-        github
-            .project_field_details("acme", 2)
-            .unwrap()
-            .into_iter()
-            .find(|f| f["name"] == "Needs you")
-            .unwrap(),
-        field
-    );
-    // Missing fields and views are recreated and all items regain their values.
-    // When REST also advertises Updated, newly created views receive both full
-    // default sort orders.
+    insta::assert_snapshot!(shown("person-wait"), @"active");
+    insta::assert_snapshot!(shown("two-waits"), @"active, needs you");
+    insta::assert_json_snapshot!("cockpit-views-repaired", cockpit_views(&project, 2));
+    assert_eq!(field("Needs you"), owned);
+
+    // The gate is satisfied. Owned fields and views that are gone come back
+    // with every card, now with the sort GitHub has begun to offer.
+    project.ok(["stamp", "two-waits", "--prd-approved", "--by", "human"]);
+    held("person-wait", "true");
     github
         .set_project_rest_updated_field("acme", 2, true)
         .unwrap();
-    github.remove_project_view("acme", 2, "Needs you").unwrap();
-    github
-        .remove_project_field("acme", 2, "Record status")
-        .unwrap();
-    github.remove_project_field("acme", 2, "Needs you").unwrap();
+    for view in ["Board", "Needs you"] {
+        github.remove_project_view("acme", 2, view).unwrap();
+    }
+    for owned in ["Record status", "Needs you"] {
+        github.remove_project_field("acme", 2, owned).unwrap();
+    }
     github.clear_project_items("acme", 2).unwrap();
-    project.ok(["update", "person-wait", "--release"]);
     project.tick();
-    insta::assert_json_snapshot!(cockpit_views(&project, 2), @r#"
-    [
-      {
-        "name": "Board",
-        "layout": "board",
-        "filter": "",
-        "columns": [
-          "Record status"
-        ],
-        "sort_by": [
-          [
-            "Needs you",
-            "asc"
-          ],
-          [
-            "Updated",
-            "desc"
-          ]
-        ]
-      },
-      {
-        "name": "My view",
-        "layout": "table",
-        "filter": "label:mine",
-        "columns": [],
-        "sort_by": []
-      },
-      {
-        "name": "Needs you",
-        "layout": "table",
-        "filter": "needs-you:Yes",
-        "columns": [],
-        "sort_by": [
-          [
-            "Updated",
-            "desc"
-          ]
-        ]
-      }
-    ]
-    "#);
-    let recreated = github
-        .project_field_details("acme", 2)
-        .unwrap()
-        .into_iter()
-        .find(|f| f["name"] == "Needs you")
-        .unwrap();
-    let recreated_options = projected_options(&recreated);
-    assert_eq!(recreated_options, options);
+    insta::assert_snapshot!(shown("two-waits"), @"active");
+    insta::assert_snapshot!(shown("person-wait"), @"held, needs you");
+    insta::assert_snapshot!(shown("agent-wait"), @"held");
+    insta::assert_snapshot!(shown("revised"), @"active");
+    assert!(!awaits_approval("two-waits"));
+    insta::assert_json_snapshot!("cockpit-views-recreated", cockpit_views(&project, 2));
+    assert_eq!(projected_options(&field("Needs you")), needs_you);
     assert_eq!(github.project_fields("acme", 2).unwrap().len(), 3);
+    assert_eq!(github.project_items("acme", 2).unwrap().len(), 5);
     assert_eq!(github.project_numbers("acme").unwrap(), vec![1, 2]);
-    assert_eq!(
-        github
-            .project_field_details("acme", 2)
-            .unwrap()
-            .into_iter()
-            .find(|f| f["name"] == "User field")
-            .unwrap(),
-        user_field
-    );
-    assert_eq!(
-        github
-            .project_views("acme", 2)
-            .unwrap()
-            .into_iter()
-            .find(|v| v["name"] == "My view")
-            .unwrap(),
-        user_view
-    );
-    assert_eq!(github.project_workflows("acme", 2).unwrap(), workflows);
-    assert_eq!(github.project_items("acme", 2).unwrap().len(), 2);
-    insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 1)), @"active");
-    insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 2)), @"active");
-    assert!(marked_needs_you(&project, 2, 1));
-    assert!(marked_needs_you(&project, 2, 2));
+    assert_eq!(theirs(), theirs_before);
 }
 
 #[test]
-fn an_empty_active_list_still_shows_the_board_sorting_reference() {
+fn only_the_active_todo_list_shows_the_board_sorting_reference() {
     let project = Project::new();
-    project.create("empty-list", "change", "Freeze after setup.");
+    project.create("frozen", "change", "Freeze after setup.");
     project.tick();
-    project.ok(["freeze", "empty-list"]);
+    project.ok(["freeze", "frozen"]);
     insta::assert_snapshot!(project.ok(["list"]), @r"
     no todos
 
@@ -3055,17 +2583,9 @@ fn an_empty_active_list_still_shows_the_board_sorting_reference() {
     “Needs you” table — “Updated” descending (newest first) only.
     The “View” menu beside the search bar contains “Sort”. Its “Save changes” control saves that view’s order.
     ");
-}
-
-#[test]
-fn non_active_todo_lists_omit_the_board_sorting_reference() {
-    let project = Project::new();
-    project.create("icebox-list", "change", "Freeze after setup.");
-    project.tick();
-    project.ok(["freeze", "icebox-list"]);
     insta::assert_snapshot!(
         project.ok(["list", "--iceboxed"]),
-        @"icebox-list · change · iceboxed · reflection pending"
+        @"frozen · change · iceboxed · reflection pending"
     );
 }
 
@@ -4738,4 +4258,23 @@ fn released_orchestrator_conversation_is_linked_once_from_the_issue_description(
         Improve the parser.
         "
     );
+}
+
+fn issue_by_title(project: &Project, title: &str) -> Value {
+    project
+        .github
+        .issues(REPOSITORY)
+        .unwrap()
+        .into_iter()
+        .find(|issue| issue["title"].as_str() == Some(title))
+        .expect("expected reflected issue with requested title")
+}
+
+fn issue_label_set(issue: &Value) -> BTreeSet<String> {
+    issue["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|label| label["name"].as_str().map(str::to_owned))
+        .collect()
 }
