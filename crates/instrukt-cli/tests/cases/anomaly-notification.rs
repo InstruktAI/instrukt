@@ -1238,38 +1238,104 @@ fn build_computer_operator_alerts_deliver_through_home_computer_notify_route() {
     assert_eq!(recovered_scope, "local");
     assert_eq!(slack.stored_messages().len(), 3);
 
-    // 4. Unattended direct anomaly::notify on the build computer routes over the cluster stream
-    //    and delivers once through home's Slack route with build computer attribution.
-    let build_home = instrukt_core::home::Home::at_user_home(build.env.home().to_path_buf());
-    let now: jiff::Timestamp = "2030-01-06T09:10:00Z".parse().unwrap();
-    let build_cfg = instrukt_core::config::Configuration::load_global(&build_home).unwrap();
-    instrukt_runner::anomaly::notify(
-        &build_home,
-        &build_cfg,
-        &instrukt_core::config::Env::default(),
-        None,
-        "self-update:failed:install:0.2.0",
-        None,
-        now,
-    );
-    build.tick();
+    // 4. Unattended runner anomaly triggered by a real runner wake on the build computer
+    //    (stale backup detection via `check_staleness_on_wake` -> `anomaly::notify`)
+    //    routes over the cluster stream and delivers once through home's Slack route.
+    let build_config_path = build.env.instrukt_home().join("instrukt.yaml");
+    let mut build_settings: serde_yaml_ng::Value =
+        serde_yaml_ng::from_slice(&std::fs::read(&build_config_path).unwrap()).unwrap();
+    let recipient = age::x25519::Identity::generate().to_public().to_string();
+    build_settings["backup"] = serde_yaml_ng::from_str(&format!(
+        "endpoint: https://s3.example.test\nregion: auto\nbucket: bkt\naccess_key_id: '${{BK_KEY}}'\nsecret_access_key: '${{BK_SECRET}}'\nage_recipient: {recipient}\n"
+    ))
+    .unwrap();
+    std::fs::write(
+        &build_config_path,
+        serde_yaml_ng::to_string(&build_settings).unwrap(),
+    )
+    .unwrap();
+    let secrets_path = build.env.instrukt_home().join("secrets.env");
+    let mut secrets = std::fs::read_to_string(&secrets_path).unwrap_or_default();
+    if !secrets.is_empty() && !secrets.ends_with('\n') {
+        secrets.push('\n');
+    }
+    secrets.push_str("BK_KEY=ak\nBK_SECRET=sk\n");
+    std::fs::write(&secrets_path, secrets).unwrap();
+    std::fs::write(
+        build.env.instrukt_home().join("state/backup-state.json"),
+        r#"{"schema_version":1,"first_attempt_at":"2030-01-06T03:00:00Z","last_attempt_at":"2030-01-06T03:00:00Z","last_outcome":"ok","last_success_at":"2030-01-06T03:00:00Z","last_generation":"g1","last_error":null}"#,
+    )
+    .unwrap();
+    build
+        .env
+        .instrukt(&build.env.path(""))
+        .env("INSTRUKT_NOW", "2030-01-07T15:00:01Z")
+        .arg("tick")
+        .assert()
+        .success();
+    build
+        .env
+        .instrukt(&build.env.path(""))
+        .env("INSTRUKT_NOW", "2030-01-07T15:05:00Z")
+        .arg("tick")
+        .assert()
+        .success();
     home.tick();
     let messages = slack.stored_messages();
     assert_eq!(
         messages.len(),
         4,
-        "expected direct anomaly alert: {messages:?}"
+        "expected unattended runner anomaly alert: {messages:?}"
     );
     insta::assert_snapshot!(
         messages[3]["text"].as_str().unwrap().replace(&build_id, "[BUILD_ID]"),
         @"
     Instrukt anomaly alert
     Computer: [BUILD_ID]
-    Ref: computer:[BUILD_ID] self-update:failed:install:0.2.0
+    Ref: backup:stale:[BUILD_ID]
     "
     );
 
-    // 5. Explicit `runner.notify: 'off'` on the build computer keeps alerts local (not forwarded).
+    // 5. Shell-command notification route on the home computer also receives the
+    //    originating build computer identity on session-bound alerts, with no free text.
+    let home_cmd_log = home.env.path("home-notify.log");
+    let home_cmd_script = home.env.path("home-notify.sh");
+    std::fs::write(
+        &home_cmd_script,
+        format!(
+            "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$#\" \"$1\" \"$2\" >> '{}'\n",
+            home_cmd_log.display()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&home_cmd_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    configure_build_computer(
+        &home.env,
+        false,
+        Some(home_cmd_script.to_str().unwrap()),
+        Some(1),
+    );
+    explicit(
+        &build.env,
+        build.project.path(),
+        Some(&session_id),
+        "build-shell-route-1",
+        "$(touch pwned) summary never passed to shell",
+    );
+    home.tick();
+    assert_eq!(
+        std::fs::read_to_string(&home_cmd_log).unwrap().trim(),
+        format!(
+            "2|computer:{build_id} t3:{session_id}|https://example.test/threads/build-standing"
+        )
+    );
+    assert_eq!(slack.stored_messages().len(), 4);
+
+    // 6. Explicit `runner.notify: 'off'` on the build computer keeps alerts local (not forwarded).
     configure_build_computer(&build.env, true, Some("off"), Some(1));
     explicit(
         &build.env,
@@ -1280,9 +1346,15 @@ fn build_computer_operator_alerts_deliver_through_home_computer_notify_route() {
     );
     build.tick();
     home.tick();
-    assert_eq!(slack.stored_messages().len(), 4);
+    assert_eq!(
+        std::fs::read_to_string(&home_cmd_log)
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
 
-    // 6. Explicit local `runner.notify` on the build computer delivers locally only (no double alert).
+    // 7. Explicit local `runner.notify` on the build computer delivers locally only (no double alert).
     let local_marker = build.env.path("local-notify.log");
     let script = build.env.path("local-notify.sh");
     std::fs::write(
@@ -1308,7 +1380,13 @@ fn build_computer_operator_alerts_deliver_through_home_computer_notify_route() {
     );
     build.tick();
     home.tick();
-    assert_eq!(slack.stored_messages().len(), 4);
+    assert_eq!(
+        std::fs::read_to_string(&home_cmd_log)
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
     assert_eq!(
         std::fs::read_to_string(&local_marker).unwrap().trim(),
         format!("computer:{build_id}")
