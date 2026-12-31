@@ -1,5 +1,8 @@
 [profile.default]
-slow-timeout = { period = "5s", terminate-after = 24 }
+# The time budget of a test (project/instrukt/policy/test-design): a test that
+# is still running after period x terminate-after is stopped and fails. Linux
+# decides it, because every change runs there before it is merged.
+slow-timeout = { period = "5s", terminate-after = 12 }
 status-level = "slow"
 final-status-level = "slow"
 failure-output = "immediate-final"
@@ -8,18 +11,6 @@ fail-fast = false
 [profile.ci]
 # Preserve all failures in one run; never retry away a flake.
 retries = 0
-
-# These acceptance tests share a use-case binding, but each runs several
-# independent runner fixtures in parallel. Count those fixtures in nextest's
-# scheduling budget so grouping by use case does not oversubscribe the host.
-[[profile.default.overrides]]
-filter = 'test(=session_continuity::keyed_recovery_doors_follow_binding_state)'
-threads-required = 6
-
-# UC-SS2 uses three independent standing fixtures.
-[[profile.default.overrides]]
-filter = 'test(=procedure_event_delivery::an_operator_can_resolve_an_uncertain_standing_start_to_its_exact_created_thread)'
-threads-required = 3
 
 # UC-TC1 downloads and extracts a real T3 release, runs the real-release and
 # overlay-link contract workers in parallel, and compares against the fake
@@ -32,3 +23,10 @@ threads-required = 3
 filter = 'test(=t3_contract::a_release_and_its_fake_are_checked_without_a_model_account)'
 threads-required = 2
 slow-timeout = { period = "30s", terminate-after = 14 }
+
+# The same test takes up to one and a half times as long from one hosted Mac
+# to the next. The first override that matches a test decides, so exceptions
+# stand above this one.
+[[profile.default.overrides]]
+platform = 'cfg(target_os = "macos")'
+slow-timeout = { period = "5s", terminate-after = 18 }
