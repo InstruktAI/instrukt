@@ -355,6 +355,8 @@ pub fn send(
         match peers.ask(home, body.clone(), patience) {
             Ok(answer) => return Ok(serde_json::from_slice(&answer)?),
             Err(PeerError::Unconfirmed) => {}
+            // It was there just now, so its runner is starting again.
+            Err(PeerError::Away) => std::thread::sleep(patience),
             Err(error) => return Err(RemoteError::Peer(error)),
         }
     }

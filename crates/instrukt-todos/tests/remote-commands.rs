@@ -648,6 +648,47 @@ fn a_command_whose_answer_is_lost_on_the_way_is_recorded_once() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_question_to_a_computer_that_is_not_listening_is_not_waited_for() -> TestResult {
+    let laptop_key = KeyPair::new_user();
+    let server = NatsServer::granting(&[grant(&laptop_key, LAPTOP)?])?;
+    let laptop = connect(&server, &laptop_key, LAPTOP)?;
+
+    let answer = laptop.ask(&machine(HOME)?, b"anyone there?".to_vec(), PATIENCE);
+
+    assert!(matches!(answer, Err(PeerError::Away)), "{answer:?}");
+    Ok(())
+}
+
+#[test]
+fn a_command_sent_while_homes_runner_starts_again_is_recorded() -> TestResult {
+    let home = HomeComputer::new()?;
+    let generation = home.place_on(LAPTOP)?;
+    let request = home.request(generation, "one", "first")?;
+    let (home_key, laptop_key) = (KeyPair::new_user(), KeyPair::new_user());
+    let server = NatsServer::granting(&[grant(&home_key, HOME)?, grant(&laptop_key, LAPTOP)?])?;
+    let laptop = connect(&server, &laptop_key, LAPTOP)?;
+    let to = machine(HOME)?;
+    let missed = laptop.ask(&to, b"before".to_vec(), PATIENCE);
+    assert!(matches!(missed, Err(PeerError::Away)), "{missed:?}");
+
+    let reply = std::thread::scope(|scope| -> TestResult<RemoteReply> {
+        let brief = Duration::from_millis(200);
+        let asking = scope.spawn(move || send(&laptop, &to, &request, brief, 100));
+        let mut questions = connect(&server, &home_key, HOME)?.listen()?;
+        while !asking.is_finished() {
+            questions.answer_next(brief, |question| home.answer(&question).ok())?;
+        }
+        Ok(asking.join().map_err(|_| "the asker panicked")??)
+    })?;
+
+    // A slow answer has it sent again, and home knows it then.
+    let recorded = is_done(&reply) || matches!(reply, RemoteReply::AlreadyApplied { .. });
+    assert!(recorded, "{reply:?}");
+    assert_eq!(home.log_versions("placed")?, 1);
+    Ok(())
+}
+
 impl HomeComputer {
     /// This record's answer to `operation` on `todo`, or on the list, from a
     /// session on the laptop that works on no todo there.
