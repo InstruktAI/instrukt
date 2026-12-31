@@ -299,26 +299,16 @@ pub(crate) fn committed_root_document_with_head(
             )),
         });
     }
-    let branch = git::default_branch(repo_root, "origin")?;
-    if branch.is_empty() {
+    let (branch, tip) = git::default_branch_tip(repo_root, "origin")?;
+    let Some(tip) = tip else {
         return Err(ConfigError::Read {
             path,
-            source: std::io::Error::other("repository has no default branch"),
+            source: std::io::Error::other(format!(
+                "canonical branch `refs/heads/{branch}` has no commit"
+            )),
         });
-    }
-    let reference = format!("refs/heads/{branch}");
-    let tip = git::run(
-        repo_root,
-        ["for-each-ref", "--format=%(objectname)", reference.as_str()],
-    )?;
-    let tip = tip.trim();
-    if tip.is_empty() {
-        return Err(ConfigError::Read {
-            path,
-            source: std::io::Error::other(format!("canonical branch `{reference}` has no commit")),
-        });
-    }
-    let bytes = super::_committed::committed_tree_blob(repo_root, tip, file_name).map_err(
+    };
+    let bytes = super::_committed::committed_tree_blob(repo_root, &tip, file_name).map_err(
         |err| match err {
             ConfigError::LinkedDocument { path }
                 if file_name == _company_document::COMPANY_DOCUMENT =>
@@ -328,7 +318,7 @@ pub(crate) fn committed_root_document_with_head(
             other => other,
         },
     )?;
-    Ok(bytes.map(|b| (tip.to_owned(), b)))
+    Ok(bytes.map(|b| (tip, b)))
 }
 
 /// Reads a root configuration file (`file_name`, such as `instrukt.yaml` or
@@ -357,6 +347,22 @@ pub(crate) fn read_committed_root_document_with_head(
     let path = repo_root.join(file_name);
     let value = parse(&path, &bytes)?;
     Ok(Some((head, Document { bytes, value })))
+}
+
+/// Reads and parses the root `instrukt.yaml` committed at `head` in the
+/// repository at `repo_root`, for a caller that already resolved `head` there
+/// through another root document.
+pub(crate) fn read_project_document_at(
+    repo_root: &Path,
+    head: &str,
+) -> Result<Option<Document>, ConfigError> {
+    let Some(bytes) =
+        super::_committed::committed_tree_blob(repo_root, head, super::CONFIG_FILE_NAME)?
+    else {
+        return Ok(None);
+    };
+    let value = parse(&repo_root.join(super::CONFIG_FILE_NAME), &bytes)?;
+    Ok(Some(Document { bytes, value }))
 }
 
 /// Reads and parses a committed root configuration file strictly from

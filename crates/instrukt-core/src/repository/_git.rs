@@ -25,12 +25,8 @@ pub fn primary_worktree(root: &Path) -> Result<PathBuf, RepositoryError> {
 
 /// The repository's git directory shared by all its worktrees.
 pub(crate) fn common_dir(root: &Path) -> Result<PathBuf, RepositoryError> {
-    let dir = PathBuf::from(git::run(root, ["rev-parse", "--git-common-dir"])?);
-    Ok(if dir.is_absolute() {
-        dir
-    } else {
-        root.join(dir)
-    })
+    let dir = git::run(root, ["rev-parse", "--git-common-dir"])?;
+    Ok(root.join(dir))
 }
 
 /// The value of git configuration `key` as git resolves it for `root`;
@@ -48,20 +44,28 @@ pub struct HooksDir {
     pub from_hooks_path: bool,
 }
 
-/// The hooks directory of the repository rooted at `root`: what
-/// `core.hooksPath` names when it is set, otherwise the repository's own.
-pub(crate) fn hooks_dir(root: &Path) -> Result<HooksDir, RepositoryError> {
+/// The hooks directory of the repository rooted at `root`, what
+/// `core.hooksPath` names when it is set, otherwise the repository's own, and
+/// the [`common_dir`] it is judged against.
+pub(crate) fn hooks_dir(root: &Path) -> Result<(HooksDir, PathBuf), RepositoryError> {
     let from_hooks_path = config(root, "core.hooksPath")?.is_some();
-    let path = PathBuf::from(git::run(root, ["rev-parse", "--git-path", "hooks"])?);
-    let path = if path.is_absolute() {
-        path
-    } else {
-        root.join(path)
-    };
-    Ok(HooksDir {
-        path,
+    let paths = git::run(
+        root,
+        ["rev-parse", "--git-common-dir", "--git-path", "hooks"],
+    )?;
+    let (common, hooks) = paths
+        .split_once('\n')
+        .ok_or_else(|| git::GitError::Failed {
+            dir: root.to_path_buf(),
+            args: "rev-parse --git-common-dir --git-path hooks".into(),
+            status: "one path for two questions".into(),
+            stderr: paths.clone(),
+        })?;
+    let dir = HooksDir {
+        path: root.join(hooks),
         from_hooks_path,
-    })
+    };
+    Ok((dir, root.join(common)))
 }
 
 /// The default branch of `remote` (`git::default_branch`).

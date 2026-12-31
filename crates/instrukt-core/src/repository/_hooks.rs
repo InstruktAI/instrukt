@@ -143,8 +143,8 @@ pub(crate) fn plan_install_for_blueprint(
     root: &Path,
     blueprint: bool,
 ) -> Result<InstallPlan, RepositoryError> {
-    let dir = _git::hooks_dir(root)?;
-    let bounds = hook_bounds(root, &dir)?;
+    let (dir, common) = _git::hooks_dir(root)?;
+    let bounds = hook_bounds(root, &common, &dir)?;
     let mut planned = Vec::new();
     for hook in Hook::ALL {
         let file = HookFile::read(&dir.path, hook, &bounds)?;
@@ -194,13 +194,12 @@ impl InstallPlan {
 
 /// Where hook files may resolve: the working tree, the repository's git
 /// directory and the hooks directory git runs them from.
-fn hook_bounds(root: &Path, dir: &HooksDir) -> Result<Bounds, RepositoryError> {
-    let common = _git::common_dir(root)?;
+fn hook_bounds(root: &Path, common: &Path, dir: &HooksDir) -> Result<Bounds, RepositoryError> {
     crate::fsx::create_dir_all(&dir.path).map_err(|source| RepositoryError::Create {
         path: dir.path.clone(),
         source,
     })?;
-    Bounds::of(&[root, &common, &dir.path])
+    Bounds::of(&[root, common, &dir.path])
 }
 
 /// Removes instrukt's section from every hook file holding one; every other
@@ -208,8 +207,8 @@ fn hook_bounds(root: &Path, dir: &HooksDir) -> Result<Bounds, RepositoryError> {
 pub fn remove_hooks(cwd: &Path) -> Result<HooksReport, RepositoryError> {
     let started = Instant::now();
     let root = _git::root(cwd)?;
-    let dir = _git::hooks_dir(&root)?;
-    let bounds = hook_bounds(&root, &dir)?;
+    let (dir, common) = _git::hooks_dir(&root)?;
+    let bounds = hook_bounds(&root, &common, &dir)?;
     let mut planned = Vec::new();
     for hook in Hook::ALL {
         let file = HookFile::read(&dir.path, hook, &bounds)?;
@@ -246,8 +245,8 @@ pub fn remove_hooks(cwd: &Path) -> Result<HooksReport, RepositoryError> {
 /// section is current, outdated or absent, with its last run.
 pub fn hooks_status(home: &Home, cwd: &Path) -> Result<HooksStatus, RepositoryError> {
     let root = _git::root(cwd)?;
-    let dir = _git::hooks_dir(&root)?;
-    let repository = _run::repository_of(&root)?;
+    let (dir, common) = _git::hooks_dir(&root)?;
+    let repository = _run::repository_at(common)?;
     // The runs are the repository's, read without its configuration; only
     // whether pre-push is in use asks it, and an answer it cannot give is
     // shown, never a failure.

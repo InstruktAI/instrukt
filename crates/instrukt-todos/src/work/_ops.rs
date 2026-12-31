@@ -2049,7 +2049,7 @@ fn grounding_now(
             .iter()
             .map(|b| (b.attempt.lane, b.worktree.as_deref())),
     );
-    let owned_root = super::_grounding::owned_snippet_root(&project_root, &candidates)?;
+    let owned_root = super::_grounding::owned_snippet_root(&project_root, &candidates, None)?;
     let mut grounding = super::_grounding::ground(
         s.home(),
         &project_root,

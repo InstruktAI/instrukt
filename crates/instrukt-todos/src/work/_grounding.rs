@@ -63,9 +63,11 @@ impl From<GroundingIoError> for WorkError {
 /// Resolve the live checkout that holds a todo's own pending snippets: the
 /// newest existing work-lane or preparation-lane worktree rooted exactly at
 /// its recorded path, falling back to `project_root` once removed or absent.
+/// `verified` is a resolved path the caller just found to be such a worktree.
 pub(crate) fn owned_snippet_root(
     project_root: &Path,
     candidates: &[&Path],
+    verified: Option<&Path>,
 ) -> Result<PathBuf, GroundingIoError> {
     for candidate in candidates {
         let joined = project_root.join(candidate);
@@ -79,6 +81,9 @@ pub(crate) fn owned_snippet_root(
                 });
             }
         };
+        if verified == Some(canon.as_path()) {
+            return Ok(canon);
+        }
         let Some(root) = git::worktree_root(&canon)? else {
             continue;
         };

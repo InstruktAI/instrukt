@@ -25,7 +25,7 @@ use super::_email::{EmailAdmission, withholds_email};
 use super::_error::{ConfigError, Finding, FindingKind};
 use super::_layer::{
     Layer, inspected, read_committed_root_document, read_committed_root_document_with_head,
-    read_usable,
+    read_project_document_at, read_usable,
 };
 use super::_llm::LlmAdmission;
 use super::_module::Module;
@@ -839,7 +839,9 @@ fn admit_company(
         .pinned(agents);
     let project_layer = Layer::Project(dir.clone());
     let project_document = project_layer.path(home);
-    let project = read_committed_root_document(&dir, super::CONFIG_FILE_NAME)
+    // From the same commit as the settings: the home is admitted as one
+    // revision of its repository.
+    let project = read_project_document_at(&dir, &committed_head)
         .and_then(|found| {
             found
                 .map(|doc| {

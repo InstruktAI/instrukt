@@ -411,3 +411,48 @@ fn a_replacement_ref_does_not_change_what_a_commit_id_holds()
     );
     Ok(())
 }
+
+#[test]
+fn a_company_home_is_admitted_from_the_one_commit_its_branch_has_now()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(tmp.path().join("home")).opened(Opening::Diagnostic);
+    let acme = ProjectSlug::parse("acme")?;
+    let dir = home.company_dir(&acme);
+    fsx::create_dir_all(&dir)?;
+    let company = format!("schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\n");
+    let project = |name: &str| {
+        format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: {name}\nmodules: {{todos: false}}\n",
+        )
+    };
+    let admitted = || -> Result<_, Box<dyn std::error::Error>> {
+        let candidate = Admitted::load(&home)?;
+        let company = candidate.generation.company(&acme).ok_or("not admitted")?;
+        Ok((
+            company.committed_head.clone(),
+            company
+                .home_config
+                .get(Some("company_name"), &Env::default())
+                .ok(),
+        ))
+    };
+
+    // Only the project document changes between the two admissions.
+    for name in ["Acme", "Acme Works"] {
+        commit_files(
+            &dir,
+            &[
+                (COMPANY_DOCUMENT, &company),
+                (CONFIG_FILE_NAME, &project(name)),
+            ],
+            name,
+        )?;
+        let head = common::git(&dir, ["rev-parse", "HEAD"])?;
+        assert_eq!(
+            admitted()?,
+            (Some(head), Some(serde_yaml_ng::Value::String(name.into())))
+        );
+    }
+    Ok(())
+}
