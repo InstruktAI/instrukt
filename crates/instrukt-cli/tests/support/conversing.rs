@@ -970,11 +970,16 @@ impl Company {
         }
     }
 
-    /// The conversations section of `instrukt events status`, read as that
-    /// command reads it, while the state database reads. Waits ask this: the
-    /// command inspects the whole installation each time. What the operator is
-    /// shown is asserted through [`Self::status`].
+    /// The conversations section of `instrukt events status`, read while the
+    /// state database reads: what the operator is shown.
     pub fn conversations(&self) -> Conversations {
+        serde_json::from_value(self.status()["conversations"].clone()).unwrap()
+    }
+
+    /// What that section is made from, read as the command reads it but in
+    /// this process: for waits, since the command inspects the whole
+    /// installation each time. It proves nothing of what the operator sees.
+    pub fn recorded_conversations(&self) -> Conversations {
         let home = Home::at_user_home(self.env.home().into());
         let status = instrukt_company::conversations::status_at(&home, self.now()).unwrap();
         Conversations {

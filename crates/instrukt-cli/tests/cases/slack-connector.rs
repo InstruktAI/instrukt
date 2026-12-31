@@ -81,9 +81,12 @@ fn addressed_messages_arrive_over_an_outward_connection_and_refused_tokens_stay_
             .map(|connector| connector.state)
     };
     wait("the refused connector's failure", || {
-        c.conversations().connectors.iter().any(|connector| {
-            connector.company == "bravo" && connector.state == ConnectionState::Failed
-        })
+        c.recorded_conversations()
+            .connectors
+            .iter()
+            .any(|connector| {
+                connector.company == "bravo" && connector.state == ConnectionState::Failed
+            })
     });
     assert_eq!(state(&bravo), Some(ConnectionState::Failed));
     assert_eq!(state(&c.company()), Some(ConnectionState::Connected));
@@ -277,7 +280,7 @@ fn a_first_tag_brings_the_most_recent_messages_before_it() {
     wait(
         "the reply has completed before the root event arrives",
         || {
-            c.conversations()
+            c.recorded_conversations()
                 .conversations
                 .iter()
                 .all(|row| row.conversation != conversation)
@@ -310,7 +313,7 @@ fn a_first_tag_brings_the_most_recent_messages_before_it() {
     );
     let conv_c4 = format!("{channel}/{root}");
     wait("the reply's failed context read surfaces on status", || {
-        c.conversations().conversations.iter().any(|row| {
+        c.recorded_conversations().conversations.iter().any(|row| {
             row.conversation == conv_c4
                 && row
                     .failures
@@ -318,6 +321,12 @@ fn a_first_tag_brings_the_most_recent_messages_before_it() {
                     .any(|failure| failure.contains("thread_not_found"))
         })
     });
+    assert!(
+        c.conversations()
+            .conversations
+            .iter()
+            .any(|row| row.conversation == conv_c4 && !row.failures.is_empty())
+    );
     let previous_sessions = c.sessions();
     c.slack.refuse_replies(false);
     wait("the retried reply reaches the agent after recovery", || {
@@ -641,7 +650,7 @@ fn an_app_missing_file_reading_and_reactions_keeps_serving_and_recovers_after_re
     c.run();
 
     let connector_status = |c: &Company| {
-        c.conversations()
+        c.recorded_conversations()
             .connectors
             .into_iter()
             .find(|entry| entry.company == "acme" && entry.connector == "slack")
@@ -667,7 +676,7 @@ fn an_app_missing_file_reading_and_reactions_keeps_serving_and_recovers_after_re
     // The operator is shown that finding.
     assert_eq!(
         c.status()["conversations"]["connectors"],
-        serde_json::to_value(c.conversations().connectors).unwrap()
+        serde_json::to_value(c.recorded_conversations().connectors).unwrap()
     );
 
     // Typed messages continue to be answered without interruption.
@@ -739,6 +748,12 @@ fn an_app_missing_file_reading_and_reactions_keeps_serving_and_recovers_after_re
                 entry.state == ConnectionState::Connected && entry.failure.is_none()
             })
         },
+    );
+    assert!(
+        c.conversations()
+            .connectors
+            .iter()
+            .all(|entry| entry.failure.is_none())
     );
     assert_eq!(c.slack.connections(), connections_before_recovery);
 

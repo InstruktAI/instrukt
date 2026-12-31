@@ -365,7 +365,7 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     wait(
         "Slack connector publishes connected state after invalid llm.transcription",
         || {
-            c.conversations().connectors.iter().any(|entry| {
+            c.recorded_conversations().connectors.iter().any(|entry| {
                 entry.company == "acme"
                     && entry.connector == "slack"
                     && entry.state == ConnectionState::Connected

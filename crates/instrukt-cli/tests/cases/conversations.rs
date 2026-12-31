@@ -119,7 +119,7 @@ fn a_members_question_is_answered_in_that_conversation_and_nowhere_else() {
     assert_eq!(assignment.company, Some(c.company()));
     wait("the answer's pieces", || c.slack.posts().len() >= 2);
     wait("nothing left to post", || {
-        c.conversations().conversations.is_empty()
+        c.recorded_conversations().conversations.is_empty()
     });
     // Live conversation relay leaves T3's data folder untouched even while
     // other threads stream.
@@ -230,7 +230,7 @@ fn two_members_in_one_conversation_each_have_their_own_turn_in_order() {
     assert_eq!(c.slack.posts().len(), 2);
     c.finish_turn(&session, 2, "Done.");
     wait("nothing left to post", || {
-        c.conversations().conversations.is_empty() && c.slack.posts().len() == 3
+        c.recorded_conversations().conversations.is_empty() && c.slack.posts().len() == 3
     });
     assert_eq!(c.runtime.message_count(&session), 3);
     // Each names its sender in written order. The third's context excludes
@@ -266,8 +266,8 @@ fn a_person_who_is_not_one_of_the_companys_own_receives_one_fixed_reply_and_no_s
     // waits, nothing is delivered or replied, and the cause shows. No lookup
     // is made for this workspace while the wait lasts, also not for a
     // message that arrives meanwhile.
-    let waiting = |c: &Company| {
-        c.conversations()
+    let waiting = |status: crate::fixtures::conversing::Conversations| {
+        status
             .conversations
             .iter()
             .filter(|pending| pending.pending_messages == 1 && !pending.failures.is_empty())
@@ -277,10 +277,15 @@ fn a_person_who_is_not_one_of_the_companys_own_receives_one_fixed_reply_and_no_s
     let asked = c
         .slack
         .mention(channel, "USTEVEN", "<@UAGENT> Are you there?", None);
-    wait("the waiting message's cause", || waiting(&c) == 1);
+    wait("the waiting message's cause", || {
+        waiting(c.recorded_conversations()) == 1
+    });
     let looked_up = c.slack.lookups();
     c.slack.direct("D1", "UANNA", "Are you there too?");
-    wait("the second waiting message's cause", || waiting(&c) == 2);
+    wait("the second waiting message's cause", || {
+        waiting(c.recorded_conversations()) == 2
+    });
+    assert_eq!(waiting(c.conversations()), 2);
     assert_eq!(c.slack.lookups(), looked_up);
     assert!(c.sessions().is_empty());
     assert!(c.slack.posts().is_empty());
@@ -305,7 +310,7 @@ fn a_person_who_is_not_one_of_the_companys_own_receives_one_fixed_reply_and_no_s
     c.finish_turn(&asked_session, 0, "Yes.");
     wait("Steven's opening turn settled", || {
         c.answer_bodies().len() == 1
-            && c.conversations()
+            && c.recorded_conversations()
                 .conversations
                 .iter()
                 .all(|row| row.conversation != format!("{channel}/{asked}"))
@@ -764,7 +769,7 @@ fn a_member_gets_the_answer_after_the_assistants_work_failed() {
     assert_eq!(c.runtime.message_count(&session), 3);
     let destination = format!("{channel}/{parent}");
     let failures = |c: &Company| {
-        c.conversations()
+        c.recorded_conversations()
             .conversations
             .into_iter()
             .filter(|row| row.conversation == destination)
@@ -1126,7 +1131,7 @@ fn a_live_deletion_is_confirmed_once_across_relay_passes() {
 }
 
 fn conversation_failures(c: &Company) -> Vec<String> {
-    c.conversations()
+    c.recorded_conversations()
         .conversations
         .into_iter()
         .filter(|row| row.conversation == "D30")
@@ -1973,7 +1978,7 @@ fn a_completed_turn_is_read_again_after_a_locked_read() {
 
     c.runtime.flag("show-failure", true);
     wait("the relay reports the observation outage", || {
-        c.conversations()
+        c.recorded_conversations()
             .conversations
             .iter()
             .any(|row| !row.failures.is_empty())
@@ -1990,7 +1995,7 @@ fn a_completed_turn_is_read_again_after_a_locked_read() {
     crate::fixtures::conversing::wait_until(
         "operator status to clear its stale answer-read error",
         std::time::Duration::from_secs(20),
-        || c.conversations().conversations.is_empty(),
+        || c.recorded_conversations().conversations.is_empty(),
     );
     assert!(c.conversations().conversations.is_empty());
 }
@@ -2379,8 +2384,8 @@ fn events_status_names_the_missing_slack_scope() {
     let mut c = Company::prepared("");
     c.slack.scopes(Some("app_mentions:read,chat:write,channels:history,groups:history,groups:read,im:history,im:read,users:read,users:read.email"));
     c.start_runner();
-    let missing_scope = || {
-        c.conversations()
+    let missing_scope = |status: crate::fixtures::conversing::Conversations| {
+        status
             .connectors
             .iter()
             .filter_map(|row| row.failure.as_ref().and_then(FailureStatus::cause))
@@ -2388,9 +2393,9 @@ fn events_status_names_the_missing_slack_scope() {
             .collect::<Vec<_>>()
     };
     wait("the permission finding is recorded", || {
-        !missing_scope().is_empty()
+        !missing_scope(c.recorded_conversations()).is_empty()
     });
-    insta::assert_snapshot!(crate::fixtures::work::redact(&missing_scope().join("\n")), @"Slack auth.test: Slack bot token missing scopes: channels:read, files:read, reactions:write; a person who may manage the workspace's Slack apps reinstalls the app with the scopes `instrukt config schema --company <name> connectors.slack` shows; slack acme/slack/bot scope_check refused; next try at <time>");
+    insta::assert_snapshot!(crate::fixtures::work::redact(&missing_scope(c.conversations()).join("\n")), @"Slack auth.test: Slack bot token missing scopes: channels:read, files:read, reactions:write; a person who may manage the workspace's Slack apps reinstalls the app with the scopes `instrukt config schema --company <name> connectors.slack` shows; slack acme/slack/bot scope_check refused; next try at <time>");
     assert_eq!(c.slack.connections(), 0);
     assert!(c.slack.posts().is_empty());
 }
@@ -2676,7 +2681,7 @@ fn a_company_without_matching_choices_keeps_the_opening_pending() {
     c.run();
     c.slack.direct("D30", "USTEVEN", "When do we ship?");
     wait("the pending opening has a delivery failure", || {
-        c.conversations()
+        c.recorded_conversations()
             .conversations
             .iter()
             .any(|row| !row.failures.is_empty())
@@ -4433,10 +4438,12 @@ fn retry_exhaustion_posts_a_member_error_and_retains_operator_cause() {
           }
         ]
         "#);
-    let status: conversations::Status =
-        serde_json::from_value(c.status()["conversations"].clone()).unwrap();
-    let rows = status.conversations.unwrap();
-    let row = rows.iter().find(|row| row.conversation == "D26").unwrap();
+    let status = c.conversations();
+    let row = status
+        .conversations
+        .iter()
+        .find(|row| row.conversation == "D26")
+        .unwrap();
     insta::assert_snapshot!(row.failures.join("\n"), @"failed-turn retries exhausted without a reply");
 }
 
@@ -4452,11 +4459,14 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
     let mut c = Company::prepared("");
     c.run();
     wait("the hosted connector's connected state", || {
-        c.conversations().connectors.iter().any(|connector| {
-            connector.company == COMPANY
-                && connector.connector == "slack"
-                && connector.state == ConnectionState::Connected
-        })
+        c.recorded_conversations()
+            .connectors
+            .iter()
+            .any(|connector| {
+                connector.company == COMPANY
+                    && connector.connector == "slack"
+                    && connector.state == ConnectionState::Connected
+            })
     });
     // A connector declared while the runner runs is one no running runner
     // hosts.
@@ -5805,19 +5815,22 @@ fn waiting_session_delivers_and_settles_while_prolonged_running_wait_surfaces_to
         "short healthy wait before grace threshold must not report a waiting diagnostic"
     );
 
+    let reports_the_running_turn = |status: &crate::fixtures::conversing::Conversations| {
+        status.conversations.iter().any(|row| {
+            row.pending_messages == 1
+                && row
+                    .failures
+                    .iter()
+                    .any(|f| f.contains("state: running") && f.contains("native_status: running"))
+        })
+    };
     // Advance past the 15s grace threshold. The later jump to 90s checks for an outage notice.
     set_clock(&clock, at + jiff::SignedDuration::from_secs(20));
     wait(
         "prolonged healthy wait surfaced in instrukt events status",
-        || {
-            c.conversations().conversations.iter().any(|row| {
-                row.pending_messages == 1
-                    && row.failures.iter().any(|f| {
-                        f.contains("state: running") && f.contains("native_status: running")
-                    })
-            })
-        },
+        || reports_the_running_turn(&c.recorded_conversations()),
     );
+    assert!(reports_the_running_turn(&c.conversations()));
     // Verify structured WARN log emitted with state and native_status.
     let log_text = std::fs::read_dir(c.env.log_dir())
         .unwrap()
