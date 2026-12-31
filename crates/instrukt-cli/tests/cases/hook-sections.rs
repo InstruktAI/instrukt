@@ -806,81 +806,7 @@ fn pre_commit_exit_status_guard_still_refuses_after_install_and_relocation() {
     assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), own_hook);
 }
 
-fn assert_pre_push_guard_preserved(
-    env: &TestEnv,
-    repo: &crate::common::Repo,
-    remote: &std::path::Path,
-    label: &str,
-    ending: &str,
-) {
-    let pre_push = hook_path(repo, "pre-push");
-    let hook_script = format!(
-        "#!/bin/sh\ncheck() {{ [ ! -f \"$(git rev-parse --git-dir)/fail-push\" ]; }}\ncheck\n{ending}"
-    );
-    write_hook(&pre_push, &hook_script, 0o755);
-    let fail_flag = repo.path().join(".git/fail-push");
-
-    repo.write("push-check.txt", &format!("{label}\n"));
-    repo.commit(&format!("commit for {label}"));
-    let remote_before = String::from_utf8(
-        env.git_command(remote)
-            .args(["rev-parse", "refs/heads/main"])
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
-
-    // Baseline: guard refuses before install.
-    std::fs::write(&fail_flag, "block\n").unwrap();
-    env.git_command(repo.path())
-        .args(["push", "--quiet", "origin", "main"])
-        .assert()
-        .failure();
-
-    // After install, guard must STILL refuse and leave the remote untouched.
-    env.run(repo.path(), ["hooks", "install"]).success();
-    env.git_command(repo.path())
-        .args(["push", "--quiet", "origin", "main"])
-        .assert()
-        .failure();
-    let remote_after_blocked = String::from_utf8(
-        env.git_command(remote)
-            .args(["rev-parse", "refs/heads/main"])
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
-    assert_eq!(
-        remote_after_blocked, remote_before,
-        "{label}: blocked push must not update remote"
-    );
-
-    // Passing check pushes cleanly.
-    std::fs::remove_file(&fail_flag).unwrap();
-    git_returns(env, repo, &["push", "--quiet", "origin", "main"]);
-    let remote_after_pass = String::from_utf8(
-        env.git_command(remote)
-            .args(["rev-parse", "refs/heads/main"])
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
-    assert_eq!(remote_after_pass.trim(), repo.head(), "{label}");
-
-    // Remove restores exact pre-install bytes.
-    env.run(repo.path(), ["hooks", "remove"]).success();
-    assert_eq!(
-        std::fs::read_to_string(&pre_push).unwrap(),
-        hook_script,
-        "{label}"
-    );
-}
-
-#[test]
-fn pre_push_exit_status_guards_still_refuse_after_install() {
+fn assert_pre_push_guard_preserved(ending: &str) {
     let env = machine();
     let remote = env.bare_remote("origin");
     let repo = project(&env, "demo");
@@ -897,27 +823,76 @@ fn pre_push_exit_status_guards_still_refuse_after_install() {
     repo.commit("enable todos for pre-push guard check");
     git_returns(&env, &repo, &["push", "--quiet", "origin", "main"]);
 
-    assert_pre_push_guard_preserved(&env, &repo, &remote, "exit-dollar-q", "exit $?\n");
-    assert_pre_push_guard_preserved(&env, &repo, &remote, "bare-exit", "exit\n");
-    assert_pre_push_guard_preserved(
-        &env,
-        &repo,
-        &remote,
-        "if-dollar-q",
-        "if [ $? -ne 0 ]; then exit 1; else exit 0; fi\n",
+    let pre_push = hook_path(&repo, "pre-push");
+    let hook_script = format!(
+        "#!/bin/sh\ncheck() {{ [ ! -f \"$(git rev-parse --git-dir)/fail-push\" ]; }}\ncheck\n{ending}"
     );
-    assert_pre_push_guard_preserved(
-        &env,
-        &repo,
-        &remote,
-        "case-dollar-q",
-        "case $? in 0) exit 0 ;; *) exit 1 ;; esac\n",
+    write_hook(&pre_push, &hook_script, 0o755);
+    let fail_flag = repo.path().join(".git/fail-push");
+
+    repo.write("push-check.txt", "guard check\n");
+    repo.commit("commit guarded by pre-push");
+    let remote_before = env.git(&remote, ["rev-parse", "refs/heads/main"]);
+
+    // Baseline: guard refuses before install.
+    std::fs::write(&fail_flag, "block\n").unwrap();
+    env.git_command(repo.path())
+        .args(["push", "--quiet", "origin", "main"])
+        .assert()
+        .failure();
+
+    // After install, guard must still refuse and leave the remote untouched.
+    env.run(repo.path(), ["hooks", "install"]).success();
+    env.git_command(repo.path())
+        .args(["push", "--quiet", "origin", "main"])
+        .assert()
+        .failure();
+    assert_eq!(
+        env.git(&remote, ["rev-parse", "refs/heads/main"]),
+        remote_before,
+        "blocked push must not update remote"
     );
-    assert_pre_push_guard_preserved(&env, &repo, &remote, "implicit-last-command", "");
+
+    // Passing check pushes cleanly.
+    std::fs::remove_file(&fail_flag).unwrap();
+    git_returns(&env, &repo, &["push", "--quiet", "origin", "main"]);
+    assert_eq!(
+        env.git(&remote, ["rev-parse", "refs/heads/main"]),
+        repo.head()
+    );
+
+    // Remove restores exact pre-install bytes.
+    env.run(repo.path(), ["hooks", "remove"]).success();
+    assert_eq!(std::fs::read_to_string(&pre_push).unwrap(), hook_script);
 }
 
 #[test]
-fn set_eu_hook_preserves_exact_non_zero_exit_status_across_section() {
+fn pre_push_exit_dollar_question_guard_still_refuses_after_install() {
+    assert_pre_push_guard_preserved("exit $?\n");
+}
+
+#[test]
+fn pre_push_bare_exit_guard_still_refuses_after_install() {
+    assert_pre_push_guard_preserved("exit\n");
+}
+
+#[test]
+fn pre_push_if_dollar_question_guard_still_refuses_after_install() {
+    assert_pre_push_guard_preserved("if [ $? -ne 0 ]; then exit 1; else exit 0; fi\n");
+}
+
+#[test]
+fn pre_push_case_dollar_question_guard_still_refuses_after_install() {
+    assert_pre_push_guard_preserved("case $? in 0) exit 0 ;; *) exit 1 ;; esac\n");
+}
+
+#[test]
+fn pre_push_implicit_last_command_guard_still_refuses_after_install() {
+    assert_pre_push_guard_preserved("");
+}
+
+#[test]
+fn set_eu_hook_continues_past_section_with_exact_non_zero_exit_status() {
     let env = machine();
     let repo = project(&env, "demo");
     let pre_commit = hook_path(&repo, "pre-commit");
@@ -926,28 +901,30 @@ fn set_eu_hook_preserves_exact_non_zero_exit_status_across_section() {
         "set -eu\n",
         "check() { return 2; }\n",
         "check && true\n",
-        "exit $?\n",
+        "case $? in\n",
+        "  2)\n",
+        "    printf 'after-section-rc-2\\n' > \"$(git rev-parse --git-dir)/set-eu-after\"\n",
+        "    exit 2\n",
+        "    ;;\n",
+        "  *)\n",
+        "    printf 'unexpected\\n' > \"$(git rev-parse --git-dir)/set-eu-after\"\n",
+        "    exit 99\n",
+        "    ;;\n",
+        "esac\n",
     );
     write_hook(&pre_commit, own_hook, 0o755);
 
     env.run(repo.path(), ["hooks", "install"]).success();
-    // Running the installed hook directly must exit with exact status 2,
-    // proving `set -eu` did not abort inside instrukt's section and exact
-    // exit code 2 survived to `exit $?`.
-    let output = std::process::Command::new(&pre_commit)
-        .current_dir(repo.path())
-        .env("PATH", env.injected("PATH").unwrap())
-        .env("HOME", env.home())
-        .env("INSTRUKT_HOME", env.instrukt_home())
-        .output()
-        .unwrap();
-    assert_eq!(
-        output.status.code(),
-        Some(2),
-        "exact exit code 2 must survive under set -eu (stderr: {})",
-        String::from_utf8_lossy(&output.stderr)
+    let installed = std::fs::read_to_string(&pre_commit).unwrap();
+    assert!(
+        installed.find("# <<< instrukt <<<").unwrap() < installed.find("case $? in").unwrap(),
+        "instrukt's section must sit before the exhaustive case:\n{installed}"
     );
 
+    // Git runs the installed pre-commit hook under the harness environment.
+    // The `2)` arm after instrukt's section writes `.git/set-eu-after` only
+    // when `set -eu` does not abort inside the section and exact status 2
+    // reaches `case $?`.
     repo.write("set-eu.txt", "blocked\n");
     repo.git(["add", "set-eu.txt"]);
     let head_before = repo.head();
@@ -956,6 +933,10 @@ fn set_eu_hook_preserves_exact_non_zero_exit_status_across_section() {
         .assert()
         .failure();
     assert_eq!(repo.head(), head_before);
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join(".git/set-eu-after")).unwrap(),
+        "after-section-rc-2\n"
+    );
 
     env.run(repo.path(), ["hooks", "remove"]).success();
     assert_eq!(std::fs::read_to_string(&pre_commit).unwrap(), own_hook);
