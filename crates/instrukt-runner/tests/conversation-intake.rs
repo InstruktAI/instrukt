@@ -1,12 +1,12 @@
-//! Integration tests for conversation ingress and cross-computer XKey relay
-//! over ephemeral real `nats-server`.
+//! Integration tests for conversation ingress, sign-in returns and
+//! cross-computer XKey relay over ephemeral real `nats-server`.
 
 use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -15,6 +15,7 @@ use instrukt_core::config::{
     ConversationRoute, ConversationRouteDelivery, ConversationRouteIdentity, GLOBAL_SCHEMA_VERSION,
     NatsClusterEndpoint, NatsSettings, RoutePairing, install_connector_declarations,
 };
+use instrukt_core::digest::sha256_hex;
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
@@ -36,6 +37,7 @@ use instrukt_runner::webhooks::{ServeRequest, serve_prepared};
 use jiff::{SignedDuration, Timestamp};
 use nkeys::{KeyPair, XKey};
 use tokio::sync::{Notify, oneshot, watch};
+use tracing::field::Visit;
 
 const TEST_PUSH_FIELDS: &[Field] = &[
     Field {
@@ -485,15 +487,19 @@ impl LocalIngressHarness {
         let srv_clock = Arc::clone(&clock);
         let srv_intake: Arc<dyn ConversationIntake> = Arc::clone(&intake) as _;
         let srv_meter = meter.clone();
+        // The receiver logs where the test that starts it does.
+        let log = tracing::dispatcher::get_default(tracing::Dispatch::clone);
         let server_thread = std::thread::spawn(move || {
-            serve_prepared(ServeRequest {
-                home: &srv_home,
-                clock: srv_clock,
-                socket_activation: false,
-                prepared: None,
-                conversation_intake: srv_intake,
-                meter: srv_meter,
-                shutdown: Some(stop_rx),
+            tracing::dispatcher::with_default(&log, || {
+                serve_prepared(ServeRequest {
+                    home: &srv_home,
+                    clock: srv_clock,
+                    socket_activation: false,
+                    prepared: None,
+                    conversation_intake: srv_intake,
+                    meter: srv_meter,
+                    shutdown: Some(stop_rx),
+                })
             })
         });
 
@@ -1489,4 +1495,136 @@ fn multi_message_batch_delivery_retains_every_message_in_order_before_200()
         );
         Ok::<(), Box<dyn std::error::Error>>(())
     })
+}
+
+/// What instrukt logs, every record as the text of its fields.
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<String>>);
+
+impl Visit for &Logged {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if let Ok(mut text) = self.0.lock() {
+            *text += &format!("{field}={value:?} ");
+        }
+    }
+}
+
+impl tracing::Subscriber for Logged {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target().starts_with("instrukt")
+    }
+    fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::Id {
+        span.record(&mut &*self);
+        tracing::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::Id, values: &tracing::span::Record<'_>) {
+        values.record(&mut &*self);
+    }
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut &*self);
+    }
+    fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
+    fn enter(&self, _: &tracing::Id) {}
+    fn exit(&self, _: &tracing::Id) {}
+}
+
+/// The status of a sign-in return's answer. Each one must keep the address it
+/// answered, which can hold a code, out of caches, referrers and sniffing.
+fn private_answer(response: &reqwest::Response) -> u16 {
+    for (name, value) in [
+        ("cache-control", "no-store"),
+        ("referrer-policy", "no-referrer"),
+        ("x-content-type-options", "nosniff"),
+    ] {
+        assert_eq!(
+            response.headers().get(name).map(|v| v.as_bytes()),
+            Some(value.as_bytes()),
+            "{name} of {response:?}"
+        );
+    }
+    response.status().as_u16()
+}
+
+#[test]
+fn a_sign_in_return_is_taken_from_the_ingress_page_alone_and_the_first_one_stays()
+-> Result<(), Box<dyn std::error::Error>> {
+    let logged = Logged::default();
+    let mut harness =
+        tracing::subscriber::with_default(logged.clone(), || LocalIngressHarness::start(None))?;
+    let address = format!(
+        "{}/hooks/inbound/sign-in/0123456789abcdef0123456789abcdef",
+        harness.base_url
+    );
+    let form = |origin: &str, body: reqwest::Body| {
+        harness
+            .http
+            .post(&address)
+            .header("Origin", origin)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(body)
+    };
+    let own = "https://ingress.example.test";
+    let kept = |client: &NatsClient| -> Result<u64, Box<dyn std::error::Error>> {
+        Ok(client
+            .stream_info("INSTRUKT_SIGN_IN")?
+            .map_or(0, |info| info.state.messages))
+    };
+    let runtime = instrukt_outside::runtime::runtime()?;
+
+    runtime.block_on(async {
+        let put = harness.http.put(&address).send().await?;
+        assert_eq!(private_answer(&put), 405);
+        insta::assert_snapshot!(put.text().await?, @"GET or POST required");
+
+        let foreign = "state=foreign-state&code=foreign-code&id_token=foreign-token";
+        let foreign = form("https://evil.example", foreign.into()).send().await?;
+        assert_eq!(private_answer(&foreign), 403);
+
+        let without_code = "state=st1&error=access_denied&id_token=tok";
+        assert_eq!(
+            private_answer(&form(own, without_code.into()).send().await?),
+            400
+        );
+
+        // Sent in pieces, a body declares no length: only reading it tells.
+        let endless = format!("state=st1&code={}", "a".repeat(17 * 1024));
+        let pieces = futures_util::stream::iter([Ok::<_, std::io::Error>(endless)]);
+        let endless = form(own, reqwest::Body::wrap_stream(pieces))
+            .header("Connection", "close")
+            .send()
+            .await?;
+        assert_eq!(private_answer(&endless), 400);
+
+        let stateless = form(own, "code=orphan".into()).send().await?;
+        assert_eq!(private_answer(&stateless), 200);
+        assert!(stateless.headers().contains_key("content-security-policy"));
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    assert_eq!(kept(&harness.client)?, 0);
+
+    runtime.block_on(async {
+        for turn in ["first", "second"] {
+            let body = format!("state=one-state&code={turn}-code&id_token={turn}-token");
+            assert_eq!(private_answer(&form(own, body.into()).send().await?), 200);
+        }
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    assert_eq!(kept(&harness.client)?, 1);
+    let subject = format!("instrukt.signin.{}", sha256_hex(b"one-state"));
+    let entry = harness
+        .client
+        .last_message("INSTRUKT_SIGN_IN", &subject)?
+        .ok_or("no return is kept")?;
+    let entry: serde_json::Value = serde_json::from_slice(&entry.payload)?;
+    assert_eq!(entry["code"], "first-code");
+    assert_eq!(entry["id_token"], "first-token");
+    assert_eq!(entry["response_mode"], "fragment");
+
+    harness.stop()?;
+    let logged = logged.0.lock().map_err(|error| error.to_string())?;
+    assert!(logged.contains("sign_in_return_post_refused"));
+    for secret in ["foreign-", "one-state", "first-", "second-"] {
+        assert!(!logged.contains(secret), "{secret} is in the log");
+    }
+    Ok(())
 }
