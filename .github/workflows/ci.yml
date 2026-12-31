@@ -105,7 +105,7 @@ jobs:
       reason: ${{ steps.changes.outputs.reason }}
       status_note: ${{ steps.changes.outputs.status_note }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Check pull-request verification proof
@@ -143,13 +143,13 @@ jobs:
         env:
           STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
         run: 'printf "%s: %s\n" "shellcheck" "$STATUS_NOTE"'
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.shell != 'false' }}
       - name: Read pinned test tools
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.shell != 'false' }}
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.shell != 'false' }}
         with:
           version: ${{ steps.test-tools.outputs.UV_VERSION }}
@@ -179,7 +179,7 @@ jobs:
       record: ${{ steps.record.outputs.record }}
       embedded_docs: ${{ steps.embedded-docs.outputs.embedded_docs }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           components: rustfmt, clippy
@@ -187,7 +187,7 @@ jobs:
       - name: Read pinned test tools
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ steps.test-tools.outputs.UV_VERSION }}
       - name: Install the commit-check framework
@@ -273,7 +273,7 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.suite != 'false') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Read pinned test tools
@@ -297,7 +297,7 @@ jobs:
           CI_RUST_LIB_PACKAGES: ${{ needs.changes.result == 'success' && needs.changes.outputs.rust_lib_packages || '' }}
         run: scripts/ci-packages.sh nextest-archive nextest-archive.tar.zst
       - name: Upload the test archive
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nextest-archive-ubuntu
           path: nextest-archive.tar.zst
@@ -331,7 +331,7 @@ jobs:
       shard_7: ${{ steps.shard.outputs.shard_7 }}
       shard_8: ${{ steps.shard.outputs.shard_8 }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read pinned test tools
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
@@ -356,7 +356,7 @@ jobs:
           key: nats-server-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/instrukt-runner/src/installation/nats-server.sha256') }}
       - name: Install the pinned disposable-test NATS server
         run: scripts/install-nats-server.sh "$RUNNER_TEMP/nats-server"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-archive-ubuntu
       - name: test partition
@@ -385,7 +385,7 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: scripts
       # The upstream results and outputs reach the script through the
@@ -431,7 +431,7 @@ jobs:
         env:
           STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
         run: 'printf "%s: %s\n" "dependency audit" "$STATUS_NOTE"'
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.deps != 'false' }}
@@ -465,7 +465,7 @@ jobs:
         env:
           STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
         run: 'printf "%s: %s\n" "pinned Graphify contract" "$STATUS_NOTE"'
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
@@ -477,7 +477,7 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
         id: test-tools
         run: cat scripts/test-tools.env >> "$GITHUB_OUTPUT"
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.graphify != 'false' }}
         with:
           version: ${{ steps.test-tools.outputs.UV_VERSION }}
@@ -510,7 +510,7 @@ jobs:
         env:
           STATUS_NOTE: ${{ needs.changes.outputs.status_note }}
         run: 'printf "%s: %s\n" "pinned T3 contract" "$STATUS_NOTE"'
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false' }}
@@ -543,7 +543,7 @@ jobs:
         run: cargo nextest run --locked -p instrukt-cli --features t3-contract --test integration -E 'test(=t3_contract::a_release_and_its_fake_are_checked_without_a_model_account)' --success-output immediate
       - name: Retain the contract result
         if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.t3 != 'false') }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pinned-t3-contract-result
           path: ${{ runner.temp }}/t3-contract.json
