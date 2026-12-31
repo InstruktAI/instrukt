@@ -38,6 +38,13 @@ impl Corrected {
             "workshop-docs",
             &[
                 (
+                    "instrukt.yaml",
+                    format!(
+                        "schema_version: {}\nproject: workshop-docs\nmodules: {{todos: false}}\n",
+                        instrukt_core::config::PROJECT_SCHEMA_VERSION
+                    ),
+                ),
+                (
                     "docs/domain/workshop/index.yaml",
                     "description: Workshop routines.\nskill: false\n".into(),
                 ),
