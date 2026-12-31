@@ -109,7 +109,7 @@ serde_yaml_ng = "=0.10.0"
 sha2 = "=0.10.9"
 subtle = "=2.6.1"
 tempfile = "=3.27.0"
-thiserror = "=2.0.21"
+thiserror = "=2.0.27"
 tracing = "=0.1.45"
 walkdir = "=2.5.0"
 
