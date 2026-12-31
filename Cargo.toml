@@ -97,7 +97,7 @@ rusqlite = { version = "=0.44.0", features = ["bundled", "serialize", "fallible_
 age = "=0.13.0"
 aws-sdk-s3 = { version = "=1.167.0", default-features = false, features = ["http-1x", "rt-tokio", "behavior-version-latest"] }
 aws-smithy-http-client = { version = "=1.6.2", default-features = false, features = ["rustls-aws-lc"] }
-rpassword = "=7.5.5"
+rpassword = "=8.0.0"
 tar = "=0.4.47"
 zeroize = "=1.9.2"
 zstd = "=0.14.5"
