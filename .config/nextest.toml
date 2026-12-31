@@ -99,10 +99,3 @@ slow-timeout = { period = "10s", terminate-after = 18 }
 filter = 'test(=build_computers::a_todo_goes_on_at_home_once_its_computer_was_away_for_ninety_minutes)'
 threads-required = 2
 slow-timeout = { period = "10s", terminate-after = 18 }
-
-# UC-GA1 runs 56 serial `guest-app.sh` lifecycle/service invocations plus an
-# offline `python3 -m venv` + `pip` wheelhouse deployment. Keep headroom above
-# hosted macOS runner variance.
-[[profile.default.overrides]]
-filter = 'test(=company_guest_applications::deploy_validates_upgrades_and_safely_rolls_back_pinned_guest_app)'
-slow-timeout = { period = "10s", terminate-after = 18 }
