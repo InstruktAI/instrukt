@@ -65,7 +65,7 @@ impl Computer {
         std::fs::write(
             self.env.instrukt_home().join("instrukt.yaml"),
             format!(
-                "schema_version: {}\nrunner: {{runtime: t3}}\n{declaration}",
+                "schema_version: {}\nrunner: {{runtime: t3, disk_headroom_floor: 1}}\n{declaration}",
                 instrukt_core::config::GLOBAL_SCHEMA_VERSION
             ),
         )

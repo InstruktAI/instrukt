@@ -593,7 +593,7 @@ fn explicit_tls_first_cluster_verifies_cert_hostname_and_nkey_without_downgrade_
     std::fs::write(
         ingress_env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\nticks: 'off'\nnats:\n  local: {{url: '{}'}}\n  cluster: {{url: '{}'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n",
+            "schema_version: {}\nrunner: {{runtime: t3, disk_headroom_floor: 1}}\nticks: 'off'\nnats:\n  local: {{url: '{}'}}\n  cluster: {{url: '{}'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION,
             cluster.url,
             cluster.url
@@ -620,7 +620,7 @@ fn explicit_tls_first_cluster_verifies_cert_hostname_and_nkey_without_downgrade_
         std::fs::write(
             client.env.instrukt_home().join("instrukt.yaml"),
             format!(
-                "schema_version: {}\nrunner: {{runtime: t3}}\nticks: 'off'\nnats:\n  local: {{url: '{}'}}\n  cluster: {{url: '{}'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\ningress:\n  computer: '{ingress_machine}'\n  url: '{}'\n",
+                "schema_version: {}\nrunner: {{runtime: t3, disk_headroom_floor: 1}}\nticks: 'off'\nnats:\n  local: {{url: '{}'}}\n  cluster: {{url: '{}'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\ningress:\n  computer: '{ingress_machine}'\n  url: '{}'\n",
                 instrukt_core::config::GLOBAL_SCHEMA_VERSION,
                 local.url,
                 cluster_url,
