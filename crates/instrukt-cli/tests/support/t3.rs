@@ -293,10 +293,6 @@ elif command=='start':
     while (root/'hold-start').exists():
         (root/'start-held').touch(); time.sleep(0.02)
     if (root/'start-failure').exists(): print('start failed',file=sys.stderr); sys.exit(1)
-    if (root/'die-before-start').exists():
-        (root/'die-before-start').unlink()
-        os.kill(int(os.environ.get('T3_TEST_OPERATION_OWNER',os.getppid())),9)
-        sys.exit(1)
     n=len(all_threads())+1
     id='s'+str(n)
     while (root/(id+'.json')).exists() or (root/(id+'.deleted')).exists() or (root/(id+'.alias')).exists():
@@ -419,7 +415,6 @@ elif command=='send':
     if command_id:
         receipts.execute('INSERT INTO command_receipts VALUES (?)',(command_id,))
         receipts.commit()
-    if held_submit: (root/(operands[0]+'.late-submit')).touch()
     if (root/'die-after-send').exists():
         (root/'die-after-send').unlink()
         if command_id:

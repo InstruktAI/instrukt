@@ -581,12 +581,6 @@ impl Company {
         self.runner.as_mut().unwrap().stop();
     }
 
-    /// Waits until the runner process has ended on its own.
-    pub fn runner_ended(&mut self) {
-        let runner = self.runner.as_mut().unwrap();
-        wait("the runner's end", || runner.exited().is_some());
-    }
-
     /// How many descriptors the running runner holds open on the folder
     /// `dir` itself. A kqueue watch of the folder holds one; reading files
     /// inside it holds none.
