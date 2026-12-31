@@ -1580,6 +1580,16 @@ fn a_sign_in_return_is_taken_from_the_ingress_page_alone_and_the_first_one_stays
         let foreign = form("https://evil.example", foreign.into()).send().await?;
         assert_eq!(private_answer(&foreign), 403);
 
+        let scripted = harness
+            .http
+            .post(&address)
+            .header("Origin", own)
+            .header("Content-Type", "application/json")
+            .body(r#"{"state":"st1","code":"cd1"}"#)
+            .send()
+            .await?;
+        assert_eq!(private_answer(&scripted), 403);
+
         let without_code = "state=st1&error=access_denied&id_token=tok";
         assert_eq!(
             private_answer(&form(own, without_code.into()).send().await?),

@@ -1827,14 +1827,9 @@ fn events_status_names_each_company_home_that_is_not_ready() {
     .unwrap();
     let waiting = &status["conversations"]["connectors"][0];
     assert!(waiting["failure"].is_string(), "{status:#}");
-    let broken: Vec<&str> = status["findings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(serde_json::Value::as_str)
-        .filter(|finding| finding.contains("broken"))
-        .collect();
-    assert_eq!(broken.len(), 1, "{status:#}");
+    // What the demand found comes before what the messaging endpoints did.
+    let unreadable = env.normalized_text(status["findings"][0].as_str().unwrap());
+    insta::assert_snapshot!(unreadable, @"company broken: [TMP]/home/.instrukt/companies/broken/company.yaml is not valid YAML: did not find expected node content at line 2 column 1, while parsing a flow node");
 }
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL18
