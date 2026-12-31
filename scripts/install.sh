@@ -62,107 +62,86 @@ lookup_checksum() {
     ' "$2"
 }
 
-# Parse one GitHub Releases API JSON page strictly (tracking string literals and
-# object/array nesting so body text cannot spoof fields). Prints:
+# Parse one GitHub Releases API JSON page using a conforming JSON parser
+# (`jq`, `python3`, or macOS built-in `osascript -l JavaScript`). Fails closed
+# on malformed JSON or non-array payloads. Prints:
 #   count <N>
 #   candidate <tag>
 # for every non-draft, non-prerelease strict SemVer vX.Y.Z release carrying both
 # SHA256SUMS and a ready archive for $target.
 parse_releases_page() {
-    awk -v target="$target" '
-        function reset_release() {
-            rel_tag = ""; rel_draft = 0; rel_pre = 0
-            split("", rel_assets)
-        }
-        function reset_asset() { asset_name = ""; asset_state = "" }
-        function emit_release() {
-            rel_count++
-            if (!rel_draft && !rel_pre && rel_tag ~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/ && ("SHA256SUMS" in rel_assets) && (("instrukt-" rel_tag "-" target ".tar.gz") in rel_assets)) {
-                print "candidate", rel_tag
-            }
-        }
-        function finish_asset() {
-            if (asset_name != "" && (asset_state == "" || asset_state == "uploaded")) {
-                rel_assets[asset_name] = 1
-            }
-        }
-        function on_scalar(val, is_str) {
-            if (depth == 2 && stack[2] == "{" && expect_val[2]) {
-                k = obj_key[2]
-                if (k == "tag_name" && is_str) rel_tag = val
-                else if (k == "draft" && !is_str) rel_draft = (val == "true" ? 1 : 0)
-                else if (k == "prerelease" && !is_str) rel_pre = (val == "true" ? 1 : 0)
-                expect_val[2] = 0
-            } else if (depth == 4 && stack[4] == "{" && stack[3] == "[" && obj_key[2] == "assets" && expect_val[4]) {
-                k = obj_key[4]
-                if (k == "name" && is_str) asset_name = val
-                else if (k == "state" && is_str) asset_state = val
-                expect_val[4] = 0
-            } else if (depth >= 1 && stack[depth] == "{" && expect_val[depth]) {
-                expect_val[depth] = 0
-            }
-        }
-        BEGIN {
-            depth = 0; in_str = 0; esc = 0; str_buf = ""; bare = ""; rel_count = 0
-        }
-        {
-            line = $0 "\n"
-            len = length(line)
-            for (i = 1; i <= len; i++) {
-                c = substr(line, i, 1)
-                if (in_str) {
-                    if (esc) {
-                        str_buf = str_buf c
-                        esc = 0
-                    } else if (c == "\\") {
-                        esc = 1
-                    } else if (c == "\"") {
-                        in_str = 0
-                        if (depth >= 1 && stack[depth] == "{" && !expect_val[depth]) {
-                            obj_key[depth] = str_buf
-                        } else {
-                            on_scalar(str_buf, 1)
-                        }
-                        str_buf = ""
-                    } else {
-                        str_buf = str_buf c
-                    }
-                    continue
-                }
-                if (c ~ /[ \t\r\n,:\[\]\{\}"]/) {
-                    if (bare != "") {
-                        on_scalar(bare, 0)
-                        bare = ""
-                    }
-                }
-                if (c == "\"") {
-                    in_str = 1; esc = 0; str_buf = ""
-                } else if (c == ":") {
-                    if (depth >= 1 && stack[depth] == "{") expect_val[depth] = 1
-                } else if (c == "{") {
-                    depth++; stack[depth] = "{"; obj_key[depth] = ""; expect_val[depth] = 0
-                    if (depth == 2 && stack[1] == "[") reset_release()
-                    else if (depth == 4 && stack[3] == "[" && obj_key[2] == "assets") reset_asset()
-                } else if (c == "}") {
-                    if (depth == 4 && stack[3] == "[" && obj_key[2] == "assets") finish_asset()
-                    else if (depth == 2 && stack[1] == "[") emit_release()
-                    if (depth > 0) depth--
-                    if (depth >= 1 && stack[depth] == "{") expect_val[depth] = 0
-                } else if (c == "[") {
-                    depth++; stack[depth] = "["; obj_key[depth] = ""; expect_val[depth] = 0
-                } else if (c == "]") {
-                    if (depth > 0) depth--
-                    if (depth >= 1 && stack[depth] == "{") expect_val[depth] = 0
-                } else if (c !~ /[ \t\r\n,:]/) {
-                    bare = bare c
-                }
-            }
-        }
-        END {
-            if (in_str || depth != 0) exit 1
-            print "count", rel_count
-        }
-    ' "$1"
+    if command -v jq >/dev/null 2>&1; then
+        jq -er --arg target "$target" '
+            if type != "array" then error("expected JSON array") else . end |
+            ("count " + (length | tostring)),
+            (.[]
+                | select(type == "object" and ((.draft // false) | not) and ((.prerelease // false) | not))
+                | select((.tag_name | type) == "string" and (.tag_name | test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")))
+                | . as $r
+                | select((($r.assets // []) | any(type == "object" and .name == "SHA256SUMS" and (.state == null or .state == "" or .state == "uploaded")))
+                    and (($r.assets // []) | any(type == "object" and .name == ("instrukt-" + $r.tag_name + "-" + $target + ".tar.gz") and (.state == null or .state == "" or .state == "uploaded"))))
+                | "candidate " + $r.tag_name)
+        ' "$1"
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -I - "$1" "$target" <<'PY'
+import json, re, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    data = json.load(fh)
+if not isinstance(data, list):
+    sys.exit(1)
+target = sys.argv[2]
+semver = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+print(f"count {len(data)}")
+for rel in data:
+    if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+        continue
+    tag = rel.get("tag_name")
+    if not isinstance(tag, str) or not semver.match(tag):
+        continue
+    assets = rel.get("assets")
+    if not isinstance(assets, list):
+        continue
+    ready = {
+        a.get("name")
+        for a in assets
+        if isinstance(a, dict) and a.get("state") in (None, "", "uploaded")
+    }
+    if "SHA256SUMS" in ready and f"instrukt-{tag}-{target}.tar.gz" in ready:
+        print(f"candidate {tag}")
+PY
+    elif [ "$os" = Darwin ] && [ -x /usr/bin/osascript ]; then
+        /usr/bin/osascript -l JavaScript - "$1" "$target" <<'JS'
+ObjC.import("Foundation");
+function run(argv) {
+  var raw = $.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null);
+  if (raw.isNil()) throw new Error("read failed");
+  var data = JSON.parse(ObjC.unwrap(raw));
+  if (!Array.isArray(data)) throw new Error("expected JSON array");
+  var target = argv[1];
+  var re = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+  var out = ["count " + data.length];
+  for (var i = 0; i < data.length; i++) {
+    var rel = data[i];
+    if (!rel || typeof rel !== "object" || rel.draft || rel.prerelease) continue;
+    if (typeof rel.tag_name !== "string" || !re.test(rel.tag_name)) continue;
+    var assets = Array.isArray(rel.assets) ? rel.assets : [];
+    var hasSums = false, hasArchive = false;
+    var want = "instrukt-" + rel.tag_name + "-" + target + ".tar.gz";
+    for (var j = 0; j < assets.length; j++) {
+      var a = assets[j];
+      if (!a || typeof a !== "object") continue;
+      if (a.state && a.state !== "uploaded") continue;
+      if (a.name === "SHA256SUMS") hasSums = true;
+      if (a.name === want) hasArchive = true;
+    }
+    if (hasSums && hasArchive) out.push("candidate " + rel.tag_name);
+  }
+  return out.join("\n");
+}
+JS
+    else
+        fail "cannot parse GitHub Releases JSON: install jq or python3, or pass --version <tag>"
+    fi
 }
 
 sort_semver_tags_desc() {

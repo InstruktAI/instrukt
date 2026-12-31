@@ -4996,4 +4996,19 @@ fn stable_install_falls_back_to_newest_release_with_host_target_and_refuses_pinn
         "unexpected stderr: {none_err}"
     );
     assert_eq!(std::fs::read(release.installed()).unwrap(), installed_bytes);
+
+    // 4. Malformed API JSON is refused fail-closed without disturbing the existing install.
+    std::fs::write(
+        &api_page,
+        r#"[{"tag_name": "v7.7.7" stray "assets": [{"name": "SHA256SUMS"} {"name": "instrukt-v7.7.7-aarch64-apple-darwin.tar.gz"}]}] trailing"#,
+    )
+    .unwrap();
+    let malformed = release.install(&[]);
+    assert!(!malformed.status.success());
+    let malformed_err = String::from_utf8_lossy(&malformed.stderr);
+    assert!(
+        malformed_err.contains("cannot parse stable releases for aarch64-apple-darwin"),
+        "unexpected stderr: {malformed_err}"
+    );
+    assert_eq!(std::fs::read(release.installed()).unwrap(), installed_bytes);
 }
