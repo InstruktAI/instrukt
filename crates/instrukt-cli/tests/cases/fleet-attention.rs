@@ -454,6 +454,37 @@ fn adhoc_events(project: &Tracked) -> Vec<EventEnvelope> {
         .collect()
 }
 
+struct AdhocTurnFields {
+    project: ProjectSlug,
+    computer: instrukt_core::machine::MachineId,
+    environment: Option<String>,
+    computer_name: Option<String>,
+    session: SessionRef,
+    turn: instrukt_core::ids::RunId,
+}
+
+fn adhoc_turn_fields(envelope: &EventEnvelope) -> AdhocTurnFields {
+    match typed(envelope) {
+        Event::AttentionAdhocTurnEnded {
+            project,
+            computer,
+            environment,
+            computer_name,
+            session,
+            turn,
+        } => Some(AdhocTurnFields {
+            project,
+            computer,
+            environment,
+            computer_name,
+            session,
+            turn,
+        }),
+        _ => None,
+    }
+    .unwrap()
+}
+
 fn start_ad_hoc_thread(project: &Tracked, title: &str, prompt: &str) -> String {
     let start = project
         .env
@@ -525,8 +556,13 @@ fn set_runner_setting(project: &Tracked, key: &str, value: serde_yaml_ng::Value)
 
 // spec: project/instrukt/spec/feature/runner/fleet-attention UC-FA2
 #[test]
-fn an_eligible_ad_hoc_turn_ending_wakes_the_coordinator_once_while_governed_and_delegated_sessions_stay_quiet()
- {
+fn an_eligible_ad_hoc_turn_ending_wakes_the_home_coordinator_once_across_local_and_linked_sessions()
+{
+    assert_local_ad_hoc_turn_endings();
+    assert_linked_build_computer_ad_hoc_turn_endings();
+}
+
+fn assert_local_ad_hoc_turn_endings() {
     use crate::common::clock::OperatorClock;
     use crate::common::wait_until;
     use std::time::Duration;
@@ -612,26 +648,19 @@ fn an_eligible_ad_hoc_turn_ending_wakes_the_coordinator_once_while_governed_and_
         event.subject,
         EventRef::new(ReferenceKind::Session, &format!("t3:{adhoc}")).unwrap()
     );
-    let Event::AttentionAdhocTurnEnded {
-        project: slug,
-        computer,
-        environment,
-        computer_name,
-        session,
-        turn,
-    } = typed(event)
-    else {
-        panic!("expected AttentionAdhocTurnEnded: {event:?}");
-    };
+    let fields = adhoc_turn_fields(event);
     let expected_computer =
         instrukt_core::machine::machine_id(&Home::at_user_home(project.env.home().to_path_buf()))
             .unwrap();
-    assert_eq!(slug, ProjectSlug::parse("demo").unwrap());
-    assert_eq!(computer, expected_computer);
-    assert!(environment.is_some());
-    assert!(computer_name.is_some());
-    assert_eq!(session, SessionRef::parse(&format!("t3:{adhoc}")).unwrap());
-    assert_eq!(turn.as_str(), first_run_id);
+    assert_eq!(fields.project, ProjectSlug::parse("demo").unwrap());
+    assert_eq!(fields.computer, expected_computer);
+    assert!(fields.environment.is_some());
+    assert!(fields.computer_name.is_some());
+    assert_eq!(
+        fields.session,
+        SessionRef::parse(&format!("t3:{adhoc}")).unwrap()
+    );
+    assert_eq!(fields.turn.as_str(), first_run_id);
 
     // Zero active todos: no attention episode opened.
     let open_episodes: i64 = db(&project)
@@ -662,7 +691,7 @@ fn an_eligible_ad_hoc_turn_ending_wakes_the_coordinator_once_while_governed_and_
         .fake()
         .finish_turn(coordinator_native, "completed", "2026-11-06T10:06:10Z");
 
-    // An interrupted turn on the ad hoc thread is not a completed or failed turn.
+    // An interrupted turn on the ad hoc thread ran and ended, so it emits once too.
     project.rt.fake().record_run(
         &adhoc,
         "run-interrupted",
@@ -671,7 +700,7 @@ fn an_eligible_ad_hoc_turn_ending_wakes_the_coordinator_once_while_governed_and_
         Some("2026-11-06T10:06:13Z"),
     );
 
-    // A subsequent failed turn on the ad hoc thread emits exactly one second occurrence (proving
+    // A subsequent failed turn on the ad hoc thread emits one more occurrence (proving
     // earlier ignored updates were processed by the stream without emitting).
     project.rt.fake().record_run(
         &adhoc,
@@ -681,24 +710,28 @@ fn an_eligible_ad_hoc_turn_ending_wakes_the_coordinator_once_while_governed_and_
         Some("2026-11-06T10:06:16Z"),
     );
     wait_until(
-        "second ad hoc turn recorded",
+        "interrupted and failed ad hoc turns recorded",
         Duration::from_secs(30),
-        || adhoc_events(&project).len() == 2,
+        || adhoc_events(&project).len() == 3,
     );
 
     let all = adhoc_events(&project);
-    assert_eq!(all.len(), 2);
-    let Event::AttentionAdhocTurnEnded {
-        turn: second_turn, ..
-    } = typed(&all[1])
-    else {
-        panic!("expected AttentionAdhocTurnEnded");
-    };
-    assert_eq!(second_turn.as_str(), "run-failed-2");
+    assert_eq!(all.len(), 3);
+    let turns: Vec<String> = all
+        .iter()
+        .map(|envelope| adhoc_turn_fields(envelope).turn.as_str().to_owned())
+        .collect();
+    assert_eq!(
+        turns,
+        vec![
+            first_run_id,
+            "run-interrupted".into(),
+            "run-failed-2".into()
+        ]
+    );
 }
 
-#[test]
-fn a_build_computer_delivers_ad_hoc_turn_endings_to_home_across_outage_and_excludes_hosted_todos() {
+fn assert_linked_build_computer_ad_hoc_turn_endings() {
     use crate::common::clock::OperatorClock;
     use crate::common::nats::NatsServer;
     use crate::common::t3_readiness::_links;
@@ -856,23 +889,16 @@ fn a_build_computer_delivers_ad_hoc_turn_endings_to_home_across_outage_and_exclu
 
     let events = adhoc_events(&home);
     assert_eq!(events.len(), 1);
-    let Event::AttentionAdhocTurnEnded {
-        project: slug,
-        computer,
-        environment,
-        computer_name,
-        session,
-        turn,
-    } = typed(&events[0])
-    else {
-        panic!("expected AttentionAdhocTurnEnded");
-    };
-    assert_eq!(slug, ProjectSlug::parse("demo").unwrap());
-    assert_eq!(computer, MachineId::parse(LAPTOP_ID).unwrap());
-    assert!(environment.is_some());
-    assert!(computer_name.is_some());
-    assert_eq!(session, SessionRef::parse(&format!("t3:{adhoc}")).unwrap());
-    assert_eq!(turn.as_str(), adhoc_run);
+    let fields = adhoc_turn_fields(&events[0]);
+    assert_eq!(fields.project, ProjectSlug::parse("demo").unwrap());
+    assert_eq!(fields.computer, MachineId::parse(LAPTOP_ID).unwrap());
+    assert!(fields.environment.is_some());
+    assert!(fields.computer_name.is_some());
+    assert_eq!(
+        fields.session,
+        SessionRef::parse(&format!("t3:{adhoc}")).unwrap()
+    );
+    assert_eq!(fields.turn.as_str(), adhoc_run);
     // Hosted todo thread never produced any event; laptop itself never activated.
     assert!(adhoc_events(&laptop).is_empty());
     assert!(deliveries(&laptop).is_empty());
