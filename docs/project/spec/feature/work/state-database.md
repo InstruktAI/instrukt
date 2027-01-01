@@ -980,10 +980,11 @@ review recognition reuses on any non-sweep round for eligible heads that no
 GitHub change names, without issuing a GitHub request — or, for GitHub-mention
 and co-review surface reads and a todo's issue, a digest of the answer last
 settled, by which an answer under a renewed credential is recognised as
-unchanged). Both GitHub-mention and co-review
+unchanged), or, for a todo's pull request, the state and commits read from
+it. Both GitHub-mention and co-review
 surface validators use the unified `surface:` key prefix (`SURFACE_PREFIX`),
 with disjoint consumer scopes underneath (`surface:mention:<todo_id>:<surface_kind>:<target_number>`
-for mentions, whose `<surface_kind>` is `issue` for the issue itself, and `surface:review:<pull_request>:<surface_kind>` under
+for mentions, whose `<surface_kind>` is `issue` for the issue and `pull` for the pull request itself, and `surface:review:<pull_request>:<surface_kind>` under
 `SURFACE_REVIEW_PREFIX` for co-review), and review observation/recognition
 validators use the `review:` key prefix (`REVIEW_PREFIX`), all accessed
 exclusively through runner's unified `RequestValidators` contract, while CI

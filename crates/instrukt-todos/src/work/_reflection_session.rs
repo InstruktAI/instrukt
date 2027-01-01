@@ -22,6 +22,7 @@ use instrukt_runner::interfaces::{
     ConfirmedCoreviewWake, ConfirmedMentionHandover, GitHubReach, InboundPull, MentionStandingMap,
     PendingCoreviewWake, ProjectRef, ReflectionReport,
 };
+use instrukt_runner::validators::{RequestValidators, surface_mention_key};
 
 use super::_apps::Clock;
 use super::_error::WorkError;
@@ -249,32 +250,39 @@ impl<'w> ReflectionSession<'w> {
             return Vec::new();
         };
         let gh = gh.as_ref();
+        let validators = RequestValidators::for_home(self.session.home());
         let mut pulls = Vec::new();
         for &index in live {
             let item = &self.session.items[index];
             let Some(pull_number) = item.reflection.pull else {
                 continue;
             };
-            let (head, base) =
-                match super::review::_coreview::fetch_open_pull_commits(gh, pull_number) {
-                    Ok(Some(commits)) => {
-                        self.observed_open_todo_pulls.insert(pull_number);
-                        commits
-                    }
-                    Ok(None) => {
-                        self.observed_closed_todo_pulls.insert(pull_number);
-                        continue;
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            event = "todo_coreview_pull_meta_failed",
-                            project = %self.session.project.slug,
-                            pull = pull_number,
-                            error = %error
-                        );
-                        continue;
-                    }
-                };
+            let key = surface_mention_key(item.record.id.as_str(), "pull", pull_number);
+            let (head, base) = match super::review::_coreview::fetch_open_pull_commits(
+                gh,
+                &validators,
+                &self.session.project.slug,
+                &key,
+                pull_number,
+            ) {
+                Ok(Some(commits)) => {
+                    self.observed_open_todo_pulls.insert(pull_number);
+                    commits
+                }
+                Ok(None) => {
+                    self.observed_closed_todo_pulls.insert(pull_number);
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        event = "todo_coreview_pull_meta_failed",
+                        project = %self.session.project.slug,
+                        pull = pull_number,
+                        error = %error
+                    );
+                    continue;
+                }
+            };
             let target_reviewer = todo_target_reviewer(
                 self.session.home(),
                 &self.session.project.slug,

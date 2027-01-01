@@ -33,7 +33,7 @@ use super::_coreview_store::{
 use super::{_store, ReviewError, ReviewProject, Verdict, evidence, refused};
 use crate::evidence::{Actor, BuildVerdict, StampFact};
 use crate::work::_apps::GitHubAccess;
-use crate::work::_github::{GitHub, GitHubError};
+use crate::work::_github::{Fetched, GitHub, GitHubError};
 use crate::work::_github_surfaces::{
     CollaboratorRole, CommentKey, FetchedComment, ObservedSurface, ObservedSurfaceItem,
     SurfaceRead, ThreadRef, compare_cursor_tuple, compare_entry_timestamps, cursor_at_changed,
@@ -304,14 +304,46 @@ fn fetch_pull_meta(gh: &GitHub, pull_request: u64) -> Result<PullMeta, ReviewErr
 }
 
 /// Fetches `(head, base)` for an open pull request; returns `Ok(None)` if the
-/// pull request is closed or merged.
+/// pull request is closed or merged. What this reads of the pull request is
+/// kept under `key` with its validator, for the answer that it is unchanged.
 pub(crate) fn fetch_open_pull_commits(
     gh: &GitHub,
+    validators: &RequestValidators,
+    project: &ProjectSlug,
+    key: &str,
     pull_request: u64,
 ) -> Result<Option<(CommitSha, CommitSha)>, ReviewError> {
-    let value = gh
-        .read(&format!("/pulls/{pull_request}"))
-        .map_err(|err| refused(err.to_string()))?;
+    let path = format!("/pulls/{pull_request}");
+    let kept = validators
+        .get(project, key)
+        .map_err(|err| refused(err.to_string()))?
+        .and_then(|kept| {
+            let pull = serde_json::from_str::<Value>(&kept.body).ok()?;
+            Some((kept.etag, pull))
+        });
+    let value = match gh
+        .get(&path, kept.as_ref().map(|(etag, _)| etag.as_str()))
+        .map_err(|err| refused(err.to_string()))?
+    {
+        Fetched::NotModified => kept
+            .map(|(_, pull)| pull)
+            .ok_or_else(|| refused(format!("GitHub answered {path} as unchanged unasked")))?,
+        Fetched::Fresh { body, etag } => {
+            let pull = json!({
+                "state": body["state"],
+                "head": {"sha": body["head"]["sha"]},
+                "base": {"sha": body["base"]["sha"]},
+            });
+            let found = etag.map(|etag| CachedValidator {
+                etag,
+                body: pull.to_string(),
+            });
+            validators
+                .save(project, &BTreeMap::from([(key.to_owned(), found)]))
+                .map_err(|err| refused(err.to_string()))?;
+            pull
+        }
+    };
     if value["state"].as_str() != Some("open") {
         return Ok(None);
     }

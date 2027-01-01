@@ -84,6 +84,10 @@ to existing comments or review bodies are never hidden behind a parent
   with `If-None-Match` against `reflections.etag`): `304 Not Modified` skips
   only `/issues/{issue_number}/events` and output-label drift checks; it never
   gates comment or pull-request reads.
+- **The pull request itself** (`GET /repos/{owner}/{repo}/pulls/{pr_number}`
+  with `If-None-Match` from runner's `request_validators`): its state and its
+  two commits are kept beside the validator and used on `304 Not Modified`; it
+  never gates the reads of its comments and reviews.
 - **Issue comments** (`GET /repos/{owner}/{repo}/issues/{issue_number}/comments?per_page=100[&since=<last_comment_at>]`
   with `If-None-Match` from runner's `request_validators` on steady-state
   single-page reads): edits to any existing issue comment advance its

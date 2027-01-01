@@ -3,24 +3,35 @@
 
 use instrukt_runner::interfaces::TodoKind::Change;
 use instrukt_test_support::github::{PullSeed, RecordedRequest};
+use instrukt_test_support::repo;
 use instrukt_todos::work::Work;
 use serde_json::json;
 
 use crate::computer::{Computer, EVERY_TYPE, REPOSITORY};
 
-/// Two reflected todos, the first with a pull request someone reviewed, and
+/// Two reflected todos, the first with a pull request the reviewer saw, and
 /// the runner service that swept them. The pull request and its review.
 fn swept(computer: &Computer) -> (Work, u64, u64) {
     computer.create("reviewed", Change, "Has a pull request.");
     computer.create("plain", Change, "Has an issue.");
     computer.sweep();
     let github = computer.github();
+    let root = &computer.project().root;
+    repo::git(root, ["update-ref", "refs/remotes/origin/main", "main"]).unwrap();
+    let built = repo::git(
+        root,
+        ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "built"],
+    )
+    .unwrap();
+    let main = repo::git(root, ["rev-parse", "main"]).unwrap();
+    github.set_branch(REPOSITORY, "main", &main).unwrap();
+    github.set_branch(REPOSITORY, "built", &built).unwrap();
     let pull = github
         .seed_pull(
             REPOSITORY,
             PullSeed {
                 title: "reviewed".into(),
-                head: "main".into(),
+                head: "built".into(),
                 base: "main".into(),
                 draft: false,
                 login: Some("alice".into()),
@@ -31,7 +42,13 @@ fn swept(computer: &Computer) -> (Work, u64, u64) {
         .unwrap();
     computer.link_pull("reviewed", pull);
     let review = github
-        .seed_review(REPOSITORY, pull, "alice", "COMMENTED", "Looks fine.")
+        .seed_review(
+            REPOSITORY,
+            pull,
+            "instruktai-reviewer[bot]",
+            "COMMENTED",
+            "Looks fine.",
+        )
         .unwrap();
     let service = computer.service();
     computer.sweep_of(&service, 1);
@@ -82,6 +99,28 @@ fn a_renewed_credential_costs_each_read_once_and_nothing_behind_it() {
         .filter(|(status, _)| *status == 304)
         .count();
     assert_eq!(again, free, "the renewed validators are kept");
+}
+
+#[test]
+fn a_sweep_that_finds_nothing_changed_is_free_and_still_sees_a_pull_request_close() {
+    let computer = Computer::new(EVERY_TYPE);
+    let (service, pull, _) = swept(&computer);
+    let same = computer.sweep_of(&service, 30);
+    let free = asked(&same);
+    assert!(free.iter().all(|(status, _)| *status == 304), "{free:?}");
+    // Its comments are read for the todo and for its review; once it is
+    // closed, for the todo alone.
+    let review_reads = |requests: &[RecordedRequest]| {
+        let reads = asked(requests);
+        reads.iter().filter(|(_, end)| *end == "reviews").count()
+    };
+    assert_eq!(review_reads(&same), 2);
+    computer
+        .github()
+        .edit_issue(REPOSITORY, pull, |issue| issue.closed = true)
+        .unwrap();
+    computer.sweep_of(&service, 5);
+    assert_eq!(review_reads(&computer.sweep_of(&service, 5)), 1);
 }
 
 #[test]
