@@ -1,5 +1,5 @@
 ---
-source_sha256: fbd53f15f2f802162cbfafed84d991915b5922f7129d1046f8a1b000d97a4072
+source_sha256: 4492ced416d56b03dd719fac325d53372b0b24fd41ce10b5f3e947ca923306a4
 model: gpt-6.3-astra
 ---
 ## Required reads
@@ -16,6 +16,7 @@ model: gpt-6.3-astra
 ## Steps
 1. Take services
 - MUST ask which services and uses | read company docs.
+- MUST when first setting up route from selected business mail or documents use `company/procedure/onboarding/document-intake` unless already governing, continue here for services needed.
 2. Record knowledge
 - MUST write services and uses under `docs/` in separate worktree, serving home checkout stays on reviewed default branch (`general/policy/commits`); follow `general/policy/snippet-value-contract` (self-contained current truth, present tense, no history); run `instrukt docs render` / `instrukt docs render --check`, commit there.
 - NEVER write address, login or connection state in docs; company agent uses docs and `instrukt mcp list` (`company/procedure/assistance`).

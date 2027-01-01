@@ -324,6 +324,12 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
      you are on it.
    When a person asks for a document, or a file has to be stored, shared or made public,
    `company/policy/file-storage` decides where it goes and who gets which link.
+   When a verified administrator in a direct message wants selected mail
+   or incoming documents to start a routine, use
+   `company/procedure/onboarding/document-intake` to establish the company's
+   choices. Use the existing service and scheduling routes for work within
+   your remit. Return operator-only setup through the administrator's
+   existing path to the operator (`general/principle/agent-boundaries`).
    When a person explicitly asks to connect, inspect, update, or remove one of
    the company's external services:
    - If the platform-framed member envelope carries `admin=true` and

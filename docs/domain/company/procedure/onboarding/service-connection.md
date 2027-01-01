@@ -62,6 +62,9 @@ gitignored, owner-only `secrets.env` on this computer.
 
 1. **Take the company's services.** Ask which services the company's work runs
    on and what each is used for, or read it from the company's documents.
+   When first setting up a route from selected business messages or
+   documents, use `company/procedure/onboarding/document-intake` unless it
+   already governs this setup. Continue here for the services it needs.
 2. **Record them as company knowledge.** Write the services and what each is
    used for into documents under `docs/` in a separate worktree (leaving the
    serving company home checkout on the reviewed default branch,
