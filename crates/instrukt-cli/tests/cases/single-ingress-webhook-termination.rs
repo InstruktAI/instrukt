@@ -85,7 +85,8 @@ fn a_verified_fact_is_published_without_a_matching_procedure() {
 #[test]
 fn invalidly_signed_deliveries_never_become_events() {
     let (computer, nats, receiver) = setup();
-    receiver.stores_signed(NATIVE, BODY, "wrong-key");
+    let wrong = format!("wrong-key-{}", std::process::id());
+    receiver.stores_signed(NATIVE, BODY, &wrong);
     react(&computer.env);
     assert!(events(&nats).is_empty());
     assert_eq!(waiting(&nats), 0);

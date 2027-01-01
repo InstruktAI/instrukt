@@ -426,7 +426,9 @@ fn current_and_previous_verify_until_previous_is_removed() {
 fn signing_references_are_machine_local_and_config_reads_preserve_references() {
     let mut computer = Computer::without_upstream(&[]);
     let nats = NatsServer::new();
-    computer.env.set_env("HOOK_KEY", "process-override");
+    let other_key = format!("other-project-key-{}", std::process::id());
+    let process_override = format!("process-override-{}", std::process::id());
+    computer.env.set_env("HOOK_KEY", &process_override);
     declare(
         &computer,
         "{erp: {verify: native, secret: '${HOOK_KEY}'}, github: {verify: github, secret: '${HOOK_KEY}'}}",
@@ -442,19 +444,19 @@ fn signing_references_are_machine_local_and_config_reads_preserve_references() {
         .env
         .instrukt(other.path())
         .args(["secrets", "set", "OTHER_HOOK_KEY"])
-        .write_stdin("other-project-key")
+        .write_stdin(other_key.as_str())
         .assert()
         .success();
     computer
         .project
-        .write(".env", "HOOK_KEY=other-project-key\n");
+        .write(".env", &format!("HOOK_KEY={other_key}\n"));
     let others = "/hooks/inbound/project/other/erp";
     for (route, key) in [
         (others, SECRET),
-        (others, "other-project-key"),
-        (NATIVE, "other-project-key"),
+        (others, other_key.as_str()),
+        (NATIVE, other_key.as_str()),
         (NATIVE, SECRET),
-        (NATIVE, "process-override"),
+        (NATIVE, process_override.as_str()),
     ] {
         receiver.stores_signed(route, BODY, key);
     }
@@ -608,9 +610,9 @@ fn domains_select_independent_secrets_subjects_and_publication_claims() {
         &computer,
         "{erp: {verify: native, secret: '${HOOK_KEY}'}, billing: {verify: native, secret: '${OLD_KEY}'}}",
     );
-    let billing = "/hooks/inbound/project/fork/billing";
-    receiver.stores_signed(billing, BODY, SECRET);
-    receiver.stores_signed(billing, BODY, OLD);
+    let second_route = "/hooks/inbound/project/fork/billing";
+    receiver.stores_signed(second_route, BODY, SECRET);
+    receiver.stores_signed(second_route, BODY, OLD);
     receiver.stores_signed(NATIVE, BODY, SECRET);
     react(&computer.env);
     let events = events(&nats);
