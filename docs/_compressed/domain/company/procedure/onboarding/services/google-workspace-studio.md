@@ -1,6 +1,6 @@
 ---
-source_sha256: ab564dfc1059c4f80bd156d500c336f486832cc712e9e1c8ba5f1c6e8fe2429e
-model: gpt-6.3-astra
+source_sha256: 7a458c1af52ecd8fb8192bfa0ad9e566bc8535db0be9ed1844ee9dba8a85d8b9
+model: claude-opus-5-6
 ---
 ## Required reads
 - [company/procedure/onboarding/services/overview](overview.md)
@@ -8,7 +8,7 @@ model: gpt-6.3-astra
 - goal = receiver opens exact Gmail message and saved files using company Google services for route agreed under `company/procedure/onboarding/document-intake`.
 - MUST use operator path for credentials and inbound settings. Prepare account, selected mail, storage audience and test boundary with company owner. Follow `company/procedure/onboarding/services/google-workspace` for Gmail and Drive. Confirm receipt of routed mail, ability to save into intended folder and receiver access to same message/files.
 ## Steps
-1. MUST check company source and procedure declarations via `instrukt config schema`. Operator configures separate HTTPS bearer webhook with fixed event for route, uses `instrukt secrets generate` for new secret at ingress and `instrukt config patch` for reference. Reviewed config via `company/procedure/onboarding/service-connection`, resume once served. Keep token in protected settings under `system/policy/information-boundaries`.
+1. MUST check company source and procedure declarations via `instrukt config schema`. Operator configures separate HTTPS bearer webhook with fixed event for route, uses `instrukt secrets generate` for new secret and `instrukt config patch` for reference, both in company's home on computer that serves it; computer receiving internet traffic needs nothing for this route. Reviewed config via `company/procedure/onboarding/service-connection`, resume once served. Keep token in protected settings under `system/policy/information-boundaries`.
 2. MUST if Studio asks for [Workspace smart features](https://support.google.com/workspace-studio/answer/16666382), explain account-level personalization choice to account owner. Resume when owner enables required setting and editor opens. Leave unrelated personalization choices to owner.
 - MUST prepare destination for Workspace administrator, check [webhook access and URL restrictions](https://knowledge.workspace.google.com/admin/studio/allow-or-block-send-a-webhook) and [approvals](https://knowledge.workspace.google.com/admin/studio/require-user-approval-for-external-studio-flows) for flow account. Resume when sample can save and notify under agreed policy. Per-run prompt means person needed. Return exposure change to owner.
 3. MUST reuse or set up Gmail filter per criteria applying label on arrival. In account's [Studio flow](https://studio.workspace.google.com/) select label in specific incoming mail starter, check replies in scope, test newly delivered mail. [Google label guidance](https://workspaceupdates.googleblog.com/2026/12/more-control-over-workspace-studio-flows-with-per-step-approvals-custom-Gmail-label-triggers-and-webhook-headers.html) distinguishes later manual labeling.

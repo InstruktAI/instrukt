@@ -126,7 +126,8 @@ it that bearer source verifies nothing and signed sources are unaffected.
 
 Added, changed, removed and rotated declarations take effect on the next
 delivery the reacting computer takes, without restarting anything and without a
-change on the ingress.
+change on the ingress. The files are read for it as they are then, also where
+the runner still works with the configuration it admitted before.
 
 ### Event type, name and data
 
@@ -179,21 +180,27 @@ answer to the sender.
 | The home declares no such domain | Refused: `undeclared_source` |
 | The signature or bearer token is missing, malformed, duplicated or wrong | Refused: `unauthenticated` |
 | A verified body does not have the document, field or name its declaration requires | Refused: `malformed` |
-| The home's configuration or secret cannot be read, a bearer source fails its conditions, or the event cannot be published | Kept and tried again |
+| The event made from a verified body is larger than the event stream's server accepts in one message | Refused: `too_large` |
+| The home exists and its configuration or secret cannot be read, a bearer source fails its conditions, or the event cannot be published | Kept and tried again |
 | The event was appended, or recognized as a duplicate | Settled |
 
 A refused delivery publishes no event and is removed. A delivery that is kept
 holds up no delivery for another home. It is tried again until it settles or
-reaches the queue's age bound, and while it waits `instrukt events status` names
-the home and the unresolved reference, never a value.
+reaches the queue's age bound, soon at first and then at growing intervals of
+minutes. `instrukt events status` names each home or source that cannot verify
+its deliveries, with the unresolved reference and never a value.
+
+An event can be larger than the delivery it is made from: a body passed on
+unread is written as JSON text, and one that is not text in base64. That is why
+`too_large` is found only after verification.
 
 `instrukt events status` on the reacting computer shows how many deliveries
 wait, how long the oldest has waited, and the refusals: per address and reason,
 how many there were and when the latest arrived. A refusal keeps the address,
 the reason, the count and the time, and nothing a sender put in headers or body.
 The runner keeps them in `state/instrukt.db` for a bounded number of addresses
-and counts the remaining refusals together, so a stranger who tries many
-addresses cannot grow the store. The refusals of an address the reacting
+and counts the remaining refusals together, overlong addresses among them, so a
+stranger who tries many addresses cannot grow the store. The refusals of an address the reacting
 computer's homes declare are kept in preference to those of unknown ones.
 
 Signature or bearer-token validity authenticates a source; event content remains

@@ -83,18 +83,22 @@ and project paths from local project metadata; never invent an ID.
   messages on its own server only. Equivalent URLs may differ; verify their
   common destination.
 - Record project identities and computer-local checkouts as placement facts.
-  Ensure the ingress holds each source-declaring adopted project and company
-  home's settings, with their signing values, for verification; it needs no
-  runtime when another computer reacts. Ensure the reacting computer holds the
-  project checkouts and company homes external procedures run in, with their
-  published procedures and a chosen runtime. Existing todo claims retain their
-  meaning.
+  Ensure the reacting computer holds each project checkout and company home
+  that declares a webhook source, with the signing values in that home's own
+  secrets file, and those external procedures run in, with their published
+  procedures and a chosen runtime. The ingress stores deliveries unread: it
+  needs no project, company home or webhook secret, and no runtime when another
+  computer reacts. Existing todo claims retain their meaning.
 - When the reacting computer is another computer than the ingress, configure
-  and install it, with its consumer prepared, before the ingress starts
-  receiving: a consumer prepared later starts at the stream's end and misses
-  the facts published before it.
+  and install it, with its readers prepared, before the ingress starts
+  receiving. Deliveries wait for it, but a reader of events prepared later
+  starts at the stream's end and misses the facts published before it.
+- After connecting a sender, have it send one delivery and look for the event.
+  A sender hears only that its delivery was stored; on the reacting computer
+  `webhooks` in `instrukt events status` shows what waits, which sources cannot
+  verify, and what was refused with its address and reason.
 - Change `ingress.reactions` or `ingress.computer` only while nothing is in
-  flight: no participating computer's procedure consumer has entries from
+  flight: no webhook delivery waits, no participating computer's procedure consumer has entries from
   before the change left to read or settle, and the computer that reacted so
   far has settled what it accepted. Stopping intake keeps new entries from
   arriving; it does not satisfy that alone.

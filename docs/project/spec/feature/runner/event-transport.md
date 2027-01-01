@@ -170,8 +170,9 @@ events (Scope selection and endpoints).
   size of one entry and their age. At a limit of number or size it refuses a new
   entry and keeps the older ones. The age bound removes an entry that never
   settled; it is long enough for the reacting computer to be away for days. The
-  stream's declaration in code owns the values, and the cluster server has to
-  accept a message of the declared entry size.
+  stream's declaration in code owns the values. An entry is no larger than what
+  a NATS server accepts in one message by default, and installation reports a
+  cluster server set to accept less.
 - **Settlement:** An entry is removed when it is settled and is offered again
   until then, without a limit on attempts. It never moves to a dead-letter
   stream.

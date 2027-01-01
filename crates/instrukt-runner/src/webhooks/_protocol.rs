@@ -1,4 +1,5 @@
 //! Verification precedes decoding, always over original bytes.
+use base64::Engine as _;
 use hmac::{Hmac, KeyInit, Mac};
 use instrukt_core::config::{
     SigningSecrets, WebhookProtocol, WebhookSource, constant_time_secret_eq, webhook_domain,
@@ -65,54 +66,21 @@ struct Native {
     payload: Map<String, Value>,
 }
 
+/// The event name and data of a verified `body`, read only as far as `source`
+/// declares a way to read it.
 pub(super) fn decode(
     source: &WebhookSource,
-    domain: &str,
     body: &[u8],
     content_type: Option<&str>,
     github_type: Option<&str>,
 ) -> Result<(String, Map<String, Value>), ()> {
-    let protocol = source.protocol().map_err(|_| ())?;
-    if protocol == WebhookProtocol::Bearer {
-        if source.name_from().is_some() {
-            return Err(());
-        }
-        let name = source.name().filter(|name| webhook_name(name)).ok_or(())?;
-        let data: Map<String, Value> = serde_json::from_slice(body).map_err(|_| ())?;
-        return Ok((format!("{domain}.{name}"), data));
-    }
-    if protocol != WebhookProtocol::Github
-        && (source.name().is_some() || source.name_from().is_some())
-    {
-        let data: Map<String, Value> = serde_json::from_slice(body).map_err(|_| ())?;
-        let name = if let Some(name) = source.name() {
-            name.to_owned()
-        } else {
-            let raw = source
-                .name_from()
-                .and_then(|field| data.get(field))
-                .and_then(Value::as_str)
-                .ok_or(())?;
-            raw.chars()
-                .map(|ch| match ch {
-                    'A'..='Z' => ch.to_ascii_lowercase(),
-                    'a'..='z' | '0'..='9' | '_' | '.' => ch,
-                    _ => '_',
-                })
-                .collect()
-        };
-        if !webhook_name(&name) {
-            return Err(());
-        }
-        return Ok((format!("{domain}.{name}"), data));
-    }
-    match protocol {
-        WebhookProtocol::Native | WebhookProtocol::HmacSha256 => {
+    match source.protocol().map_err(|_| ())? {
+        WebhookProtocol::Native => {
             let native: Native = serde_json::from_slice(body).map_err(|_| ())?;
             if !webhook_name(&native.name) {
                 return Err(());
             }
-            Ok((format!("{domain}.{}", native.name), native.payload))
+            Ok((native.name, native.payload))
         }
         WebhookProtocol::Github => {
             let media = content_type
@@ -129,14 +97,55 @@ pub(super) fn decode(
             };
             let name = github_type.unwrap_or_default().to_ascii_lowercase();
             let name = if webhook_domain(&name) {
-                name.as_str()
+                name
             } else {
-                "unknown"
+                "unknown".to_owned()
             };
-            Ok((format!("{domain}.{name}"), data))
+            Ok((name, data))
         }
-        WebhookProtocol::Bearer => Err(()),
+        WebhookProtocol::HmacSha256 | WebhookProtocol::Bearer => {
+            if let Some(field) = source.name_from() {
+                let data: Map<String, Value> = serde_json::from_slice(body).map_err(|_| ())?;
+                let name: String = data
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .ok_or(())?
+                    .chars()
+                    .map(|ch| match ch {
+                        'A'..='Z' => ch.to_ascii_lowercase(),
+                        'a'..='z' | '0'..='9' | '_' | '.' => ch,
+                        _ => '_',
+                    })
+                    .collect();
+                if !webhook_name(&name) {
+                    return Err(());
+                }
+                return Ok((name, data));
+            }
+            let name = source.name().ok_or(())?.to_owned();
+            let data = if source.subject_from().is_some() {
+                serde_json::from_slice(body).map_err(|_| ())?
+            } else {
+                unread(body, content_type)
+            };
+            Ok((name, data))
+        }
     }
+}
+
+/// A body nobody said how to read, as it was sent.
+fn unread(body: &[u8], content_type: Option<&str>) -> Map<String, Value> {
+    let (key, sent) = match std::str::from_utf8(body) {
+        Ok(text) => ("body", text.to_owned()),
+        Err(_) => (
+            "body_base64",
+            base64::engine::general_purpose::STANDARD.encode(body),
+        ),
+    };
+    Map::from_iter([
+        ("content_type".to_owned(), content_type.into()),
+        (key.to_owned(), sent.into()),
+    ])
 }
 
 fn strict_form(body: &[u8]) -> Result<Map<String, Value>, ()> {
@@ -161,10 +170,6 @@ fn strict_form(body: &[u8]) -> Result<Map<String, Value>, ()> {
     serde_json::from_str(&fields[0].1).map_err(|_| ())
 }
 
-/// Maximum request body size accepted by generic signed webhook endpoints before
-/// HMAC verification (`single-ingress-webhook-termination`).
-pub const MAX_SIGNED_WEBHOOK_BODY_BYTES: usize = 5 * 1024 * 1024;
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -173,11 +178,11 @@ mod tests {
 
     #[test]
     fn native_wrapper_rejects_unknown_fields() -> Result<(), serde_yaml_ng::Error> {
-        let source: WebhookSource = serde_yaml_ng::from_str("{secret: '${HOOK_KEY}'}")?;
+        let source: WebhookSource =
+            serde_yaml_ng::from_str("{verify: native, secret: '${HOOK_KEY}'}")?;
         assert!(
             decode(
                 &source,
-                "erp",
                 br#"{"name":"paid","payload":{},"extra":true}"#,
                 None,
                 None
@@ -189,11 +194,11 @@ mod tests {
 
     #[test]
     fn native_wrapper_cannot_select_another_domain() -> Result<(), serde_yaml_ng::Error> {
-        let source: WebhookSource = serde_yaml_ng::from_str("{secret: '${HOOK_KEY}'}")?;
+        let source: WebhookSource =
+            serde_yaml_ng::from_str("{verify: native, secret: '${HOOK_KEY}'}")?;
         assert!(
             decode(
                 &source,
-                "erp",
                 br#"{"domain":"other","name":"paid","payload":{}}"#,
                 None,
                 None
@@ -254,10 +259,29 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_name_does_not_admit_a_nonobject_body() -> Result<(), serde_yaml_ng::Error> {
-        let source: WebhookSource =
-            serde_yaml_ng::from_str("{secret: '${HOOK_KEY}', name: issue_alert}")?;
-        assert!(decode(&source, "erp", b"[]", None, None).is_err());
+    fn an_unread_body_that_is_not_text_is_carried_in_base64() -> Result<(), serde_yaml_ng::Error> {
+        let source: WebhookSource = serde_yaml_ng::from_str(
+            "{verify: hmac-sha256, header: X-Sig, secret: '${HOOK_KEY}', name: issue_alert}",
+        )?;
+        let (_, data) = decode(&source, b"\xff\x00", None, None).unwrap();
+        assert_eq!(
+            serde_json::Value::Object(data),
+            serde_json::json!({"content_type": null, "body_base64": "/wA="})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_subject_field_has_the_document_of_a_fixed_name_read() -> Result<(), serde_yaml_ng::Error> {
+        let source: WebhookSource = serde_yaml_ng::from_str(
+            "{verify: bearer, secret: '${HOOK_KEY}', name: saved, subject_from: id}",
+        )?;
+        let (_, data) = decode(&source, br#"{"id":7}"#, None, None).unwrap();
+        assert_eq!(
+            serde_json::Value::Object(data),
+            serde_json::json!({"id": 7})
+        );
+        assert!(decode(&source, b"[]", None, None).is_err());
         Ok(())
     }
 
@@ -268,7 +292,6 @@ mod tests {
             serde_yaml_ng::from_str("{verify: github, secret: '${HOOK_KEY}'}")?;
         let (name, data) = decode(
             &source,
-            "github",
             br#"{"ref":"refs/heads/main"}"#,
             None,
             Some("push invalid"),
@@ -276,7 +299,7 @@ mod tests {
         .map_err(|()| "GitHub document was rejected")?;
         insta::assert_json_snapshot!((name, data), @r#"
         [
-          "github.unknown",
+          "unknown",
           {
             "ref": "refs/heads/main"
           }
@@ -342,47 +365,17 @@ mod tests {
     }
 
     #[test]
-    fn bearer_decode_enforces_fixed_name_and_preserves_payload_as_opaque_data()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_body_cannot_choose_the_event_of_a_fixed_name() -> Result<(), serde_yaml_ng::Error> {
         let source: WebhookSource = serde_yaml_ng::from_str(
             "{verify: bearer, secret: '${STUDIO_TOKEN}', name: document_saved}",
         )?;
-        let (event_type, data) = decode(
-            &source,
-            "studio",
-            br#"{"name":"other.event","domain":"other","file_id":"abc"}"#,
-            Some("text/plain"),
-            None,
-        )
-        .map_err(|()| "bearer document was rejected")?;
-        assert_eq!(event_type, "studio.document_saved");
+        let body = r#"{"name":"other.event","domain":"other"}"#;
+        let (name, data) = decode(&source, body.as_bytes(), Some("text/plain"), None).unwrap();
+        assert_eq!(name, "document_saved");
         assert_eq!(
             serde_json::Value::Object(data),
-            serde_json::json!({"name":"other.event","domain":"other","file_id":"abc"})
+            serde_json::json!({"content_type": "text/plain", "body": body})
         );
-        Ok(())
-    }
-
-    #[test]
-    fn bearer_decode_fails_closed_without_fixed_name_or_with_nonobject_body()
-    -> Result<(), serde_yaml_ng::Error> {
-        let missing_name: WebhookSource =
-            serde_yaml_ng::from_str("{verify: bearer, secret: '${STUDIO_TOKEN}'}")?;
-        assert!(
-            decode(
-                &missing_name,
-                "studio",
-                br#"{"name":"paid","payload":{}}"#,
-                None,
-                None
-            )
-            .is_err()
-        );
-        let valid: WebhookSource = serde_yaml_ng::from_str(
-            "{verify: bearer, secret: '${STUDIO_TOKEN}', name: document_saved}",
-        )?;
-        assert!(decode(&valid, "studio", b"[]", None, None).is_err());
-        assert!(decode(&valid, "studio", b"{", None, None).is_err());
         Ok(())
     }
 }

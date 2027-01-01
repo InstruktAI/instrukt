@@ -133,6 +133,12 @@ impl Configuration {
             let config = Self::from_layers(home, admitted.global_layer().cloned(), project)?;
             return Ok(config.pinned(&admitted.shared_agents()));
         }
+        Self::load_from_files(home, repo_root)
+    }
+
+    /// As [`Self::load`], from the files as they are now, also in a runner
+    /// that serves its admitted generation.
+    pub fn load_from_files(home: &Home, repo_root: Option<&Path>) -> Result<Self, ConfigError> {
         let global = read_usable(home, &Layer::Global)?;
         let project = match repo_root {
             Some(root) => read_project_usable(home, root, global.as_ref())?,
@@ -213,6 +219,20 @@ impl Configuration {
                 finding: "not admitted by the running runner yet; its next wake admits it".into(),
             });
         }
+        Self::read_company_layer(home, name, layer)
+    }
+
+    /// As [`Self::load_company`], from the file as it is now, also in a
+    /// runner that serves its admitted generation.
+    pub fn load_company_from_file(home: &Home, name: &ProjectSlug) -> Result<Self, ConfigError> {
+        Self::read_company_layer(home, name, &Layer::company(name.clone()))
+    }
+
+    fn read_company_layer(
+        home: &Home,
+        name: &ProjectSlug,
+        layer: &Layer,
+    ) -> Result<Self, ConfigError> {
         let path = layer.path(home);
         let Some(value) = read_usable(home, layer)? else {
             return Err(ConfigError::NoLayer {
@@ -499,6 +519,12 @@ impl Configuration {
 
     pub fn ingress(&self) -> Result<super::Ingress, ConfigError> {
         super::_webhooks::ingress(self.value.get("ingress"))
+    }
+
+    /// What this computer's configuration shares with the others' about the
+    /// ingress; `None` when it names no ingress computer.
+    pub fn agreed_ingress(&self) -> Option<super::AgreedIngress> {
+        super::_webhooks::agreed(self.value.get("ingress"))
     }
 
     /// The global inbound conversation routes declared under

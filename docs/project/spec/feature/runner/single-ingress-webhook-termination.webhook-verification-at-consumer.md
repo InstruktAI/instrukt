@@ -163,7 +163,8 @@ them. They can carry a static credential.
 ### Verification and publication
 
 The reacting computer alone takes entries from the queue, in order, through one
-durable reader. `instrukt run` reads as they arrive; `instrukt tick` takes a
+durable reader, which belongs to the queue and not to a computer: another
+reacting computer goes on where the one before it stopped. `instrukt run` reads as they arrive; `instrukt tick` takes a
 bounded pass before the change notices are read. For each entry it reads the
 declaring home's current declaration, verifies the delivery and publishes its
 event, or refuses it

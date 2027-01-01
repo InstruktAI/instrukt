@@ -12,8 +12,13 @@ use std::process::{Child, Stdio};
 use std::time::Duration;
 
 use hmac::{Hmac, KeyInit, Mac};
+use instrukt_core::config::Configuration;
+use instrukt_core::home::Home;
+use instrukt_core::machine::machine_id;
 use instrukt_runner::events::EventEnvelope;
-use instrukt_runner::transport::EventScope;
+use instrukt_runner::state::RunnerState;
+use instrukt_runner::transport::{EventScope, EventTransport};
+use instrukt_runner::webhooks::{Pass, WebhookIntake};
 use sha2::Sha256;
 
 use crate::common::nats::NatsServer;
@@ -260,6 +265,25 @@ impl Receiver {
         self.request("POST", route, body, &headers)
     }
 
+    /// Sends a delivery, which gets the one answer every address of the right
+    /// form gets.
+    pub fn stores(&self, route: &str, body: &[u8], headers: &[(&str, &str)]) {
+        assert_eq!(
+            self.request("POST", route, body, headers),
+            (202, "stored\n".to_owned()),
+            "{route}"
+        );
+    }
+
+    /// As [`Self::stores`], signed with `secret`.
+    pub fn stores_signed(&self, route: &str, body: &[u8], secret: &str) {
+        assert_eq!(
+            self.signed(route, body, secret, &[]),
+            (202, "stored\n".to_owned()),
+            "{route}"
+        );
+    }
+
     pub fn restart_refusal(&self, computer: &Computer) -> String {
         match Self::spawn(computer, self.port) {
             Ok(_) => panic!("receiver unexpectedly restarted"),
@@ -304,6 +328,78 @@ pub fn declare(computer: &Computer, declaration: &str) {
             .assert()
             .success();
     }
+}
+
+/// Makes `reacting` the computer that reacts to what `ingress`, whose receiver
+/// runs, takes in through `cluster`; the ingress then chooses no runtime.
+pub fn split(ingress: &Computer, reacting: &Computer, cluster: &NatsServer) {
+    reacting.config(cluster, None);
+    let home = Home::at_user_home(reacting.env.home().to_path_buf());
+    let reacts = machine_id(&home).unwrap();
+    let here = ingress.computer();
+    let global = ingress.env.instrukt_home().join("instrukt.yaml");
+    let settings: String = std::fs::read_to_string(&global)
+        .unwrap()
+        .replace(
+            &format!("computer: '{here}',"),
+            &format!("computer: '{here}', reactions: '{reacts}',"),
+        )
+        .lines()
+        .filter(|line| !line.starts_with("runner:"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let agreed = settings
+        .lines()
+        .find(|line| line.starts_with("ingress:"))
+        .unwrap();
+    let other = reacting.env.instrukt_home().join("instrukt.yaml");
+    let text = std::fs::read_to_string(&other).unwrap();
+    std::fs::write(&other, format!("{text}{agreed}\n")).unwrap();
+    std::fs::write(&global, settings).unwrap();
+}
+
+/// Has the computer of `env` judge the deliveries stored for it, as its runner
+/// does on every wake, without the rest of a wake.
+pub fn react(env: &crate::common::TestEnv) {
+    react_within(env, None);
+}
+
+/// As [`react`], waiting up to `patience` for a delivery to be offered.
+pub fn react_within(env: &crate::common::TestEnv, patience: Option<Duration>) {
+    let home = Home::at_user_home(env.home().to_path_buf());
+    let transport =
+        EventTransport::from_config(&Configuration::load_global(&home).unwrap()).unwrap();
+    let computer = machine_id(&home).unwrap();
+    let intake = WebhookIntake::new(
+        RunnerState::new(&home),
+        std::sync::Arc::new(transport),
+        computer.as_str(),
+    );
+    assert_eq!(intake.pass(patience).unwrap(), Pass::Done);
+}
+
+/// What `computer` refused: `<address> <reason> <count>` each, sorted.
+pub fn refusals(computer: &Computer) -> Vec<String> {
+    let db = computer.db();
+    let mut rows = db
+        .prepare("SELECT address || ' ' || reason || ' ' || count FROM webhook_refusals ORDER BY 1")
+        .unwrap();
+    let refused = rows.query_map([], |row| row.get(0)).unwrap();
+    refused.collect::<Result<_, _>>().unwrap()
+}
+
+/// What `instrukt events status` of `computer` shows.
+pub fn status(computer: &Computer) -> serde_json::Value {
+    let shown = computer
+        .env
+        .run(&computer.env.path(""), ["events", "status", "--json"])
+        .success();
+    serde_json::from_slice(&shown.get_output().stdout).unwrap()
+}
+
+/// How many deliveries wait on `server`.
+pub fn waiting(server: &NatsServer) -> usize {
+    server.messages("INSTRUKT_INBOUND").len()
 }
 
 /// The events the cluster stream on `server` holds, oldest first.

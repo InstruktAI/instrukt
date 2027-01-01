@@ -2338,6 +2338,25 @@ the outside gate, per repository owner.
 | Last sweep | External bookkeeping: the moment of this computer's last completed sweep, kept beside the last wake-up in `state/instrukt.db`, so a sweep runs once the cadence has passed since it, whichever invocation runs it. Loss costs one sweep. Scope: one home. |
 | Cadence | `runner.sweep`, global only (`project/instrukt/spec/feature/configuration/layered-configuration`). |
 
+<!-- planned:webhook-verification-at-consumer -->
+
+### Refused webhook deliveries
+
+The reacting computer records each webhook delivery it refuses
+(`project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`,
+Refusals and retries).
+
+| Aspect | Declaration |
+| --- | --- |
+| Nature | Authoritative operational state: per address and reason, how many deliveries were refused and when the latest arrived. Nothing else holds it, since the delivery itself is removed. |
+| Owner | The runner, on the reacting computer. |
+| Medium | `state/instrukt.db`, one row per address and reason and one for the rest, added to in one short transaction per batch, off the network and before the batch is settled. |
+| Loss | The developer no longer sees earlier refusals. An interruption before settlement can count a delivery twice. |
+| Scope | One home. |
+| Bound | A fixed number of addresses. Beyond it the oldest rows are folded into the rest, those of unknown homes and undeclared sources first. |
+
+<!-- /planned:webhook-verification-at-consumer -->
+
 ### Outside call count
 
 The runner keeps what this home's processes spent on outside services: the

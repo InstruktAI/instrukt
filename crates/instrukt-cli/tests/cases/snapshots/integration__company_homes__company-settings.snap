@@ -6,4 +6,5 @@ schema_version: 12
 company: acme
 webhooks:
   erp:
+    verify: native
     secret: ${ACME_HOOK}

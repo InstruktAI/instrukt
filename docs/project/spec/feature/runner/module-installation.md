@@ -662,10 +662,13 @@ The sign-in return needs no company
 home on the ingress computer: the receiver knows no company, checks only the
 return's form and path, and writes its short-lived entry
 (`project/instrukt/spec/feature/runner/mcp-access`). Webhook deliveries need no
-home there either: the receiver stores them for the reacting computer. On the
-reacting computer a declared source demands the webhook intake queue and its
-reader (`project/instrukt/spec/feature/runner/event-transport`), and a missing
-signing value is an unmet finding naming the home and reference. Signing
+home there either: the receiver stores them for the reacting computer. The
+ingress and the reacting computer both demand the webhook intake queue, and the
+reacting computer its reader
+(`project/instrukt/spec/feature/runner/event-transport`), whether or not a
+source is declared, since deliveries for undeclared ones are refused there. On
+the reacting computer a missing signing value is an unmet finding naming the
+home, source and reference. Signing
 material resolves only there, from its owner-only `~/.instrukt/secrets.env` for a
 project source and from the company home's own secrets file for a company source;
 other computers, the ingress included, need no signing values. Ticks and interactive paths use that same

@@ -202,7 +202,7 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     web.write(
         "instrukt.yaml",
         &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: core\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n"
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: core\nmodules: {{todos: false}}\nwebhooks:\n  service: {{verify: native, secret: '${{SIGNING_KEY}}'}}\n"
         ),
     );
     web.commit("configure fixture");
@@ -212,7 +212,7 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     std::fs::write(
         company_dir.join("company.yaml"),
         format!(
-            "schema_version: {}\ncompany: acme\nwebhooks:\n  erp: {{secret: '${{COMPANY_HOOK}}'}}\n",
+            "schema_version: {}\ncompany: acme\nwebhooks:\n  erp: {{verify: native, secret: '${{COMPANY_HOOK}}'}}\n",
             instrukt_core::config::COMPANY_SCHEMA_VERSION
         ),
     )
@@ -845,37 +845,53 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
     let mut env = TestEnv::new();
     manager(&mut env);
     let repo = project(&env, "events", "{todos: false}");
-    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n"));
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{verify: native, secret: '${{SIGNING_KEY}}'}}\n"));
     repo.commit("declare webhook");
     let health = ReceiverHealth::new(&env);
-    event_config(
-        &env,
-        Some(&format!(
-            "ingress: {{computer: '0000000000000000', port: {}}}\n",
-            health.port
-        )),
-    );
-    env.run(env.home(), ["install"]).success();
+    let machine = identified(&env);
     let receiver = receiver_file(&env, health.port);
-    assert!(!receiver.exists());
-    env.run(env.home(), ["webhooks", "serve", "--socket-activation"])
-        .failure();
-    let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
+    // Another computer is the ingress, and this one reacts: it needs the
+    // source's secret and the queue's reader, and no listener.
     event_config(
         &env,
         Some(&format!(
-            "ingress: {{computer: '{}', port: {}}}\n",
-            machine.trim(),
-            health.port
+            "ingress: {{computer: '0000000000000000', reactions: '{machine}'}}\n"
         )),
     );
-    env.run(env.home(), ["install"]).failure();
-    assert!(!receiver.exists());
+    let unmet = env.run(env.home(), ["install", "--json"]).failure();
+    let report: serde_json::Value = serde_json::from_slice(&unmet.get_output().stdout).unwrap();
+    insta::assert_json_snapshot!(report["findings"], @r#"
+    [
+      "project events: source service: `${SIGNING_KEY}` machine-local secrets.env: missing or blank required value"
+    ]
+    "#);
     env.instrukt(env.home())
         .args(["secrets", "set", "SIGNING_KEY"])
         .write_stdin("test signing material")
         .assert()
         .success();
+    env.run(env.home(), ["install"]).success();
+    env.run(env.home(), ["install", "--check"]).success();
+    let queue = nats_endpoints(&env)
+        .endpoint(instrukt_runner::transport::EventScope::Cluster)
+        .unwrap();
+    assert!(
+        queue
+            .consumer_info("INSTRUKT_INBOUND", "webhook-intake")
+            .unwrap()
+            .is_some()
+    );
+    assert!(!receiver.exists());
+    env.run(env.home(), ["webhooks", "serve", "--socket-activation"])
+        .failure();
+
+    event_config(
+        &env,
+        Some(&format!(
+            "ingress: {{computer: '{machine}', port: {}}}\n",
+            health.port
+        )),
+    );
     env.run(env.home(), ["install"]).success();
     assert!(receiver.is_file());
     env.run(env.home(), ["install", "--check"]).success();
@@ -913,52 +929,18 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
         std::fs::remove_file(off).unwrap();
     }
 
-    // Receiving and publishing need no agent: with another computer named as
-    // the one that reacts, this ingress installs and checks its receiver with
-    // no runtime chosen, for the project's source and a company home's beside
-    // it, whose signing value resolves from the company's own file.
+    // Storing deliveries needs no agent and no home: with another computer
+    // named as the one that reacts, this ingress installs and checks its
+    // receiver with no runtime chosen, whatever a project here declares.
     let global = env.instrukt_home().join("instrukt.yaml");
-    env.run(env.home(), ["config", "init", "--company", "acme"])
-        .success();
-    env.instrukt(env.home())
-        .args(["secrets", "set", "COMPANY_KEY", "--company", "acme"])
-        .write_stdin("company signing material")
-        .assert()
-        .success();
-    let revision = env
-        .run(
-            env.home(),
-            ["config", "get", "--company", "acme", "--revision"],
-        )
-        .success();
-    let revision = String::from_utf8(revision.get_output().stdout.clone()).unwrap();
-    env.run(
-        env.home(),
-        [
-            "config",
-            "patch",
-            "--company",
-            "acme",
-            "--revision",
-            revision.trim(),
-            "--yaml",
-            "{webhooks: {service: {secret: '${COMPANY_KEY}'}}}",
-        ],
-    )
-    .success();
-    let company_dir = env.instrukt_home().join("companies/acme");
-    env.git(&company_dir, ["init", "--quiet", "--initial-branch=main"]);
-    env.git(&company_dir, ["add", "company.yaml"]);
-    env.git(&company_dir, ["commit", "--quiet", "-m", "init company"]);
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{verify: native, secret: '${{ABSENT_KEY}}'}}\n"));
+    repo.commit("declare a secret this computer has not");
     let receive_only = std::fs::read_to_string(&global)
         .unwrap()
         .replace("runner: {runtime: t3}\n", "")
         .replace(
-            &format!("computer: '{}',", machine.trim()),
-            &format!(
-                "computer: '{}', reactions: '1111111111111111',",
-                machine.trim()
-            ),
+            &format!("computer: '{machine}',"),
+            &format!("computer: '{machine}', reactions: '1111111111111111',"),
         );
     std::fs::write(&global, receive_only).unwrap();
     env.run(env.home(), ["install"]).success();
@@ -968,8 +950,7 @@ fn only_ingress_gets_receiver_and_non_ingress_needs_no_signing_material() {
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI8
 #[test]
-fn held_socket_keeps_a_signed_request_across_receiver_restart_without_runner() {
-    use instrukt_runner::events::EventEnvelope;
+fn held_socket_keeps_a_delivery_across_receiver_restart_without_runner() {
     use instrukt_runner::transport::{EventScope, nats};
 
     let mut env = TestEnv::new();
@@ -978,7 +959,7 @@ fn held_socket_keeps_a_signed_request_across_receiver_restart_without_runner() {
     event_config(&env, None);
     env.run(env.home(), ["install"]).success();
     let machine = std::fs::read_to_string(env.instrukt_home().join("state/machine-id")).unwrap();
-    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{secret: '${{SIGNING_KEY}}'}}\n"));
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks:\n  service: {{verify: native, secret: '${{SIGNING_KEY}}'}}\n"));
     repo.commit("declare webhook");
     env.instrukt(env.home())
         .args(["secrets", "set", "SIGNING_KEY"])
@@ -1004,13 +985,11 @@ def start():
     return pid
 def stop(pid):
     os.kill(pid, signal.SIGTERM); os.waitpid(pid, 0)
-def request(body, signature):
-    client = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
-    client.request('POST', '/hooks/inbound/project/events/service', body, {'X-Hook-Signature':signature,'Content-Type':'application/json'})
-    response = client.getresponse(); response.read(); client.close(); return response.status
 try:
     child = start()
-    assert request(b'{}', 'bad') == 401
+    client = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+    client.request('GET', '/hooks/inbound/project/events/service')
+    assert client.getresponse().status == 405
     stop(child); child = None
     # Send while no receiver exists. The parent owns the listening socket and
     # retains the queued connection; the second receiver adopts its descriptor.
@@ -1052,7 +1031,7 @@ finally:
         .unwrap();
     nats::acknowledge(&message, async_nats::jetstream::AckKind::Ack).unwrap();
     // A replacement starting at the newest event must also lose this unread one.
-    let waiting = publish_prior("waiting-event");
+    publish_prior("waiting-event");
     let reader = || env.nats_readers().1.expect("the cluster reader exists");
     let before = reader();
     assert!(checkpoint > 0);
@@ -1076,14 +1055,10 @@ finally:
     // The receiver never drains or resets the installed reader's position.
     let after = reader();
     assert_eq!(after.position, checkpoint);
-    assert_eq!(after.unread, before.unread + 1);
-    assert_eq!(env.nats_cluster_events(), initial_events + 1);
-    let published = cluster
-        .message(scope.stream(), waiting + 1)
-        .unwrap()
-        .unwrap();
-    let event = EventEnvelope::decode(std::str::from_utf8(&published.payload).unwrap()).unwrap();
-    assert_eq!(event.data["value"], 1);
+    assert_eq!(after.unread, before.unread);
+    assert_eq!(env.nats_cluster_events(), initial_events);
+    let stored = cluster.stream_info("INSTRUKT_INBOUND").unwrap().unwrap();
+    assert_eq!(stored.state.messages, 1);
 }
 
 struct ReceiverHealth {
@@ -1094,15 +1069,16 @@ struct ReceiverHealth {
 }
 impl ReceiverHealth {
     fn new(env: &TestEnv) -> Self {
-        Self::with_response(env, 401)
+        Self::with_response(env, 405)
     }
     fn with_response(env: &TestEnv, code: u16) -> Self {
-        Self::serve(env, code == 401, code)
+        Self::serve(env, code == 405, code, "POST required; no handshake\n")
     }
-    fn with_probe_and_response(env: &TestEnv, code: u16) -> Self {
-        Self::serve(env, true, code)
+    /// One that answers `code` as another program would.
+    fn of_another_program(env: &TestEnv, code: u16) -> Self {
+        Self::serve(env, true, code, "")
     }
-    fn serve(env: &TestEnv, answer_launch_probe: bool, code: u16) -> Self {
+    fn serve(env: &TestEnv, answer_launch_probe: bool, code: u16, refusal: &'static str) -> Self {
         let server = std::sync::Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let port = server.server_addr().to_ip().unwrap().port();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1122,7 +1098,8 @@ impl ReceiverHealth {
                                 .respond(tiny_http::Response::from_string(serde_json::json!({"pid": std::process::id(), "invocation": hex::encode(Sha256::digest(bytes))}).to_string()))
                                 .unwrap();
                         } else {
-                            request.respond(tiny_http::Response::empty(code)).unwrap();
+                            let answer = tiny_http::Response::from_string(refusal);
+                            request.respond(answer.with_status_code(code)).unwrap();
                         }
                     }
                     Err(_) => break,
@@ -1162,7 +1139,7 @@ fn receiver_restart_preserves_registration_and_port_change_starts_replacement_fi
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n"));
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{verify: native, secret: '${{SIGNING_KEY}}'}}}}\n"));
     repo.commit("declare webhook");
     let serve_on = |env: &TestEnv, port: u16| {
         event_config(
@@ -1584,7 +1561,7 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
         .write_stdin("test signing material")
         .assert()
         .success();
-    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{secret: '${{SIGNING_KEY}}'}}}}\n"));
+    repo.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: events\nmodules: {{todos: false}}\nwebhooks: {{service: {{verify: native, secret: '${{SIGNING_KEY}}'}}}}\n"));
     repo.commit("declare webhook");
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
@@ -2725,7 +2702,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
   "configuration [GLOBAL]: schema_version 17 is older than this build's 19; run `instrukt install` to back it up and migrate it",
-  "the state database ([DB]): schema version 62 is older than this build's 80; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 62 is older than this build's 81; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
   "runner service: no live service process; run instrukt install"
 ]
@@ -2820,7 +2797,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     "#);
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
     [
-      "migrated the state database ([DB]) from schema version 62 to 80"
+      "migrated the state database ([DB]) from schema version 62 to 81"
     ]
     "#);
     assert!(!older_plain.exists(), "superseded snapshot must be retired");
@@ -3572,9 +3549,12 @@ fn sign_in_only_ingress_installs_and_passes_receiver_health_without_webhook_sour
     assert!(unit.is_file());
     env.run(env.home(), ["install", "--check"]).success();
 
-    // The health probe issued no sign-in entry and published no event.
+    // The health probe issued no sign-in entry, published no event and stored
+    // no delivery.
     assert_eq!(env.nats_cluster_events(), 0);
     let cluster = nats_endpoints(&env).endpoint(EventScope::Cluster).unwrap();
+    let queue = cluster.stream_info("INSTRUKT_INBOUND").unwrap().unwrap();
+    assert_eq!(queue.state.last_sequence, 0);
     assert!(cluster.stream_info("INSTRUKT_SIGN_IN").unwrap().is_none());
 
     // The installed receiver serves sign-in returns on GET without a webhook source.
@@ -3586,10 +3566,10 @@ fn sign_in_only_ingress_installs_and_passes_receiver_health_without_webhook_sour
     );
     assert_eq!(status, 200);
 
-    // A non-sign-in listener returning a bare 405 without the sign-in handler's
-    // refusal must still be rejected by receiver health.
+    // Another program that answers 405 without the receiver's own refusal is no
+    // receiver.
     drop(receiver);
-    let impostor = ReceiverHealth::with_probe_and_response(&env, 405);
+    let impostor = ReceiverHealth::of_another_program(&env, 405);
     env.set_env("SERVICE_PID", &std::process::id().to_string());
     std::fs::write(
         &global,

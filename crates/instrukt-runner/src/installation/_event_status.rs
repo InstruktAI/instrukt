@@ -313,6 +313,13 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     } else {
         serde_json::json!({"computer": setting("computer"), "reactions": setting("reactions"), "tunnel": tunnel})
     };
+    // Where deliveries are verified, and only there, what waits and what was
+    // refused can be shown.
+    if let Some(ingress) = config.agreed_ingress()
+        && computer.as_deref() == Some(ingress.reacting.as_str())
+    {
+        status["webhooks"] = crate::webhooks::status(request.home, &config, &ingress, request.now)?;
+    }
     Ok(merge_status(
         status,
         serde_json::json!({

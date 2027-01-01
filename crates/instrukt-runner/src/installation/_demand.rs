@@ -59,22 +59,6 @@ impl CommandDemand {
     }
 }
 
-/// One home declaring a nonempty source map: a project or a company home.
-pub(super) struct SourceDemand {
-    /// The home's kind as its source paths name it: `project` or `company`.
-    pub kind: &'static str,
-    pub slug: instrukt_core::ids::ProjectSlug,
-    /// The configuration holding the home's `webhooks:` declarations.
-    pub config: Configuration,
-    /// The protected file its signing references resolve from.
-    pub secrets: instrukt_core::config::SecretSource,
-}
-impl SourceDemand {
-    /// The home as demand and findings name it.
-    pub fn label(&self) -> String {
-        format!("{} {}", self.kind, self.slug)
-    }
-}
 /// The module whose dependency set holds an execution root's runtime
 /// project (`module-installation`, "Runtime projects of execution roots").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +88,8 @@ pub(super) struct Demand {
     pub history: Vec<String>,
     /// History demand that also serves merged search: operator scope only.
     pub history_search: Vec<String>,
-    pub sources: Vec<SourceDemand>,
+    /// The homes declaring a webhook source, as findings name them.
+    pub sources: Vec<String>,
     /// Company homes declaring a connector while conversations are on, as
     /// `company:<name>`: they demand the runner service.
     pub conversations: Vec<String>,
@@ -333,12 +318,7 @@ pub(super) fn read(
                 config.record_project(&record.project, repository.as_deref())?;
             }
             if events && !sources.is_empty() {
-                demand.sources.push(SourceDemand {
-                    kind: "project",
-                    slug: record.project.clone(),
-                    config,
-                    secrets: instrukt_core::config::SecretSource::Machine,
-                });
+                demand.sources.push(format!("project {}", record.project));
             }
             Ok(())
         })();
@@ -422,8 +402,7 @@ fn platform(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::Re
 }
 
 /// Company homes follow the machine's global runner/ingress configuration: a
-/// nonempty valid source map demands events infrastructure and the receiver
-/// while `events_active` is true (never on a plain non-runner CLI host), and a
+/// nonempty valid source map demands events infrastructure while `events_active` is true (never on a plain non-runner CLI host), and a
 /// declared connector demands the runner service. A connector, or active
 /// events where this computer runs standing procedures, demands the home's
 /// runtime project, with or without sources. A company folder whose document
@@ -499,12 +478,7 @@ fn companies(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::R
                 return Ok(());
             }
             demand.events.push(label.clone());
-            demand.sources.push(SourceDemand {
-                kind: "company",
-                slug: name.clone(),
-                config,
-                secrets: instrukt_core::config::SecretSource::Company(name.clone()),
-            });
+            demand.sources.push(format!("company {name}"));
             Ok(())
         })();
         if let Err(error) = result {
@@ -597,7 +571,7 @@ mod tests {
         std::fs::write(
             repo.join("instrukt.yaml"),
             format!(
-                "schema_version: {}\nproject: docs-repo\nmodules: {{todos: false}}\nwebhooks:\n  github:\n    secret: '${{HOOK_SECRET}}'\n",
+                "schema_version: {}\nproject: docs-repo\nmodules: {{todos: false}}\nwebhooks:\n  github:\n    verify: github\n    secret: '${{HOOK_SECRET}}'\n",
                 instrukt_core::config::PROJECT_SCHEMA_VERSION
             ),
         )
@@ -627,7 +601,7 @@ mod tests {
         std::fs::write(
             company_dir.join(instrukt_core::config::COMPANY_DOCUMENT),
             format!(
-                "schema_version: {}\ncompany: acme\nwebhooks:\n  erp:\n    secret: '${{ERP_SECRET}}'\n",
+                "schema_version: {}\ncompany: acme\nwebhooks:\n  erp:\n    verify: native\n    secret: '${{ERP_SECRET}}'\n",
                 instrukt_core::config::COMPANY_SCHEMA_VERSION
             ),
         )
@@ -738,7 +712,7 @@ mod tests {
     }
 
     #[test]
-    fn a_company_source_alone_demands_the_receiver_on_a_receive_only_ingress() {
+    fn a_companys_declared_sources_are_collected() {
         let this = "0123456789abcdef";
         let (_dir, home) = setup_home(&format!(
             "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\ningress: {{computer: '{this}', reactions: 'fedcba9876543210', port: 8787}}\n"
@@ -751,7 +725,7 @@ mod tests {
             home.company_dir(&company)
                 .join(instrukt_core::config::COMPANY_DOCUMENT),
             format!(
-                "schema_version: {}\ncompany: acme\nwebhooks:\n  erp:\n    secret: '${{ERP_SECRET}}'\n",
+                "schema_version: {}\ncompany: acme\nwebhooks:\n  erp:\n    verify: native\n    secret: '${{ERP_SECRET}}'\n",
                 instrukt_core::config::COMPANY_SCHEMA_VERSION
             ),
         )
@@ -761,11 +735,7 @@ mod tests {
         let demand = read(&home, home.root(), &mut report, None).unwrap();
 
         assert!(report.findings.is_empty(), "{:?}", report.findings);
-        let sources = demand
-            .sources
-            .iter()
-            .map(|source| (source.kind, &source.slug));
-        assert_eq!(sources.collect::<Vec<_>>(), vec![("company", &company)]);
+        assert_eq!(demand.sources, ["company acme"]);
     }
 
     #[test]

@@ -359,6 +359,7 @@ mcp:
 members:
 {members_block}webhooks:
   erp:
+    verify: native
     secret: "${{ERP_WEBHOOK_SECRET}}"
 {excluded_extra}"#
         )

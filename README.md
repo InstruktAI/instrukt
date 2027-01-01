@@ -312,9 +312,10 @@ A standing agent is a continuing session that follows one procedure and wakes wh
 
 ```mermaid
 flowchart LR
-  W["Signed webhook<br/>from an outside system"] --> I["Ingress receiver<br/>checks the signature"]
+  W["Signed webhook<br/>from an outside system"] --> I["Ingress receiver<br/>stores it unread"]
   O["A change instrukt observes itself<br/>a git ref moved, CI finished"] --> S
-  I --> S["Event stream"]
+  I --> V["Your computer with that project or company<br/>checks the signature"]
+  V --> S["Event stream"]
   S --> M["Matched against the procedures<br/>that subscribe to this event"]
   M --> A["The standing agent for that procedure<br/>is started or woken"]
   A --> P["It reads its procedure and acts"]
@@ -344,8 +345,8 @@ subscriptions:
 
 Suppose your billing system posts a `payment_failed` webhook to `/hooks/inbound/company/acme/billing`.
 
-1. **The signature is checked first.** instrukt verifies it over the raw request bytes with that company's own secret. A request that fails, or names a source the company did not declare, is rejected before its body is read. Secrets rotate without downtime through `secret` and `previous_secret`.
-2. **The event is stored before the sender gets its answer.** The request becomes the event `billing.payment_failed`. If the event stream is unavailable the sender receives an error and retries, so nothing is dropped silently.
+1. **The delivery is stored before the sender gets its answer.** The computer the internet reaches looks at the form of the address alone. It holds no project, company or webhook secret, and gives every address of that form the same answer. If the delivery cannot be stored the sender receives an error and can retry. Stored deliveries wait up to a week for a computer that is away.
+2. **The signature is checked where the company lives.** The computer that holds the company verifies the raw request bytes with that company's own secret, and only then reads the body and publishes the event `billing.payment_failed`. A delivery that fails, or names a source the company did not declare, never becomes an event and shows in `instrukt events status` with its address and reason. Secrets rotate without downtime through `secret` and `previous_secret`.
 3. **Subscribing procedures are matched.** Every published procedure whose `subscriptions` match is activated, and the activation is recorded durably.
 4. **The standing agent wakes.** There is one agent per procedure and company, or one per subject, such as per customer, when the procedure asks for that. It loads its procedure, reads the event, acts through the company's tools and keeps its context for the next event.
 

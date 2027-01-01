@@ -138,8 +138,8 @@ impl Interest {
     }
 }
 
-/// Whether `event` is an external fact: one the ingress receiver verified and
-/// published, recognised by its inbound-source subject.
+/// Whether `event` is an external fact: one published from a verified webhook
+/// delivery, recognised by its inbound-source subject.
 pub fn is_external(event: &EventEnvelope) -> bool {
     event.subject.kind() == crate::events::ReferenceKind::InboundSource.as_str()
 }
@@ -309,25 +309,21 @@ impl ConsumerRuntime {
             let runtime = self.clone();
             let consumer = consumer.clone();
             let gate = Arc::clone(gate);
-            let stop = Arc::clone(&workers.stop);
             let clock = Arc::clone(&clock);
-            let thread = std::thread::Builder::new()
-                .name(format!("event-{}-{}", consumer.name, scope.as_str()))
-                .spawn(move || {
-                    let reader = _reader::Reader::new(&runtime, &consumer, &gate, scope);
-                    while !stop.requested.load(Ordering::Acquire) {
-                        // A reader with nothing to read waits on its stream
-                        // for up to the sweep instead of sleeping.
-                        match reader.drain(clock(), TICK_ENTRY_BUDGET, Some(RECOVERY_SWEEP)) {
-                            Ok(_reader::DrainState::BudgetUsed | _reader::DrainState::Waited) => continue,
-                            Ok(_reader::DrainState::Waiting) => {}
-                            Err(error) => tracing::warn!(event = "consumer_reader_failed", consumer = %consumer.name, scope = scope.as_str(), error = %error),
-                        }
-                        let guard = stop.mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let _wait = stop.wake.wait_timeout_while(guard, RECOVERY_SWEEP, |_| !stop.requested.load(Ordering::Acquire));
+            let name = format!("event-{}-{}", consumer.name, scope.as_str());
+            workers.host(name, move || {
+                let reader = _reader::Reader::new(&runtime, &consumer, &gate, scope);
+                // A reader with nothing to read waits on its stream for up to
+                // the sweep instead of sleeping.
+                match reader.drain(clock(), TICK_ENTRY_BUDGET, Some(RECOVERY_SWEEP)) {
+                    Ok(_reader::DrainState::BudgetUsed | _reader::DrainState::Waited) => true,
+                    Ok(_reader::DrainState::Waiting) => false,
+                    Err(error) => {
+                        tracing::warn!(event = "consumer_reader_failed", consumer = %consumer.name, scope = scope.as_str(), error = %error);
+                        false
                     }
-                })?;
-            workers.threads.push(thread);
+                }
+            })?;
         }
         Ok(workers)
     }
@@ -347,6 +343,32 @@ pub struct ConsumerWorkers {
 }
 
 impl ConsumerWorkers {
+    /// Runs `step` again and again in a thread `name`, until these workers
+    /// stop: at once after a step that returned `true`, else after the sweep.
+    pub(crate) fn host(
+        &mut self,
+        name: String,
+        step: impl Fn() -> bool + Send + 'static,
+    ) -> std::io::Result<()> {
+        let stop = Arc::clone(&self.stop);
+        let thread = std::thread::Builder::new().name(name).spawn(move || {
+            while !stop.requested.load(Ordering::Acquire) {
+                if step() {
+                    continue;
+                }
+                let guard = stop
+                    .mutex
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let _wait = stop.wake.wait_timeout_while(guard, RECOVERY_SWEEP, |_| {
+                    !stop.requested.load(Ordering::Acquire)
+                });
+            }
+        })?;
+        self.threads.push(thread);
+        Ok(())
+    }
+
     fn request_stop(&self) {
         let _guard = self
             .stop
@@ -445,6 +467,9 @@ pub(crate) fn prepare_installation(
         let runtime = activation_runtime(home, &config, &computer)?;
         failures.extend(runtime.prepare_scope_failures(EventScope::Local));
         failures.extend(runtime.prepare_scope_failures(EventScope::Cluster));
+        if let Err(error) = crate::webhooks::install_intake(&config, &computer) {
+            failures.push(format!("the webhook intake queue: {error}"));
+        }
     }
     if conversations {
         let transport = EventTransport::from_config(&config)?;
@@ -620,6 +645,12 @@ pub(crate) fn inspect(
                     }));
                 }
             }
+        }
+    }
+    if events {
+        match crate::webhooks::missing_intake(config, &computer, &transport) {
+            Ok(missing) => findings.extend(missing),
+            Err(error) => findings.push(format!("the webhook intake queue: {error}")),
         }
     }
     if conversations {

@@ -6,7 +6,9 @@ use crate::fixtures::event_transport as support;
 use crate::fixtures::t3::FakeT3;
 use crate::fixtures::webhooks as hooks;
 use common::nats::NatsServer;
-use hooks::{BODY, GITHUB, NATIVE, Receiver, SECRET, declare, events};
+use hooks::{
+    BODY, GITHUB, NATIVE, Receiver, SECRET, declare, events, react, refusals, status, waiting,
+};
 use instrukt_core::config::PROJECT_SCHEMA_VERSION;
 use instrukt_runner::events::{EventHome, EventRef, ReferenceKind};
 use instrukt_runner::transport::EventScope;
@@ -18,7 +20,7 @@ fn setup() -> (Computer, NatsServer, Receiver) {
     let nats = NatsServer::new();
     declare(
         &computer,
-        "{erp: {secret: '${HOOK_KEY}'}, github: {verify: github, secret: '${HOOK_KEY}'}}",
+        "{erp: {verify: native, secret: '${HOOK_KEY}'}, github: {verify: github, secret: '${HOOK_KEY}'}}",
     );
     let receiver = Receiver::start(&computer, &nats);
     (computer, nats, receiver)
@@ -43,7 +45,7 @@ fn a_second_computer_consumes_the_relay_from_cluster_without_a_listener() {
     let other = Computer::new();
     other.config(&nats, None);
     other.tick();
-    assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 202);
+    receiver.stores_signed(NATIVE, BODY, SECRET);
     ingress.tick();
     other.tick();
     let received = |computer: &Computer| {
@@ -61,35 +63,39 @@ fn a_second_computer_consumes_the_relay_from_cluster_without_a_listener() {
     assert_eq!(
         (
             local.messages(EventScope::Local.stream()).len(),
-            local.messages(EventScope::Cluster.stream()).len()
+            local.messages(EventScope::Cluster.stream()).len(),
+            waiting(&local)
         ),
-        (0, 0),
+        (0, 0, 0),
         "intake must bypass the configured local endpoint"
     );
 }
 
 // spec: project/instrukt/spec/feature/runner/single-ingress-webhook-termination UC-SIT-2
 #[test]
-fn intake_accepts_without_a_matching_procedure_or_runtime_execution() {
+fn a_verified_fact_is_published_without_a_matching_procedure() {
     let (computer, nats, receiver) = setup();
-    assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 202);
+    receiver.stores_signed(NATIVE, BODY, SECRET);
+    computer.tick();
     assert_eq!(events(&nats).len(), 1);
     assert_eq!(computer.accepted(), 0);
 }
 
 // spec: project/instrukt/spec/feature/runner/single-ingress-webhook-termination UC-SIT-3
 #[test]
-fn invalid_signed_deliveries_never_reach_cluster() {
-    let (_computer, nats, receiver) = setup();
-    assert_eq!(receiver.signed(NATIVE, BODY, "wrong-key", &[]).0, 401);
+fn invalidly_signed_deliveries_never_become_events() {
+    let (computer, nats, receiver) = setup();
+    receiver.stores_signed(NATIVE, BODY, "wrong-key");
+    react(&computer.env);
     assert!(events(&nats).is_empty());
+    assert_eq!(waiting(&nats), 0);
 }
 
 // spec: project/instrukt/spec/feature/runner/single-ingress-webhook-termination UC-SIT-4
 #[test]
 fn losing_ingress_placement_withdraws_the_receiver_and_prevents_restart() {
     let (computer, _nats, mut receiver) = setup();
-    assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 202);
+    receiver.stores_signed(NATIVE, BODY, SECRET);
     let global = computer.env.instrukt_home().join("instrukt.yaml");
     let config = std::fs::read_to_string(&global)
         .unwrap()
@@ -107,7 +113,7 @@ fn one_receiver_verifies_multiple_project_protocols_with_isolated_claims() {
     let (computer, nats, receiver) = setup();
     let other = documented::project(&computer.env, "other", &[]);
     documented::sync(&computer.env, &other);
-    other.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: other\nwebhooks: {{erp: {{secret: '${{HOOK_KEY}}'}}, github: {{verify: github, secret: '${{HOOK_KEY}}'}}}}\n"));
+    other.write("instrukt.yaml", &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: other\nwebhooks: {{erp: {{verify: native, secret: '${{HOOK_KEY}}'}}, github: {{verify: github, secret: '${{HOOK_KEY}}'}}}}\n"));
     other.write(".env", &format!("HOOK_KEY={SECRET}\n"));
     for route in [NATIVE, "/hooks/inbound/project/other/erp"] {
         assert_eq!(receiver.signed(route, BODY, SECRET, &[]).0, 202);
@@ -127,6 +133,7 @@ fn one_receiver_verifies_multiple_project_protocols_with_isolated_claims() {
             202
         );
     }
+    react(&computer.env);
     assert_eq!(events(&nats).len(), 4);
 }
 
@@ -134,7 +141,8 @@ fn one_receiver_verifies_multiple_project_protocols_with_isolated_claims() {
 #[test]
 fn relayed_envelope_retains_ingress_origin_subject_time_and_data() {
     let (computer, nats, receiver) = setup();
-    assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 202);
+    receiver.stores_signed(NATIVE, BODY, SECRET);
+    react(&computer.env);
     let event = events(&nats).remove(0);
     assert_eq!(event.source, computer.computer());
     assert_eq!(
@@ -156,7 +164,7 @@ fn relayed_envelope_retains_ingress_origin_subject_time_and_data() {
 fn an_unregistered_external_type_activates_through_the_retained_consumer_only() {
     let (computer, _nats, receiver) = setup();
     computer.subscribe("erp.invoice.*");
-    assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 202);
+    receiver.stores_signed(NATIVE, BODY, SECRET);
     assert_eq!(computer.accepted(), 0);
     computer.tick();
     assert_eq!(computer.accepted(), 1);
@@ -165,7 +173,7 @@ fn an_unregistered_external_type_activates_through_the_retained_consumer_only() 
 // spec: project/instrukt/spec/feature/runner/single-ingress-webhook-termination UC-SIT-8
 #[test]
 fn session_headers_supply_no_attribution_to_an_external_fact() {
-    let (_computer, nats, receiver) = setup();
+    let (computer, nats, receiver) = setup();
     assert_eq!(
         receiver
             .signed(
@@ -177,6 +185,7 @@ fn session_headers_supply_no_attribution_to_an_external_fact() {
             .0,
         202
     );
+    react(&computer.env);
     let event = events(&nats).remove(0);
     assert!(event.related.is_empty());
     assert!(event.causationid.is_none());
@@ -186,7 +195,10 @@ fn session_headers_supply_no_attribution_to_an_external_fact() {
 #[test]
 fn provider_looking_native_names_never_get_github_treatment() {
     let (computer, nats, receiver) = setup();
-    declare(&computer, "{github: {secret: '${HOOK_KEY}'}}");
+    declare(
+        &computer,
+        "{github: {verify: native, secret: '${HOOK_KEY}'}}",
+    );
     assert_eq!(
         receiver
             .request(
@@ -201,9 +213,9 @@ fn provider_looking_native_names_never_get_github_treatment() {
             .0,
         202
     );
-    let event = events(&nats).remove(0);
     computer.subscribe("github.push");
     computer.tick();
+    let event = events(&nats).remove(0);
     assert_eq!(computer.accepted(), 1);
     assert!(instrukt_runner::webhooks::github_view(&event).is_none());
 }
@@ -213,7 +225,10 @@ fn provider_looking_native_names_never_get_github_treatment() {
 fn verification_schemes_keep_identical_facts_and_their_claims_distinct() {
     let (computer, nats, receiver) = setup();
     let body = br#"{"name":"push","payload":{}}"#;
-    declare(&computer, "{github: {secret: '${HOOK_KEY}'}}");
+    declare(
+        &computer,
+        "{github: {verify: native, secret: '${HOOK_KEY}'}}",
+    );
     assert_eq!(
         receiver
             .request(
@@ -225,6 +240,7 @@ fn verification_schemes_keep_identical_facts_and_their_claims_distinct() {
             .0,
         202
     );
+    react(&computer.env);
     declare(
         &computer,
         "{github: {verify: github, secret: '${HOOK_KEY}'}}",
@@ -242,6 +258,7 @@ fn verification_schemes_keep_identical_facts_and_their_claims_distinct() {
             .0,
         202
     );
+    react(&computer.env);
     let events = events(&nats);
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].data, events[1].data);
@@ -251,69 +268,37 @@ fn verification_schemes_keep_identical_facts_and_their_claims_distinct() {
     assert_ne!(events[0].id, events[1].id);
 }
 
-/// The machine ID and the two ingress settings `computer`'s
-/// `instrukt events status` reports.
-fn identity(computer: &Computer) -> serde_json::Value {
-    let status = computer
-        .env
-        .run(&computer.env.path(""), ["events", "status", "--json"])
-        .success();
-    serde_json::from_slice(&status.get_output().stdout).unwrap()
-}
-
 // spec: project/instrukt/spec/feature/runner/single-ingress-webhook-termination UC-SIT-12
 #[test]
-fn another_computer_reacts_to_external_facts_and_the_server_runs_nothing() {
-    let (server, nats, receiver) = setup();
-    // The other computer holds the project, its published procedure and a
-    // chosen runtime; its consumer is prepared before the server receives.
-    let other = Computer::new();
-    other.config(&nats, None);
+fn another_computer_verifies_and_reacts_while_the_server_holds_nothing() {
+    let server = Computer::bare();
+    let nats = NatsServer::new();
+    let receiver = Receiver::start(&server, &nats);
+    // The other computer holds the project, its source and secret, its
+    // published procedure and a chosen runtime.
+    let other = Computer::without_upstream(&[]);
+    declare(&other, "{erp: {verify: native, secret: '${HOOK_KEY}'}}");
+    hooks::split(&server, &other, &nats);
     let runtime = FakeT3::create(&other.env);
     other.subscribe("erp.invoice.*");
-    other.tick();
-    let server_id = identity(&server)["computer"].as_str().unwrap().to_owned();
-    let other_id = identity(&other)["computer"].as_str().unwrap().to_owned();
-    // Both name the server as the ingress and the other computer as the one
-    // that reacts; the server chooses no runtime.
-    let global = server.env.instrukt_home().join("instrukt.yaml");
-    let settings = std::fs::read_to_string(&global)
-        .unwrap()
-        .replace("runner: {runtime: t3}\n", "")
-        .replace(
-            &format!("computer: '{server_id}',"),
-            &format!("computer: '{server_id}', reactions: '{other_id}',"),
-        );
-    std::fs::write(&global, settings).unwrap();
-    let ingress = std::fs::read_to_string(&global)
-        .unwrap()
-        .lines()
-        .find(|line| line.starts_with("ingress:"))
-        .unwrap()
-        .to_owned();
-    let other_global = other.env.instrukt_home().join("instrukt.yaml");
-    let mut settings = std::fs::read_to_string(&other_global).unwrap();
-    settings.push_str(&format!("{ingress}\n"));
-    std::fs::write(&other_global, settings).unwrap();
-    assert_eq!(
-        identity(&other)["ingress"]["reactions"].as_str(),
-        Some(other_id.as_str())
-    );
-    // The server publishes a matching procedure of its own too: only the
-    // computer that reacts may run it.
-    server.subscribe("erp.invoice.*");
-    server.tick();
-    // The server is valid as it is: receiving and publishing need no runtime.
+    let (server_id, other_id) = (server.computer(), other.computer());
+    let shown = status(&other)["ingress"].clone();
+    assert_eq!(shown["computer"], server_id.as_str());
+    assert_eq!(shown["reactions"], other_id.as_str());
+    // The server is valid as it is, and has no verdicts to show.
     server
         .env
         .run(&server.env.path(""), ["config", "validate", "--global"])
         .success();
-    assert_eq!(receiver.signed(NATIVE, BODY, SECRET, &[]).0, 202);
+    assert!(status(&server).get("webhooks").is_none());
+
+    receiver.stores_signed(NATIVE, BODY, SECRET);
     server.tick();
+    assert!(events(&nats).is_empty());
     other.tick();
-    // The server published the fact and runs no procedure for it; the other
-    // computer runs the procedure in its own checkout of the project.
-    assert_eq!(events(&nats).len(), 1);
+    let published = events(&nats);
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].source, server_id);
     assert_eq!(server.accepted(), 0);
     assert_eq!(other.accepted(), 1);
     let threads = runtime.threads();
@@ -322,4 +307,35 @@ fn another_computer_reacts_to_external_facts_and_the_server_runs_nothing() {
         runtime.folder(&threads[0]).canonicalize().unwrap(),
         other.project.path().canonicalize().unwrap()
     );
+}
+
+// spec: project/instrukt/spec/feature/runner/single-ingress-webhook-termination UC-SIT-13
+#[test]
+fn a_delivery_waits_for_a_reacting_computer_that_is_away() {
+    let (server, nats, receiver) = setup();
+    let other = Computer::without_upstream(&[]);
+    hooks::split(&server, &other, &nats);
+    receiver.stores_signed(NATIVE, BODY, SECRET);
+    assert_eq!(waiting(&nats), 1);
+    declare(&other, "{erp: {verify: native, secret: '${HOOK_KEY}'}}");
+    let _runner = support::Running::start(&other);
+    support::until(|| events(&nats).len() == 1);
+    support::until(|| waiting(&nats) == 0);
+}
+
+// spec: project/instrukt/spec/feature/runner/single-ingress-webhook-termination UC-SIT-14
+#[test]
+fn a_stranger_learns_nothing_about_homes_from_the_answers() {
+    let (computer, nats, receiver) = setup();
+    let answers = [
+        NATIVE,
+        "/hooks/inbound/project/fork/undeclared",
+        "/hooks/inbound/project/absent/erp",
+        "/hooks/inbound/company/absent/erp",
+    ]
+    .map(|route| receiver.request("POST", route, BODY, &[]));
+    assert!(answers.iter().all(|answer| *answer == answers[0]));
+    react(&computer.env);
+    assert!(events(&nats).is_empty());
+    assert_eq!(refusals(&computer).len(), 4);
 }

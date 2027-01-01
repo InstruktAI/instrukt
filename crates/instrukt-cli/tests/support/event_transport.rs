@@ -41,6 +41,17 @@ impl Computer {
         }
     }
 
+    /// A computer with no registered project and no company.
+    pub fn bare() -> Self {
+        let env = TestEnv::new();
+        let project = env.git_repo("unregistered");
+        Self {
+            env,
+            project,
+            upstream: None,
+        }
+    }
+
     /// A published project that only consumes events. There is no upstream
     /// checkout or watcher to initialize or scan on each tick, and no todo
     /// work to look for.

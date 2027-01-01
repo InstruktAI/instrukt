@@ -141,8 +141,7 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
               "hmac-sha256",
               "bearer"
             ],
-            "description": "The verification scheme: `native` (`X-Hook-Signature`), `github` (`X-Hub-Signature-256` and GitHub's normalizer), `hmac-sha256` (the declared `header`) or `bearer` (`Authorization: Bearer <token>` over HTTPS, requiring fixed `name`); never an unauthenticated fallback.",
-            "default": "native"
+            "description": "The verification scheme: `native` (`X-Hook-Signature` over instrukt's own `{name, payload}` document), `github` (`X-Hub-Signature-256` and GitHub's normalizer), `hmac-sha256` (the declared `header`, requiring `name` or `name_from`) or `bearer` (`Authorization: Bearer <token>` over HTTPS, requiring fixed `name`); never an unauthenticated fallback."
           },
           "header": {
             "type": "string",
@@ -151,12 +150,12 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
           },
           "name_from": {
             "type": "string",
-            "description": "The top-level JSON field whose string value names each delivery's event, normalized to the event-name grammar; exclusive with `name`, `verify: github` and `verify: bearer`.",
+            "description": "The top-level JSON field whose string value names each delivery's event, normalized to the event-name grammar; only with `verify: hmac-sha256` and exclusive with `name`.",
             "minLength": 1
           },
           "name": {
             "type": "string",
-            "description": "A fixed event name for every delivery; required with `verify: bearer` and exclusive with `name_from` and `verify: github`.",
+            "description": "A fixed event name for every delivery, whose body is then passed on unread unless `subject_from` is set; only with `verify: bearer`, which requires it, and `verify: hmac-sha256`; exclusive with `name_from`.",
             "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
           },
           "previous_secret": {
@@ -166,7 +165,8 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
           }
         },
         "required": [
-          "secret"
+          "secret",
+          "verify"
         ],
         "description": "One event source, under its event domain: how its deliveries are verified and where each one's event name comes from.",
         "allOf": [
@@ -202,7 +202,10 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
               ],
               "properties": {
                 "verify": {
-                  "const": "github"
+                  "enum": [
+                    "native",
+                    "github"
+                  ]
                 }
               }
             },
@@ -259,6 +262,18 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
             "then": {
               "required": [
                 "header"
+              ],
+              "anyOf": [
+                {
+                  "required": [
+                    "name"
+                  ]
+                },
+                {
+                  "required": [
+                    "name_from"
+                  ]
+                }
               ]
             },
             "else": {
@@ -271,7 +286,7 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
           }
         ]
       },
-      "description": "Inbound event sources, keyed by event domain (`[a-z][a-z0-9_]*`); each declared domain is served at `/hooks/inbound/project/<slug>/<domain>`, and a delivery's event type is `<domain>.<name>`.",
+      "description": "Inbound event sources, keyed by event domain (`[a-z][a-z0-9_]*`); deliveries for a declared domain arrive at `/hooks/inbound/project/<slug>/<domain>` and are verified on the computer that reacts to external facts, and a delivery's event type is `<domain>.<name>`.",
       "propertyNames": {
         "pattern": "^[a-z][a-z0-9_]*$"
       }

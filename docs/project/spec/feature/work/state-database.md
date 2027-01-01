@@ -1155,6 +1155,23 @@ spanning network I/O. One row exists per subject Git observation currently
 finds; rows for subjects Git observation no longer finds (candidate promoted or
 replaced, dependency branch deleted, proposal merged or closed) are removed.
 
+<!-- planned:webhook-verification-at-consumer -->
+
+**`webhook_refusals`** — runner-owned record of refused webhook deliveries
+(`project/instrukt/spec/domain/runner`, Refused webhook deliveries; added in
+schema migration 81). Key: `(address, reason)`.
+
+| Column | Meaning |
+| --- | --- |
+| `address` | `<kind>/<slug>/<domain>` as the delivery was addressed; empty in the one row that counts the rest. |
+| `reason` | Why: `unknown_home`, `undeclared_source`, `unauthenticated`, `malformed` or `too_large`; empty in the row that counts the rest. |
+| `count` | How many deliveries were refused. |
+| `latest_at` | RFC 3339 UTC timestamp when the latest of them was stored by the ingress. |
+
+It holds nothing of a delivery's headers or body.
+
+<!-- /planned:webhook-verification-at-consumer -->
+
 **`worktree_submissions`** — runner-owned active ad-hoc worktree submissions
 on this computer (`project/instrukt/spec/feature/runner/worktree-submission`,
 added by schema migration 48). Key: `(project, worktree)`, where `worktree` is

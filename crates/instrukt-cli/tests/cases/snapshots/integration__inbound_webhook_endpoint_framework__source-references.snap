@@ -1,10 +1,11 @@
 ---
 source: crates/instrukt-cli/tests/cases/inbound-webhook-endpoint-framework.rs
-assertion_line: 451
+assertion_line: 462
 expression: "String::from_utf8_lossy(&result.get_output().stdout)"
 ---
 {
   "erp": {
+    "verify": "native",
     "secret": "${HOOK_KEY}"
   },
   "github": {
