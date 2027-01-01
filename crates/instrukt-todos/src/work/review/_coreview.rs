@@ -15,11 +15,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use instrukt_core::config::{
     Configuration, LlmAdmission, LlmEndpoints, REVIEW_ROLE, inspect_global_screening,
 };
-use instrukt_core::github::Bot;
+use instrukt_core::github::{AppError, Bot};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_outside::OrderedBudget;
 use instrukt_runner::events::CoreviewSurface;
+use instrukt_runner::interfaces::CoreviewFailure;
 use instrukt_runner::review::{PresenceAnswer, SessionPresence};
 use instrukt_runner::validators::{RequestValidators, surface_review_key};
 use instrukt_screening::{SafeOutcome, is_safe};
@@ -437,17 +438,26 @@ pub fn observe_pull_coreview_for_project(
     pulls: &[ObservedPull],
     now: Timestamp,
     clock: &dyn Fn() -> Timestamp,
-) -> Result<CoreviewObservation, ReviewError> {
+) -> Result<CoreviewObservation, CoreviewFailure> {
     if pulls.is_empty() {
         return Ok(CoreviewObservation::default());
     }
-    let ctx = CoreviewContext::load(home, project, access)?;
+    let ctx = CoreviewContext::load(home, project, access).map_err(|err| match err {
+        ReviewError::Git(err) => CoreviewFailure::Unfinished(err.to_string()),
+        err => CoreviewFailure::Unready(err.to_string()),
+    })?;
     let project_bot = access
         .project_bot()
-        .map_err(|err| refused(err.to_string()))?;
+        .map_err(|err| CoreviewFailure::Unready(err.to_string()))?;
     let gh = access
         .review_observe_client(&ctx.repository, clock)
-        .map_err(|err| refused(err.to_string()))?;
+        .map_err(|err| match err {
+            AppError::Setup(_) => CoreviewFailure::Unready(err.to_string()),
+            AppError::Refused { status, .. } if (400..500).contains(&status) && status != 403 => {
+                CoreviewFailure::Unready(err.to_string())
+            }
+            _ => CoreviewFailure::Unfinished(err.to_string()),
+        })?;
     observe_pull_coreview(&CoreviewObserveRequest {
         home,
         project,
@@ -460,6 +470,7 @@ pub fn observe_pull_coreview_for_project(
         pulls,
         now,
     })
+    .map_err(|err| CoreviewFailure::Unfinished(err.to_string()))
 }
 
 /// Inputs for one shared pull-request co-review observation pass.

@@ -427,9 +427,7 @@ pub(crate) fn observe(
     if let Some(owed) = owed_candidates(pass.candidate, finding.as_ref()) {
         _requests::end_unowed_candidates(pass.state, project, &owed).map_err(|e| e.to_string())?;
     }
-    let completed = !trigger.owed.review_listing
-        && trigger.owed.coreview_pulls.is_empty()
-        && !trigger.owed.proposals;
+    let completed = trigger.owed.review_sweep_finished();
     Ok(PassOutcome {
         completed,
         pulls: Some(pulls),
@@ -521,7 +519,7 @@ fn observe_pull_coreview(
     {
         Ok(coreview) => coreview,
         Err(error) => {
-            trigger.owed.coreview_pulls.extend(attempted_pulls);
+            trigger.owed.coreview_failed(attempted_pulls, &error);
             tracing::warn!(
                 event = "coreview_observation_failed",
                 project = %project,
@@ -890,10 +888,34 @@ fn pinned_base(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interfaces::CandidateFinding;
+    use crate::interfaces::{CandidateFinding, CoreviewFailure};
+    use crate::runner::ProjectOwedSources;
 
     fn sha(c: char) -> CommitSha {
         CommitSha::parse(&c.to_string().repeat(40)).unwrap()
+    }
+
+    #[test]
+    fn a_failed_co_review_read_never_repeats_the_projects_sweep() {
+        let unready = CoreviewFailure::Unready("no repository".into());
+        let unfinished = CoreviewFailure::Unfinished("no answer".into());
+        let mut owed = ProjectOwedSources::default();
+        owed.coreview_failed([4, 7], &unfinished);
+        assert_eq!(owed.coreview_pulls, BTreeSet::from([4, 7]));
+        assert!(owed.review_sweep_finished());
+        // Only a repair ends this one: a sweep asks again, no round does.
+        owed.coreview_failed([7], &unready);
+        assert_eq!(owed.coreview_pulls, BTreeSet::from([4]));
+        assert!(owed.review_sweep_finished());
+    }
+
+    #[test]
+    fn an_unfinished_listing_repeats_the_projects_sweep() {
+        let owed = ProjectOwedSources {
+            review_listing: true,
+            ..Default::default()
+        };
+        assert!(!owed.review_sweep_finished());
     }
 
     #[test]

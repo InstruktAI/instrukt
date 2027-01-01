@@ -1354,6 +1354,33 @@ impl ProjectOwedSources {
             && !self.review_readiness_unmet
     }
 
+    /// Whether a sweep of the project's review sources is done. A pull request
+    /// whose co-review input is still owed is kept by its number, so it
+    /// repeats its own read and not the whole sweep.
+    pub(crate) fn review_sweep_finished(&self) -> bool {
+        !self.review_listing && !self.proposals
+    }
+
+    /// Keeps the co-review reads of `pulls` owed to the next round after
+    /// `failure`, or leaves them to the next sweep when only a repair can end
+    /// it: a sweep observes every open pull request.
+    pub(crate) fn coreview_failed(
+        &mut self,
+        pulls: impl IntoIterator<Item = u64>,
+        failure: &crate::interfaces::CoreviewFailure,
+    ) {
+        for pull in pulls {
+            match failure {
+                crate::interfaces::CoreviewFailure::Unready(_) => {
+                    self.coreview_pulls.remove(&pull);
+                }
+                crate::interfaces::CoreviewFailure::Unfinished(_) => {
+                    self.coreview_pulls.insert(pull);
+                }
+            }
+        }
+    }
+
     pub(crate) fn retain_review_notices(
         &mut self,
         notices: &consumers::ProjectNotices,

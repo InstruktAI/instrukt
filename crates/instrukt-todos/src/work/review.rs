@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use instrukt_core::git;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, SessionRef};
+use instrukt_runner::interfaces::CoreviewFailure;
 use instrukt_runner::state::RunnerState;
 use jiff::Timestamp;
 
@@ -764,12 +765,12 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
         pulls: &[instrukt_runner::interfaces::CoreviewObservedPull],
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<instrukt_runner::interfaces::CoreviewPass, String> {
+    ) -> Result<instrukt_runner::interfaces::CoreviewPass, CoreviewFailure> {
         let review_project = self::project(project.slug.clone(), &project.root);
         let mut observed = Vec::new();
         for pull in pulls {
             let held = evidence(&self.home, &project.slug, &pull.head)
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| CoreviewFailure::Unfinished(error.to_string()))?;
             let current = held.current();
             let base = pull
                 .base
@@ -797,8 +798,7 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
             &observed,
             now,
             clock,
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         let wakes = result
             .wakes
             .into_iter()

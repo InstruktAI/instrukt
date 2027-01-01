@@ -325,6 +325,11 @@ using conditional requests backed by `request_validators` under the
 - **At a sweep:** the same reads for every eligible pull request.
 - **Growth:** linear in the number of eligible pull requests.
 
+When GitHub or a local store does not answer, the pull requests concerned stay
+owed to the next round, by number, and the project's sweep is not repeated for
+them. When the project or its Apps are not set up for the read, only a repair
+changes the answer, so it is asked again at the next sweep.
+
 From what it reads:
 
 - **Native owner approval:** every verified owner-only non-bot GitHub

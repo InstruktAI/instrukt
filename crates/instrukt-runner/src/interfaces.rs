@@ -2014,6 +2014,18 @@ pub trait CoreviewHandover: Send {
     fn confirm(self: Box<Self>, confirmed: &[ConfirmedCoreviewWake]) -> Result<(), String>;
 }
 
+/// Why no co-review input could be observed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CoreviewFailure {
+    /// The project or its Apps are not set up for it. Only a repair changes
+    /// that, so the next sweep asks again.
+    #[error("{0}")]
+    Unready(String),
+    /// GitHub or a local store did not answer: a later round tries again.
+    #[error("{0}")]
+    Unfinished(String),
+}
+
 /// Result of one automatic-PR co-review observation pass.
 pub struct CoreviewPass {
     pub wakes: Vec<PendingCoreviewWake>,
@@ -2162,7 +2174,7 @@ pub trait AutomaticReview: Send + Sync {
         pulls: &[CoreviewObservedPull],
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
-    ) -> Result<CoreviewPass, String>;
+    ) -> Result<CoreviewPass, CoreviewFailure>;
     /// Outside pull requests permanently excluded from contributor intake
     /// because they were already adopted into a todo (`contributor-pull-requests`).
     fn adopted_pulls(
