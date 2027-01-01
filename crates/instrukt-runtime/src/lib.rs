@@ -10,8 +10,8 @@ pub mod cold_text;
 pub mod purge;
 
 pub use _adapter::{
-    CapacityReport, CapacityWatch, PressureReport, PressureWatch, Readiness, RuntimeAdapter,
-    SessionPlaces,
+    CapacityReport, CapacityWatch, EndedTurn, EndedTurnOutcome, PressureReport, PressureWatch,
+    Readiness, RuntimeAdapter, SessionPlaces,
 };
 pub use _diagnostics::{NativeCause, NativeDiagnostic, diagnose, reference};
 pub use _error::{DispatchError, ExecutionRootCause, RuntimeError};

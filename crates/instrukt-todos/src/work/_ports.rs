@@ -962,6 +962,71 @@ impl SessionBindings for Work {
     ) -> Result<Option<ActiveSessionBinding>, WorkInterfaceError> {
         super::_tasks::active_session_binding(self, project, todo, session)
     }
+
+    fn owns_session(&self, session: &SessionRef) -> Result<bool, WorkInterfaceError> {
+        let store = |error: String| WorkInterfaceError::Store { message: error };
+        let Some(db) = instrukt_core::state_db::StateRead::open(&self.home)
+            .map_err(|error| store(error.to_string()))?
+        else {
+            return Ok(false);
+        };
+        let owned: bool = db
+            .conn()
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM session_bindings WHERE session = ?1
+                    UNION ALL
+                    SELECT 1 FROM todos WHERE claim_session = ?1
+                )",
+                [session.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(|error| store(error.to_string()))?;
+        if owned {
+            return Ok(true);
+        }
+        let has_open_tasks: bool = db
+            .conn()
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM todos
+                    WHERE kind = 'task' AND status NOT IN ('delivered', 'removed')
+                )",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| store(error.to_string()))?;
+        if !has_open_tasks {
+            return Ok(false);
+        }
+        for project in _store::open_projects(&self.home)? {
+            for item in _store::read_items(&self.home, &project)? {
+                let record = &item.record;
+                if record.kind != TodoKind::Task
+                    || matches!(record.status, TodoStatus::Delivered | TodoStatus::Removed)
+                {
+                    continue;
+                }
+                if matches!(
+                    super::_tasks::resolve_task_preparer(record, None),
+                    TaskPreparerStatus::Resolved {
+                        session: ref preparer,
+                        ..
+                    } if preparer == session
+                ) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn project_keeper(
+        &self,
+        project: &ProjectSlug,
+    ) -> Result<instrukt_core::todo_lists::Keeper, WorkInterfaceError> {
+        Ok(self.keeper(project)?)
+    }
 }
 
 impl ReflectionPass for ReflectionSession<'_> {

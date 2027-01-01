@@ -405,6 +405,19 @@ pub trait SessionBindings: Send + Sync {
         todo: &TodoSlug,
         session: &SessionRef,
     ) -> Result<Option<ActiveSessionBinding>, WorkInterfaceError>;
+
+    /// Whether work holds any governed ownership over `session` (current or
+    /// historical `session_bindings` for drivers, workers, child attempts, or
+    /// task occurrences; `todos.claim_session`; or direct `task-plan` preparer
+    /// ownership on a non-terminal task). Unrelated todo creators (`created_by`)
+    /// are not governed by work.
+    fn owns_session(&self, session: &SessionRef) -> Result<bool, WorkInterfaceError>;
+
+    /// Which computer keeps `project`'s todo list (`Here` or `At(home)`).
+    fn project_keeper(
+        &self,
+        project: &ProjectSlug,
+    ) -> Result<instrukt_core::todo_lists::Keeper, WorkInterfaceError>;
 }
 
 // ---------------------------------------------------------------------
@@ -1236,6 +1249,49 @@ pub enum PeerMessage {
     Reach,
     /// What it has of a project's todos.
     Lists { project: ProjectSlug },
+    /// An eligible ad hoc agent turn ended on a build computer for a project
+    /// whose home is the receiving computer (`fleet-attention`). The receiving
+    /// computer binds `computer` from the vouched sender identity rather than
+    /// trusting a claimed value in the payload.
+    AdhocTurnEnded(AdhocTurnNotice),
+}
+
+/// Addressing facts for an ad hoc agent turn ending forwarded from the
+/// observing computer to the project's home computer (`fleet-attention`).
+/// Carries addressing coordinates only, never conversation text.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AdhocTurnNotice {
+    pub project: ProjectSlug,
+    /// Native runtime environment identifier on the observing computer, when
+    /// known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    /// Human-readable label of the observing computer in its runtime, when
+    /// known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_name: Option<String>,
+    pub session: SessionRef,
+    pub turn: instrukt_core::ids::RunId,
+}
+
+/// The project home computer's authoritative response to
+/// [`PeerMessage::AdhocTurnEnded`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdhocTurnReply {
+    /// New `runner.attention.adhoc_turn_ended` occurrence committed and
+    /// announced at home.
+    Accepted,
+    /// Same `(project, computer, session, turn)` was already logged at home.
+    Duplicate,
+    /// Home's governed-session records own this session; nothing emitted.
+    Governed,
+    /// Home cannot settle ownership right now (for example an unbound manual
+    /// standing reservation is in flight or a required store was temporarily
+    /// unreadable); the observing computer retains the ending for retry.
+    Pending,
+    /// Home does not serve this project for ad hoc turn-ending attention.
+    Refused { reason: String },
 }
 
 /// The answer to [`PeerMessage::Lists`].
@@ -1748,6 +1804,14 @@ pub trait CompanyPorts: Send + Sync {
         &self,
         home: &instrukt_core::home::Home,
     ) -> Result<Vec<RoleSession>, CompanyError>;
+    /// Whether `session` is owned by a company conversation binding.
+    fn owns_session(
+        &self,
+        _home: &instrukt_core::home::Home,
+        _session: &SessionRef,
+    ) -> Result<bool, CompanyError> {
+        Ok(false)
+    }
     /// Sweeps enabled company inbound email responders through their declared
     /// mailbox MCP servers on the runner's sweep cadence.
     fn sweep_email_responders(

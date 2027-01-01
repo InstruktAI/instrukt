@@ -658,6 +658,15 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             .map_err(company_error)
     }
 
+    fn owns_session(
+        &self,
+        home: &Home,
+        session: &instrukt_core::ids::SessionRef,
+    ) -> Result<bool, CompanyError> {
+        super::_store::owns_session(&instrukt_runner::state::RunnerState::new(home), session)
+            .map_err(company_error)
+    }
+
     fn maintain_conversations(
         &self,
         home: &Home,

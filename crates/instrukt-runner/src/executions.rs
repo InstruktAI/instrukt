@@ -1039,6 +1039,7 @@ mod tests {
         let db = rusqlite::Connection::open(home.state_db_file()).unwrap();
         db.execute_batch(
             "DROP TABLE webhook_refusals;
+             ALTER TABLE wakeups DROP COLUMN adhoc_turns_at;
              DROP TABLE customer_channels;
              DROP TABLE channel_agents;
              DROP TABLE channel_thread_notes;

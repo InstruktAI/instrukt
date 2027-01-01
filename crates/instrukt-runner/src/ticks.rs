@@ -132,6 +132,61 @@ pub fn record_sweep(state: &RunnerState, at: Timestamp) -> Result<(), StateError
     })
 }
 
+/// The last confirmed ad hoc turn-ending coverage boundary
+/// (`wakeups.adhoc_turns_at`).
+pub fn adhoc_turns_at(state: &RunnerState) -> Result<Option<Timestamp>, StateError> {
+    let last = state.read(|conn, path| {
+        let text: Option<String> = conn
+            .query_row("SELECT adhoc_turns_at FROM wakeups", [], |row| row.get(0))
+            .optional()
+            .map_err(state::sql(path))?
+            .flatten();
+        text.map(|text| {
+            text.parse::<Timestamp>()
+                .map_err(|e| state::invalid(path, e))
+        })
+        .transpose()
+    })?;
+    Ok(last.flatten())
+}
+
+/// Returns the recorded ad hoc turn-ending coverage boundary. When none is
+/// recorded it is `floor`, which is recorded too once the computer's first
+/// wake-up has made the row: only a wake-up makes it, since the row's presence
+/// says that one was recorded.
+pub fn init_adhoc_turns_at(state: &RunnerState, floor: Timestamp) -> Result<Timestamp, StateError> {
+    if let Some(recorded) = adhoc_turns_at(state)? {
+        return Ok(recorded);
+    }
+    record_adhoc_turns_at(state, floor)?;
+    Ok(floor)
+}
+
+/// Monotonically advances the confirmed ad hoc turn-ending coverage boundary
+/// (`wakeups.adhoc_turns_at`) to `at`, preserving every other column. Returns
+/// whether a boundary is recorded: none is before the first wake-up.
+pub fn record_adhoc_turns_at(state: &RunnerState, at: Timestamp) -> Result<bool, StateError> {
+    state.write(|tx| {
+        let path = state::db_path(tx);
+        let existing: Option<Option<String>> = tx
+            .query_row("SELECT adhoc_turns_at FROM wakeups", [], |row| row.get(0))
+            .optional()
+            .map_err(state::sql(&path))?;
+        let Some(recorded) = existing else {
+            return Ok(false);
+        };
+        let current = recorded
+            .map(|text| text.parse::<Timestamp>())
+            .transpose()
+            .map_err(|e| state::invalid(&path, e))?;
+        if current.is_none_or(|current| at > current) {
+            tx.execute("UPDATE wakeups SET adhoc_turns_at=?1", [at.to_string()])
+                .map_err(state::sql(&path))?;
+        }
+        Ok(true)
+    })
+}
+
 /// Whether a safety sweep is due at `now` for `cadence` (`runner.sweep`).
 ///
 /// True on runner service startup, when no sweep has ever been recorded, or
@@ -241,6 +296,41 @@ mod tests {
         record_sweep(&state, t2)?;
         assert_eq!(last_wakeup(&state)?, Some(t1));
         assert_eq!(last_sweep(&state)?, Some(t2));
+        Ok(())
+    }
+
+    #[test]
+    fn adhoc_turns_at_initializes_advances_monotonically_and_preserves_other_columns()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let state = RunnerState::new(&home);
+        let t0 = ts("2030-01-10T12:00:00Z");
+        let t1 = ts("2030-01-10T12:05:00Z");
+        let t2 = ts("2030-01-10T12:02:00Z");
+
+        // Before the first wake-up the boundary is used and not recorded, so
+        // nothing reads as a wake-up that never was.
+        assert_eq!(init_adhoc_turns_at(&state, t0)?, t0);
+        assert!(!record_adhoc_turns_at(&state, t0)?);
+        assert_eq!(adhoc_turns_at(&state)?, None);
+        assert_eq!(last_wakeup(&state)?, None);
+
+        record_wakeup(&state, t0)?;
+        assert_eq!(init_adhoc_turns_at(&state, t0)?, t0);
+        assert_eq!(adhoc_turns_at(&state)?, Some(t0));
+        // Second init keeps the established boundary.
+        assert_eq!(init_adhoc_turns_at(&state, t1)?, t0);
+
+        assert!(record_adhoc_turns_at(&state, t1)?);
+        assert_eq!(adhoc_turns_at(&state)?, Some(t1));
+        // Earlier timestamps never regress the coverage floor.
+        record_adhoc_turns_at(&state, t2)?;
+        assert_eq!(adhoc_turns_at(&state)?, Some(t1));
+
+        // Recording a wakeup preserves adhoc_turns_at.
+        record_wakeup(&state, t1)?;
+        assert_eq!(adhoc_turns_at(&state)?, Some(t1));
         Ok(())
     }
 }

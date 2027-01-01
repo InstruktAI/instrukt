@@ -8,9 +8,9 @@ The ingress now stores every webhook delivery unread, and the computer that
 reacts to external facts (`ingress.reactions`, or the ingress when that is left
 out) verifies it. A sender always hears that its delivery was stored. What was
 refused, and why, shows under `webhooks` in `instrukt events status` on the
-reacting computer. `instrukt install` migrates `state/instrukt.db` from schema
-version `80` to `81`. An installation without `webhooks:` and without an ingress
-has nothing to do.
+reacting computer. `instrukt install` migrates `state/instrukt.db` to schema
+version `82`. An installation without `webhooks:` and without an ingress has
+nothing to do.
 
 1. **Name the verification scheme in every source, before you update.** `verify`
    is now required, and a source has to fit one of these forms. The earlier
