@@ -24,6 +24,9 @@ futures-util.workspace = true
 service-binding = "=3.0.1"
 base64.workspace = true
 http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 instrukt-outside.workspace = true
 oauth2.workspace = true
 octocrab.workspace = true
@@ -35,7 +38,6 @@ percent-encoding.workspace = true
 hmac.workspace = true
 hex.workspace = true
 form_urlencoded.workspace = true
-tiny_http.workspace = true
 instrukt-core.workspace = true
 instrukt-blueprint.workspace = true
 instrukt-runtime.workspace = true
@@ -59,6 +61,7 @@ darwin-libproc.workspace = true
 insta.workspace = true
 instrukt-connector.workspace = true
 instrukt-test-support.workspace = true
+tiny_http.workspace = true
 
 [lints]
 workspace = true

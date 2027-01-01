@@ -588,7 +588,8 @@ checks only the request:
   and carries one nonempty `state`, and exactly one of `code` and `error`,
   each once; `iss` at most once, and `id_token` at most once and only with
   `code`. Other parameters are ignored. A repeated, missing or undecodable
-  parameter, or a request larger than the receiver takes, is answered `400`.
+  parameter, or a request larger than the receiver takes, is answered `400`,
+  and a form that does not arrive in time `408`.
 
 It then writes one entry to the cluster NATS endpoint, keyed by the SHA-256
 digest of the state and carrying the return id, whether the return came in

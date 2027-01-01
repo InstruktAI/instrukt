@@ -165,6 +165,9 @@ extraction. Neither native nor GitHub implements a subscription handshake.
 | Endpoint absent | 404, no relay |
 | Missing/invalid signature or bearer token | 401, no parse or relay (for bearer, before body read) |
 | Malformed verified body | 400, no relay |
+| Body larger than a source takes | 413, no relay |
+| Body malformed in transfer or ended early | 400, no relay |
+| Body not received in time | 408, no relay; the sender may retry |
 | Unsupported handshake method | Method refusal, no handshake or relay |
 | Declaring configuration/secret unreadable, shared bearer token conflict, or missing/non-HTTPS `ingress.url` for bearer | 500, no relay; diagnostic names home/reference safely |
 | Cluster claim/publication fails | Transient 502; sender must retry, no local acceptance buffer |

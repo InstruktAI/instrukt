@@ -1,16 +1,17 @@
 //! Bounded asynchronous intake for `/hooks/inbound/conversations/<route>`.
 //!
-//! Dispatches off `webhooks.rs`'s serial HTTP accept loop into bounded,
-//! supervised Tokio tasks with immediate 503 overload refusal, monotonic
+//! Runs each request in a bounded, supervised Tokio task with immediate 503 overload refusal, monotonic
 //! deadline budgeting, bodyless `GET` subscription handshakes for declared
 //! push kinds (never logging query parameters), local JetStream PubAck or
 //! reciprocal-XKey remote Core NATS relay for single- or multi-message
 //! batches, drained shutdown, and post-reply outside-call meter handover.
 
-use std::io::Read as _;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use http::Method;
+use http::header::CONTENT_TYPE;
+use hyper::body::Bytes;
 use instrukt_core::config::{
     Admitted, CONVERSATION_INGRESS_DEADLINE, CONVERSATION_INGRESS_MAX_BODY_BYTES,
     CONVERSATION_INGRESS_MAX_HEADER_VALUE_BYTES, CONVERSATION_INGRESS_MAX_HEADERS, Configuration,
@@ -19,10 +20,10 @@ use instrukt_core::config::{
 use instrukt_core::home::Home;
 use instrukt_outside::CallMeter;
 use jiff::Timestamp;
-use tiny_http::{Header, Method, Request, Response};
 use tokio::sync::watch;
 
 use super::_admission::{AdmissionRefusal, BoundedAdmission};
+use super::_http::{BodyRefusal, Reply, Request};
 
 use crate::interfaces::{
     AcceptedConversationSubmission, ConversationHttpRequest, ConversationIngressRequest,
@@ -39,6 +40,8 @@ pub(super) const CONVERSATION_INGRESS_PREFIX: &str = "/hooks/inbound/conversatio
 /// Maximum concurrent in-flight conversation ingress requests before immediate
 /// HTTP 503 overload refusal.
 const MAX_CONCURRENT_CONVERSATION_REQUESTS: usize = 32;
+
+const RESPONSE_FAILED_EVENT: &str = "conversation_webhook_response_failed";
 
 /// Closed wire response vocabulary for push conversation HTTP intake.
 /// Public responses stay generic while internal diagnostics are logged
@@ -60,7 +63,6 @@ enum IngressResponse {
     UnsupportedMediaType,
     ShuttingDown,
     Overloaded,
-    RuntimeUnavailable,
     TimedOut,
     RouteResolutionFailed,
     TemporarilyUnavailable,
@@ -108,48 +110,50 @@ impl IngressResponse {
         }
     }
 
-    fn respond(self, request: Request) {
-        let response = match self {
-            Self::Challenge(body) => {
-                let mut resp = Response::from_string(body).with_status_code(200);
-                if let Ok(header) =
-                    Header::from_bytes(b"Content-Type", b"text/plain; charset=utf-8")
-                {
-                    resp = resp.with_header(header);
-                }
-                if let Ok(header) = Header::from_bytes(b"Cache-Control", b"no-store") {
-                    resp = resp.with_header(header);
-                }
-                resp
+    fn from_body_refusal(route: &str, refusal: BodyRefusal) -> Self {
+        match refusal {
+            BodyRefusal::TooLarge => Self::PayloadTooLarge,
+            BodyRefusal::Unreadable => Self::UnreadableBody,
+            BodyRefusal::TimedOut => {
+                tracing::warn!(event = "conversation_intake_body_read_timed_out", %route);
+                Self::TimedOut
             }
-            other => {
-                let (status, body) = match other {
-                    Self::Accepted => (200, "accepted\n"),
-                    Self::Ignored => (200, "ignored\n"),
-                    Self::MalformedRequest => (400, "malformed request\n"),
-                    Self::TooManyHeaders => (400, "too many headers\n"),
-                    Self::HeaderTooLarge => (400, "header too large\n"),
-                    Self::DuplicateContentType => (400, "duplicate content-type\n"),
-                    Self::UnreadableBody => (400, "unreadable body\n"),
-                    Self::Unauthorized => (401, "unauthorized\n"),
-                    Self::NotFound => (404, "route not found\n"),
-                    Self::MethodNotAllowed => (405, "POST required\n"),
-                    Self::PayloadTooLarge => (413, "payload too large\n"),
-                    Self::UnsupportedMediaType => (415, "application/json required\n"),
-                    Self::ShuttingDown => (503, "receiver shutting down\n"),
-                    Self::Overloaded => (503, "conversation intake overloaded\n"),
-                    Self::RuntimeUnavailable => (503, "async runtime unavailable\n"),
-                    Self::TimedOut => (503, "conversation intake timed out\n"),
-                    Self::RouteResolutionFailed => (503, "conversation route resolution failed\n"),
-                    Self::TemporarilyUnavailable => (503, "temporarily unavailable\n"),
-                    Self::Challenge(_) => unreachable!(),
-                };
-                Response::from_string(body).with_status_code(status)
-            }
-        };
-        if let Err(error) = request.respond(response) {
-            tracing::warn!(event = "conversation_webhook_response_failed", error = %error);
         }
+    }
+
+    fn respond(self, request: Request) {
+        let (status, body) = match self {
+            Self::Challenge(body) => {
+                let reply = Reply {
+                    status: 200,
+                    body,
+                    headers: vec![
+                        ("Content-Type", "text/plain; charset=utf-8"),
+                        ("Cache-Control", "no-store"),
+                    ],
+                };
+                request.respond(reply, RESPONSE_FAILED_EVENT);
+                return;
+            }
+            Self::Accepted => (200, "accepted\n"),
+            Self::Ignored => (200, "ignored\n"),
+            Self::MalformedRequest => (400, "malformed request\n"),
+            Self::TooManyHeaders => (400, "too many headers\n"),
+            Self::HeaderTooLarge => (400, "header too large\n"),
+            Self::DuplicateContentType => (400, "duplicate content-type\n"),
+            Self::UnreadableBody => (400, "unreadable body\n"),
+            Self::Unauthorized => (401, "unauthorized\n"),
+            Self::NotFound => (404, "route not found\n"),
+            Self::MethodNotAllowed => (405, "POST required\n"),
+            Self::PayloadTooLarge => (413, "payload too large\n"),
+            Self::UnsupportedMediaType => (415, "application/json required\n"),
+            Self::ShuttingDown => (503, "receiver shutting down\n"),
+            Self::Overloaded => (503, "conversation intake overloaded\n"),
+            Self::TimedOut => (503, "conversation intake timed out\n"),
+            Self::RouteResolutionFailed => (503, "conversation route resolution failed\n"),
+            Self::TemporarilyUnavailable => (503, "temporarily unavailable\n"),
+        };
+        request.respond(Reply::plain(status, body), RESPONSE_FAILED_EVENT);
     }
 }
 
@@ -160,8 +164,7 @@ struct CachedEndpoints {
     endpoints: Arc<NatsEndpoints>,
 }
 
-/// Shared bounded supervisor for concurrent conversation ingress tasks spawned
-/// off `serve_prepared`'s serial loop.
+/// Shared bounded supervisor for concurrent conversation ingress tasks.
 pub(super) struct ConversationIngressSupervisor {
     home: Home,
     computer: String,
@@ -197,9 +200,8 @@ impl ConversationIngressSupervisor {
         }
     }
 
-    /// Dispatch a `/hooks/inbound/conversations/...` HTTP request off the
-    /// serial loop into a bounded task. Returns immediately to keep probes,
-    /// sign-in returns, and generic webhooks responsive.
+    /// Dispatch a `/hooks/inbound/conversations/...` HTTP request into a
+    /// bounded task. Returns immediately.
     pub(super) fn dispatch(&self, request: Request) {
         let ticket = match self.admission.admit() {
             Ok(ticket) => ticket,
@@ -213,10 +215,6 @@ impl ConversationIngressSupervisor {
                     "rejected conversation webhook due to concurrency limit"
                 );
                 IngressResponse::Overloaded.respond(request);
-                return;
-            }
-            Err(AdmissionRefusal::RuntimeUnavailable) => {
-                IngressResponse::RuntimeUnavailable.respond(request);
                 return;
             }
         };
@@ -238,8 +236,8 @@ impl ConversationIngressSupervisor {
 
     /// Signal cancellation and drain in-flight conversation requests up to the
     /// configured [`BoundedAdmission`] drain budget.
-    pub(super) fn shutdown_and_drain(&self) {
-        self.admission.shutdown_and_drain();
+    pub(super) async fn shutdown_and_drain(&self) {
+        self.admission.shutdown_and_drain().await;
     }
 }
 
@@ -288,11 +286,11 @@ async fn handle_request(mut request: Request, job: RequestJob) {
         }
     };
 
-    // 2. For POST deliveries, read bounded HTTP body off the serial loop; for
-    //    GET handshakes, ensure no body is read and keep query strictly unlogged.
-    let (route_token, request, body, handshake_query, headers) = match parsed {
+    // 2. For POST deliveries, read the bounded HTTP body; for GET handshakes,
+    //    ensure no body is read and keep query strictly unlogged.
+    let (route_token, body, handshake_query, headers) = match parsed {
         ParsedEnvelope::Handshake { route_token, query } => {
-            (route_token, request, Vec::new(), Some(query), Vec::new())
+            (route_token, Bytes::new(), Some(query), Vec::new())
         }
         ParsedEnvelope::Delivery {
             route_token,
@@ -303,35 +301,18 @@ async fn handle_request(mut request: Request, job: RequestJob) {
                 IngressResponse::TimedOut.respond(request);
                 return;
             }
-            let read_result = tokio::select! {
+            let read = tokio::select! {
                 biased;
                 _ = shutdown.wait_for(|stop| *stop) => {
+                    IngressResponse::ShuttingDown.respond(request);
                     return;
                 }
-                res = tokio::time::timeout(remaining, tokio::task::spawn_blocking(move || {
-                    let body = read_bounded_body(&mut request);
-                    (request, body)
-                })) => res,
+                read = request.read_body(CONVERSATION_INGRESS_MAX_BODY_BYTES, remaining) => read,
             };
-            match read_result {
-                Ok(Ok((req, Ok(body)))) => (route_token, req, body, None, headers),
-                Ok(Ok((req, Err(response)))) => {
-                    response.respond(req);
-                    return;
-                }
-                Ok(Err(error)) => {
-                    tracing::warn!(
-                        event = "conversation_intake_body_read_task_failed",
-                        route = %route_token,
-                        %error,
-                    );
-                    return;
-                }
-                Err(_) => {
-                    tracing::warn!(
-                        event = "conversation_intake_body_read_timed_out",
-                        route = %route_token,
-                    );
+            match read {
+                Ok(body) => (route_token, body, None, headers),
+                Err(refusal) => {
+                    IngressResponse::from_body_refusal(&route_token, refusal).respond(request);
                     return;
                 }
             }
@@ -450,8 +431,8 @@ async fn handle_request(mut request: Request, job: RequestJob) {
     // 5. Respond to the provider FIRST, before outside-call meter handover.
     response.respond(request);
 
-    // 6. Hand off nonempty outside-call meter counts off the serial loop and
-    //    outside the provider deadline.
+    // 6. Hand off nonempty outside-call meter counts outside the
+    //    provider deadline.
     if !meter.is_empty() {
         let snapshot = meter.drain();
         let now = clock();
@@ -700,17 +681,17 @@ async fn accept_remote_batch(
 }
 
 fn parse_http_envelope(request: &Request) -> Result<ParsedEnvelope, IngressResponse> {
-    if request.headers().len() > CONVERSATION_INGRESS_MAX_HEADERS {
+    if request.headers().count() > CONVERSATION_INGRESS_MAX_HEADERS {
         return Err(IngressResponse::TooManyHeaders);
     }
-    for header in request.headers() {
-        if header.value.as_str().len() > CONVERSATION_INGRESS_MAX_HEADER_VALUE_BYTES {
+    for (_, value) in request.headers() {
+        if value.len() > CONVERSATION_INGRESS_MAX_HEADER_VALUE_BYTES {
             return Err(IngressResponse::HeaderTooLarge);
         }
     }
 
-    match request.method() {
-        Method::Get => {
+    match *request.method() {
+        Method::GET => {
             let url = request.url();
             let (path, query) = url.split_once('?').unwrap_or((url, ""));
             let Some(token) = path.strip_prefix(CONVERSATION_INGRESS_PREFIX) else {
@@ -730,7 +711,7 @@ fn parse_http_envelope(request: &Request) -> Result<ParsedEnvelope, IngressRespo
                 query: query.to_owned(),
             })
         }
-        Method::Post => {
+        Method::POST => {
             let url = request.url();
             let Some(token) = url.strip_prefix(CONVERSATION_INGRESS_PREFIX) else {
                 return Err(IngressResponse::NotFound);
@@ -740,11 +721,9 @@ fn parse_http_envelope(request: &Request) -> Result<ParsedEnvelope, IngressRespo
             }
 
             let mut content_type: Option<&str> = None;
-            let mut headers = Vec::with_capacity(request.headers().len());
-            for header in request.headers() {
-                let name = header.field.as_str().as_str();
-                let val = header.value.as_str();
-                if name.eq_ignore_ascii_case("content-type") {
+            let mut headers = Vec::new();
+            for (name, val) in request.headers() {
+                if name == CONTENT_TYPE {
                     if content_type.is_some() {
                         return Err(IngressResponse::DuplicateContentType);
                     }
@@ -776,20 +755,6 @@ fn parse_http_envelope(request: &Request) -> Result<ParsedEnvelope, IngressRespo
         }
         _ => Err(IngressResponse::MethodNotAllowed),
     }
-}
-
-fn read_bounded_body(request: &mut Request) -> Result<Vec<u8>, IngressResponse> {
-    let mut body = Vec::new();
-    let limit = (CONVERSATION_INGRESS_MAX_BODY_BYTES + 1) as u64;
-    request
-        .as_reader()
-        .take(limit)
-        .read_to_end(&mut body)
-        .map_err(|_| IngressResponse::UnreadableBody)?;
-    if body.len() > CONVERSATION_INGRESS_MAX_BODY_BYTES {
-        return Err(IngressResponse::PayloadTooLarge);
-    }
-    Ok(body)
 }
 
 fn resolve_declared_route(

@@ -6,21 +6,20 @@
 //! returns, webhook probes, or other routes. Stores nothing locally and invokes
 //! no model on ingress; acceptance ends strictly at cluster JetStream `PubAck`.
 
-use std::io::Read as _;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use http::Method;
 use instrukt_core::config::{
     Configuration, FeedbackAdmission, FeedbackReceiverConfig, SecretValue,
     inspect_global_feedback_receiver,
 };
 use instrukt_core::home::Home;
 use subtle::ConstantTimeEq as _;
-use tiny_http::{Method, Request, Response};
 use tokio::sync::watch;
 
 use super::_admission::{AdmissionRefusal, BoundedAdmission};
+use super::_http::{BodyRefusal, Reply, Request};
 use crate::feedback::{
     FEEDBACK_HTTP_PATH, FEEDBACK_METHOD_NOT_ALLOWED_BODY, FeedbackSubmission,
     MAX_FEEDBACK_WIRE_BYTES, publish_feedback_within,
@@ -98,10 +97,10 @@ impl FeedbackHttpResponse {
 
     fn respond(self, request: Request) {
         let (status, body) = self.status_and_body();
-        let response = Response::from_string(body).with_status_code(status);
-        if let Err(error) = request.respond(response) {
-            tracing::warn!(event = "feedback_ingress_response_failed", %error);
-        }
+        request.respond(
+            Reply::plain(status, body),
+            "feedback_ingress_response_failed",
+        );
     }
 }
 
@@ -139,8 +138,7 @@ impl FeedbackIngressSupervisor {
         url.split('?').next() == Some(FEEDBACK_HTTP_PATH)
     }
 
-    /// Dispatches one `/hooks/inbound/feedback` request off the serial accept
-    /// loop into a bounded task.
+    /// Dispatches one `/hooks/inbound/feedback` request into a bounded task.
     pub(super) fn dispatch(&self, request: Request) {
         let ticket = match self.admission.admit() {
             Ok(ticket) => ticket,
@@ -148,7 +146,6 @@ impl FeedbackIngressSupervisor {
                 let reason = match refusal {
                     AdmissionRefusal::ShuttingDown => "shutting_down",
                     AdmissionRefusal::Overloaded => "overloaded",
-                    AdmissionRefusal::RuntimeUnavailable => "runtime_unavailable",
                 };
                 tracing::warn!(event = "feedback_ingress_unavailable", reason);
                 FeedbackHttpResponse::Unavailable.respond(request);
@@ -166,8 +163,8 @@ impl FeedbackIngressSupervisor {
         });
     }
 
-    pub(super) fn shutdown_and_drain(&self) {
-        self.admission.shutdown_and_drain();
+    pub(super) async fn shutdown_and_drain(&self) {
+        self.admission.shutdown_and_drain().await;
     }
 }
 
@@ -220,11 +217,7 @@ async fn handle_request(mut request: Request, job: FeedbackJob) {
 
     // 2. Validate method, headers, media type, optional constant-time bearer,
     //    and declared Content-Length before allocating a body buffer.
-    let headers: Vec<(&str, &str)> = request
-        .headers()
-        .iter()
-        .map(|h| (h.field.as_str().as_str(), h.value.as_str()))
-        .collect();
+    let headers: Vec<(&str, &str)> = request.headers().collect();
     if let Err(response) = validate_http_head(
         request.method(),
         &headers,
@@ -235,7 +228,7 @@ async fn handle_request(mut request: Request, job: FeedbackJob) {
         return;
     }
 
-    // 3. Stream bounded body off the serial loop, stopping immediately past
+    // 3. Stream the bounded body, stopping immediately past
     //    `MAX_FEEDBACK_WIRE_BYTES` even for chunked requests with no Content-Length.
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() || *shutdown.borrow() {
@@ -246,38 +239,28 @@ async fn handle_request(mut request: Request, job: FeedbackJob) {
         FeedbackHttpResponse::Unavailable.respond(request);
         return;
     }
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let cancelled_bg = Arc::clone(&cancelled);
-    let read_result = tokio::select! {
+    let read = tokio::select! {
         biased;
         _ = shutdown.wait_for(|stop| *stop) => {
-            cancelled.store(true, Ordering::Release);
             tracing::warn!(event = "feedback_ingress_body_read_cancelled");
+            FeedbackHttpResponse::Unavailable.respond(request);
             return;
         }
-        res = tokio::time::timeout(remaining, tokio::task::spawn_blocking(move || {
-            let body = read_bounded_feedback_body(&mut request);
-            if cancelled_bg.load(Ordering::Acquire) {
-                FeedbackHttpResponse::Unavailable.respond(request);
-                return None;
-            }
-            Some((request, body))
-        })) => res,
+        read = request.read_body(MAX_FEEDBACK_WIRE_BYTES, remaining) => read,
     };
-    let (request, body) = match read_result {
-        Ok(Ok(Some((req, Ok(body))))) => (req, body),
-        Ok(Ok(Some((req, Err(response))))) => {
-            response.reject(req);
+    let body = match read {
+        Ok(body) => body,
+        Err(BodyRefusal::TooLarge) => {
+            FeedbackHttpResponse::PayloadTooLarge.reject(request);
             return;
         }
-        Ok(Ok(None)) => return,
-        Ok(Err(error)) => {
-            tracing::warn!(event = "feedback_ingress_body_read_task_failed", %error);
+        Err(BodyRefusal::Unreadable) => {
+            FeedbackHttpResponse::InvalidPayload.reject(request);
             return;
         }
-        Err(_) => {
-            cancelled.store(true, Ordering::Release);
+        Err(BodyRefusal::TimedOut) => {
             tracing::warn!(event = "feedback_ingress_body_read_timed_out");
+            FeedbackHttpResponse::Unavailable.respond(request);
             return;
         }
     };
@@ -404,7 +387,7 @@ fn validate_http_head(
     body_length: Option<usize>,
     expected_secret: Option<&SecretValue>,
 ) -> Result<(), FeedbackHttpResponse> {
-    if method != &Method::Post {
+    if *method != Method::POST {
         return Err(FeedbackHttpResponse::MethodNotAllowed);
     }
     if headers.len() > MAX_FEEDBACK_HEADERS {
@@ -480,20 +463,6 @@ fn is_json_content_type(raw: &str) -> bool {
     true
 }
 
-fn read_bounded_feedback_body(request: &mut Request) -> Result<Vec<u8>, FeedbackHttpResponse> {
-    let mut body = Vec::new();
-    let limit = (MAX_FEEDBACK_WIRE_BYTES + 1) as u64;
-    request
-        .as_reader()
-        .take(limit)
-        .read_to_end(&mut body)
-        .map_err(|_| FeedbackHttpResponse::InvalidPayload)?;
-    if body.len() > MAX_FEEDBACK_WIRE_BYTES {
-        return Err(FeedbackHttpResponse::PayloadTooLarge);
-    }
-    Ok(body)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,12 +470,12 @@ mod tests {
     #[test]
     fn rejects_missing_or_wrong_media_type() {
         assert_eq!(
-            validate_http_head(&Method::Post, &[], Some(20), None),
+            validate_http_head(&Method::POST, &[], Some(20), None),
             Err(FeedbackHttpResponse::UnsupportedMediaType)
         );
         assert_eq!(
             validate_http_head(
-                &Method::Post,
+                &Method::POST,
                 &[("Content-Type", "text/plain")],
                 Some(20),
                 None
@@ -515,7 +484,7 @@ mod tests {
         );
         assert_eq!(
             validate_http_head(
-                &Method::Post,
+                &Method::POST,
                 &[("Content-Type", "application/json; charset=latin1")],
                 Some(20),
                 None,
@@ -528,7 +497,7 @@ mod tests {
     fn rejects_duplicate_content_type() {
         assert_eq!(
             validate_http_head(
-                &Method::Post,
+                &Method::POST,
                 &[
                     ("Content-Type", "application/json"),
                     ("Content-Type", "application/json"),
@@ -544,7 +513,7 @@ mod tests {
     fn accepts_utf8_json_content_type() {
         assert_eq!(
             validate_http_head(
-                &Method::Post,
+                &Method::POST,
                 &[("Content-Type", "application/json; charset=utf-8")],
                 Some(20),
                 None,
@@ -558,7 +527,7 @@ mod tests {
         let expected = SecretValue::new("secret-token".into());
         assert_eq!(
             validate_http_head(
-                &Method::Post,
+                &Method::POST,
                 &[
                     ("Content-Type", "application/json"),
                     ("Authorization", "Bearer secret-token"),
@@ -571,7 +540,7 @@ mod tests {
         );
         assert_eq!(
             validate_http_head(
-                &Method::Post,
+                &Method::POST,
                 &[
                     ("Content-Type", "application/json"),
                     ("Authorization", "Basic c2VjcmV0"),
@@ -588,7 +557,7 @@ mod tests {
         let expected = SecretValue::new("secret-token".into());
         assert_eq!(
             validate_http_head(
-                &Method::Post,
+                &Method::POST,
                 &[
                     ("Content-Type", "application/json"),
                     ("Authorization", "Bearer secret-token"),

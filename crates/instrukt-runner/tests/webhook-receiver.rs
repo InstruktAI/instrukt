@@ -427,6 +427,137 @@ fn an_open_connection_does_not_keep_a_receiver_whose_ingress_moved() -> Result<(
     Ok(())
 }
 
+/// A request of its own, which any route but the one before it answers `405`.
+const NEXT: &str = "PUT /hooks/inbound/sign-in/0123456789abcdef0123456789abcdef HTTP/1.1\r\nHost: localhost\r\n\r\n";
+
+/// Sends `request` and the next request right behind it on one connection.
+/// The first is answered `status`; the next gets its own answer or none there,
+/// and its own on a new connection.
+fn next_request_stands_alone(request: &str, status: u16) -> Result<(), Failure> {
+    let receiver = Receiver::start()?;
+    let mut sender = receiver.connect()?;
+    sender.send(format!("{request}{NEXT}"))?;
+    assert_eq!(sender.answer()?.status, status);
+    if let Ok(next) = sender.answer() {
+        assert_eq!(next.status, 405, "{}", next.head);
+    }
+    let mut sender = receiver.connect()?;
+    sender.send(NEXT)?;
+    assert_eq!(sender.answer()?.status, 405);
+    assert!(receiver.events()?.is_empty());
+    Ok(())
+}
+
+/// A POST to `path` with `body` of a declared length.
+fn declared(path: &str, body: &str) -> String {
+    format!(
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// A POST to `path` with `body` in one piece of no declared length.
+fn chunked(path: &str, body: &str) -> String {
+    format!(
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+        body.len()
+    )
+}
+
+const UNDECLARED: &str = "/hooks/inbound/company/acme/other";
+
+/// More than a signed source takes.
+fn oversized() -> String {
+    "a".repeat(5 * 1024 * 1024 + 1)
+}
+
+#[test]
+fn a_request_after_a_refused_one_of_declared_length_stands_alone() -> Result<(), Failure> {
+    next_request_stands_alone(&declared(UNDECLARED, &"{}\r\n".repeat(20_000)), 404)
+}
+
+#[test]
+fn a_request_after_a_refused_one_in_pieces_stands_alone() -> Result<(), Failure> {
+    next_request_stands_alone(&chunked(UNDECLARED, &"{}\r\n".repeat(20_000)), 404)
+}
+
+#[test]
+fn a_request_after_one_that_declares_too_much_stands_alone() -> Result<(), Failure> {
+    next_request_stands_alone(&declared(SIGNED, &oversized()), 413)
+}
+
+#[test]
+fn a_request_after_one_that_brings_too_much_stands_alone() -> Result<(), Failure> {
+    next_request_stands_alone(&chunked(SIGNED, &oversized()), 413)
+}
+
+#[test]
+fn a_connection_is_kept_after_a_delivery_read_to_its_end() -> Result<(), Failure> {
+    let receiver = Receiver::start()?;
+    let mut sender = receiver.connect()?;
+    for number in [1, 2] {
+        sender.open_delivery(&invoice(number))?;
+        sender.send(invoice(number))?;
+        assert_eq!(sender.answer()?.status, 202);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_body_that_ends_early_is_answered() -> Result<(), Failure> {
+    let receiver = Receiver::start()?;
+    let mut sender = receiver.connect()?;
+    sender.open_delivery(&invoice(1))?;
+    sender.send(&invoice(1)[..10])?;
+    sender.0.get_ref().shutdown(std::net::Shutdown::Write)?;
+    let answer = sender.answer()?;
+    assert_eq!(
+        (answer.status, answer.body.as_str()),
+        (400, "invalid body\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_slow_sender_does_not_delay_another_request() -> Result<(), Failure> {
+    let receiver = Receiver::start()?;
+    let mut slow = receiver.connect()?;
+    slow.open_delivery(&invoice(1))?;
+    let other = receiver.delivery(&reqwest::Client::new(), &invoice(2))?;
+    assert_eq!(at_once([other])?, [202]);
+    slow.send(invoice(1))?;
+    assert_eq!(slow.answer()?.status, 202);
+    Ok(())
+}
+
+#[test]
+fn a_delivery_beyond_the_bound_waits_for_its_turn_and_the_probe_does_not() -> Result<(), Failure> {
+    let receiver = Receiver::start()?;
+    let mut held = (0..32)
+        .map(|number| {
+            let mut sender = receiver.connect()?;
+            sender.open_delivery(&invoice(number))?;
+            Ok(sender)
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
+    let mut waiting = receiver.connect()?;
+    let body = invoice(32);
+    waiting.send(format!(
+        "POST {SIGNED} HTTP/1.1\r\nHost: localhost\r\nX-Hook-Signature: {}\r\nContent-Length: {}\r\n\r\n{body}",
+        signature(&body)?,
+        body.len()
+    ))?;
+    let mut probe = receiver.connect()?;
+    probe.send("GET /_instrukt/receiver HTTP/1.1\r\nHost: localhost\r\n\r\n")?;
+    // What it proves depends on the process's environment; that it answers does not.
+    assert!(matches!(probe.answer()?.status, 200 | 503));
+
+    held[0].send(invoice(0))?;
+    assert_eq!(held[0].answer()?.status, 202);
+    assert_eq!(waiting.answer()?.status, 202);
+    Ok(())
+}
+
 /// Every record of instrukt's and what its log admits of the libraries', as
 /// the text of their fields.
 #[derive(Clone, Default)]

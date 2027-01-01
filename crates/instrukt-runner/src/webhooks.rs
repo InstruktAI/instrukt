@@ -5,17 +5,18 @@ mod _conversations;
 mod _feedback;
 mod _github;
 mod _helpdesk;
+mod _http;
 mod _protocol;
 
-use std::collections::BTreeMap;
-use std::io::Read as _;
+use std::collections::{BTreeMap, HashMap};
 use std::net::TcpListener;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use http::Method;
 use instrukt_core::config::{
-    Configuration, Ingress, SecretSource, WebhookHome, WebhookProtocol, WebhookSources,
-    company_homes, webhook_domain,
+    Configuration, Ingress, SecretSource, SigningSecrets, WebhookHome, WebhookProtocol,
+    WebhookSource, WebhookSources, company_homes, webhook_domain,
 };
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
@@ -23,11 +24,13 @@ use instrukt_core::machine::machine_id;
 use instrukt_core::publication::PublishedRecord;
 use jiff::Timestamp;
 use sha2::{Digest, Sha256};
-use tiny_http::{Method, Request, Response, Server};
 
 use crate::events::{
     EventEnvelope, EventHome, EventHomeOwner, EventRef, ReferenceKind, occurrence_id,
 };
+
+use _admission::BoundedAdmission;
+use _http::{BODY_DEADLINE, BodyRefusal, Connections, Reply, Request};
 
 pub use _github::{GithubView, github_view};
 pub use _helpdesk::{
@@ -176,86 +179,170 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
             "service-manager socket does not match configured loopback ingress port",
         )));
     }
-    listener
-        .set_nonblocking(false)
-        .map_err(WebhookError::Listen)?;
-    let server = Server::from_listener(listener, None)
-        .map_err(|_| WebhookError::Listen(std::io::Error::other("cannot create HTTP server")))?;
-    let conversation_supervisor = _conversations::ConversationIngressSupervisor::new(
-        home.clone(),
-        computer.as_str().to_owned(),
-        Arc::clone(&clock),
-        conversation_intake,
-        meter,
-    );
-    let feedback_supervisor = _feedback::FeedbackIngressSupervisor::new(home.clone());
-    struct DrainGuard<'a>(
-        &'a _conversations::ConversationIngressSupervisor,
-        &'a _feedback::FeedbackIngressSupervisor,
-    );
-    impl Drop for DrainGuard<'_> {
-        fn drop(&mut self) {
-            self.0.shutdown_and_drain();
-            self.1.shutdown_and_drain();
-        }
-    }
-    let _drain_guard = DrainGuard(&conversation_supervisor, &feedback_supervisor);
+    let receiver = Receiver {
+        conversations: _conversations::ConversationIngressSupervisor::new(
+            home.clone(),
+            computer.as_str().to_owned(),
+            Arc::clone(&clock),
+            conversation_intake,
+            meter,
+        ),
+        feedback: _feedback::FeedbackIngressSupervisor::new(home.clone()),
+        webhooks: BoundedAdmission::new(
+            "webhook",
+            MAX_CONCURRENT_WEBHOOK_REQUESTS,
+            WEBHOOK_DRAIN_BUDGET,
+        ),
+        intake: Arc::new(WebhookIntake {
+            home: home.clone(),
+            computer: computer.as_str().to_owned(),
+            clock,
+            turns: SourceTurns::default(),
+        }),
+        port: address.port(),
+    };
+    instrukt_outside::runtime::block_on(receiver.serve(listener, shutdown))
+        .map_err(WebhookError::Listen)?
+}
 
-    tracing::info!(
-        event = "webhooks_listening",
-        port = ingress.port,
-        "signed webhook receiver ready on loopback"
-    );
-    loop {
-        if shutdown.as_ref().is_some_and(|stop| *stop.borrow()) {
-            return Ok(());
-        }
-        // A valid placement change withdraws this receiver even when no requests arrive.
-        match Configuration::load_global(&inspection).and_then(|config| config.ingress()) {
-            Ok(current) if current.computer != computer => return Err(WebhookError::Placement),
-            Ok(_) => {}
-            Err(error) => tracing::warn!(event = "webhook_configuration_invalid", error = %error),
-        }
-        let Some(mut request) = server
-            .recv_timeout(Duration::from_millis(200))
-            .map_err(WebhookError::Listen)?
-        else {
-            continue;
+/// Requests handled at a time besides conversations and feedback, which have
+/// bounds of their own; further ones wait for their turn. At its largest a
+/// body is held in memory whole, so this bounds that memory too.
+const MAX_CONCURRENT_WEBHOOK_REQUESTS: usize = 32;
+
+/// How long a receiver that stops waits for the requests it has taken: for a
+/// body that may still arrive, and for its publication.
+const WEBHOOK_DRAIN_BUDGET: Duration = BODY_DEADLINE.saturating_add(Duration::from_secs(10));
+
+/// How often the receiver looks whether it is still the ingress.
+const PLACEMENT_INTERVAL: Duration = Duration::from_millis(200);
+
+/// The routes of one running receiver, each with its own bound.
+struct Receiver {
+    conversations: _conversations::ConversationIngressSupervisor,
+    feedback: _feedback::FeedbackIngressSupervisor,
+    webhooks: BoundedAdmission,
+    intake: Arc<WebhookIntake>,
+    port: u16,
+}
+
+impl Receiver {
+    /// Serves until it is told to stop, the ingress moves to another computer
+    /// or the listener fails; then lets the requests it has taken finish.
+    async fn serve(
+        self,
+        listener: TcpListener,
+        shutdown: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<(), WebhookError> {
+        listener
+            .set_nonblocking(true)
+            .map_err(WebhookError::Listen)?;
+        let listener = tokio::net::TcpListener::from_std(listener).map_err(WebhookError::Listen)?;
+        let receiver = Arc::new(self);
+        let mut connections = Connections::new({
+            let receiver = Arc::clone(&receiver);
+            Arc::new(move |request| receiver.dispatch(request))
+        });
+        tracing::info!(
+            event = "webhooks_listening",
+            port = receiver.port,
+            "signed webhook receiver ready on loopback"
+        );
+        let ended = tokio::select! {
+            biased;
+            () = told_to_stop(shutdown) => Ok(()),
+            () = receiver.ingress_moved() => Err(WebhookError::Placement),
+            error = connections.accept_from(&listener) => Err(WebhookError::Listen(error)),
         };
+        // What connects from here on waits for the next receiver.
+        drop(listener);
+        connections.take_no_more();
+        tokio::join!(
+            receiver.conversations.shutdown_and_drain(),
+            receiver.feedback.shutdown_and_drain(),
+            receiver.webhooks.shutdown_and_drain(),
+        );
+        connections.finish().await;
+        ended
+    }
+
+    fn dispatch(&self, request: Request) {
         if request
             .url()
             .starts_with(_conversations::CONVERSATION_INGRESS_PREFIX)
         {
-            conversation_supervisor.dispatch(request);
-            continue;
-        }
-        if _feedback::FeedbackIngressSupervisor::matches_path(request.url()) {
-            feedback_supervisor.dispatch(request);
-            continue;
-        }
-        let reply = if request.method() == &Method::Get
+            self.conversations.dispatch(request);
+        } else if _feedback::FeedbackIngressSupervisor::matches_path(request.url()) {
+            self.feedback.dispatch(request);
+        } else if request.method() == Method::GET
             && request.url() == crate::installation::_launch::PROBE_PATH
         {
-            match crate::installation::_launch::running(address.port()) {
-                Ok(proof) => HttpReply::plain(200, proof),
-                Err(error) => {
-                    tracing::warn!(event = "receiver_execution_unproven", error = %error);
-                    HttpReply::plain(503, "receiver execution unproven\n".into())
-                }
-            }
+            // It proves the process is there, so it waits for no other request.
+            tokio::spawn(prove_execution(request, self.port));
         } else {
-            receive_http(home, computer.as_str(), &mut request, clock())
-        };
-        let mut http_response = Response::from_string(reply.body).with_status_code(reply.status);
-        for (name, value) in reply.headers {
-            if let Ok(header) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
-                http_response = http_response.with_header(header);
-            }
-        }
-        if let Err(error) = request.respond(http_response) {
-            tracing::warn!(event = "webhook_response_failed", error = %error);
+            self.webhooks
+                .run_when_free(receive_http(Arc::clone(&self.intake), request));
         }
     }
+
+    /// Returns once a valid configuration names another computer, also when no
+    /// requests arrive.
+    async fn ingress_moved(&self) {
+        loop {
+            let home = self.intake.home.clone();
+            let ingress = tokio::task::spawn_blocking(move || {
+                Configuration::load_global(&home).and_then(|config| config.ingress())
+            });
+            match ingress.await {
+                Ok(Ok(current)) if current.computer.as_str() != self.intake.computer => return,
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(event = "webhook_configuration_invalid", error = %error);
+                }
+                Err(error) => {
+                    tracing::warn!(event = "webhook_configuration_unread", error = %error);
+                }
+            }
+            tokio::time::sleep(PLACEMENT_INTERVAL).await;
+        }
+    }
+}
+
+async fn told_to_stop(shutdown: Option<tokio::sync::watch::Receiver<bool>>) {
+    if let Some(mut shutdown) = shutdown
+        && shutdown.wait_for(|stop| *stop).await.is_ok()
+    {
+        return;
+    }
+    std::future::pending().await
+}
+
+async fn prove_execution(request: Request, port: u16) {
+    let proof =
+        blocking(move || crate::installation::_launch::running(port).map_err(|e| e.to_string()));
+    let reply = match proof.await {
+        Ok(Ok(proof)) => Reply::plain(200, proof),
+        Ok(Err(error)) => {
+            tracing::warn!(event = "receiver_execution_unproven", error = %error);
+            Reply::plain(503, "receiver execution unproven\n")
+        }
+        Err(failed) => failed,
+    };
+    request.respond(reply, RESPONSE_FAILED_EVENT);
+}
+
+const RESPONSE_FAILED_EVENT: &str = "webhook_response_failed";
+
+/// Runs `work`, which reads files or waits for a store, off the threads that
+/// serve the connections. Work that fails to return is a `500`.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Reply> {
+    tokio::task::spawn_blocking(work).await.map_err(|error| {
+        // A panic's own text may quote the request.
+        tracing::error!(event = "webhook_work_failed", panicked = error.is_panic());
+        Reply::plain(500, "")
+    })
 }
 
 /// Apply a proven effective invocation before logging or receiver configuration reads.
@@ -535,21 +622,6 @@ fn declaring(home: &Home, kind: HomeKind, slug: ProjectSlug) -> Result<Declaring
     }
 }
 
-fn header(request: &Request, name: &str) -> Option<String> {
-    let mut headers = request
-        .headers()
-        .iter()
-        .filter(|header| header.field.as_str().as_str().eq_ignore_ascii_case(name));
-    let value = headers.next()?.value.as_str().to_owned();
-    headers.next().is_none().then_some(value)
-}
-
-struct HttpReply {
-    status: u16,
-    body: String,
-    headers: Vec<(&'static str, &'static str)>,
-}
-
 pub(crate) const SIGN_IN_RETURN_PREFIX: &str = "/hooks/inbound/sign-in/";
 pub(crate) const SIGN_IN_METHOD_NOT_ALLOWED_BODY: &str = "GET or POST required\n";
 pub(crate) const SIGN_IN_CACHE_CONTROL: &str = "no-store";
@@ -558,29 +630,19 @@ pub(crate) const SIGN_IN_X_CONTENT_TYPE_OPTIONS: &str = "nosniff";
 const SIGN_IN_RELAY_SCRIPT: &str = r#"(function(){var h=location.hash.slice(1);if(!h)return;history.replaceState(null,"",location.pathname);var s=document.getElementById("status");if(s)s.textContent="Completing sign-in return...";fetch(location.pathname,{method:"POST",credentials:"omit",referrerPolicy:"same-origin",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:h}).then(function(r){if(s)s.textContent=r.ok?"Sign-in return received. You can return to your conversation.":"Sign-in return was rejected. Return to your conversation and try again.";}).catch(function(){if(s)s.textContent="Sign-in return could not be delivered. Return to your conversation and try again.";});})();"#;
 const SIGN_IN_CSP: &str = "default-src 'none'; script-src 'sha256-0Hba8IHmZUrGXT8Ko+fyA1tpLjwG7c3thNJXUJZ+ndE='; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-impl HttpReply {
-    fn plain(status: u16, body: String) -> Self {
-        Self {
-            status,
-            body,
-            headers: Vec::new(),
-        }
-    }
-
-    fn sign_in_page() -> Self {
-        Self {
-            status: 200,
-            body: format!(
-                "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Sign-in return received</title></head><body><p id=\"status\">Sign-in return received. You can return to your conversation.</p><script>{SIGN_IN_RELAY_SCRIPT}</script></body></html>\n"
-            ),
-            headers: vec![
-                ("Content-Type", "text/html; charset=utf-8"),
-                ("Cache-Control", SIGN_IN_CACHE_CONTROL),
-                ("Referrer-Policy", SIGN_IN_REFERRER_POLICY),
-                ("X-Content-Type-Options", SIGN_IN_X_CONTENT_TYPE_OPTIONS),
-                ("Content-Security-Policy", SIGN_IN_CSP),
-            ],
-        }
+fn sign_in_page() -> Reply {
+    Reply {
+        status: 200,
+        body: format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Sign-in return received</title></head><body><p id=\"status\">Sign-in return received. You can return to your conversation.</p><script>{SIGN_IN_RELAY_SCRIPT}</script></body></html>\n"
+        ),
+        headers: vec![
+            ("Content-Type", "text/html; charset=utf-8"),
+            ("Cache-Control", SIGN_IN_CACHE_CONTROL),
+            ("Referrer-Policy", SIGN_IN_REFERRER_POLICY),
+            ("X-Content-Type-Options", SIGN_IN_X_CONTENT_TYPE_OPTIONS),
+            ("Content-Security-Policy", SIGN_IN_CSP),
+        ],
     }
 }
 
@@ -591,59 +653,70 @@ fn is_hex_128(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn receive_http(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -> HttpReply {
-    let url = request.url();
-    if url.starts_with(HELPDESK_VERIFY_PREFIX) {
-        let origin = header(request, "Origin");
-        let sec_fetch_site = header(request, "Sec-Fetch-Site");
+/// What every request besides conversations and feedback is handled with.
+struct WebhookIntake {
+    home: Home,
+    computer: String,
+    clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
+    turns: SourceTurns,
+}
+
+async fn receive_http(intake: Arc<WebhookIntake>, mut request: Request) {
+    let reply = if request.url().starts_with(HELPDESK_VERIFY_PREFIX) {
+        receive_verification(&intake, &request).await
+    } else if request.url().starts_with(SIGN_IN_RETURN_PREFIX) {
+        let mut reply = receive_sign_in(&intake.home, &mut request)
+            .await
+            .unwrap_or_else(|failed| failed);
+        // Every reply on the sign-in return path carries no-store, no-referrer,
+        // and nosniff, including 4xx/5xx error replies, because the request URL
+        // or form body may carry `code`, `state`, or `id_token`.
+        for (name, value) in [
+            ("Cache-Control", SIGN_IN_CACHE_CONTROL),
+            ("Referrer-Policy", SIGN_IN_REFERRER_POLICY),
+            ("X-Content-Type-Options", SIGN_IN_X_CONTENT_TYPE_OPTIONS),
+        ] {
+            if !reply
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case(name))
+            {
+                reply.headers.push((name, value));
+            }
+        }
+        reply
+    } else {
+        receive(&intake, &mut request)
+            .await
+            .unwrap_or_else(|refused| refused)
+    };
+    request.respond(reply, RESPONSE_FAILED_EVENT);
+}
+
+async fn receive_verification(intake: &WebhookIntake, request: &Request) -> Reply {
+    let home = intake.home.clone();
+    let now = (intake.clock)();
+    let method = request.method().clone();
+    let url = request.url().to_owned();
+    let origin = request.header("Origin");
+    let sec_fetch_site = request.header("Sec-Fetch-Site");
+    blocking(move || {
         let (status, headers, body) = handle_helpdesk_verify_http(
-            home,
-            request.method().as_str(),
-            url,
+            &home,
+            method.as_str(),
+            &url,
             origin.as_deref(),
             sec_fetch_site.as_deref(),
             now,
         );
-        return HttpReply {
+        Reply {
             status,
             body,
             headers,
-        };
-    }
-    if url.starts_with(SIGN_IN_RETURN_PREFIX) {
-        let mut reply = receive_sign_in(home, request);
-        // Every reply on the sign-in return path carries no-store, no-referrer,
-        // and nosniff, including 4xx/5xx error replies, because the request URL
-        // or form body may carry `code`, `state`, or `id_token`.
-        if !reply
-            .headers
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("Cache-Control"))
-        {
-            reply.headers.push(("Cache-Control", SIGN_IN_CACHE_CONTROL));
         }
-        if !reply
-            .headers
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("Referrer-Policy"))
-        {
-            reply
-                .headers
-                .push(("Referrer-Policy", SIGN_IN_REFERRER_POLICY));
-        }
-        if !reply
-            .headers
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("X-Content-Type-Options"))
-        {
-            reply
-                .headers
-                .push(("X-Content-Type-Options", SIGN_IN_X_CONTENT_TYPE_OPTIONS));
-        }
-        return reply;
-    }
-    let (status, body) = receive(home, computer, request, now);
-    HttpReply::plain(status, body)
+    })
+    .await
+    .unwrap_or_else(|failed| failed)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -742,7 +815,7 @@ enum FormRefusal {
 }
 
 impl FormRefusal {
-    fn reply(self) -> HttpReply {
+    fn reply(self) -> Reply {
         match self {
             Self::Origin => refused_return(403, "origin", "forbidden sign-in return origin\n"),
             Self::MediaType => {
@@ -755,14 +828,14 @@ impl FormRefusal {
 
 /// Answers a refused form. The log record names the refusal alone: nothing of
 /// the request, which may carry `code`, `state` or `id_token`, is at hand here.
-fn refused_return(status: u16, reason: &'static str, message: &'static str) -> HttpReply {
+fn refused_return(status: u16, reason: &'static str, message: &'static str) -> Reply {
     tracing::warn!(
         event = "sign_in_return_post_refused",
         status,
         reason,
         "sign-in return POST refused"
     );
-    HttpReply::plain(status, message.into())
+    Reply::plain(status, message)
 }
 
 /// Admits a form only from the return page this ingress itself serves, as a
@@ -790,84 +863,46 @@ fn admit_return_form(
 /// Handle `GET /hooks/inbound/sign-in/<return_id>?...` and same-origin form
 /// `POST /hooks/inbound/sign-in/<return_id>` (fragment relay).
 /// Never logs query, form, state, code, or `id_token`.
-fn receive_sign_in(home: &Home, request: &mut Request) -> HttpReply {
-    let response_mode = match request.method() {
-        Method::Get => crate::mcp::SignInResponseMode::Query,
-        Method::Post => crate::mcp::SignInResponseMode::Fragment,
-        _ => return HttpReply::plain(405, SIGN_IN_METHOD_NOT_ALLOWED_BODY.into()),
+async fn receive_sign_in(home: &Home, request: &mut Request) -> Result<Reply, Reply> {
+    let response_mode = match *request.method() {
+        Method::GET => crate::mcp::SignInResponseMode::Query,
+        Method::POST => crate::mcp::SignInResponseMode::Fragment,
+        _ => return Ok(Reply::plain(405, SIGN_IN_METHOD_NOT_ALLOWED_BODY)),
     };
     let raw_url = request.url().to_owned();
     if raw_url.len() > MAX_SIGN_IN_URL_BYTES {
-        return HttpReply::plain(400, "request too large\n".into());
+        return Ok(Reply::plain(400, "request too large\n"));
     }
     let (path, query) = match raw_url.split_once('?') {
         Some((path, query)) => (path, Some(query)),
         None => (raw_url.as_str(), None),
     };
     let Some(return_id) = path.strip_prefix(SIGN_IN_RETURN_PREFIX) else {
-        return HttpReply::plain(404, "endpoint absent\n".into());
+        return Ok(Reply::plain(404, "endpoint absent\n"));
     };
     if !is_hex_128(return_id) {
-        return HttpReply::plain(404, "endpoint absent\n".into());
+        return Ok(Reply::plain(404, "endpoint absent\n"));
     }
 
-    let inspection = home.clone();
-    let (global, raw_params) = match response_mode {
+    let raw_params = match response_mode {
         crate::mcp::SignInResponseMode::Query => {
             let Some(query) = query else {
                 // Return without `state` is discarded cleanly, showing the same plain page.
-                return HttpReply::sign_in_page();
+                return Ok(sign_in_page());
             };
-            (None, query.to_owned())
+            query.to_owned()
         }
-        crate::mcp::SignInResponseMode::Fragment => {
-            let global = match Configuration::load_global(&inspection) {
-                Ok(config) => config,
-                Err(_) => {
-                    return HttpReply::plain(500, "cannot read ingress configuration\n".into());
-                }
-            };
-            let ingress = match global.ingress() {
-                Ok(ingress) => ingress,
-                Err(_) => {
-                    return HttpReply::plain(500, "cannot read ingress configuration\n".into());
-                }
-            };
-            if let Err(refusal) = admit_return_form(
-                ingress.url.as_deref(),
-                header(request, "Origin").as_deref(),
-                header(request, "Content-Type").as_deref(),
-                request.body_length(),
-            ) {
-                return refusal.reply();
-            }
-            let mut bytes = Vec::new();
-            if request
-                .as_reader()
-                .take((MAX_SIGN_IN_BODY_BYTES + 1) as u64)
-                .read_to_end(&mut bytes)
-                .is_err()
-            {
-                return refused_return(400, "unreadable_body", "invalid body\n");
-            }
-            if bytes.len() > MAX_SIGN_IN_BODY_BYTES {
-                return FormRefusal::TooLarge.reply();
-            }
-            let Ok(form) = String::from_utf8(bytes) else {
-                return refused_return(400, "invalid_utf8", "malformed form encoding\n");
-            };
-            (Some(global), form)
-        }
+        crate::mcp::SignInResponseMode::Fragment => read_return_form(home, request).await?,
     };
 
     let params = match parse_sign_in_params(&raw_params) {
         Ok(Some(params)) => params,
-        Ok(None) => return HttpReply::sign_in_page(),
+        Ok(None) => return Ok(sign_in_page()),
         Err(message) => {
             if response_mode == crate::mcp::SignInResponseMode::Fragment {
-                return refused_return(400, "malformed_form", message);
+                return Ok(refused_return(400, "malformed_form", message));
             }
-            return HttpReply::plain(400, message.into());
+            return Ok(Reply::plain(400, message));
         }
     };
 
@@ -880,24 +915,59 @@ fn receive_sign_in(home: &Home, request: &mut Request) -> HttpReply {
         iss: params.iss,
         id_token: params.id_token,
     };
+    let home = home.clone();
+    blocking(move || keep_return(&home, &state_digest, &entry)).await
+}
 
-    let global = match global {
-        Some(config) => config,
-        None => match Configuration::load_global(&inspection) {
-            Ok(config) => config,
-            Err(_) => return HttpReply::plain(500, "cannot read ingress configuration\n".into()),
-        },
+fn unreadable_ingress() -> Reply {
+    Reply::plain(500, "cannot read ingress configuration\n")
+}
+
+/// The form of a return that the page of this ingress sent.
+async fn read_return_form(home: &Home, request: &mut Request) -> Result<String, Reply> {
+    let inspection = home.clone();
+    let ingress = blocking(move || {
+        Configuration::load_global(&inspection).and_then(|config| config.ingress())
+    })
+    .await?
+    .map_err(|_| unreadable_ingress())?;
+    admit_return_form(
+        ingress.url.as_deref(),
+        request.header("Origin").as_deref(),
+        request.header("Content-Type").as_deref(),
+        request.body_length(),
+    )
+    .map_err(FormRefusal::reply)?;
+    let form = request
+        .read_body(MAX_SIGN_IN_BODY_BYTES, BODY_DEADLINE)
+        .await
+        .map_err(|refusal| match refusal {
+            BodyRefusal::TooLarge => FormRefusal::TooLarge.reply(),
+            BodyRefusal::Unreadable => refused_return(400, "unreadable_body", "invalid body\n"),
+            BodyRefusal::TimedOut => refused_return(408, "body_timed_out", BODY_TIMED_OUT),
+        })?;
+    String::from_utf8(form.into())
+        .map_err(|_| refused_return(400, "invalid_utf8", "malformed form encoding\n"))
+}
+
+const BODY_TIMED_OUT: &str = "request body timed out\n";
+
+/// Keeps `entry` for the sign-in that waits for it. The store takes the first
+/// one for a state, so returns that arrive together need no order here.
+fn keep_return(home: &Home, state_digest: &str, entry: &crate::mcp::SignInReturnEntry) -> Reply {
+    let Ok(global) = Configuration::load_global(home) else {
+        return unreadable_ingress();
     };
     let stored =
-        crate::mcp::SignInStore::open(&global).and_then(|store| store.store(&state_digest, &entry));
+        crate::mcp::SignInStore::open(&global).and_then(|store| store.store(state_digest, entry));
     match stored {
         Ok(crate::mcp::StoreOutcome::Stored | crate::mcp::StoreOutcome::Duplicate) => {
-            HttpReply::sign_in_page()
+            sign_in_page()
         }
         Ok(crate::mcp::StoreOutcome::Full) => {
-            HttpReply::plain(503, "sign-in capacity reached; retry shortly\n".into())
+            Reply::plain(503, "sign-in capacity reached; retry shortly\n")
         }
-        Err(_) => HttpReply::plain(502, "cluster store unavailable\n".into()),
+        Err(_) => Reply::plain(502, "cluster store unavailable\n"),
     }
 }
 
@@ -920,14 +990,92 @@ fn valid_percent_encoding(query: &str) -> bool {
     true
 }
 
-fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -> (u16, String) {
-    let Some((kind, slug, domain)) = route(request.url()) else {
-        return (404, "endpoint absent\n".into());
+/// Gives the deliveries of one source their turn. The time the receiver stamps
+/// on a delivery decides which pending state is the newest, so it is taken and
+/// published for one delivery of a source after the other, in the order their
+/// bodies were received. Sources do not wait for each other.
+#[derive(Default)]
+struct SourceTurns(Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
+
+impl SourceTurns {
+    /// Waits for the next turn of the declared `source`, which lasts as long
+    /// as the returned guard.
+    async fn next(&self, source: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut turns = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(turns.entry(source.to_owned()).or_default())
+        };
+        turn.lock_owned().await
+    }
+}
+
+/// The declared source a request names, as read for that request.
+struct RequestedSource {
+    declaring: Declaring,
+    domain: String,
+    source: WebhookSource,
+    protocol: WebhookProtocol,
+    secrets: SigningSecrets,
+}
+
+/// The header lines of a delivery that its protocol reads.
+struct DeliveryHeaders {
+    signature: Option<String>,
+    content_type: Option<String>,
+    github_event: Option<String>,
+    github_delivery: Option<String>,
+}
+
+async fn receive(intake: &WebhookIntake, request: &mut Request) -> Result<Reply, Reply> {
+    let requested = blocking({
+        let home = intake.home.clone();
+        let url = request.url().to_owned();
+        let method = request.method().clone();
+        let authorization = request.header("Authorization");
+        move || requested_source(&home, &url, &method, authorization.as_deref())
+    })
+    .await?
+    .map_err(|(status, body)| Reply::plain(status, body))?;
+    let headers = DeliveryHeaders {
+        signature: requested
+            .source
+            .signature_header()
+            .and_then(|name| request.header(name)),
+        content_type: request.header("Content-Type"),
+        github_event: request.header("X-GitHub-Event"),
+        github_delivery: request.header("X-GitHub-Delivery"),
     };
-    let declaring = match declaring(home, kind, slug) {
-        Ok(declaring) => declaring,
-        Err(response) => return response,
+    let bytes = request
+        .read_body(_protocol::MAX_SIGNED_WEBHOOK_BODY_BYTES, BODY_DEADLINE)
+        .await
+        .map_err(|refusal| match refusal {
+            BodyRefusal::TooLarge => Reply::plain(413, "payload too large\n"),
+            BodyRefusal::Unreadable => Reply::plain(400, "invalid body\n"),
+            BodyRefusal::TimedOut => Reply::plain(408, BODY_TIMED_OUT),
+        })?;
+
+    let _turn = intake.turns.next(&requested.qualified()).await;
+    let now = (intake.clock)();
+    let home = intake.home.clone();
+    let computer = intake.computer.clone();
+    let (status, body) =
+        blocking(move || accept(&home, &computer, &requested, &headers, &bytes, now)).await?;
+    Ok(Reply::plain(status, body))
+}
+
+/// The source `url` names, once it is declared here and takes this request;
+/// `Err` carries the refusal. A bearer token is settled here, before the body
+/// is read.
+fn requested_source(
+    home: &Home,
+    url: &str,
+    method: &Method,
+    authorization: Option<&str>,
+) -> Result<RequestedSource, (u16, String)> {
+    let Some((kind, slug, domain)) = route(url) else {
+        return Err((404, "endpoint absent\n".into()));
     };
+    let declaring = declaring(home, kind, slug)?;
     let label = declaring.label();
     let fail_config = || {
         (
@@ -935,40 +1083,33 @@ fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -
             format!("{label}: cannot read webhook configuration or signing reference\n"),
         )
     };
-    let sources = match declaring.sources.webhooks() {
-        Ok(sources) => sources,
-        Err(_) => return fail_config(),
-    };
+    let sources = declaring.sources.webhooks().map_err(|_| fail_config())?;
     let Some(source) = sources.get(&domain) else {
-        return (404, "endpoint absent\n".into());
+        return Err((404, "endpoint absent\n".into()));
     };
     match declaring.transport.events_active(home) {
         Ok(true) => {}
         Ok(false) => {
-            return (
+            return Err((
                 404,
                 "source requires `runner.runtime` or receive-only ingress\n".into(),
-            );
+            ));
         }
-        Err(_) => return fail_config(),
+        Err(_) => return Err(fail_config()),
     }
-    if request.method() != &Method::Post {
-        return (405, "POST required; no handshake\n".into());
+    if method != Method::POST {
+        return Err((405, "POST required; no handshake\n".into()));
     }
-    let Ok(protocol) = source.protocol() else {
-        return fail_config();
-    };
+    let protocol = source.protocol().map_err(|_| fail_config())?;
     let ingress = (protocol == WebhookProtocol::Bearer)
         .then(|| declaring.transport.ingress().ok())
         .flatten();
-    let secrets = match source.resolve_on_ingress(home, ingress.as_ref(), &declaring.secrets) {
-        Ok(secrets) => secrets,
-        Err(error) => return (500, format!("{label}: {error}\n")),
-    };
-    let bytes = if protocol == WebhookProtocol::Bearer {
-        let authorization = header(request, "Authorization");
-        if !_protocol::verify_bearer(authorization.as_deref(), &secrets) {
-            return (401, "bearer token required or invalid\n".into());
+    let secrets = source
+        .resolve_on_ingress(home, ingress.as_ref(), &declaring.secrets)
+        .map_err(|error| (500, format!("{label}: {error}\n")))?;
+    if protocol == WebhookProtocol::Bearer {
+        if !_protocol::verify_bearer(authorization, &secrets) {
+            return Err((401, "bearer token required or invalid\n".into()));
         }
         if let Err(error) = source.check_bearer_uniqueness(
             home,
@@ -983,58 +1124,76 @@ fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -
                 domain = %domain,
                 "refusing bearer webhook sharing secret with another webhook source"
             );
-            return (500, format!("{label}: {error}\n"));
+            return Err((500, format!("{label}: {error}\n")));
         }
-        match _protocol::read_bounded_body(
-            request.body_length(),
-            request.as_reader(),
-            _protocol::MAX_SIGNED_WEBHOOK_BODY_BYTES,
-        ) {
-            Ok(bytes) => bytes,
-            Err(response) => return response,
-        }
-    } else {
-        let signature = source
-            .signature_header()
-            .and_then(|name| header(request, name));
-        let bytes = match _protocol::read_bounded_body(
-            request.body_length(),
-            request.as_reader(),
-            _protocol::MAX_SIGNED_WEBHOOK_BODY_BYTES,
-        ) {
-            Ok(bytes) => bytes,
-            Err(response) => return response,
-        };
-        if !_protocol::verify(&bytes, signature.as_deref(), &secrets, protocol) {
-            return (401, "signature required or invalid\n".into());
-        }
-        bytes
-    };
+    }
+    Ok(RequestedSource {
+        source: source.clone(),
+        declaring,
+        domain,
+        protocol,
+        secrets,
+    })
+}
+
+impl RequestedSource {
+    /// The source's identity across homes and domains.
+    fn qualified(&self) -> String {
+        format!(
+            "{}:{}:{}",
+            self.domain,
+            self.declaring.kind.as_str(),
+            self.declaring.slug
+        )
+    }
+}
+
+/// Verifies, decodes and publishes one delivery, received whole as `bytes`.
+fn accept(
+    home: &Home,
+    computer: &str,
+    requested: &RequestedSource,
+    headers: &DeliveryHeaders,
+    bytes: &[u8],
+    now: Timestamp,
+) -> (u16, String) {
+    let RequestedSource {
+        declaring,
+        domain,
+        source,
+        protocol,
+        secrets,
+    } = requested;
+    let protocol = *protocol;
+    if protocol != WebhookProtocol::Bearer
+        && !_protocol::verify(bytes, headers.signature.as_deref(), secrets, protocol)
+    {
+        return (401, "signature required or invalid\n".into());
+    }
     let parsed = _protocol::decode(
         source,
-        &domain,
-        &bytes,
-        header(request, "Content-Type").as_deref(),
-        header(request, "X-GitHub-Event").as_deref(),
+        domain,
+        bytes,
+        headers.content_type.as_deref(),
+        headers.github_event.as_deref(),
     );
     let Ok((event_type, data)) = parsed else {
         return (400, "malformed verified body\n".into());
     };
-    let delivery = if protocol == WebhookProtocol::Github {
-        header(request, "X-GitHub-Delivery").filter(|v| !v.trim().is_empty())
-    } else {
-        None
-    };
-    let identity = delivery.unwrap_or_else(|| hex::encode(Sha256::digest(&bytes)));
+    let delivery = headers
+        .github_delivery
+        .clone()
+        .filter(|id| protocol == WebhookProtocol::Github && !id.trim().is_empty());
+    let identity = delivery.unwrap_or_else(|| hex::encode(Sha256::digest(bytes)));
     let claim = occurrence_id(&[
-        &domain,
+        domain,
         protocol.as_str(),
         declaring.kind.as_str(),
         declaring.slug.as_str(),
         &identity,
         "0",
     ]);
-    let qualified = format!("{domain}:{}:{}", declaring.kind.as_str(), declaring.slug);
+    let qualified = requested.qualified();
     let event = (|| -> Result<EventEnvelope, crate::events::EnvelopeError> {
         let kind = source.delivery_kind(
             event_type
@@ -1111,9 +1270,9 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::{
-        FormRefusal, HttpReply, MAX_SIGN_IN_BODY_BYTES, ParsedSignInParams, SIGN_IN_CSP,
-        SIGN_IN_RELAY_SCRIPT, admit_return_form, ingress_origin, is_form_urlencoded_content_type,
-        parse_sign_in_params, route,
+        FormRefusal, MAX_SIGN_IN_BODY_BYTES, ParsedSignInParams, SIGN_IN_CSP, SIGN_IN_RELAY_SCRIPT,
+        admit_return_form, ingress_origin, is_form_urlencoded_content_type, parse_sign_in_params,
+        route, sign_in_page,
     };
 
     #[test]
@@ -1134,7 +1293,7 @@ mod tests {
             "'sha256-{}'",
             base64::engine::general_purpose::STANDARD.encode(digest)
         );
-        let reply = HttpReply::sign_in_page();
+        let reply = sign_in_page();
         assert_eq!(reply.status, 200);
         assert!(
             reply

@@ -77,6 +77,44 @@ machine configuration change requiring restart is applied through receiver
 lifecycle; invalid configuration leaves its last valid running configuration.
 Source declarations themselves refresh per request.
 
+### Bodies, connections and several requests at once
+
+The receiver counts a body as it arrives, whatever its headers say, and
+refuses one over its route's limit. A signature is checked over exactly the
+bytes received. A request whose body is refused unread, too large, malformed
+or incomplete is answered where an answer can still be given, and that answer
+ends its connection: what the sender still sends is read for a limited time
+and discarded. A connection takes a further request only after one that
+declared its body's length and had it read to the end.
+
+Waiting is limited. An open connection has to send the head of its next request
+within a time longer than the usual edges keep an unused connection, so an
+edge never sends a delivery on one the receiver is closing. A body has to
+arrive within its own time; a delivery or sign-in form that takes longer is
+answered `408`. Conversation and feedback routes keep their whole-request
+budget and answer `503` when it runs out. The
+[receiver's connections](../../../../../crates/instrukt-runner/src/webhooks/_http.rs)
+declare these times with their reasons.
+
+Requests are handled at the same time within a fixed bound, so a slow sender
+does not hold up the others. Conversation and feedback requests each have a
+bound of their own and are refused beyond it; every other request waits for a
+free place. The readiness probe takes no place. What may happen only once is
+guaranteed where it is kept, not by the order of handling: the claim of a
+delivery below, the first return for a sign-in state
+(`project/instrukt/spec/feature/runner/mcp-access`) and the use of a
+verification link.
+
+The deliveries of one source are the exception. The receiver gives them their
+time and publishes them one after the other, in the order their bodies were
+received, because that time decides which pending state is the newest
+(`project/instrukt/spec/feature/runner/procedure-event-delivery`). Different
+sources do not wait for each other.
+
+A receiver that is told to stop or is no longer the ingress takes no further
+request, lets the ones it has taken finish within a limited time and leaves
+new connections to the listening socket.
+
 ### Product feedback route
 
 The exact path `/hooks/inbound/feedback` belongs to the loopback receiver
