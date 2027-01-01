@@ -123,6 +123,10 @@ pub(crate) enum RefusedTarget {
     Review { verdict: u64 },
     /// One artifact version, by its record order.
     Artifact { name: ArtifactName, sequence: u64 },
+    /// The todo's card: GitHub does not find its issue. Unlike the others it
+    /// is tried again at a sweep, because what GitHub shows this App can
+    /// change there.
+    Card,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

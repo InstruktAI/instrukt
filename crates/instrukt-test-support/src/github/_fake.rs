@@ -409,6 +409,19 @@ impl FakeGitHub {
             .unwrap_or_default())
     }
 
+    /// Whether GraphQL answers that issue `number` of `repo` does not exist,
+    /// as it does where the App's sight of it ends.
+    pub fn set_issue_unresolved(&self, repo: &str, number: u64, unresolved: bool) -> Result<()> {
+        let mut guard = self.lock()?;
+        let hidden = &mut guard.repo(repo)?.unresolved;
+        if unresolved {
+            hidden.insert(number);
+        } else {
+            hidden.remove(&number);
+        }
+        Ok(())
+    }
+
     /// Whether `repo` is private; `None` for a repository the fake does not
     /// hold.
     pub fn is_private(&self, repo: &str) -> Result<Option<bool>> {

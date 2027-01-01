@@ -1099,6 +1099,7 @@ fn refused_target(target: &_store::RefusedTarget) -> String {
         _store::RefusedTarget::Artifact { name, sequence } => {
             format!("artifact `{name}` version {sequence}")
         }
+        _store::RefusedTarget::Card => "the board card".to_owned(),
     }
 }
 

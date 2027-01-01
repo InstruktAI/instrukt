@@ -384,12 +384,21 @@ the current board, when the `Record status` or `Needs you` the record gives
 differs from what instrukt last wrote to that card, while a failure of its
 last board update is kept for retry, or when setup in the same pass creates or
 re-creates an owned field or option, which owes every card.
+When GitHub answers a card's update that the todo's issue does not exist, which
+is also its answer to an App that may not see the issue, the card is owed again
+at the next sweep or once the record changes the card. Any other failure is
+retried at the next pass. The todo names the answer as the reason its
+reflection is outstanding.
 Reflection touches the board only in a pass that owes a card, or when no board
 is recorded or the board named in the project layer differs from the recorded
 one. Such a pass runs setup first and then writes the owed cards; a pass that
 owes none makes no board request. A setup failure is kept only on the cards
 that pass owed. A card moved, removed or archived by hand stays as it is until
 the record next changes that card.
+
+Under `sdlc/policy/outside-call-cost`, cards whose issue GitHub does not find
+cost nothing between sweeps. At a sweep they cost up to three charged calls
+each, and the setup's reads once per project.
 
 Setup creates missing fields and views and repairs owned layout, filter,
 column-field and option drift. Repeated setup reuses matching resources.

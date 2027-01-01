@@ -246,11 +246,27 @@ fn card(record: &TodoRecord, needs_you: bool) -> String {
     }
 }
 
+/// The identity of putting `card` for `issue` on `board`.
+fn card_identity(board: &BoardRef, issue: IssueRef, card: &str) -> String {
+    digest_of(&format!("{}\n{}\n{card}", board_key(board), issue.id))
+        .as_str()
+        .to_owned()
+}
+
 /// Whether `item`'s card on `board` is owed a write: it is not on that
 /// board yet, its last board update failed, or what the record gives differs
-/// from what was last written (`github-record`, the board is a display).
-pub(crate) fn card_owed(item: &LocalItem, board: &BoardRef, needs_you: bool) -> bool {
+/// from what was last written (`github-record`, the board is a display). A
+/// card GitHub answered it cannot find is owed again only at a `sweep`.
+pub(crate) fn card_owed(item: &LocalItem, board: &BoardRef, needs_you: bool, sweep: bool) -> bool {
     let reflection = &item.reflection;
+    if !sweep
+        && reflection.issue.is_some_and(|issue| {
+            let identity = card_identity(board, issue, &card(&item.record, needs_you));
+            refused_before(&reflection.refusals, &RefusedTarget::Card, &identity)
+        })
+    {
+        return false;
+    }
     reflection.board_item.is_none()
         || reflection.board_failure.is_some()
         || reflection.board.as_deref() != Some(board_key(board).as_str())
@@ -258,8 +274,8 @@ pub(crate) fn card_owed(item: &LocalItem, board: &BoardRef, needs_you: bool) -> 
 }
 
 /// Puts the issue on the board with the record's status. A failure is kept
-/// for the next attempt and never blocks the issue or the record; only a
-/// GitHub that stopped answering ends the command's reflection.
+/// for the next attempt ([`card_owed`]) and never blocks the issue or the
+/// record; only a GitHub that stopped answering ends the command's reflection.
 fn reflect_board(
     gh: &GitHub,
     board: &BoardRef,
@@ -279,6 +295,17 @@ fn reflect_board(
         let account = gh.for_role(None, instrukt_core::github::Operation::Board);
         super::_board::reflect(&account, board, &content, status, needs_you)
     })();
+    let refusals = &mut item.reflection.refusals;
+    refusals.retain(|kept| kept.target != RefusedTarget::Card);
+    if let Err(err) = &attempt
+        && err.is_absence()
+    {
+        refusals.push(KeptRefusal {
+            target: RefusedTarget::Card,
+            identity: card_identity(board, issue, &card(&item.record, needs_you)),
+            detail: err.to_string(),
+        });
+    }
     match attempt {
         Ok(board_item) => {
             item.reflection.board_item = Some(board_item);
@@ -304,6 +331,7 @@ fn reflect_board(
                 event = "work_board_pending",
                 todo = %item.record.slug,
                 error = %err,
+                next = if err.is_absence() { "sweep" } else { "pass" },
                 "board reflection failed; it is retried on its own"
             );
             item.reflection.board_failure = Some(err.to_string());

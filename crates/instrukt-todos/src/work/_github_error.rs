@@ -39,6 +39,10 @@ pub enum GitHubError {
     },
     #[error("GitHub answered POST /graphql with {status}: {message}")]
     Refused { status: u16, message: String },
+    /// GraphQL's `NOT_FOUND`: the subject does not exist, or this credential
+    /// may not see it. GitHub does not say which.
+    #[error("GitHub answered POST /graphql with {status}: {message}")]
+    Unresolved { status: u16, message: String },
     #[error("GitHub's answer to {path} is not readable: {message}")]
     Decode { path: String, message: String },
     #[error("GitHub edit history for {node_id} cannot be verified: {detail}")]
@@ -81,6 +85,15 @@ impl GitHubError {
     /// unreachable or post-send interrupted).
     pub(super) fn is_transport(&self) -> bool {
         matches!(self, Self::Unreachable(_) | Self::TransportInterrupted(_))
+    }
+
+    /// Whether GitHub says what the request names is not there. Asking again
+    /// changes nothing until someone changes that on GitHub.
+    pub(super) fn is_absence(&self) -> bool {
+        matches!(
+            self,
+            Self::NotFound { .. } | Self::Unresolved { .. } | Self::Status { status: 410, .. }
+        )
     }
 
     /// Whether the failure concerns GitHub's reach rather than one request.
@@ -411,7 +424,8 @@ impl Limits {
 }
 
 /// Classifies a GraphQL answer with non-empty `errors`: secondary rate limit,
-/// quota/typed `RATE_LIMITED`, all-`FORBIDDEN` refusal, or ordinary status.
+/// quota/typed `RATE_LIMITED`, all-`FORBIDDEN` refusal, all-`NOT_FOUND`
+/// absence, or ordinary status.
 pub(super) fn graphql_failure(
     errors: &[Value],
     status: u16,
@@ -445,6 +459,9 @@ pub(super) fn graphql_failure(
     );
     if errors.iter().all(|e| typed(e, "FORBIDDEN")) {
         return GitHubError::Refused { status, message };
+    }
+    if errors.iter().all(|e| typed(e, "NOT_FOUND")) {
+        return GitHubError::Unresolved { status, message };
     }
     GitHubError::Status {
         method: "POST",

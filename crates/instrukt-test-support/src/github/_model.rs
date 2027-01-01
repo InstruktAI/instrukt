@@ -140,6 +140,13 @@ impl State {
         }) else {
             return false;
         };
+        if repo.unresolved.iter().any(|number| {
+            repo.issues
+                .get(number)
+                .is_some_and(|issue| content == format!("I_{}", issue.id))
+        }) {
+            return false;
+        }
         repo.public
             || self
                 .active_token()
@@ -331,6 +338,8 @@ pub(super) struct Repo {
     pub(super) public: bool,
     next_number: u64,
     pub(super) issues: BTreeMap<u64, Issue>,
+    /// Issues GraphQL says do not exist, by number.
+    pub(super) unresolved: std::collections::BTreeSet<u64>,
     pub(super) comments: BTreeMap<u64, Comment>,
     pub(super) pull_comments: BTreeMap<u64, PullComment>,
     pub(super) labels: BTreeMap<String, Label>,
@@ -564,6 +573,7 @@ impl Repo {
             public: false,
             next_number: 0,
             issues: BTreeMap::new(),
+            unresolved: std::collections::BTreeSet::new(),
             comments: BTreeMap::new(),
             pull_comments: BTreeMap::new(),
             labels: BTreeMap::new(),
