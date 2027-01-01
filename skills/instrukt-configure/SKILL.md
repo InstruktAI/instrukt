@@ -129,7 +129,9 @@ Create each App with the permissions its work needs:
 - Project App: on repositories, read and write issues, and read contents, pull
   requests, checks and commit statuses; on the organization, read and write
   projects. Where instrukt creates company repositories, also read and write
-  repository administration.
+  repository administration. Where a company's agent proposes knowledge through
+  pull requests, the App its role selects, this one as shipped, also reads and
+  writes pull requests.
 - Author App: on repositories, read and write contents, pull requests and
   issues.
 - Reviewer App: on repositories, read and write pull requests, issues and

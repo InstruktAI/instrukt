@@ -67,7 +67,7 @@ operations use. GitHub adds `metadata: read` to each by itself.
 
 | App | Repository permissions | Organization permissions |
 | --- | --- | --- |
-| `project` | `issues: write`, `contents: read`, `pull_requests: read`, `checks: read`, `statuses: read`; also `administration: write` where instrukt creates company repositories | `organization_projects: write` |
+| `project` | `issues: write`, `contents: read`, `pull_requests: read`, `checks: read`, `statuses: read`; also `administration: write` where instrukt creates company repositories, and `pull_requests: write` where it opens knowledge proposals on them as this App, which the `company-agent` role selects as shipped | `organization_projects: write` |
 | `author` | `contents: write`, `pull_requests: write`, `issues: write` | |
 | `reviewer` | `pull_requests: write`, `issues: write`, `contents: read`, `statuses: write` | |
 
