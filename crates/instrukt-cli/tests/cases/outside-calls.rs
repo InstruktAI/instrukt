@@ -107,6 +107,7 @@ fn caller_charged(service: &Value, caller: &str) -> u64 {
 #[test]
 fn github_calls_report_exact_charged_uncharged_and_app_attribution() -> anyhow::Result<()> {
     let mut reviewed = Reviewed::opted_in();
+    reviewed.github.keep_tokens()?;
     let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse()?;
 
     // Tick 1: issues GitHub App credentials (<= 5 charged requests per
@@ -313,6 +314,7 @@ fn setup_ci_tracked(
     with_dependency: bool,
 ) -> anyhow::Result<(Tracked, String)> {
     let project = Tracked::integrating();
+    project.github.keep_tokens()?;
     if with_webhook {
         let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
         instrukt_core::config::set_secret(&home, "GH_HOOK", hooks::SECRET)?;

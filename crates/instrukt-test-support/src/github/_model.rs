@@ -87,6 +87,8 @@ pub(super) struct State {
     pub(super) auth_clock: std::path::PathBuf,
     pub(super) tokens: BTreeMap<String, Token>,
     pub(super) active_token: Option<String>,
+    /// Whether an App asking again for a credential that still lives gets it.
+    pub(super) keeps_tokens: bool,
     /// Each App's installation permissions a test set, by App id.
     pub(super) installation_permissions: BTreeMap<u64, Value>,
     /// The account type GitHub shows for a login a test named
@@ -117,6 +119,7 @@ impl State {
             auth_clock,
             tokens: BTreeMap::new(),
             active_token: None,
+            keeps_tokens: false,
             installation_permissions: BTreeMap::new(),
             accounts: BTreeMap::new(),
             org_installations: std::collections::BTreeSet::new(),

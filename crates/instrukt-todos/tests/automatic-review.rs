@@ -406,11 +406,12 @@ fn a_sweep_restores_a_review_status_that_lost_its_link() -> TestResult {
 #[test]
 fn a_sweep_over_an_unchanged_verdict_is_answered_from_validators() -> TestResult {
     let reviewed = Reviewed::new()?;
+    reviewed.github.keep_tokens()?;
     reviewed.record(Verdict::NeedsWork, 0)?;
     reviewed.wake(1, &between_sweeps())?;
     reviewed.wake(31, &sweep())?;
 
-    let wake = reviewed.wake(62, &sweep())?;
+    let wake = reviewed.wake(59, &sweep())?;
 
     for path in [reviewed.reviews_path(), reviewed.statuses_path()] {
         let answers: Vec<_> = wake

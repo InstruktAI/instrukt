@@ -22,7 +22,7 @@ use instrukt_outside::OrderedBudget;
 use instrukt_runner::events::CoreviewSurface;
 use instrukt_runner::interfaces::CoreviewFailure;
 use instrukt_runner::review::{PresenceAnswer, SessionPresence};
-use instrukt_runner::validators::{RequestValidators, surface_review_key};
+use instrukt_runner::validators::{CachedValidator, RequestValidators, surface_review_key};
 use instrukt_screening::{SafeOutcome, is_safe};
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -35,9 +35,9 @@ use crate::evidence::{Actor, BuildVerdict, StampFact};
 use crate::work::_apps::GitHubAccess;
 use crate::work::_github::{GitHub, GitHubError};
 use crate::work::_github_surfaces::{
-    CollaboratorRole, CommentKey, FetchedComment, ObservedSurface, ObservedSurfaceItem, ThreadRef,
-    compare_cursor_tuple, compare_entry_timestamps, cursor_at_changed, ensure_roles,
-    entry_timestamp, fetch_surface,
+    CollaboratorRole, CommentKey, FetchedComment, ObservedSurface, ObservedSurfaceItem,
+    SurfaceRead, ThreadRef, compare_cursor_tuple, compare_entry_timestamps, cursor_at_changed,
+    ensure_roles, entry_timestamp, fetch_surface,
 };
 use crate::work::_mentions::{
     ContextTrust, RawContextComment, SelectedContextWindow, WriterClass, classify_context_trust,
@@ -94,7 +94,7 @@ pub struct PendingCoreviewSurface {
     surface_kind: CoreviewSurface,
     validator_key: String,
     fetched_since: Option<String>,
-    candidate_etag: Option<String>,
+    candidate: Option<CachedValidator>,
     incomplete: bool,
     multi_page: bool,
     held_back: bool,
@@ -528,7 +528,7 @@ pub(crate) fn observe_pull_coreview(
     let mut gates_to_record: Vec<ReviewGateRecord> = Vec::new();
     let mut approvals_to_record: Vec<OwnerApprovalRecord> = Vec::new();
     let mut cursors_to_advance: Vec<(u64, String, String, String)> = Vec::new();
-    let mut validator_updates: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut validator_updates: BTreeMap<String, Option<CachedValidator>> = BTreeMap::new();
 
     for pull in pulls {
         if project_repo.holds(&pull.head)?
@@ -556,8 +556,8 @@ pub(crate) fn observe_pull_coreview(
                 )?,
                 None => None,
             };
-            let stored_etag = validators
-                .get_etag(project, &validator_key)
+            let kept = validators
+                .get(project, &validator_key)
                 .map_err(|err| refused(err.to_string()))?;
             let fetched_since = if surface_kind == CoreviewSurface::PrReviews {
                 None
@@ -569,11 +569,16 @@ pub(crate) fn observe_pull_coreview(
                 gh,
                 ObservedSurface::from_coreview(surface_kind),
                 pull.pull_number,
-                stored_etag.as_deref(),
+                kept.as_ref(),
                 fetched_since.as_deref(),
             ) {
-                Ok(None) => continue,
-                Ok(Some(res)) => res,
+                Ok(SurfaceRead::Unchanged { renewed }) => {
+                    if let Some(renewed) = renewed {
+                        validator_updates.insert(validator_key, Some(renewed));
+                    }
+                    continue;
+                }
+                Ok(SurfaceRead::Changed(res)) => res,
                 Err(err) => {
                     tracing::warn!(
                         event = "coreview_surface_fetch_failed",
@@ -863,12 +868,12 @@ pub(crate) fn observe_pull_coreview(
             if !saw_waking && !fetched.incomplete && !held_back && !fetched.multi_page {
                 let since_advanced = surface_kind != CoreviewSurface::PrReviews
                     && cursor_at_changed(&fetched_since, phase1_last_at.as_deref());
-                let put_etag = if since_advanced {
+                let put = if since_advanced {
                     None
                 } else {
-                    fetched.etag.clone()
+                    fetched.validator.clone()
                 };
-                validator_updates.insert(validator_key, put_etag);
+                validator_updates.insert(validator_key, put);
             } else {
                 validator_updates.insert(validator_key.clone(), None);
                 if saw_waking {
@@ -877,7 +882,7 @@ pub(crate) fn observe_pull_coreview(
                         surface_kind,
                         validator_key,
                         fetched_since,
-                        candidate_etag: fetched.etag,
+                        candidate: fetched.validator,
                         incomplete: fetched.incomplete,
                         multi_page: fetched.multi_page,
                         held_back,
@@ -908,9 +913,9 @@ pub(crate) fn observe_pull_coreview(
             for (pr, scope_key, key, at) in &cursors_to_advance {
                 _coreview_store::advance_input_cursor(tx, project, *pr, scope_key, key, at)?;
             }
-            for (key, etag) in &validator_updates {
-                match etag {
-                    Some(etag) => RequestValidators::put_etag_in_tx(tx, project, key, etag)
+            for (key, found) in &validator_updates {
+                match found {
+                    Some(found) => RequestValidators::put_in_tx(tx, project, key, found)
                         .map_err(|err| refused(err.to_string()))?,
                     None => RequestValidators::delete_in_tx(tx, project, key)
                         .map_err(|err| refused(err.to_string()))?,
@@ -935,11 +940,11 @@ pub fn confirm_coreview_handovers(
         return Ok(());
     }
     let mut cursors: Vec<(u64, String, String, String)> = Vec::new();
-    let mut etags: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut kept: BTreeMap<String, Option<CachedValidator>> = BTreeMap::new();
 
     for surface in pending_surfaces {
         if surface.incomplete {
-            etags.insert(surface.validator_key.clone(), None);
+            kept.insert(surface.validator_key.clone(), None);
             continue;
         }
         let mut last: Option<(String, String)> = None;
@@ -979,18 +984,18 @@ pub fn confirm_coreview_handovers(
                 last_at,
             ));
         }
-        let put_etag = if all_confirmed && !surface.multi_page {
+        let put = if all_confirmed && !surface.multi_page {
             let since_advanced = surface.surface_kind != CoreviewSurface::PrReviews
                 && cursor_at_changed(&surface.fetched_since, last_at.as_deref());
             if since_advanced {
                 None
             } else {
-                surface.candidate_etag.clone()
+                surface.candidate.clone()
             }
         } else {
             None
         };
-        etags.insert(surface.validator_key.clone(), put_etag);
+        kept.insert(surface.validator_key.clone(), put);
     }
 
     let mut db = _store::open(home)?;
@@ -998,9 +1003,9 @@ pub fn confirm_coreview_handovers(
         for (pr, scope_key, key, at) in &cursors {
             _coreview_store::advance_input_cursor(tx, project, *pr, scope_key, key, at)?;
         }
-        for (key, etag) in &etags {
-            match etag {
-                Some(etag) => RequestValidators::put_etag_in_tx(tx, project, key, etag)
+        for (key, found) in &kept {
+            match found {
+                Some(found) => RequestValidators::put_in_tx(tx, project, key, found)
                     .map_err(|err| refused(err.to_string()))?,
                 None => RequestValidators::delete_in_tx(tx, project, key)
                     .map_err(|err| refused(err.to_string()))?,
@@ -1280,7 +1285,7 @@ pub fn read_review_inputs(
                 )?,
                 None => None,
             };
-            let Some(mut fetched) = fetch_surface(
+            let SurfaceRead::Changed(mut fetched) = fetch_surface(
                 &gh,
                 ObservedSurface::from_coreview(surface_kind),
                 pull_request,

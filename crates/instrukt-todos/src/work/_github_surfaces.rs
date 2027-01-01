@@ -8,6 +8,7 @@ use std::fmt;
 use std::time::Instant;
 
 use instrukt_runner::events::CoreviewSurface;
+use instrukt_runner::validators::CachedValidator;
 use serde_json::{Value, json};
 
 use super::_github::{
@@ -928,9 +929,36 @@ pub(crate) struct ObservedSurfaceItem {
 pub(crate) struct SurfaceFetch {
     pub(crate) items: Vec<ObservedSurfaceItem>,
     pub(crate) raw_json: Vec<Value>,
-    pub(crate) etag: Option<String>,
+    /// What to keep once every item of this read is settled.
+    pub(crate) validator: Option<CachedValidator>,
     pub(crate) multi_page: bool,
     pub(crate) incomplete: bool,
+}
+
+/// What a conditional read of a surface found.
+pub(crate) enum SurfaceRead {
+    /// GitHub holds what it held when the validator was kept. `renewed` is the
+    /// validator to keep from now on, when GitHub answered with another.
+    Unchanged {
+        renewed: Option<CachedValidator>,
+    },
+    Changed(SurfaceFetch),
+}
+
+/// The validator to keep for an answer: its `ETag`, and a digest of the
+/// answer. GitHub's `ETag` covers the credential as well, so a renewed
+/// installation token is answered in full though nothing changed. The digest
+/// is how such an answer is recognised as the one already settled.
+pub(crate) fn validator_of(etag: String, answer: &impl serde::Serialize) -> CachedValidator {
+    let digest = serde_json::to_string(answer)
+        .map(|text| super::_model::digest_of(&text).as_str().to_owned())
+        .unwrap_or_default();
+    CachedValidator { etag, body: digest }
+}
+
+/// Whether `found` validates the same answer as `kept`.
+pub(crate) fn same_answer(kept: Option<&CachedValidator>, found: &CachedValidator) -> bool {
+    !found.body.is_empty() && kept.is_some_and(|kept| kept.body == found.body)
 }
 
 /// Shared conditional fetch + decoding + batched GraphQL `PullRequestReview.updatedAt`
@@ -939,9 +967,10 @@ pub(crate) fn fetch_surface(
     gh: &GitHub,
     surface: ObservedSurface,
     target_number: u64,
-    etag: Option<&str>,
+    kept: Option<&CachedValidator>,
     since: Option<&str>,
-) -> Result<Option<SurfaceFetch>, GitHubError> {
+) -> Result<SurfaceRead, GitHubError> {
+    let etag = kept.map(|kept| kept.etag.as_str());
     let response = match surface {
         ObservedSurface::IssueComments | ObservedSurface::PrIssueComments => {
             gh.list_issue_comments_conditional(target_number, etag, since)?
@@ -958,8 +987,14 @@ pub(crate) fn fetch_surface(
         incomplete,
     } = response
     else {
-        return Ok(None);
+        return Ok(SurfaceRead::Unchanged { renewed: None });
     };
+    let validator = etag.map(|etag| validator_of(etag, &items));
+    if let Some(found) = validator.as_ref().filter(|found| same_answer(kept, found)) {
+        return Ok(SurfaceRead::Unchanged {
+            renewed: Some(found.clone()),
+        });
+    }
     let mut parsed: Vec<ObservedSurfaceItem> = items
         .iter()
         .filter_map(|item| decode_surface_item(surface, target_number, item))
@@ -983,10 +1018,10 @@ pub(crate) fn fetch_surface(
             review.effective_at = max_timestamp(&review.created_at, updated_at);
         }
     }
-    Ok(Some(SurfaceFetch {
+    Ok(SurfaceRead::Changed(SurfaceFetch {
         items: parsed,
         raw_json: items,
-        etag,
+        validator,
         multi_page,
         incomplete,
     }))

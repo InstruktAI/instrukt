@@ -16,7 +16,7 @@ use instrukt_core::state_db::rusqlite::{OptionalExtension, Transaction, params};
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead};
 use instrukt_runner::state::{RunnerState, StateError};
 use instrukt_runner::validators::{
-    RequestValidators, surface_mention_key, surface_mention_surface_prefix,
+    CachedValidator, RequestValidators, surface_mention_key, surface_mention_surface_prefix,
     surface_mention_todo_prefix,
 };
 
@@ -49,9 +49,8 @@ pub(super) struct ValidatorOp {
     /// When `target_number` changed on a surface, prune older keys under this
     /// prefix (`surface:mention:<todo_id>:<surface_kind>:`) before updating.
     pub stale_prefix: Option<String>,
-    /// `Some(etag)` upserts guarded on live todo existence; `None` deletes the
-    /// key.
-    pub put_etag: Option<String>,
+    /// `Some` upserts guarded on live todo existence; `None` deletes the key.
+    pub put: Option<CachedValidator>,
 }
 
 /// Disjoint `scope_key` for per-surface monotonic polling watermarks.
@@ -90,7 +89,7 @@ pub(super) fn mention_todo_prefix(todo_id: &str) -> String {
     surface_mention_todo_prefix(todo_id)
 }
 
-fn map_runner_state_error(err: StateError) -> WorkError {
+pub(super) fn map_runner_state_error(err: StateError) -> WorkError {
     match err {
         StateError::Db(db) => WorkError::StateDb(db),
         StateError::Fs(fs) => WorkError::Fs(fs),
@@ -131,15 +130,15 @@ pub(super) fn load_cursor(
     ))
 }
 
-/// Lock-free WAL lookup of a surface's cached ETag in Runner's
+/// Lock-free WAL lookup of a surface's validator in Runner's
 /// `request_validators` home.
-pub(super) fn get_surface_etag(
+pub(super) fn get_surface_validator(
     home: &Home,
     project: &ProjectSlug,
     key: &str,
-) -> Result<Option<String>, WorkError> {
+) -> Result<Option<CachedValidator>, WorkError> {
     RequestValidators::new(RunnerState::new(home))
-        .get_etag(project, key)
+        .get(project, key)
         .map_err(map_runner_state_error)
 }
 
@@ -253,9 +252,9 @@ fn apply_validator_op_in_tx(
         RequestValidators::delete_prefix_in_tx(tx, project, prefix)
             .map_err(map_runner_state_error)?;
     }
-    match &op.put_etag {
-        Some(etag) if todo_exists_in_tx(tx, path, &op.todo_id)? => {
-            RequestValidators::put_etag_in_tx(tx, project, &op.key, etag)
+    match &op.put {
+        Some(kept) if todo_exists_in_tx(tx, path, &op.todo_id)? => {
+            RequestValidators::put_in_tx(tx, project, &op.key, kept)
                 .map_err(map_runner_state_error)?;
         }
         _ => {
@@ -489,7 +488,10 @@ mod tests {
                 todo_id: "t1".into(),
                 key: vkey.clone(),
                 stale_prefix: None,
-                put_etag: Some("\"e1\"".into()),
+                put: Some(CachedValidator {
+                    etag: "\"e1\"".into(),
+                    body: String::new(),
+                }),
             }],
         )
         .unwrap();
@@ -500,7 +502,10 @@ mod tests {
                 .is_none()
         );
         assert_eq!(
-            get_surface_etag(&home, &project, &vkey).unwrap().as_deref(),
+            get_surface_validator(&home, &project, &vkey)
+                .unwrap()
+                .map(|kept| kept.etag)
+                .as_deref(),
             Some("\"e1\"")
         );
     }

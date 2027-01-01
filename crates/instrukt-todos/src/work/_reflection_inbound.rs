@@ -5,9 +5,13 @@
 
 use instrukt_core::github::Bot;
 use instrukt_core::publication::EvalFingerprint;
+use instrukt_runner::state::RunnerState;
+use instrukt_runner::validators::{RequestValidators, surface_mention_key};
 use jiff::Timestamp;
 
 use super::_error::WorkError;
+use super::_github_surfaces::{same_answer, validator_of};
+use super::_mentions_db::map_runner_state_error;
 use super::_reflect;
 use super::_reflection_session::{ReflectionSession, Remote};
 use super::_store::{IssueRef, ReflectionLock};
@@ -61,6 +65,24 @@ impl ReflectionSession<'_> {
             }
         };
         let fresh_etag = read.etag.take();
+        let project = self.session.project.slug.clone();
+        let validators = RequestValidators::for_home(self.session.home());
+        let key = surface_mention_key(id.as_str(), "issue", fresh.number);
+        let found = fresh_etag.map(|etag| validator_of(etag, &fresh.issue));
+        let kept = validators
+            .get(&project, &key)
+            .map_err(map_runner_state_error)?;
+        if let Some(found) = found
+            .as_ref()
+            .filter(|found| same_answer(kept.as_ref(), found))
+        {
+            // The issue as it was last settled, under a renewed credential.
+            let now = self.session.now;
+            return self.session.amend(index, |r| {
+                r.refreshed_at = Some(now);
+                r.etag = Some(found.etag.clone());
+            });
+        }
         let events = self.answer_label_actions(index)?;
         let held = self.session.items[index].reflection.clone();
         let (events_page, events_last, events_outstanding) = match &events {
@@ -98,7 +120,8 @@ impl ReflectionSession<'_> {
             }
         }
         self.restore_output_labels(index, &fresh.issue, defer_bidirectional_labels)?;
-        let etag = (!events_outstanding).then_some(fresh_etag).flatten();
+        let settled = found.filter(|_| !events_outstanding);
+        let etag = settled.as_ref().map(|found| found.etag.clone());
         tracing::debug!(
             event = "work_issue_read",
             project = %self.session.project.slug,
@@ -113,7 +136,14 @@ impl ReflectionSession<'_> {
             r.events_page = events_page;
             r.events_last = events_last;
             r.etag.clone_from(&etag);
-        })
+        })?;
+        // After the position: what is kept here says the events are read.
+        RunnerState::new(self.session.home())
+            .write(|tx| match &settled {
+                Some(found) => RequestValidators::put_in_tx(tx, &project, &key, found),
+                None => RequestValidators::delete_in_tx(tx, &project, &key),
+            })
+            .map_err(map_runner_state_error)
     }
 
     /// Marks item `index` pending when `snapshot`, its issue as just read,

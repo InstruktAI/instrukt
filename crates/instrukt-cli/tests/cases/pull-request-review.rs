@@ -1008,6 +1008,7 @@ fn a_change_github_announces_is_acted_on_before_the_sweep_and_reads_only_what_it
 #[test]
 fn sweep_reads_open_listing_and_eligible_coreview_conditionally_with_zero_charged_304() {
     let mut project = Reviewed::opted_in();
+    project.github.keep_tokens().unwrap();
     project.push("feature", "one.txt");
     project.open("feature", false);
 

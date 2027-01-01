@@ -65,6 +65,12 @@ Cost under `sdlc/policy/outside-call-cost`:
   query is charged.
 - **At a sweep:** the same reads for every live item in this computer's
   record.
+- **At the first sweep under a renewed credential:** each of those reads is
+  charged once. GitHub's `ETag` covers the credential as well as the answer,
+  and an installation token lives an hour, so a validator kept under the
+  previous token is answered in full though nothing changed. Such an answer is
+  recognised by its digest as the one already settled, and nothing is read
+  behind it: no label events and no update moments.
 - **Growth:** both grow linearly with the number of live items and their
   pages.
 - **Fallback:** a declared sweep of every *s* minutes costs those reads

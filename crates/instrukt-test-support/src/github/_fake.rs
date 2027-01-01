@@ -409,6 +409,14 @@ impl FakeGitHub {
             .unwrap_or_default())
     }
 
+    /// Hands an App the credential it was issued before while that one lives,
+    /// where separate processes of a test stand for one runner service: the
+    /// service keeps its credential, while GitHub issues each process its own.
+    pub fn keep_tokens(&self) -> Result<&Self> {
+        self.lock()?.keeps_tokens = true;
+        Ok(self)
+    }
+
     /// Whether GraphQL answers that issue `number` of `repo` does not exist,
     /// as it does where the App's sight of it ends.
     pub fn set_issue_unresolved(&self, repo: &str, number: u64, unresolved: bool) -> Result<()> {

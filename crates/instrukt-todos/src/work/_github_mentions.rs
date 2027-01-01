@@ -18,13 +18,14 @@ use instrukt_runner::interfaces::{
     MentionStanding, MentionStandingMap, PendingGitHubMention,
 };
 use instrukt_runner::state::StateError;
+use instrukt_runner::validators::CachedValidator;
 use instrukt_screening::{SafeOutcome, is_safe};
 use serde_json::{Value, json};
 
 use super::_error::WorkError;
 use super::_github::{GitHub, GitHubError};
 use super::_github_surfaces::{
-    CollaboratorRole, CommentKey, ObservedSurface, ObservedSurfaceItem, SurfaceFetch,
+    CollaboratorRole, CommentKey, ObservedSurface, ObservedSurfaceItem, SurfaceFetch, SurfaceRead,
     compare_cursor_tuple, compare_entry_timestamps, cursor_at_changed, ensure_roles,
     entry_timestamp, fetch_surface,
 };
@@ -67,7 +68,7 @@ pub(super) struct PendingSurfaceState {
     pub(super) target_number: u64,
     pub(super) validator_key: String,
     pub(super) fetched_since: Option<String>,
-    pub(super) candidate_etag: Option<String>,
+    pub(super) candidate: Option<CachedValidator>,
     pub(super) incomplete: bool,
     pub(super) multi_page: bool,
     pub(super) held_back: bool,
@@ -314,10 +315,10 @@ pub(super) fn collect_and_handle_phase1(
             let active_cursor = if target_changed { None } else { stored_cursor };
             let stale_prefix =
                 target_changed.then(|| mention_surface_prefix(&todo_id, surface_kind));
-            let stored_etag = if target_changed {
+            let kept = if target_changed {
                 None
             } else {
-                _mentions_db::get_surface_etag(&home, &project_slug, &validator_key)?
+                _mentions_db::get_surface_validator(&home, &project_slug, &validator_key)?
             };
             let fetched_since = if !surface.supports_since() {
                 None
@@ -333,19 +334,29 @@ pub(super) fn collect_and_handle_phase1(
                     gh,
                     surface,
                     target_number,
-                    stored_etag.as_deref(),
+                    kept.as_ref(),
                     fetched_since.as_deref(),
                 )
             };
             let SurfaceFetch {
                 mut items,
                 raw_json,
-                etag: candidate_etag,
+                validator: candidate,
                 multi_page,
                 incomplete,
             } = match fetched {
-                Ok(None) => continue,
-                Ok(Some(res)) => res,
+                Ok(SurfaceRead::Unchanged { renewed }) => {
+                    if let Some(renewed) = renewed {
+                        phase1_validators.push(ValidatorOp {
+                            todo_id: todo_id.clone(),
+                            key: validator_key,
+                            stale_prefix,
+                            put: Some(renewed),
+                        });
+                    }
+                    continue;
+                }
+                Ok(SurfaceRead::Changed(res)) => res,
                 Err(err) => {
                     pass.note(err);
                     // Fail closed on GraphQL/REST failure: clear any stale ETag
@@ -354,7 +365,7 @@ pub(super) fn collect_and_handle_phase1(
                         todo_id: todo_id.clone(),
                         key: validator_key,
                         stale_prefix,
-                        put_etag: None,
+                        put: None,
                     });
                     continue;
                 }
@@ -604,23 +615,23 @@ pub(super) fn collect_and_handle_phase1(
             if !saw_waking && !incomplete && !held_back && !multi_page {
                 let since_advanced = surface_kind != "pr_reviews"
                     && cursor_at_changed(&fetched_since, phase1_last_at.as_deref());
-                let put_etag = if since_advanced {
+                let put = if since_advanced {
                     None
                 } else {
-                    candidate_etag.clone()
+                    candidate.clone()
                 };
                 phase1_validators.push(ValidatorOp {
                     todo_id: todo_id.clone(),
                     key: validator_key,
                     stale_prefix,
-                    put_etag,
+                    put,
                 });
             } else {
                 phase1_validators.push(ValidatorOp {
                     todo_id: todo_id.clone(),
                     key: validator_key.clone(),
                     stale_prefix,
-                    put_etag: None,
+                    put: None,
                 });
                 if saw_waking {
                     batch.waking_surfaces.push(PendingSurfaceState {
@@ -629,7 +640,7 @@ pub(super) fn collect_and_handle_phase1(
                         target_number,
                         validator_key,
                         fetched_since,
-                        candidate_etag,
+                        candidate,
                         incomplete,
                         multi_page,
                         held_back,
@@ -819,7 +830,7 @@ fn finalize_pending_surface(
                 todo_id: surface.todo_id.clone(),
                 key: surface.validator_key.clone(),
                 stale_prefix: None,
-                put_etag: None,
+                put: None,
             },
         );
     }
@@ -865,8 +876,8 @@ fn finalize_pending_surface(
     let all_terminal = !surface.held_back && !surface.multi_page && !stopped_on_unconfirmed;
     let since_advanced = surface.surface_kind != "pr_reviews"
         && cursor_at_changed(&surface.fetched_since, last_at.as_deref());
-    let put_etag = if all_terminal && !since_advanced {
-        surface.candidate_etag.clone()
+    let put = if all_terminal && !since_advanced {
+        surface.candidate.clone()
     } else {
         None
     };
@@ -874,7 +885,7 @@ fn finalize_pending_surface(
         todo_id: surface.todo_id.clone(),
         key: surface.validator_key.clone(),
         stale_prefix: None,
-        put_etag,
+        put,
     };
     (cursor, validator)
 }
@@ -1278,7 +1289,10 @@ mod tests {
             target_number: 7,
             validator_key: mention_validator_key("t1", surface_kind, 7),
             fetched_since: fetched_since.map(str::to_owned),
-            candidate_etag: Some("\"etag-new\"".into()),
+            candidate: Some(CachedValidator {
+                etag: "\"etag-new\"".into(),
+                body: "digest".into(),
+            }),
             incomplete,
             multi_page: false,
             held_back: false,
@@ -1300,7 +1314,7 @@ mod tests {
         let (cursor_deferred, val_deferred) =
             finalize_pending_surface(&make_surface("pr_reviews", None, false), &BTreeSet::new());
         assert_eq!(cursor_deferred, None);
-        assert_eq!(val_deferred.put_etag, None);
+        assert_eq!(val_deferred.put, None);
 
         // 2. When waking C1 confirms, cursor advances contiguously past trailing C2,
         //    and `pr_reviews` persists its ETag (`since` is not part of its URL).
@@ -1314,7 +1328,10 @@ mod tests {
                 .map(|c| c.last_comment_key.as_str()),
             Some("pr-review:11")
         );
-        assert_eq!(val_confirmed.put_etag.as_deref(), Some("\"etag-new\""));
+        assert_eq!(
+            val_confirmed.put.as_ref().map(|kept| kept.etag.as_str()),
+            Some("\"etag-new\"")
+        );
 
         // 3. On a `since`-capable surface whose `last_comment_at` advanced past `fetched_since`,
         //    ETag is deleted (`None`) so the next tick's new `?since=` URL never reuses an old ETag.
@@ -1330,12 +1347,12 @@ mod tests {
             &ic_confirmed,
         );
         assert!(ic_cursor.is_some());
-        assert_eq!(ic_val.put_etag, None);
+        assert_eq!(ic_val.put, None);
 
         // 4. `incomplete == true` never advances cursor and never persists ETag.
         let (inc_cursor, inc_val) =
             finalize_pending_surface(&make_surface("pr_reviews", None, true), &confirmed);
         assert_eq!(inc_cursor, None);
-        assert_eq!(inc_val.put_etag, None);
+        assert_eq!(inc_val.put, None);
     }
 }

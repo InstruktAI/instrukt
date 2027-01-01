@@ -20,6 +20,8 @@ mod native_issue;
 mod pulls;
 #[path = "support/reflecting.rs"]
 mod reflecting;
+#[path = "github-record/sweep.rs"]
+mod sweep;
 
 use computer::{Computer, EVERY_TYPE, REPOSITORY, answer, slug};
 use instrukt_core::ids::CommitSha;

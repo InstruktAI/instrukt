@@ -253,7 +253,13 @@ pub(super) fn serve(
     });
     let mut status = reply.status;
     if method == "GET" && status == 200 {
-        let etag = etag_of(payload.as_ref().map_or(&[][..], |(b, _)| b.as_slice()));
+        // GitHub's validator covers the credential as well as the answer: one
+        // kept from an earlier token never matches, whatever the content.
+        let mut validated = token
+            .as_ref()
+            .map_or_else(Vec::new, |(_, token)| token.clone().into_bytes());
+        validated.extend_from_slice(payload.as_ref().map_or(&[][..], |(b, _)| b.as_slice()));
+        let etag = etag_of(&validated);
         if headers
             .get("if-none-match")
             .is_some_and(|given| given.split(',').any(|tag| same_etag(tag, &etag)))

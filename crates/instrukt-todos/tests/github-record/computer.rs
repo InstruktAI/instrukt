@@ -27,7 +27,7 @@ pub const EVERY_TYPE: &[&str] = &["Feature", "Change", "Bug", "Task"];
 
 pub struct Computer {
     fixture: Fixture,
-    now: Mutex<Timestamp>,
+    now: Arc<Mutex<Timestamp>>,
     meter: instrukt_outside::CallMeter,
 }
 
@@ -63,7 +63,7 @@ impl Computer {
         fixture.github.set_issue_types(REPOSITORY, types).unwrap();
         Self {
             fixture,
-            now: Mutex::new("2030-01-10T12:00:00Z".parse().unwrap()),
+            now: Arc::new(Mutex::new("2030-01-10T12:00:00Z".parse().unwrap())),
             meter: instrukt_outside::CallMeter::new(),
         }
     }
@@ -99,6 +99,31 @@ impl Computer {
             home.clone(),
             self.meter.clone(),
         )))
+    }
+
+    /// The runner service of this computer: one process, which keeps what it
+    /// was issued across its passes.
+    pub fn service(&self) -> Work {
+        let now = self.now.clone();
+        Work::new(
+            self.home().clone(),
+            Env::default(),
+            Arc::new(move || *now.lock().unwrap()),
+            instrukt_runtime::RuntimeRegistry::default(),
+        )
+        .with_github(Arc::new(GitHubAccess::with_meter(
+            self.home().clone(),
+            self.meter.clone(),
+        )))
+    }
+
+    /// The sweep of `service` after `minutes`; its requests.
+    pub fn sweep_of(&self, service: &Work, minutes: i64) -> Vec<RecordedRequest> {
+        *self.now.lock().unwrap() += SignedDuration::from_mins(minutes);
+        github::sync_auth_clock(self.home().user_home(), Some(&self.now().to_string())).unwrap();
+        let before = self.github().requests().unwrap().len();
+        pass(service, self.project(), &ReflectionScope::Sweep).unwrap();
+        self.github().requests().unwrap().split_off(before)
     }
 
     /// A minute passes.

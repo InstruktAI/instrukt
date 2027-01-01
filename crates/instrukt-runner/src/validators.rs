@@ -102,6 +102,17 @@ impl RequestValidators {
         upsert_in_tx(tx, project, key, etag, "")
     }
 
+    /// Upserts one validator with what is kept beside it, inside an active
+    /// `state/writer.lock` transaction when absent or changed.
+    pub fn put_in_tx(
+        tx: &Transaction<'_>,
+        project: &ProjectSlug,
+        key: &str,
+        kept: &CachedValidator,
+    ) -> Result<(), StateError> {
+        upsert_in_tx(tx, project, key, &kept.etag, &kept.body)
+    }
+
     /// Deletes one `(project, key)` validator row inside an active transaction.
     pub fn delete_in_tx(
         tx: &Transaction<'_>,

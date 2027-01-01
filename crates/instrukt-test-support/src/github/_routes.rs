@@ -95,6 +95,19 @@ pub(super) fn route(
                 .map(str::to_owned)
                 .collect()
         });
+        let now = auth_time(&state.auth_clock)?;
+        if state.keeps_tokens
+            && let Some((token, issued)) = state.tokens.iter().find(|(_, issued)| {
+                issued.app == id
+                    && issued.expires > now
+                    && issued.permissions == input["permissions"]
+                    && issued.repositories == repositories
+            })
+        {
+            return Ok(Reply::created(
+                json!({"token":token,"expires_at":issued.expires.to_string(),"permissions":input["permissions"]}),
+            ));
+        }
         state.tokens.insert(
             token.clone(),
             Token {

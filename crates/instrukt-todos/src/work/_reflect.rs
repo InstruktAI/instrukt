@@ -24,6 +24,7 @@ use crate::evidence::{StampFact, TodoStatus};
 /// kept on `reflection.etag` once every `on-hold` label action and output-label
 /// check has settled.
 pub(crate) struct IssueRead {
+    pub number: u64,
     pub issue: Value,
 }
 
@@ -54,7 +55,10 @@ pub(crate) fn read_issue(
         Err(err) => return Err(err),
     };
     reflection.etag = etag;
-    Ok(Some(IssueRead { issue: body }))
+    Ok(Some(IssueRead {
+        number: issue.number,
+        issue: body,
+    }))
 }
 
 /// The events of `issue` from the stored position on, as (page, event)
