@@ -9,9 +9,11 @@ runtimes:
       already configured together, prefer this conversation's task folder.
       Check `t3_project_read` for the project's tracked folders and leave
       that shared selection unchanged. Confirm each requested worktree's
-      repository, branch and base after handoff. Read each checkout's own
-      instructions and handle its checks, commit, review and submission
-      separately. Give shared reviewers the intended worktree coordinates.
+      repository, branch and base after handoff. Apply each checkout's
+      governing instructions. Retrieve them only if they are missing,
+      incomplete or stale in context. Handle each checkout's checks, commit,
+      review and submission separately. Give shared reviewers the intended
+      worktree coordinates.
       Work outside the workspace follows the cross-project dispatch route.
       For an unattached conversation, call
       t3_worktree_handoff with branch, baseRef, startFromOrigin,

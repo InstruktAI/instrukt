@@ -28,14 +28,19 @@ lifecycle contract.
 1. Resolve the project and assignment from the work record or explicit brief.
    Follow the existing session binding for a todo and role; do not infer
    identity from similar briefs or target another environment.
-2. For each required runtime action, use its configured value below. The selected runtime entry
-   supplies a native instruction or an instrukt route for a missing native
-   counterpart. Write the brief as the reality wanted from its role (a review
-   assignment carries coordinates and widening source pointers only). A
-   role-governed round is reserved, bound and routed as that role's procedure
-   gives it. When starting fresh, delegate using the selected runtime
-   instruction below and bind the recorded placement, not an incidental shell
-   cwd.
+2. For each required runtime action, use its configured value below. The
+   selected runtime entry supplies a native instruction or an instrukt route
+   for a missing native counterpart.
+
+   Write the brief for the recipient's role. Assume the recipient already
+   has the instructions supplied by its role and checkout. Add only the
+   intent, constraints, evidence and responsibilities specific to this
+   assignment (`general/principle/priming`). A review assignment carries
+   only coordinates and any widening source pointers.
+
+   Reserve, bind and route a role-governed round as its procedure directs.
+   When starting fresh, delegate using the selected runtime instruction
+   below and bind the recorded placement, not an incidental shell cwd.
 
    <!-- @config: runtime.dispatch -->
 

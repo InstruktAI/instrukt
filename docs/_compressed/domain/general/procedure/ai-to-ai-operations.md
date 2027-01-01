@@ -1,10 +1,12 @@
 ---
-source_sha256: 05ecba07907cc3dd7294a8664375b825845083d9cdf6be66d717940787c7b9a3
-model: claude-fable-5-2
+source_sha256: ac328bf78319e0315f9b5a7d678092d2395fe440b3216f3c15e5c4fefc92766f
+model: gpt-6.3-astra
 ---
 - preconditions = established task/mandate/project; configured runtime addresses session on this computer; role-governed dispatch follows own procedure, no alternative workflow/wider mandate.
 1. MUST resolve project/assignment from record or explicit brief; follow existing todo-role session binding, NEVER infer from similar briefs or target another environment.
-2. MUST use configured runtime action (native instruction | instrukt missing-native route); brief describes wanted reality; review brief coordinates/widening source pointers only; role-governed round reserved, bound and routed as that role's procedure gives it; fresh bind recorded placement not incidental cwd.
+2. MUST use configured runtime action (native instruction | instrukt missing-native route).
+- MUST brief for recipient's role, assume role and checkout instructions already held, add only assignment-specific intent, constraints, evidence and responsibilities (`general/principle/priming`). Review brief = coordinates and any widening source pointers only.
+- MUST reserve, bind and route role-governed round per its procedure. Fresh start -> delegate via selected runtime instruction and bind recorded placement, not incidental shell cwd.
 <!-- @config: runtime.dispatch -->
 - MUST use separately addressed conversation route when assignment requires:
 <!-- @config: runtime.start_thread -->
