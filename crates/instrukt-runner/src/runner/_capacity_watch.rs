@@ -329,7 +329,11 @@ impl Recorder {
                             session = %ended.session,
                             %reason
                         );
-                        DeliveryOutcome::Confirmed
+                        // Retain pending rather than discarding as confirmed: if the
+                        // project was unpublished or became a company repo, the next
+                        // retry drops it; if keeper changed to another home, retry
+                        // routes it there.
+                        DeliveryOutcome::RetainPending
                     }
                     AdhocTurnReply::Pending => DeliveryOutcome::RetainPending,
                 }

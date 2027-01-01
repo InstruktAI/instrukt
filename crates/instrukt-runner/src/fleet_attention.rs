@@ -567,6 +567,43 @@ pub(crate) fn classify_session_ownership(
     SessionOwnership::AdHoc
 }
 
+/// Whether this computer is the authoritative home of `project` for ad hoc
+/// turn-ending attention (`build-computers`, "Taking part"). Uses work's
+/// `project_keeper` when wired so a build computer that is itself the project's
+/// home before its first todo is admitted; returns `Err` when home cannot be
+/// decided yet so the caller retains the turn as `Pending`.
+fn serves_project_as_home(
+    home: &Home,
+    build_computer: bool,
+    project: &ProjectSlug,
+    work: Option<&dyn SessionBindings>,
+) -> Result<bool, String> {
+    use instrukt_core::todo_lists::Keeper;
+    if let Some(bindings) = work {
+        return match bindings.project_keeper(project) {
+            Ok(Keeper::Here) => Ok(true),
+            Ok(Keeper::At(_)) => Ok(false),
+            Err(error) => Err(error.to_string()),
+        };
+    }
+    if !build_computer {
+        return Ok(true);
+    }
+    match instrukt_core::todo_lists::known(home, project).map_err(|e| e.to_string())? {
+        Some(Keeper::Here) => Ok(true),
+        Some(Keeper::At(_)) => Ok(false),
+        None => {
+            if instrukt_core::todo_lists::has_todos(home, project).map_err(|e| e.to_string())? {
+                Ok(true)
+            } else {
+                Err(format!(
+                    "home of `{project}` is undecided without work port"
+                ))
+            }
+        }
+    }
+}
+
 /// Verifies project home authority and session ownership on `home`, then
 /// appends and announces `runner.attention.adhoc_turn_ended` for an eligible
 /// ad hoc turn ending (`fleet-attention`).
@@ -652,7 +689,12 @@ pub(crate) fn record_adhoc_turn_ended(
         };
     }
     let build_computer = config.runner_build_computer().unwrap_or(true);
-    match instrukt_core::todo_lists::served_here(home, build_computer, &notice.project) {
+    match serves_project_as_home(
+        home,
+        build_computer,
+        &notice.project,
+        wiring.work.as_ref().map(|w| w.bindings.as_ref()),
+    ) {
         Ok(true) => {}
         Ok(false) => {
             return AdhocTurnReply::Refused {
@@ -1460,5 +1502,150 @@ mod tests {
             AdhocTurnReply::Refused { .. }
         ));
         assert_eq!(logged(&home), ["runner.attention.adhoc_turn_ended"]);
+    }
+
+    #[test]
+    fn build_computer_as_project_home_is_admitted_before_first_todo_and_undecided_stays_pending() {
+        use instrukt_core::todo_lists::Keeper;
+
+        struct StubKeeper(Result<Keeper, &'static str>);
+        impl SessionBindings for StubKeeper {
+            fn release_unstarted(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &TodoSlug,
+                _: &str,
+            ) -> Result<(), WorkInterfaceError> {
+                unreachable!()
+            }
+            fn reserve_dispatch(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &TodoSlug,
+                _: &RoleName,
+                _: &crate::interfaces::Lane,
+            ) -> Result<crate::interfaces::DispatchReservation, WorkInterfaceError> {
+                unreachable!()
+            }
+            fn session_binding(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &TodoSlug,
+                _: &RoleName,
+            ) -> Result<Option<crate::interfaces::SessionBinding>, WorkInterfaceError> {
+                unreachable!()
+            }
+            fn session_owner(
+                &self,
+                _: &SessionRef,
+            ) -> Result<Option<crate::interfaces::SessionOwner>, WorkInterfaceError> {
+                unreachable!()
+            }
+            fn role_sessions(
+                &self,
+            ) -> Result<Vec<crate::interfaces::RoleSession>, WorkInterfaceError> {
+                unreachable!()
+            }
+            fn check_dispatch_replacement(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &str,
+                _: &SessionRef,
+            ) -> Result<(), WorkInterfaceError> {
+                unreachable!()
+            }
+            fn replace_dispatch(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &crate::interfaces::SessionBinding,
+                _: &SessionRef,
+                _: &mut dyn FnMut(&Transaction<'_>) -> Result<(), StateError>,
+            ) -> Result<(), WorkInterfaceError> {
+                unreachable!()
+            }
+            fn record_dispatch(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &TodoSlug,
+                _: &crate::interfaces::AcceptedDispatch,
+            ) -> Result<(), WorkInterfaceError> {
+                unreachable!()
+            }
+            fn reserve_task_run(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &TodoSlug,
+                _: &crate::interfaces::TaskRunReservationRequest,
+            ) -> Result<crate::interfaces::ReservedTaskRun, WorkInterfaceError> {
+                unreachable!()
+            }
+            fn cancel_unsent_task_run(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &TodoSlug,
+                _: &str,
+                _: &str,
+            ) -> Result<bool, WorkInterfaceError> {
+                unreachable!()
+            }
+            fn active_task_bindings(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+            ) -> Result<Vec<crate::interfaces::ActiveTaskBinding>, WorkInterfaceError> {
+                unreachable!()
+            }
+            fn active_session_binding(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &TodoSlug,
+                _: &SessionRef,
+            ) -> Result<Option<crate::interfaces::ActiveSessionBinding>, WorkInterfaceError>
+            {
+                unreachable!()
+            }
+            fn owns_session(&self, _: &SessionRef) -> Result<bool, WorkInterfaceError> {
+                Ok(false)
+            }
+            fn project_keeper(&self, _: &ProjectSlug) -> Result<Keeper, WorkInterfaceError> {
+                match &self.0 {
+                    Ok(keeper) => Ok(keeper.clone()),
+                    Err(reason) => Err(WorkInterfaceError::Refused {
+                        reason: (*reason).into(),
+                    }),
+                }
+            }
+        }
+
+        let (_dir, home) = home();
+        let project = slug("demo");
+        // Build computer with no todos and no remembered keeper row:
+        // when Work::keeper answers Here, this computer serves the project as home.
+        assert_eq!(
+            serves_project_as_home(&home, true, &project, Some(&StubKeeper(Ok(Keeper::Here)))),
+            Ok(true)
+        );
+        // When Work::keeper answers At(other), this computer does not serve it.
+        let other = MachineId::parse("bbbbbbbbbbbbbbbb").unwrap();
+        assert_eq!(
+            serves_project_as_home(
+                &home,
+                true,
+                &project,
+                Some(&StubKeeper(Ok(Keeper::At(other))))
+            ),
+            Ok(false)
+        );
+        // When Work::keeper cannot decide (home unreachable), stays Pending (Err), never Refused.
+        assert!(
+            serves_project_as_home(
+                &home,
+                true,
+                &project,
+                Some(&StubKeeper(Err("home computer unreachable")))
+            )
+            .is_err()
+        );
+        // Without a work port on a build computer with no todos or remembered keeper, undecided.
+        assert!(serves_project_as_home(&home, true, &project, None).is_err());
     }
 }
