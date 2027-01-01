@@ -2,8 +2,10 @@
 
 use std::path::Path;
 
+use instrukt_connector::{Declaration, Field, Rule, Transport};
 use instrukt_core::config::{
     COMPANY_SCHEMA_VERSION, GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION,
+    install_connector_declarations,
 };
 use instrukt_core::docs::{FindingCode, NoticeCode, Validation, ValidationRequest, validate};
 use instrukt_core::fsx;
@@ -297,9 +299,38 @@ fn procedure_doc(front: &str, reads: &str) -> String {
     )
 }
 
+fn install_connector_fixture() {
+    static SLACK_DECL: Declaration = Declaration {
+        key: "slack",
+        transport: Transport::Connection,
+        message_chars: 12_000,
+        setup: "Create the Slack app.",
+        manifest: None,
+        fields: &[
+            Field {
+                name: "app_token",
+                rule: Rule::SecretReference {
+                    required: true,
+                    source: "Slack app token",
+                },
+            },
+            Field {
+                name: "bot_token",
+                rule: Rule::SecretReference {
+                    required: true,
+                    source: "Slack bot token",
+                },
+            },
+        ],
+    };
+    static DECLS: [&Declaration; 1] = [&SLACK_DECL];
+    install_connector_declarations(&DECLS);
+}
+
 #[test]
 fn company_configured_project_procedures_are_excluded_from_unreferenced_notices()
 -> Result<(), Box<dyn std::error::Error>> {
+    install_connector_fixture();
     let repo = fsx::temp_dir(&tempfile::Builder::new())?;
     let user_home = fsx::temp_dir(&tempfile::Builder::new())?;
     let home = Home::at_user_home(user_home.path().to_path_buf());
@@ -378,6 +409,63 @@ helpdesk:
         unreferenced,
         [
             Path::new("docs/project/concept/orphan-concept.md"),
+            Path::new("docs/project/procedure/orphan-proc.md"),
+        ]
+    );
+
+    // Non-procedure canonical IDs in helpdesk or connector selectors never
+    // silence unreferenced notices for ordinary concepts or policies.
+    write(
+        root,
+        "docs/project/policy/orphan-policy.md",
+        "---\ndescription: Orphan policy.\nvisibility: local\n---\n# Orphan Policy — Policy\n\n## Rules\n\n## Rationale\n\n## Scope\n\n## Enforcement\n\n## Exceptions\n",
+    )?;
+    write(
+        root,
+        "company.yaml",
+        &format!(
+            r#"schema_version: {COMPANY_SCHEMA_VERSION}
+company: acme
+procedures:
+  ask-about-the-day:
+    procedure: project/company-acme/procedure/ask-about-the-day
+    schedule: '0 19 * * *'
+    catch_up: skip
+  on-invoice:
+    procedure: project/company-acme/procedure/on-invoice
+    subscriptions: ['erpnext.invoice.*']
+    enabled: false
+connectors:
+  public-slack:
+    kind: slack
+    handle: '@help'
+    admit: public_visitors
+    app_token: '${{SLACK_APP}}'
+    bot_token: '${{SLACK_BOT}}'
+    procedure: project/company-acme/policy/orphan-policy
+helpdesk:
+  procedure: project/company-acme/concept/orphan-concept
+"#
+        ),
+    )?;
+    let non_procedure_targets = inspect(root, &home)?;
+    assert!(
+        non_procedure_targets.findings.is_empty(),
+        "{:?}",
+        non_procedure_targets.findings
+    );
+    let non_procedure_unreferenced: Vec<&Path> = non_procedure_targets
+        .notices
+        .iter()
+        .filter(|n| n.code == NoticeCode::UnreferencedSnippet)
+        .map(|n| n.path.as_path())
+        .collect();
+    assert_eq!(
+        non_procedure_unreferenced,
+        [
+            Path::new("docs/project/concept/orphan-concept.md"),
+            Path::new("docs/project/policy/orphan-policy.md"),
+            Path::new("docs/project/procedure/custom-desk.md"),
             Path::new("docs/project/procedure/orphan-proc.md"),
         ]
     );

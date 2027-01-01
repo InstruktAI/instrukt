@@ -270,6 +270,7 @@ pub(crate) fn company_referenced_procedures(
             }
         }
     }
+    referenced.retain(|id| id.taxonomy() == Some("procedure"));
     Ok(referenced)
 }
 
@@ -487,6 +488,33 @@ email_responders:
             dir.join(COMPANY_DOCUMENT),
             format!(
                 "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nemail_responders:\n  broken:\n    unknown_key: true\n    procedure: project/company-acme/procedure/mail-author\n"
+            ),
+        )
+        .unwrap();
+        assert!(
+            company_referenced_procedures(&home, &dir, &acme())
+                .unwrap()
+                .is_empty()
+        );
+
+        // Valid non-procedure canonical IDs in helpdesk or connector selectors
+        // are not procedures and must not be returned.
+        std::fs::write(
+            dir.join(COMPANY_DOCUMENT),
+            format!(
+                r#"schema_version: {COMPANY_SCHEMA_VERSION}
+company: acme
+connectors:
+  public-slack:
+    kind: slack
+    handle: '@help'
+    admit: public_visitors
+    app_token: '${{SLACK_APP}}'
+    bot_token: '${{SLACK_BOT}}'
+    procedure: project/company-acme/policy/orphan-policy
+helpdesk:
+  procedure: project/company-acme/concept/orphan-concept
+"#
             ),
         )
         .unwrap();
