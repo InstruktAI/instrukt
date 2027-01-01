@@ -245,7 +245,7 @@ other than `304 Not Modified`:
 | Candidate CI | no call once it has its result; while awaited, the reads of its next column each round, uncharged | the candidate's status and check-run pages, one canonical branch read, every page of active rules for that branch and one lookup per distinct App needed to verify a required status's source | the same reads for the one active candidate, with branch requirements and each needed App read once per round |
 | Canonical CI | no call once its checks have finished; while awaited, the reads of its next column each round, uncharged | status pages and *p* check-run pages for the canonical head | the same reads for that one commit |
 | Dependency-update observation | the shared open pull-request listing each round, uncharged | status pages and *p* check-run pages for the named dependency-update head, plus the shared conditional open pull-request listing (1 request per 100 open PRs, shared with automatic review when enabled and skipped when no selected dependency branch exists) | the same reads for each selected dependency-update head (linear in their number) plus one shared conditional open pull-request listing (ceil(open PRs / 100)) |
-| Automatic review's open pull requests | no call | as `project/instrukt/spec/feature/runner/pull-request-review` (Observation) states | as there |
+| Automatic review's open pull requests | the shared open pull-request listing each round, uncharged | as `project/instrukt/spec/feature/runner/pull-request-review` (Observation) states | as there |
 | Todo reflection | no call | as `project/instrukt/spec/feature/work/github-record` (Reading GitHub) states | as there |
 
 Reading the canonical branch's rules requires repository metadata read

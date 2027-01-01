@@ -1363,6 +1363,12 @@ impl ProjectOwedSources {
             && !self.listing_refused
     }
 
+    /// Notes a CI read that failed. A refusal stands until the next sweep:
+    /// a later failure that passes by itself says nothing of it.
+    fn ci_failed(&mut self, refused: bool) {
+        self.ci_refused |= refused;
+    }
+
     /// Keeps the CI reads of `wanted` owed to the next round, but for those
     /// that were only awaited: the next round decides on them afresh.
     fn owe_ci(

@@ -341,6 +341,16 @@ mod tests {
         assert_eq!(owed.ci_commits, BTreeSet::from([sha('a')]));
     }
 
+    #[test]
+    fn a_passing_failure_does_not_lift_a_refusal() {
+        let mut owed = ProjectOwedSources::default();
+        owed.ci_failed(false);
+        assert!(!owed.ci_refused);
+        owed.ci_failed(true);
+        owed.ci_failed(false);
+        assert!(owed.ci_refused);
+    }
+
     /// A candidate and a canonical head that were first read at noon, each
     /// with one check still running.
     fn both_running(home: &Home, project: &ProjectSlug, noon: Timestamp) -> RunnerState {

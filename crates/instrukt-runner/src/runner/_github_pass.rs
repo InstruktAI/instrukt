@@ -865,10 +865,10 @@ fn ci_read(
             if let github::AppError::RateLimited { until: Some(until) } = &error {
                 ci::defer_source(gate, &project.slug, repository, *until);
             }
-            trigger.owed.ci_refused = !matches!(
+            trigger.owed.ci_failed(!matches!(
                 error,
                 github::AppError::RateLimited { .. } | github::AppError::Unreachable
-            );
+            ));
             tracing::warn!(event="ci_app_unavailable",project=%project.slug,error=%error);
             trigger.owed.owe_ci(wanted, &awaited);
             return CiReadOutcome {
@@ -910,7 +910,7 @@ fn ci_read(
                 Some(Ok(req)) => (Some(req), false),
                 Some(Err(err)) => {
                     report_ci_error(credentials.as_ref(), repository, &project.slug, &err);
-                    trigger.owed.ci_refused = err.refused();
+                    trigger.owed.ci_failed(err.refused());
                     (Some(ci::CandidateRequirements::Unavailable), !err.refused())
                 }
                 None => (None, false),
@@ -957,7 +957,9 @@ fn ci_read(
                 trigger.owed.ci_commits.remove(sha);
             }
             if policy_failed && let Some(cand) = candidate.as_ref() {
-                trigger.owed.ci_commits.insert(cand.clone());
+                trigger
+                    .owed
+                    .owe_ci(BTreeSet::from([cand.clone()]), &awaited);
             }
 
             let fallback_candidate = if let Some(cand) = candidate.as_ref()
@@ -1051,7 +1053,7 @@ fn ci_read(
         }
         Err(err) => {
             report_ci_error(credentials.as_ref(), repository, &project.slug, &err);
-            trigger.owed.ci_refused = err.refused();
+            trigger.owed.ci_failed(err.refused());
             trigger.owed.owe_ci(wanted, &awaited);
             CiReadOutcome {
                 completed: false,

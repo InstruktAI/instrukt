@@ -980,6 +980,40 @@ fn the_service_learns_a_candidates_result_in_the_next_round_and_idles_uncharged(
 }
 
 #[test]
+fn an_allowance_spent_on_an_awaited_question_leaves_nothing_owed() {
+    let (mut project, _) = setup_candidate_project(false, Some("3h"));
+    let mut service =
+        Service::start(&mut project.env, "2030-01-10T12:00:00Z".parse().unwrap()).unwrap();
+    let whole_again = service.now() + jiff::SignedDuration::from_mins(30);
+    project
+        .github
+        .respond_once(
+            "GET",
+            "/rules/branches/main",
+            common::github::CannedResponse {
+                status: 403,
+                headers: vec![
+                    ("x-ratelimit-limit".into(), "5000".into()),
+                    ("x-ratelimit-remaining".into(), "0".into()),
+                    (
+                        "x-ratelimit-reset".into(),
+                        whole_again.as_second().to_string(),
+                    ),
+                ],
+                body: serde_json::json!({"message": "API rate limit exceeded"}),
+            },
+        )
+        .unwrap();
+    let asked = service.round(&project.github, REPOSITORY, 2).unwrap();
+    assert_eq!(
+        asked.last(),
+        Some(&("/rules/branches/main".to_owned(), 403)),
+        "{asked:?}"
+    );
+    assert_eq!(service.round(&project.github, REPOSITORY, 2).unwrap(), []);
+}
+
+#[test]
 fn the_service_lists_open_pull_requests_once_a_round_and_gives_way_to_other_work() {
     let mut project = Reviewed::opted_in();
     let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
