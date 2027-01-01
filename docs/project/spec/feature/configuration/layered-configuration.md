@@ -677,6 +677,8 @@ path, query, or fragment. A finding under `ingress.tunnel` withholds tunnel
 admission alone while leaving unrelated machine capabilities and modules
 admitted.
 
+<!-- planned-change:webhook-verification-at-consumer -->
+
 Project identities and checkouts and company homes needed for activation must
 exist on the activating computer: the emitting computer for its own events, the
 reacting computer for external facts. The ingress needs each declaring home's
@@ -696,12 +698,48 @@ never taken from a body field. Sources use native `{name, payload}`, a payload
 field through `name_from`, fixed `name`, or GitHub normalization through
 `verify: github`, as defined by the inbound framework.
 
+<!-- change:webhook-verification-at-consumer -->
+
+Project identities and checkouts and company homes needed for activation must
+exist on the activating computer: the emitting computer for its own events, the
+reacting computer for external facts. That computer also verifies webhook
+deliveries against each declaring home's source declaration; the ingress needs
+neither home nor declaration unless it is the reacting computer itself. A
+project source's signing values resolve on the reacting computer from the one owner-only machine-local
+`~/.instrukt/secrets.env`; a company source's resolve from its home's own
+secrets file (`project/instrukt/spec/feature/configuration/company-homes`). Source secret fields
+are exact raw `${NAME}` references; the same file also supplies the NATS key's
+seed and all other instrukt secrets on every entry path. Project `.env` and process
+environment supply no fallback. The protected read/write contract is
+`project/instrukt/spec/feature/configuration/owned-files`. A declared previous secret follows the same
+rules as current. Configuration reads preserve references and never expand
+source signing material. Source edits apply at the next delivery. The domain key selects
+the declaring home's `/hooks/inbound/<kind>/<slug>/<domain>` and the emitted type prefix; it is
+never taken from a body field. Every source declares `verify`; the inbound
+framework defines what each scheme reads and how it names an event
+(`project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`).
+
+<!-- /planned-change:webhook-verification-at-consumer -->
+
+<!-- planned-change:webhook-verification-at-consumer -->
+
 Invalid domains, unknown verification schemes, conflicting name sources, misplaced keys, malformed references, and unreadable ingress
 values are findings. Unknown
 keys remain findings; no direction or `sources` subkey is accepted. The typed
 configuration also generates editor schemas. Schema validation itself starts
 no receiver, NATS server or scheduler; infrastructure convergence belongs to
 `project/instrukt/spec/feature/runner/module-installation`.
+
+<!-- change:webhook-verification-at-consumer -->
+
+Invalid domains, missing or unknown verification schemes, conflicting name sources, misplaced keys, malformed references, and secret
+values unreadable on the reacting computer are findings. Unknown
+keys remain findings; no direction or `sources` subkey is accepted. The typed
+configuration also generates editor schemas. Schema validation itself starts
+no receiver, NATS server or scheduler; infrastructure convergence belongs to
+`project/instrukt/spec/feature/runner/module-installation`.
+
+<!-- /planned-change:webhook-verification-at-consumer -->
 
 ### Enablement and installation demand
 

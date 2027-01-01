@@ -1,5 +1,5 @@
 ---
-source_sha256: 63e806dd8cc13f516ce4fb6ece6554d14763b29deb24fe06588d6b942584cd94
+source_sha256: ab564dfc1059c4f80bd156d500c336f486832cc712e9e1c8ba5f1c6e8fe2429e
 model: gpt-6.3-astra
 ---
 ## Required reads

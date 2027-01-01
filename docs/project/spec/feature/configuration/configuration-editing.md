@@ -145,6 +145,8 @@ verb.
 
 ### Webhook and transport edits
 
+<!-- planned-change:webhook-verification-at-consumer -->
+
 The same revision-checked patch validates raw source references before
 interpolation. Invalid source shapes,
 domain keys, verification schemes, conflicting name sources, or wrong layer placement refuse atomically.
@@ -162,6 +164,28 @@ request observes a valid source change without receiver restart. Patches address
 `webhooks.<domain>`; that domain selects the declaring home's
 `/hooks/inbound/<kind>/<slug>/<domain>` and the event type prefix. Source fields are `secret`, `previous_secret`, `verify`,
 `header`, `name_from` and `name` under the inbound framework contract.
+
+<!-- change:webhook-verification-at-consumer -->
+
+The same revision-checked patch validates raw source references before
+interpolation. Invalid source shapes,
+domain keys, verification schemes, conflicting name sources, or wrong layer placement refuse atomically.
+The reacting computer requires its signing references to have nonblank values in the protected
+secrets file of the declaring home: the machine's owner-only
+`~/.instrukt/secrets.env` for a project source, the company home's own file for
+a company source. Source validation elsewhere, on the ingress included, may carry those reference names
+without needing their signing values. Every path reads a home's required
+secrets through that same protected file. Secret
+resolution errors name the home and reference, never value. `get`, `get --json`,
+revision reports and patch diagnostics retain or mask secret references;
+expanded signing credentials and the NATS key's seed never enter their output. Reference text is
+stored unexpanded. No config read or patch installs services. The next delivery
+the reacting computer takes observes a valid source change without a restart. Patches address
+`webhooks.<domain>`; that domain selects the declaring home's
+`/hooks/inbound/<kind>/<slug>/<domain>` and the event type prefix. Source fields are `secret`, `previous_secret`, `verify`,
+`header`, `name_from` and `name` under the inbound framework contract.
+
+<!-- /planned-change:webhook-verification-at-consumer -->
 
 ### Module infrastructure workflow
 

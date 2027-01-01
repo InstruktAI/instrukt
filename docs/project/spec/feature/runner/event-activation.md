@@ -124,6 +124,8 @@ and dependency-update CI sources leave it out
 (`project/instrukt/spec/feature/workflow/integration-gate`). On a project that
 has not opted in, these sources read every status and check run as before.
 
+<!-- planned-change:webhook-verification-at-consumer -->
+
 A change on GitHub reaches the runner as a signed event through the ingress
 receiver. A project's declared native or GitHub endpoint verifies a signed
 request and relays it as a cluster event; the project's repository webhook
@@ -138,6 +140,26 @@ procedures subscribed to it. External events carry the ingress computer as
 source. They activate matching procedures only on the reacting computer,
 which is the ingress unless `ingress.reactions` names another computer, and a
 home missing there is a visible failure.
+
+<!-- change:webhook-verification-at-consumer -->
+
+A change on GitHub reaches the runner as a signed event through the ingress
+receiver. The ingress stores the delivery, and the reacting computer verifies it
+against the project's declared native or GitHub source and publishes a cluster
+event; the project's repository webhook delivers GitHub's changes to its GitHub
+address. On every computer that runs the project's sources, the
+runner's change-notice reader takes the event as a notice of the subject it
+names, and the source that owns that subject reads the subject's current
+state at its next round; several notices of one subject before that round
+make one read. The event only says where to look: what is read is the
+subject's current state on GitHub, so a repeated, reordered or stale delivery
+changes nothing. The request remains an event fact in its own right for the
+procedures subscribed to it. External events carry the ingress computer as
+source. They activate matching procedures only on the reacting computer,
+which is the ingress unless `ingress.reactions` names another computer, and a
+home missing there is a visible failure.
+
+<!-- /planned-change:webhook-verification-at-consumer -->
 
 | GitHub event | Subject it names | Sources that read it |
 | --- | --- | --- |

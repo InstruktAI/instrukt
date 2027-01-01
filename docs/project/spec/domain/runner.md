@@ -21,12 +21,25 @@ consumer daemon beside the runner; with a company's connector declared, an
 owned service keeps `instrukt run` itself running alongside the local NATS
 server.
 
+<!-- planned-change:webhook-verification-at-consumer -->
+
 A separate opt-in loopback receiver on the designated ingress computer
 accepts signed external events, MCP sign-in returns, public help-desk
 verification clicks (`/hooks/inbound/helpdesk/verify/<token>`), and
 conversation requests.
 The work context owns work content, artifacts and stamps. Workflow owns
 authorization and derived workflow state.
+
+<!-- change:webhook-verification-at-consumer -->
+
+A separate opt-in loopback receiver on the designated ingress computer
+stores webhook deliveries unread for the reacting computer and accepts MCP
+sign-in returns, public help-desk verification clicks (`/hooks/inbound/helpdesk/verify/<token>`), and
+conversation requests.
+The work context owns work content, artifacts and stamps. Workflow owns
+authorization and derived workflow state.
+
+<!-- /planned-change:webhook-verification-at-consumer -->
 
 ## Ubiquitous language
 
@@ -62,14 +75,40 @@ authorization and derived workflow state.
 : A capability that obtains an outside or runtime occurrence and translates
   it into instrukt's event vocabulary.
 
+<!-- planned-change:webhook-verification-at-consumer -->
+
 **External fact**
 : An event the ingress receiver publishes from a verified signed or
   bearer-authenticated delivery; its source is the ingress computer and its
   subject an inbound source.
 
+<!-- change:webhook-verification-at-consumer -->
+
+**Webhook delivery**
+: One request a sender posted to an address of the webhook form, stored as
+  received. It is unverified and no event.
+
+**External fact**
+: An event the reacting computer publishes from a webhook delivery it verified
+  against the home the delivery's address names; its source is the ingress
+  computer and its subject an inbound source.
+
+<!-- /planned-change:webhook-verification-at-consumer -->
+
+<!-- planned-change:webhook-verification-at-consumer -->
+
 **Reacting computer**
 : The one computer that activates procedures for external facts: the computer
   `ingress.reactions` names, or the ingress when it names none.
+
+<!-- change:webhook-verification-at-consumer -->
+
+**Reacting computer**
+: The one computer that verifies webhook deliveries and activates procedures for
+  external facts: the computer `ingress.reactions` names, or the ingress when it
+  names none.
+
+<!-- /planned-change:webhook-verification-at-consumer -->
 
 **Activating computer**
 : Where an event's procedures activate: the emitting computer for its own
@@ -2610,10 +2649,21 @@ run is announced once. The retained `agents-reconfigured` consumer takes both
 
 ### Domain events consumed
 
+<!-- planned-change:webhook-verification-at-consumer -->
+
 | Event | Producer | Payload | Idempotency key | Reaction |
 | --- | --- | --- | --- | --- |
 | `workflow.finalized` | work’s finalize-ready stamp, expressing workflow’s handoff | Project, todo, finalized revision | Project, todo, finalized revision | Wake the subscribed standing integrator for finalize-ready work |
 | A project's external fact from a GitHub-verified source (`<domain>.<event>`, inbound-source subject) | The ingress receiver, from a signed GitHub delivery | The delivered GitHub document | The ingress's publication claim | The change-notice reader notes the subject the document names for the project's sources on this computer (Change notices and the sweep) |
+
+<!-- change:webhook-verification-at-consumer -->
+
+| Event | Producer | Payload | Idempotency key | Reaction |
+| --- | --- | --- | --- | --- |
+| `workflow.finalized` | work’s finalize-ready stamp, expressing workflow’s handoff | Project, todo, finalized revision | Project, todo, finalized revision | Wake the subscribed standing integrator for finalize-ready work |
+| A project's external fact from a GitHub-verified source (`<domain>.<event>`, inbound-source subject) | The reacting computer, from a GitHub delivery it verified | The delivered GitHub document | The publication claim | The change-notice reader notes the subject the document names for the project's sources on this computer (Change notices and the sweep) |
+
+<!-- /planned-change:webhook-verification-at-consumer -->
 
 The local event log preserves source facts and retryable publication with stable
 occurrence IDs. Each consumer's durable reader on the stream owns its progress;

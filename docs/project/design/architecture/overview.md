@@ -849,6 +849,8 @@ the end of an attention episode wakes it once so it can rest
 
 ### Event platform
 
+<!-- planned-change:webhook-verification-at-consumer -->
+
 ```mermaid
 flowchart LR
   W[Signed domain-source request] --> I[One loopback ingress receiver]
@@ -863,6 +865,28 @@ flowchart LR
   D --> T[A3 runtime handoff: bounded queued input]
 ```
 
+<!-- change:webhook-verification-at-consumer -->
+
+```mermaid
+flowchart LR
+  W[Webhook request] --> I[One loopback ingress receiver: checks the address form]
+  I --> N[Cluster endpoint: bounded intake queue, unread]
+  N --> V[Reacting computer: verifies against the addressed home]
+  V --> C[Cluster endpoint: claim as message identity]
+  P[Local source fact + SQLite event row] --> H[Retry publication with stable ID]
+  H --> R[Endpoint stream selected by scope]
+  C --> Q[Independent durable readers]
+  R --> Q
+  Q --> A[One procedure matcher per computer: its own facts, and external facts on the reacting computer]
+  X[Published index: declarations and reach] --> A
+  A --> D[SQLite keyed activation acceptance]
+  D --> T[A3 runtime handoff: bounded queued input]
+```
+
+<!-- /planned-change:webhook-verification-at-consumer -->
+
+<!-- planned-change:webhook-verification-at-consumer -->
+
 Ingress addresses `/hooks/inbound/project/<slug>/<domain>` and
 `/hooks/inbound/company/<name>/<domain>`. The declaring home's
 `webhooks.<domain>` declaration selects secret references, verification
@@ -873,6 +897,23 @@ exactly one event-name source: native `{name, payload}`, `name_from`, fixed
 `inbound_verify` retains protocol provenance. Undeclared domains have no
 endpoint. Person intake remains unavailable.
 
+<!-- change:webhook-verification-at-consumer -->
+
+Deliveries arrive at `/hooks/inbound/project/<slug>/<domain>` and
+`/hooks/inbound/company/<name>/<domain>`. The ingress checks the form of the
+address and stores the delivery unread. The reacting computer verifies it: the
+declaring home's `webhooks.<domain>` declaration selects secret references,
+verification (native, GitHub, generic HMAC-SHA256 or opt-in HTTPS-backed static
+bearer) and how the event is named and read
+(`project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`).
+The event type is `<domain>.<name>` and its subject identifies that domain and
+home; `inbound_verify` retains protocol provenance. A delivery for an undeclared
+domain is refused there. Person intake remains unavailable.
+
+<!-- /planned-change:webhook-verification-at-consumer -->
+
+<!-- planned-change:webhook-verification-at-consumer -->
+
 Local commit and stream acceptance are separate. Existing event rows supply a
 retryable publication handover; ingress accepts only after cluster append or a
 recognized source-scoped duplicate. NATS JetStream owns delivery bookkeeping:
@@ -882,6 +923,20 @@ Activations are accepted before the acknowledgement; neither is a
 business-effect completion. Ordered retries park persistently failing events
 with evidence in the dead-letter stream, announced as a recorded fact,
 independently of other consumers.
+
+<!-- change:webhook-verification-at-consumer -->
+
+Local commit and stream acceptance are separate. Existing event rows supply a
+retryable publication handover; the ingress answers that a delivery is stored
+only after its queue confirmed the entry. NATS JetStream owns delivery bookkeeping:
+reader positions, bounded replay, attempts, seven-day duplicate dropping and the
+dead-letter streams. SQLite retains the event log and keyed activations.
+Activations are accepted before the acknowledgement; neither is a
+business-effect completion. Ordered retries park persistently failing events
+with evidence in the dead-letter stream, announced as a recorded fact,
+independently of other consumers.
+
+<!-- /planned-change:webhook-verification-at-consumer -->
 
 Subscription validation belongs to docs, registration/index replacement to
 publication, selection and acceptance to runner. A computer's own events
