@@ -208,17 +208,6 @@ recorded by publication.
   `@config` evaluation modes (the offline mode evaluating against an empty
   environment so host `${VAR}` references fail closed and refusing every
   `runtime.*` path while accumulating all `@config` refusals).
-<!-- planned-change:exclude-company-procedures-from-unreferenced-notices -->
-- **Allowed dependencies** — publication's published positions/index/commit,
-  supplied company release-source values, published compression-scope vocabulary
-  and domain-read unit resolution/legend contract; configuration's project identity,
-  local interpolation and read-only shipped skill-value resolver; work's
-  todo-existence interface and workflow's declared-role interface wired by CLI
-  when the owning modules are enabled; and work's narrow `TodoTargetWorkspace`
-  interface wired by CLI for `--target` retrieval. Docs imports no rendering
-  internals to decide its standalone reference boundary and reads no work
-  tables directly.
-<!-- change:exclude-company-procedures-from-unreferenced-notices -->
 - **Allowed dependencies** — publication's published positions/index/commit,
   supplied company release-source values, published compression-scope vocabulary
   and domain-read unit resolution/legend contract; configuration's project identity,
@@ -228,7 +217,6 @@ recorded by publication.
   work's narrow `TodoTargetWorkspace` interface wired by CLI for `--target`
   retrieval. Docs imports no rendering internals to decide its standalone
   reference boundary and reads no work tables directly.
-<!-- /planned-change:exclude-company-procedures-from-unreferenced-notices -->
 - **Implementation roots** — the docs module of the `instrukt-core` crate;
   its module layout is set by the architecture design.
 
@@ -451,15 +439,10 @@ This context emits no events.
   closures and the listing-line shape it renders agent files from. Project
   bodies come from `~/.instrukt/docs/project/<slug>/…`; validation reads the
   invoking working tree.
-<!-- planned-change:exclude-company-procedures-from-unreferenced-notices -->
-- **Configuration** — customer / supplier. Configuration supplies the
-  project's slug and resolves `@config` paths in-process through its `get`.
-<!-- change:exclude-company-procedures-from-unreferenced-notices -->
 - **Configuration** — customer / supplier. Configuration supplies the
   project's slug, company-repository identity and declared procedure
   references for unreferenced-snippet notices, and resolves `@config` paths
   in-process through its `get`.
-<!-- /planned-change:exclude-company-procedures-from-unreferenced-notices -->
 - **Repository** — customer / supplier: repository's `instrukt repo commit`
   invokes docs validation over the staged index whenever staged changes touch
   `docs/` (`project/instrukt/spec/feature/repository/attributed-commit`);

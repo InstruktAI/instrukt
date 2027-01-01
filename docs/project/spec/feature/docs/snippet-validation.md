@@ -207,15 +207,6 @@ for an initialized session; changing publication configures only new successors.
 A notice is reported with its file, a stable code and the value where there is
 one, and never fails the run.
 
-<!-- planned-change:exclude-company-procedures-from-unreferenced-notices -->
-- **Unreferenced snippet** — a delivered snippet of the validated repository
-  that no `index.yaml` names (through `expanded`, `listed` or `agents`) and no
-  snippet names as a required read. References count from the working tree
-  and from what is published on the computer. The notice says nothing about
-  other ways in, such as a trigger, schedule or instruction in a caller.
-- **Domain without `index.yaml`** — as
-  `project/instrukt/spec/feature/docs/position-index` states.
-<!-- change:exclude-company-procedures-from-unreferenced-notices -->
 - **Unreferenced snippet** — a delivered snippet of the validated repository
   that no `index.yaml` names (through `expanded`, `listed` or `agents`), no
   snippet names as a required read, and no company procedure exemption covers.
@@ -233,7 +224,6 @@ one, and never fails the run.
   such as an activation trigger or an instruction in a caller.
 - **Domain without `index.yaml`** — as
   `project/instrukt/spec/feature/docs/position-index` states.
-<!-- /planned-change:exclude-company-procedures-from-unreferenced-notices -->
 
 ### Reporting
 
@@ -272,14 +262,6 @@ And the run reports failure while it remains
 
 ### UC-SV3: A developer sees which snippets lack an index entry or required read
 
-<!-- planned-change:exclude-company-procedures-from-unreferenced-notices -->
-```gherkin
-Given a developer's project has a snippet that no index names and no snippet requires
-When they validate the project's documentation
-Then the snippet is reported as unreferenced
-And the run does not fail on that alone
-```
-<!-- change:exclude-company-procedures-from-unreferenced-notices -->
 ```gherkin
 Given a developer's repository has a delivered snippet that no index names and no snippet requires
 When they validate the repository's documentation
@@ -288,7 +270,6 @@ And the run does not fail on that alone
 But when a company repository selects a delivered procedure in its company settings, or a domain publishes a delivered procedure explicitly offered for company use
 Then those procedures are not reported as unreferenced
 ```
-<!-- /planned-change:exclude-company-procedures-from-unreferenced-notices -->
 
 ### UC-SV4: A developer learns where a snippet still names another by path
 
