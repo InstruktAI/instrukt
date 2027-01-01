@@ -34,7 +34,7 @@ that owner's contract and decides none of it again
 | The project's canonical main branch advances to a newer remote commit while the project holds at least one active manual dispatch hold. | The runner's canonical checkout synchronization (`project/instrukt/spec/domain/runner`) and work's record of active manual holds (`project/instrukt/spec/feature/work/dependencies-and-holds`). | `runner.attention.main_advanced`, by the runner, once canonical main fast-forwards to that commit. |
 | A worker waits for input its orchestrator cannot supply. | That orchestrator, by raising it. | `runner.attention.raised`, when the raise is admitted. |
 <!-- planned:coordinate-ad-hoc-turn-endings -->
-| An eligible ad hoc agent turn ends (normal completion or failure) in an ordinary registered project, locally or on a linked computer of the developer's fleet. | The runtime's thread-change observation and projection runs (`project/instrukt/spec/feature/runtime/adapter`), positive governed-session ownership on both the observing computer and the project's home computer (`project/instrukt/spec/domain/runner`, `project/instrukt/spec/domain/work`), and work's project keeper (`project/instrukt/spec/feature/runner/build-computers`). | `runner.attention.adhoc_turn_ended`, by the project's home computer runner, once per ended turn, even when the project has no active or held todo. |
+| An eligible ad hoc agent turn ran and ended (normal completion, failure, or interruption; excluding pre-start cancellations) in an ordinary registered project, locally or on a linked computer of the developer's fleet. | The runtime's thread-change observation and projection runs (`project/instrukt/spec/feature/runtime/adapter`), positive governed-session ownership on both the observing computer and the project's home computer (`project/instrukt/spec/domain/runner`, `project/instrukt/spec/domain/work`), and work's project keeper (`project/instrukt/spec/feature/runner/build-computers`). | `runner.attention.adhoc_turn_ended`, by the project's home computer runner, once per ended turn, even when the project has no active or held todo. |
 <!-- /planned:coordinate-ad-hoc-turn-endings -->
 | The work of two or more live todos of the project converges, overlaps or conflicts. | The agent that meets it, by raising it. | `runner.attention.raised`. |
 | An agent working a live todo finds that a solution existing outside the project already provides what the todo is building. | That agent, by raising it. | `runner.attention.raised`. |
@@ -196,7 +196,7 @@ Then that orchestrator receives no recovery input and no attention event is prod
 ```gherkin
 Given a developer's ordinary project has a standing coordinator subscribed to fleet attention on its home computer
 And no todo of that project is running or held
-When an eligible ad hoc session completes or fails a turn locally or on a linked computer of the developer's fleet
+When an eligible ad hoc session finishes a turn (including normal completion, failure, or interruption) locally or on a linked computer of the developer's fleet
 Then that turn ending is delivered once as `runner.attention.adhoc_turn_ended` to the project's home coordinator with only the project, originating computer, session and turn addresses
 And a subsequent metadata update on that same turn produces no second event
 And if the home computer was unreachable when the turn ended on the linked computer, it is delivered once after connectivity returns

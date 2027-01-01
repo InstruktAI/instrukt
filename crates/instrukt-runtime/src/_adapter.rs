@@ -36,6 +36,7 @@ pub trait Readiness: Send {
 pub enum EndedTurnOutcome {
     Completed,
     Failed,
+    Interrupted,
 }
 
 /// One finished agent turn observed on a runtime session.
@@ -47,7 +48,7 @@ pub struct EndedTurn {
     pub project_id: Option<String>,
     /// The finished run/turn identity.
     pub turn: RunId,
-    /// Whether the turn ended normally or failed.
+    /// Factual outcome of the ended turn (completed, failed, or interrupted).
     pub outcome: EndedTurnOutcome,
     /// When the turn completed, as the runtime recorded it.
     pub completed_at: Option<Timestamp>,
@@ -66,7 +67,7 @@ pub enum CapacityReport<'a> {
     Watching { gap: bool },
     /// A run of this session ended on its quota.
     Exhausted(&'a SessionRef, &'a CapacityOutcome),
-    /// A turn of this session finished (normal completion or failure).
+    /// A turn of this session ran and ended (completed, failed, or interrupted).
     TurnEnded(&'a EndedTurn),
 }
 

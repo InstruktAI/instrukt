@@ -103,6 +103,8 @@ struct TurnRun {
     #[serde(deserialize_with = "turn_run_status")]
     status: Option<RunStatus>,
     #[serde(default)]
+    started_at: Option<String>,
+    #[serde(default)]
     completed_at: Option<String>,
 }
 
@@ -122,10 +124,10 @@ fn is_terminal_shell_status(status: &str) -> bool {
     )
 }
 
-/// Decodes finished turns (`Completed` or `Failed` with a completion timestamp)
-/// from an `orchestration.getThreadProjection` payload without inventing
-/// missing timestamps or folding interrupted/cancelled/unstarted runs into
-/// failures.
+/// Decodes runs that ran and reached an ended state (`Completed`, `Failed`,
+/// `Interrupted`, or post-start `Cancelled`/`RolledBack` with `startedAt` and
+/// `completedAt`) from an `orchestration.getThreadProjection` payload without
+/// inventing missing timestamps; runs cancelled before starting are excluded.
 pub(crate) fn ended_turns_from_projection(
     value: &Value,
     expected: &SessionRef,
@@ -178,9 +180,14 @@ pub(crate) fn ended_turns_from_projection(
 
     let mut ended = Vec::new();
     for (_, run) in ordered {
+        let ran = run.started_at.as_deref().is_some_and(|s| !s.is_empty());
         let outcome = match run.status {
             Some(RunStatus::Completed) => EndedTurnOutcome::Completed,
             Some(RunStatus::Failed) => EndedTurnOutcome::Failed,
+            Some(RunStatus::Interrupted) => EndedTurnOutcome::Interrupted,
+            Some(RunStatus::Cancelled | RunStatus::RolledBack) if ran => {
+                EndedTurnOutcome::Interrupted
+            }
             _ => continue,
         };
         let Some(completed_raw) = run.completed_at.as_deref().filter(|s| !s.is_empty()) else {
@@ -445,7 +452,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn ended_turns_extracts_completed_and_failed_runs_only_and_marks_delegated_children()
+    fn ended_turns_extracts_runs_that_ran_and_ended_while_skipping_prestart_cancellations()
     -> Result<(), Box<dyn std::error::Error>> {
         let session = SessionRef::parse("t3:thread-1")?;
         let value = json!({
@@ -455,22 +462,27 @@ mod tests {
                 "lineage": {"parentThreadId": "root-1", "relationshipToParent": "fork"}
             },
             "runs": [
-                {"id": "run-1", "ordinal": 1, "status": "completed", "completedAt": "2027-01-01T10:00:00Z"},
-                {"id": "run-2", "ordinal": 2, "status": "cancelled", "completedAt": "2027-01-01T10:01:00Z"},
-                {"id": "run-3", "ordinal": 3, "status": "interrupted", "completedAt": "2027-01-01T10:02:00Z"},
-                {"id": "run-4", "ordinal": 4, "status": "failed", "completedAt": "2027-01-01T10:03:00Z"},
-                {"id": "run-5", "ordinal": 5, "status": "running", "completedAt": null}
+                {"id": "run-1", "ordinal": 1, "status": "completed", "startedAt": "2027-01-01T09:59:00Z", "completedAt": "2027-01-01T10:00:00Z"},
+                {"id": "run-2", "ordinal": 2, "status": "cancelled", "startedAt": null, "completedAt": "2027-01-01T10:01:00Z"},
+                {"id": "run-3", "ordinal": 3, "status": "interrupted", "startedAt": "2027-01-01T10:01:30Z", "completedAt": "2027-01-01T10:02:00Z"},
+                {"id": "run-4", "ordinal": 4, "status": "failed", "startedAt": "2027-01-01T10:02:30Z", "completedAt": "2027-01-01T10:03:00Z"},
+                {"id": "run-5", "ordinal": 5, "status": "cancelled", "startedAt": "2027-01-01T10:03:10Z", "completedAt": "2027-01-01T10:03:30Z"},
+                {"id": "run-6", "ordinal": 6, "status": "running", "startedAt": "2027-01-01T10:04:00Z", "completedAt": null}
             ]
         });
 
         let turns = ended_turns_from_projection(&value, &session)?;
-        assert_eq!(turns.len(), 2);
+        assert_eq!(turns.len(), 4);
         assert_eq!(turns[0].turn.as_str(), "run-1");
         assert_eq!(turns[0].outcome, EndedTurnOutcome::Completed);
         assert!(!turns[0].delegated_child);
-        assert_eq!(turns[1].turn.as_str(), "run-4");
-        assert_eq!(turns[1].outcome, EndedTurnOutcome::Failed);
-        assert_eq!(turns[1].project_id.as_deref(), Some("proj-1"));
+        assert_eq!(turns[1].turn.as_str(), "run-3");
+        assert_eq!(turns[1].outcome, EndedTurnOutcome::Interrupted);
+        assert_eq!(turns[2].turn.as_str(), "run-4");
+        assert_eq!(turns[2].outcome, EndedTurnOutcome::Failed);
+        assert_eq!(turns[2].project_id.as_deref(), Some("proj-1"));
+        assert_eq!(turns[3].turn.as_str(), "run-5");
+        assert_eq!(turns[3].outcome, EndedTurnOutcome::Interrupted);
         Ok(())
     }
 
