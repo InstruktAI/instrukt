@@ -172,13 +172,18 @@ hexadecimal digits of the SHA-256 hash of its exact bytes:
   - `supersedes` — optional earlier `sha256:<64-hex>` identity that a changed
     file replaces.
 - **No raw material in the repository.** Handed files and archives are never
-  committed. A rejected file receives its entry under `sources/` and is never
-  stored itself; a file rejected for holding credentials carries that reason
-  with no credential text anywhere in its entry.
-- **Removal keeps history.** An entry and the knowledge it produced remain
-  valid whether or not the original file is retained anywhere.
-- **Source citations.** Each produced snippet cites where its source lives in
-  the company's own storage, or states that the original was not retained.
+  committed. Rejection records the decision under `sources/` without
+  saving the file as part of intake or deleting an existing original.
+  For credentials, record only the reason for rejection without including
+  any credential value.
+- **Removal keeps history.** Keep the entry when the original is gone.
+  Its knowledge stands until corrected or superseded. The entry alone
+  cannot establish that an edition is still available or current.
+- **Source citations.** Cite the preserved edition or state that no original
+  was kept. When a location is restricted to a narrower audience, keep the
+  reference in the authorized source record alone. Public guidance links
+  only to an edition approved for public distribution. A document's
+  visibility never grants access to the file it cites.
 - **Committed beside knowledge.** Entries under `sources/` are committed,
   reviewed, and integrated on the same branch as the knowledge snippets they
   produced.

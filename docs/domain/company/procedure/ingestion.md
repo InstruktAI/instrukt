@@ -8,6 +8,7 @@ visibility: local
 
 ## Required reads
 
+- [company/policy/file-storage](../policy/file-storage.md)
 - [general/spec/source-records](../../general/spec/source-records.md)
 - [general/policy/snippet-value-contract](../../general/policy/snippet-value-contract.md)
 - [general/spec/snippet-authoring-schema](../../general/spec/snippet-authoring-schema.md)
@@ -29,6 +30,10 @@ human a short informational closing report of what became `public`.
   and is available for the walk-through.
 
 ## Steps
+
+Use this walk-through for knowledge intake. A document received for a
+transaction belongs with the business record. Enter it here only when it
+also supplies material for company knowledge.
 
 1. **Inventory and hash every handed file.** Handle a single file, a folder, or
    a zip archive on the fly without copying raw material into the company
@@ -65,13 +70,25 @@ human a short informational closing report of what became `public`.
      (`instrukt secrets set`, company-scoped; check `instrukt secrets set -h`)
      rather than knowledge or material.
 
-2. **Walk through the extraction with the human before writing.** Present one
-   light summary of the run covering the new and changed material: per source,
-   what it became (proposed snippet IDs) and what was left out. Go through it
-   for validity and currency only — do not ask for snippet-by-snippet approval
-   and do not show or ask about snippet visibility. Ask once per source where
-   the original lives in the company's own storage (`none` is a valid answer).
-   Apply the human's corrections:
+2. **Recommend what to keep before writing.** Group new and changed material
+   for one short walk-through. Give the reason for each recommendation, the
+   proposed snippet IDs per source and what would be left out. Use judgment
+   about what the original contributes (`general/principle/artifact-preservation`).
+   These groups guide the conversation only.
+
+   | Recommendation | When it fits |
+   | --- | --- |
+   | Consolidate | The current facts suffice for future use. |
+   | Consolidate and preserve | The facts matter and so does the work, such as a designed catalogue already in circulation. |
+   | Keep for reference | People need the original. Record when to consult it and where to find it rather than transcribing it. |
+   | Leave out | The material adds nothing useful to the knowledge base. |
+   | Owner decision | Validity, audience, retention or independent value is unclear. State the question and what is at stake. |
+
+   Check validity and currency with the human and agree what to preserve.
+   Confirm the original's location once per source or propose a home for a
+   new upload. `none` means no original is retained. Keep uncertain decisions
+   open. Exclusion never authorizes deletion. Do not ask for snippet-by-snippet
+   approval or show or ask about snippet visibility. Apply corrections:
    - a discarded file produces no snippets and receives a `rejected` entry with
      their reason;
    - an ignored part appears in no snippet and receives a `part-ignored` entry
@@ -86,20 +103,26 @@ human a short informational closing report of what became `public`.
    any temporary scratch directory, and route the post-walk-through proposed
    snippets and source-record metadata (`identity`, `names`, `size`,
    `disposition`, `location`, `left_out`) to the company's feedback
-   channel (or workspace administrators) under `company/procedure/assistance`
+   channel (or workspace administrators) only within the intended audience
+   under `company/procedure/assistance`
    Step 3 so a verified workspace administrator approves before anything is
    committed. In an operator session or a verified administrator chat turn
    (`admin=true`), work in a separate git worktree on a new branch from the
    company repository's default branch so the serving home checkout stays clean
    (`general/policy/commits`):
+   - For a retained original, follow `company/policy/file-storage` before
+     relying on its location. If preservation is pending, keep the affected
+     source open and tell the owner what is needed. Use the existing reason,
+     location and produced IDs to connect the decision with its result.
    - Author the accepted and revised snippets under `docs/project/` and update
      `docs/project/index.yaml` as warranted, following
      `general/spec/snippet-authoring-schema` and
      `general/policy/snippet-value-contract`. For a change to how readers
      find a procedure, apply `general/procedure/index-curation`.
-     Cite in each produced snippet
-     where its source lives in the company's own storage, or state that the
-     original was not retained.
+     Cite the retained edition or state that no original was kept. Where
+     the audience cannot see the source location, keep it in the authorized
+     source record alone. Public guidance may link only to the approved
+     public edition.
    - Set and curate each snippet's `visibility` (`local`, `internal` default,
      or `public`) under `general/policy/artifact-scope` without involving the
      human. While the company's public line is not yet established in company

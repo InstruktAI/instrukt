@@ -322,8 +322,9 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
      guide them with what they need or reach the responsible role owner or
      administrator directly by canonical email (Step 4) and tell the requester
      you are on it.
-   When a person asks for a document, or a file has to be stored, shared or made public,
-   `company/policy/file-storage` decides where it goes and who gets which link.
+   When creating, storing or handing out a document, or changing knowledge
+   that affects an issued edition, read `company/policy/file-storage` with
+   its required reads. Check which edition people can use and who may open it.
    When a verified administrator in a direct message wants selected mail
    or incoming documents to start a routine, use
    `company/procedure/onboarding/document-intake` to establish the company's
@@ -418,9 +419,13 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
      Clarify the proposed addition or correction in plain business words (for
      handed files or archives, complete `company/procedure/ingestion` Steps
      1–2 only, stopping before writing a branch). Check `instrukt company
-     channels` to see whether the company's feedback channel (`#feedback`, or
-     the one its knowledge names) is reachable:
-     - **Feedback channel reachable:** Post a clear, self-contained proposal to that channel via
+     channels` for the company's feedback channel (`#feedback`, or the one
+     its knowledge names). For ingestion, route the proposal and source
+     details only to people authorized to see both. If the channel is too
+     broad or its audience is uncertain, use the direct route. If no eligible
+     recipient can be reached, keep the proposal pending and tell the requester
+     privately.
+     - **Feedback channel reachable and appropriate:** Post a clear, self-contained proposal to that channel via
        `instrukt company message` (or `instrukt company reply` when the member
        is already addressing you inside that channel), naming who proposed it
        by canonical email and name, stating the exact proposed addition or
@@ -430,19 +435,25 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
        the request started in another conversation, tell the requester via
        `instrukt company reply` that you posted the proposal in that channel
        for administrator review.
-     - **Feedback channel absent or not joined yet:** Read workspace
-       administrators (`is_admin = true` from `instrukt company members`, as
-       designated by the connector's administrator mapping) and message each
-       administrator directly by canonical email via `instrukt company message`
-       with the same clear proposal and a brief suggestion to make `#feedback`
+     - **Direct route when the channel is unavailable or unsuitable:** Read
+       workspace administrators (`is_admin = true` from `instrukt company members`,
+       as designated by the connector's administrator mapping). Message each
+       eligible administrator privately by canonical email via
+       `instrukt company message` with the same proposal. For ingestion,
+       apply the audience check even when the channel is absent or unjoined.
+       When the only obstacle is channel access, suggest making `#feedback`
        available to your app (on Slack, invite your handle; on Teams, add the
-       app to the team containing that standard channel), then tell the
-       requester via `instrukt company reply` that you sent the proposal to the
-       workspace administrator(s) for review.
+       app to the team containing that standard channel). Tell the requester
+       via `instrukt company reply` when you have sent the proposal for review.
    - **Administrator decision on a routed proposal (`admin=true` replying in
      the feedback channel thread or direct-message fallback):**
-     - **Approved (as-is or with edits):** Follow the verified-administrator
-       path above to author, validate, commit fresh during that verified
+     - **Approved (as-is or with edits):** For an ingestion proposal, carry
+       forward the agreed extraction and preservation decisions and resume
+       `company/procedure/ingestion` at Step 3 in the approving conversation.
+       If the original is needed again, request it and confirm its identity.
+       Verify preservation of the agreed edition before recording it as kept.
+       Follow the verified-administrator path above to author, validate,
+       commit fresh during that verified
        `admin=true` turn, and push — so every commit on the proposal branch
        carries verified administrator authority and enters automatic review
        and integration. Reply in the thread confirming submission, report back
