@@ -451,8 +451,15 @@ This context emits no events.
   closures and the listing-line shape it renders agent files from. Project
   bodies come from `~/.instrukt/docs/project/<slug>/…`; validation reads the
   invoking working tree.
+<!-- planned-change:exclude-company-procedures-from-unreferenced-notices -->
 - **Configuration** — customer / supplier. Configuration supplies the
   project's slug and resolves `@config` paths in-process through its `get`.
+<!-- change:exclude-company-procedures-from-unreferenced-notices -->
+- **Configuration** — customer / supplier. Configuration supplies the
+  project's slug, company-repository identity and declared procedure
+  references for unreferenced-snippet notices, and resolves `@config` paths
+  in-process through its `get`.
+<!-- /planned-change:exclude-company-procedures-from-unreferenced-notices -->
 - **Repository** — customer / supplier: repository's `instrukt repo commit`
   invokes docs validation over the staged index whenever staged changes touch
   `docs/` (`project/instrukt/spec/feature/repository/attributed-commit`);
