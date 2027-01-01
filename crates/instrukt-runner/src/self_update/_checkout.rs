@@ -85,21 +85,15 @@ pub(crate) fn check_adopted_checkout(
         if !project.checkout.is_dir() {
             continue;
         }
-        // The setting alone, on purpose: where the repository cannot be
-        // derived, it still says that this checkout was meant.
-        let configured_matches = project
-            .config
-            .github_repository()
-            .ok()
-            .flatten()
-            .is_some_and(|repo| repo.eq_ignore_ascii_case(RELEASE_REPOSITORY));
         let repo = match github::repository(&project.config, api_url, &project.checkout) {
             Ok(repo) => repo,
             Err(ResolveError::NoRepository { .. }) => continue,
             Err(err) => {
-                if configured_matches && unreadable.is_none() {
-                    unreadable = Some(format!("cannot verify checkout repository identity: {err}"));
-                }
+                tracing::debug!(
+                    event = "self_update_checkout_repository_unresolved",
+                    project = %project.slug,
+                    error = %err
+                );
                 continue;
             }
         };
