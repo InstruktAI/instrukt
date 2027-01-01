@@ -167,7 +167,12 @@ fn documentation(
         schemas: &schemas,
     };
     let (mut findings, mut notices) = check_all(&corpus, &env)?;
-    notices.extend(unreferenced(&corpus, request.repo_root, config)?);
+    notices.extend(unreferenced(
+        &corpus,
+        request.repo_root,
+        request.home,
+        config,
+    )?);
     super::_directives::check(
         &corpus,
         request.repo_root,
@@ -928,6 +933,7 @@ fn check_visibility_closure(
 fn unreferenced(
     corpus: &Corpus,
     repo_root: &Path,
+    home: &Home,
     config: &Configuration,
 ) -> Result<Vec<Notice>, DocsError> {
     let mut named: BTreeSet<SnippetId> = BTreeSet::new();
@@ -942,7 +948,7 @@ fn unreferenced(
     }
     if let Some(company) = config.company_repository_key() {
         named.extend(crate::config::company_referenced_procedures(
-            repo_root, &company,
+            home, repo_root, &company,
         )?);
     }
     for snippet in corpus.snippets() {
