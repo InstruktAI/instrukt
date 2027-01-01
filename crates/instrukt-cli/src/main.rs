@@ -95,7 +95,7 @@ enum Command {
     Events(events::EventsArgs),
     /// Extract and search retained conversations across computers.
     History(history::HistoryArgs),
-    /// Internal signed loopback webhook receiver (installation is separate).
+    /// Internal loopback webhook receiver (installation is separate).
     Webhooks(webhooks::WebhooksArgs),
     /// Operator-side Cloudflare Tunnel provisioning and revocation for isolated company guests.
     Ingress(ingress::IngressArgs),

@@ -156,11 +156,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     let candidate = Admitted::load(request.home);
     let mut status = match retained_event_status(request, candidate.as_ref().ok()) {
         Ok(status) => status,
-        Err(InstallationError::State(crate::state::StateError::Db(
-            error @ (instrukt_core::state_db::StateDbError::Newer { .. }
-            | instrukt_core::state_db::StateDbError::Older { .. }
-            | instrukt_core::state_db::StateDbError::Behind { .. }),
-        ))) => serde_json::json!({
+        Err(InstallationError::State(error)) if error.of_another_version() => serde_json::json!({
             "state_database": {"path": home.state_db_file(), "reason": error.to_string()},
             "conversations": conversations_status(request, candidate.as_ref().ok())?,
         }),
@@ -243,13 +239,22 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
         ));
     }
     let mut report = Report::default();
-    let (mut learned_by_asking, mut candidates_waiting) = (Vec::new(), Vec::new());
+    let (mut learned_by_asking, mut candidates_waiting) = (Vec::new(), Some(Vec::new()));
     if let Ok(candidate) = &candidate {
         _proposals::findings(request, candidate, &mut report);
         let sweep = candidate.generation.global().runner_sweep()?;
         learned_by_asking = _github_changes::learned_by_asking(request.home, candidate, sweep);
-        candidates_waiting =
-            _github_changes::candidates_waiting(request.home, candidate, sweep, request.now)?;
+        candidates_waiting = match _github_changes::candidates_waiting(
+            request.home,
+            candidate,
+            sweep,
+            request.now,
+        ) {
+            Ok(waiting) => Some(waiting),
+            // `state_database` says why they cannot be told.
+            Err(error) if error.of_another_version() => None,
+            Err(error) => return Err(error.into()),
+        };
     }
     let mut inspection = Report::default();
     let demand = _demand::read(request.home, request.cwd, &mut inspection, request.company)
@@ -313,6 +318,13 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     } else {
         serde_json::json!({"computer": setting("computer"), "reactions": setting("reactions"), "tunnel": tunnel})
     };
+    // Where deliveries are verified, and only there, what waits and what was
+    // refused can be shown.
+    if let Some(ingress) = config.agreed_ingress()
+        && computer.as_deref() == Some(ingress.reacting.as_str())
+    {
+        status["webhooks"] = crate::webhooks::status(request.home, &config, &ingress, request.now)?;
+    }
     Ok(merge_status(
         status,
         serde_json::json!({

@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/inbound-webhook-endpoint-framework.rs
+expression: stdout
+---
+[PROJECT]/instrukt.yaml: webhooks: `webhooks.erp.verify` is required: native, github, hmac-sha256 or bearer

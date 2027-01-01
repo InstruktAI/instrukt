@@ -130,18 +130,6 @@ writer lock.
 
 ### Retention contracts
 
-<!-- planned-change:webhook-verification-at-consumer -->
-
-The local event log is retained as operational state. Replay ends when the
-bounded stream discards a message. A repeat of an occurrence ID is dropped by
-the stream for seven days, and while the server keeps running also after the
-message was discarded; after a server restart only IDs of messages the stream
-still holds are remembered. A retained local row extends neither window. A
-message discarded before a reader reached it is a recorded loss, never a
-successful effect (`project/instrukt/spec/feature/runner/event-consumers`).
-Ingress claims share the cluster stream's duplicate window.
-
-<!-- change:webhook-verification-at-consumer -->
 
 The local event log is retained as operational state. Replay ends when the
 bounded stream discards a message. A repeat of an occurrence ID is dropped by
@@ -152,9 +140,7 @@ message discarded before a reader reached it is a recorded loss, never a
 successful effect (`project/instrukt/spec/feature/runner/event-consumers`).
 Webhook claims share the cluster stream's duplicate window.
 
-<!-- /planned-change:webhook-verification-at-consumer -->
 
-<!-- planned:webhook-verification-at-consumer -->
 
 ### Webhook intake queue (`INSTRUKT_INBOUND`)
 
@@ -170,15 +156,15 @@ events (Scope selection and endpoints).
   size of one entry and their age. At a limit of number or size it refuses a new
   entry and keeps the older ones. The age bound removes an entry that never
   settled; it is long enough for the reacting computer to be away for days. The
-  stream's declaration in code owns the values, and the cluster server has to
-  accept a message of the declared entry size.
+  stream's declaration in code owns the values. An entry is no larger than what
+  a NATS server accepts in one message by default, and installation reports a
+  cluster server set to accept less.
 - **Settlement:** An entry is removed when it is settled and is offered again
   until then, without a limit on attempts. It never moves to a dead-letter
   stream.
 - **Confidentiality:** Entries hold a request's headers and body. Status,
   diagnostics and logs carry counts, ages and addresses, never their content.
 
-<!-- /planned:webhook-verification-at-consumer -->
 
 ### Local conversation stream (`INSTRUKT_CONVERSATIONS`)
 
@@ -238,17 +224,6 @@ When a local runner fact is produced and consumed on that computer
 Then it is transported only through the local endpoint
 ```
 
-<!-- planned-change:webhook-verification-at-consumer -->
-
-### UC-ET2: Make an external occurrence available across the cluster
-
-```gherkin
-Given a developer receives a signed native event named runner.upstream_changed
-When ingress publishes it
-Then it uses the cluster endpoint despite resembling a local type
-```
-
-<!-- change:webhook-verification-at-consumer -->
 
 ### UC-ET2: Make an external occurrence available across the cluster
 
@@ -258,7 +233,6 @@ When its verified delivery is published
 Then it uses the cluster endpoint despite resembling a local type
 ```
 
-<!-- /planned-change:webhook-verification-at-consumer -->
 
 ### UC-ET3: Use visible fallback only when one endpoint is unconfigured
 

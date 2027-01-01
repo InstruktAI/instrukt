@@ -31,8 +31,8 @@ fn receive(name: Option<&str>, payload: serde_json::Value, pattern: &str) -> Git
             .0,
         202
     );
-    let view = github_view(&events(&nats)[0]).unwrap();
     computer.tick();
+    let view = github_view(&events(&nats)[0]).unwrap();
     assert_eq!(
         computer.accepted(),
         1,
@@ -131,6 +131,7 @@ fn github_verification_uses_the_declared_domain_instead_of_a_protocol_path() {
             .0,
         202
     );
+    computer.tick();
     let event = events(&nats).remove(0);
     insta::assert_snapshot!(event.event_type, @"code.push");
     assert_eq!(
@@ -150,6 +151,5 @@ fn github_verification_uses_the_declared_domain_instead_of_a_protocol_path() {
         )
         .unwrap()
     );
-    computer.tick();
     assert_eq!(computer.accepted(), 1);
 }

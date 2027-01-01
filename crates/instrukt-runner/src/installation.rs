@@ -493,6 +493,9 @@ fn converge_demand(
         if let Err(error) = receiver(request, demand, &mut report) {
             report.finding("receiver", error);
         }
+        if let Err(error) = webhook_sources(request, demand, &mut report) {
+            report.finding("webhooks", error);
+        }
         _tunnel::converge(request, demand.complete, &mut report);
     }
     fleet_permissions(request, demand, &mut report);
@@ -990,85 +993,67 @@ fn require_recorded_machine_id(home: &Home) -> anyhow::Result<instrukt_core::mac
         })
 }
 
+/// The designation alone demands the receiver, while events are active here or
+/// product feedback is collected: the ingress cannot know which homes declare a
+/// source.
 fn receiver(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyhow::Result<()> {
     let global = Configuration::load_global(request.home)?;
-    let mut projects = Vec::new();
-    let mut ingress_port = None;
-    let mut health_probe = None;
-    for record in &demand.sources {
-        let config = &record.config;
-        // Ingress is a machine setting: a company document carries none.
-        let ingress = global.ingress()?;
-        if require_recorded_machine_id(request.home)? != ingress.computer {
-            continue;
-        }
-        let sources = config.webhooks()?;
-        let webhook_home = match record.kind {
-            "company" => instrukt_core::config::WebhookHome::Company(record.slug.clone()),
-            _ => instrukt_core::config::WebhookHome::Project(record.slug.clone()),
-        };
-        for (domain, source) in &sources {
-            health_probe = Some(_launch::ReceiverProbe::SignedWebhook {
-                route: format!("/hooks/inbound/{}/{}/{domain}", record.kind, record.slug),
-            });
-            source
-                .admit_on_ingress(
-                    request.home,
-                    &ingress,
-                    Some(&webhook_home),
-                    domain,
-                    &record.secrets,
-                    Some((&sources, &record.secrets)),
-                )
-                .map_err(|e| anyhow::anyhow!("{} source {domain}: {e}", record.label()))?;
-        }
-        projects.push(match record.kind {
-            "project" => record.slug.to_string(),
-            kind => format!("{kind}:{}", record.slug),
-        });
-        ingress_port = Some(ingress.port);
-    }
-    if ingress_port.is_none()
-        && global.events_active(request.home)?
-        && global.ingress_url()?.is_some()
-        && let Ok(ingress) = global.ingress()
-        && require_recorded_machine_id(request.home)? == ingress.computer
+    let mut serves = Vec::new();
+    let agreed = global.agreed_ingress();
+    anyhow::ensure!(
+        agreed.is_some() || demand.sources.is_empty(),
+        "webhook sources need an ingress; set `ingress.computer` and `ingress.port` in the global layer"
+    );
+    if let Some(agreed) = agreed
+        && require_recorded_machine_id(request.home)? == agreed.computer
     {
-        ingress_port = Some(ingress.port);
-        health_probe = Some(_launch::ReceiverProbe::SignInReturn);
-        projects.push("ingress:url".into());
-    }
-    if let instrukt_core::config::FeedbackAdmission::Admitted(cfg) =
-        instrukt_core::config::inspect_global_feedback_receiver(request.home)?
-    {
-        let ingress = global.ingress()?;
-        if require_recorded_machine_id(request.home)? == ingress.computer {
-            if ingress_port.is_none() {
-                ingress_port = Some(cfg.port());
-                health_probe = Some(_launch::ReceiverProbe::Feedback);
-            }
-            projects.push("feedback:receiver".into());
+        if global.events_active(request.home)? {
+            serves.push("ingress".to_owned());
+        }
+        if matches!(
+            instrukt_core::config::inspect_global_feedback_receiver(request.home)?,
+            instrukt_core::config::FeedbackAdmission::Admitted(_)
+        ) {
+            serves.push("feedback:receiver".to_owned());
         }
     }
-    if let Some(port) = ingress_port {
-        let ingress = global.ingress()?;
-        anyhow::ensure!(
-            ingress.port == port,
-            "projects disagree with machine ingress; align ingress.computer and port before install"
-        );
-        anyhow::ensure!(
-            request.scheduler != Scheduler::Crontab,
-            "receiver requires launchd or systemd user socket custody; cron supplies ticks only"
-        );
-        let probe =
-            health_probe.ok_or_else(|| anyhow::anyhow!("receiver has no valid health route"))?;
-        let receiver = _services::receiver_definition(request, port, probe.clone())?;
-        _services::reconcile(request, &receiver, true, demand.complete, &projects, report)?;
-        if !request.check {
-            _launch::receiver_health(port, &probe)?;
+    if serves.is_empty() {
+        return _services::withdraw_named(request, ResourceKind::Receiver, demand.complete, report);
+    }
+    anyhow::ensure!(
+        request.scheduler != Scheduler::Crontab,
+        "receiver requires launchd or systemd user socket custody; cron supplies ticks only"
+    );
+    let port = global.ingress()?.port;
+    let receiver = _services::receiver_definition(request, port)?;
+    _services::reconcile(request, &receiver, true, demand.complete, &serves, report)?;
+    if !request.check {
+        _launch::receiver_health(port)?;
+    }
+    Ok(())
+}
+
+/// Names each source that cannot verify deliveries on this computer, where it
+/// is the one that reacts.
+fn webhook_sources(
+    request: &Request<'_>,
+    demand: &Demand,
+    report: &mut Report,
+) -> anyhow::Result<()> {
+    if demand.sources.is_empty() {
+        return Ok(());
+    }
+    let Some(ingress) = Configuration::load_global(request.home)?.agreed_ingress() else {
+        return Ok(());
+    };
+    if require_recorded_machine_id(request.home)? != ingress.reacting {
+        return Ok(());
+    }
+    for found in crate::webhooks::unready(request.home, &ingress) {
+        // A home that cannot be read is a finding of its demand already.
+        if let Some(domain) = found.domain {
+            report.finding(found.home, format!("source {domain}: {}", found.cause));
         }
-    } else {
-        _services::withdraw_named(request, ResourceKind::Receiver, demand.complete, report)?;
     }
     Ok(())
 }

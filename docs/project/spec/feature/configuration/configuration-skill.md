@@ -1,5 +1,7 @@
 ---
 description: One runtime-neutral agent skill configures participating computers through local instrukt commands, with runtime-specific coordination and verification.
+binding_reservations:
+  UC-CS1: webhook-verification-at-consumer
 ---
 
 # Configuration Skill — Spec
@@ -35,19 +37,6 @@ their project layers. There is no shared instrukt layer, fleet state service
 or new project-owner-machine routing key. Configuration management outside
 instrukt distributes agreed facts, including any operator-managed dotfiles.
 
-<!-- planned-change:webhook-verification-at-consumer -->
-
-| Fact | Agreement and scope |
-| --- | --- |
-| `ingress.computer` | All participants use the same existing stable instrukt machine ID for the one ingress. A runtime environment ID or hostname does not substitute for it. |
-| `nats.cluster.url` | All event, fleet, merged-history and sign-in participants name the same cluster NATS server. URL spellings may differ when they resolve to that same server. |
-| Project identity and placement | The coordination brief records which computer holds each participating project and its local checkout. Project `project` identity and source declarations identify the same project wherever needed. This is a configuration-management fact, not a new YAML key or a replacement for todo claims. |
-| `ingress.reactions` | All participants use the same existing stable instrukt machine ID for the one computer that reacts to external facts, or all leave it out so the ingress reacts. |
-| Ingress source homes | Every project declaring inbound sources has its adopted checkout on ingress, and every company home declaring them has its `company.yaml` there; their signing references resolve in the owner-only secrets file of the declaring home on the ingress computer. |
-| Reacting homes | The homes external procedures run in exist on the reacting computer: the project checkouts and company homes the facts' origins name, with their published procedures and a chosen runtime. They need not exist on the ingress when it is not the reacting computer (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`). |
-| `ingress.port` | The receiver and its local edge agree on this port; other computers need not share it. |
-
-<!-- change:webhook-verification-at-consumer -->
 
 | Fact | Agreement and scope |
 | --- | --- |
@@ -59,7 +48,6 @@ instrukt distributes agreed facts, including any operator-managed dotfiles.
 | Reacting homes | The homes external procedures run in exist on the reacting computer: the project checkouts and company homes the facts' origins name, with their published procedures and a chosen runtime. They need not exist on the ingress when it is not the reacting computer (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`). |
 | `ingress.port` | The receiver and its local edge agree on this port; other computers need not share it. |
 
-<!-- /planned-change:webhook-verification-at-consumer -->
 
 For product feedback the option to omit the reacting computer applies
 only to installations without collection. For a collector, agree on
@@ -221,21 +209,6 @@ facts published before it.
 
 ## Use cases
 
-<!-- planned-change:webhook-verification-at-consumer -->
-
-#### UC-CS1: Configure a two-computer cluster
-
-```gherkin
-Given a developer wants two linked computers to use instrukt events
-And has selected one ingress and one reacting computer and supplied the cluster connection and project placement
-When the developer runs the configuration skill using T3's configured action values
-Then one local configuration task per computer records and verifies its intended settings
-And both computers agree on ingress identity, reacting computer identity, the logical cluster store and project placement
-And only ingress installs the demanded receiver with its declaring source homes
-And the developer receives each computer's configuration and infrastructure verification results
-```
-
-<!-- change:webhook-verification-at-consumer -->
 
 #### UC-CS1: Configure a two-computer cluster
 
@@ -249,7 +222,6 @@ And only ingress installs the demanded receiver, and only the reacting computer 
 And the developer receives each computer's configuration and infrastructure verification results
 ```
 
-<!-- /planned-change:webhook-verification-at-consumer -->
 
 #### UC-CS2: Repair one computer that drifted
 

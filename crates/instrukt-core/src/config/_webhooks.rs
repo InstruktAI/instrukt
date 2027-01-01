@@ -37,14 +37,15 @@ impl WebhookProtocol {
 }
 
 /// Identity of a home declaring a webhook source, used to check cross-source
-/// bearer token uniqueness on ingress.
+/// bearer token uniqueness on the reacting computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WebhookHome {
     Project(ProjectSlug),
     Company(ProjectSlug),
 }
 
-/// Reason a declared webhook source cannot be admitted on the ingress computer.
+/// Why a declared webhook source cannot verify deliveries on the reacting
+/// computer.
 #[derive(Debug, thiserror::Error)]
 pub enum WebhookAdmissionError {
     #[error("bearer webhooks require an https ingress.url")]
@@ -83,12 +84,13 @@ fn event_name_list_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema
 #[schemars(extend("allOf" = [
     {"if": {"required": ["state"], "properties": {"state": {"minItems": 1}}}, "then": {"required": ["subject_from"]}},
     {"not": {"required": ["name", "name_from"]}},
-    {"if": {"required": ["verify"], "properties": {"verify": {"const": "github"}}},
+    {"if": {"required": ["verify"], "properties": {"verify": {"enum": ["native", "github"]}}},
      "then": {"not": {"anyOf": [{"required": ["name"]}, {"required": ["name_from"]}]}}},
     {"if": {"required": ["verify"], "properties": {"verify": {"const": "bearer"}}},
      "then": {"required": ["name"], "not": {"required": ["name_from"]}}},
     {"if": {"required": ["verify"], "properties": {"verify": {"const": "hmac-sha256"}}},
-     "then": {"required": ["header"]}, "else": {"not": {"required": ["header"]}}}
+     "then": {"required": ["header"], "anyOf": [{"required": ["name"]}, {"required": ["name_from"]}]},
+     "else": {"not": {"required": ["header"]}}}
 ]))]
 pub struct WebhookSource {
     /// The signing secret or bearer token every delivery is verified against
@@ -101,19 +103,18 @@ pub struct WebhookSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     subject_from: Option<String>,
-    /// The verification scheme: `native` (`X-Hook-Signature`), `github` (`X-Hub-Signature-256` and GitHub's normalizer), `hmac-sha256` (the declared `header`) or `bearer` (`Authorization: Bearer <token>` over HTTPS, requiring fixed `name`); never an unauthenticated fallback.
-    #[serde(default = "native", skip_serializing_if = "is_native")]
-    #[schemars(with = "WebhookProtocol", extend("default" = "native"))]
+    /// The verification scheme: `native` (`X-Hook-Signature` over instrukt's own `{name, payload}` document), `github` (`X-Hub-Signature-256` and GitHub's normalizer), `hmac-sha256` (the declared `header`, requiring `name` or `name_from`) or `bearer` (`Authorization: Bearer <token>` over HTTPS, requiring fixed `name`); never an unauthenticated fallback.
+    #[schemars(with = "WebhookProtocol")]
     verify: String,
     /// The HTTP header carrying the signature; required with `verify: hmac-sha256` and refused with the other schemes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"))]
     header: Option<String>,
-    /// The top-level JSON field whose string value names each delivery's event, normalized to the event-name grammar; exclusive with `name`, `verify: github` and `verify: bearer`.
+    /// The top-level JSON field whose string value names each delivery's event, normalized to the event-name grammar; only with `verify: hmac-sha256` and exclusive with `name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     name_from: Option<String>,
-    /// A fixed event name for every delivery; required with `verify: bearer` and exclusive with `name_from` and `verify: github`.
+    /// A fixed event name for every delivery, whose body is then passed on unread unless `subject_from` is set; only with `verify: bearer`, which requires it, and `verify: hmac-sha256`; exclusive with `name_from`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"))]
     name: Option<String>,
@@ -123,14 +124,6 @@ pub struct WebhookSource {
 }
 
 pub type WebhookSources = BTreeMap<String, WebhookSource>;
-
-fn native() -> String {
-    "native".into()
-}
-
-fn is_native(value: &str) -> bool {
-    value == "native"
-}
 
 /// One event-domain segment, shared by declarations and HTTP routing.
 pub fn webhook_domain(text: &str) -> bool {
@@ -179,11 +172,27 @@ pub fn ingress_url_admitted(url: &str) -> bool {
     super::_url::is_admitted(url, super::_url::INGRESS_ENDPOINT)
 }
 
-impl Ingress {
-    /// The one computer that activates procedures for external facts.
-    pub fn reacting(&self) -> &MachineId {
-        self.reactions.as_ref().unwrap_or(&self.computer)
-    }
+/// What every participating computer's configuration says alike about the
+/// ingress. Its port concerns the ingress computer alone and may be absent
+/// elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgreedIngress {
+    pub computer: MachineId,
+    /// The one computer that verifies webhook deliveries and activates
+    /// procedures for external facts.
+    pub reacting: MachineId,
+    pub url: Option<String>,
+}
+
+/// The ingress as `raw`, a global layer's `ingress` value, names it; `None`
+/// when it names no ingress computer.
+pub(super) fn agreed(raw: Option<&Value>) -> Option<AgreedIngress> {
+    let text = |key: &str| raw?.get(key).and_then(Value::as_str);
+    Some(AgreedIngress {
+        computer: text("computer").and_then(MachineId::parse)?,
+        reacting: reacting(raw)?,
+        url: text("url").map(str::to_owned),
+    })
 }
 
 /// The computer that reacts to external facts as `raw`, a global layer's
@@ -222,8 +231,20 @@ pub(super) fn parse(raw: Option<&Value>) -> Result<WebhookSources, ConfigError> 
     let Some(raw) = raw else {
         return Ok(BTreeMap::new());
     };
+    if let Some(domain) = raw.as_mapping().and_then(|sources| {
+        sources.iter().find_map(|(domain, source)| {
+            (source.is_mapping() && source.get("verify").is_none())
+                .then(|| domain.as_str().filter(|domain| webhook_domain(domain)))
+                .flatten()
+        })
+    }) {
+        return Err(invalid(
+            &format!("webhooks.{domain}.verify"),
+            "is required: native, github, hmac-sha256 or bearer",
+        ));
+    }
     // Do not include serde's error: a malformed declaration may contain literal material.
-    let sources: WebhookSources = serde_yaml_ng::from_value(raw.clone()).map_err(|_| invalid("webhooks", "expected domain-keyed source maps with required secret and optional previous_secret, verify, header, name_from or name"))?;
+    let sources: WebhookSources = serde_yaml_ng::from_value(raw.clone()).map_err(|_| invalid("webhooks", "expected domain-keyed source maps with required secret and verify, and optional previous_secret, header, name_from, name, state or subject_from"))?;
     if raw.as_mapping().is_some_and(|sources| {
         sources.values().any(|source| {
             [
@@ -275,13 +296,13 @@ pub(super) fn parse(raw: Option<&Value>) -> Result<WebhookSources, ConfigError> 
                 "verify: bearer requires a fixed name and does not admit name_from",
             ));
         }
-        if source.name.is_some() && source.name_from.is_some()
-            || protocol == WebhookProtocol::Github
-                && (source.name.is_some() || source.name_from.is_some())
-        {
+        let declared_names =
+            usize::from(source.name.is_some()) + usize::from(source.name_from.is_some());
+        let named_by_sender = matches!(protocol, WebhookProtocol::Native | WebhookProtocol::Github);
+        if declared_names != usize::from(!named_by_sender) {
             return Err(invalid(
                 &key,
-                "choose exactly one name source: native body, name_from, name or verify: github",
+                "verify: hmac-sha256 requires exactly one of name and name_from; verify: native and verify: github take their event's name from the delivery and admit neither",
             ));
         }
         if source
@@ -456,18 +477,18 @@ impl WebhookSource {
         Ok(SigningSecrets { current, previous })
     }
 
-    /// Ingress admission step 1: enforce protocol-level ingress prerequisites
-    /// (strict `https` `ingress.url` for `verify: bearer`) and resolve secrets.
-    /// Signed protocols do not inspect `ingress`.
-    pub fn resolve_on_ingress(
+    /// Admission step 1: enforce what the scheme requires (strict `https`
+    /// `ingress.url` for `verify: bearer`) and resolve secrets. Signed schemes
+    /// do not inspect `ingress`.
+    pub fn resolve_admitted(
         &self,
         home: &Home,
-        ingress: Option<&Ingress>,
+        ingress: &AgreedIngress,
         secrets: &super::SecretSource,
     ) -> Result<SigningSecrets, WebhookAdmissionError> {
         let protocol = self.protocol()?;
         if protocol == WebhookProtocol::Bearer {
-            match ingress.and_then(|ingress| ingress.url.as_deref()) {
+            match ingress.url.as_deref() {
                 None => return Err(WebhookAdmissionError::MissingHttpsIngressUrl),
                 Some(url) if !super::https_ingress_url_admitted(url) => {
                     return Err(WebhookAdmissionError::InvalidHttpsIngressUrl);
@@ -478,7 +499,7 @@ impl WebhookSource {
         Ok(self.resolve(home, secrets)?)
     }
 
-    /// Ingress admission step 2: verify a bearer source's resolved token(s) do
+    /// Admission step 2: verify a bearer source's resolved token(s) do
     /// not match any other readable webhook source's secret across the
     /// declaring home, registered projects, and company homes.
     pub fn check_bearer_uniqueness(
@@ -497,18 +518,18 @@ impl WebhookSource {
         Ok(())
     }
 
-    /// Decide full ingress admission for one declared webhook source: ingress
-    /// prerequisites, secret resolution, and cross-source bearer uniqueness.
-    pub fn admit_on_ingress(
+    /// Whether this source can verify deliveries on the reacting computer: what
+    /// its scheme requires, secret resolution, and cross-source bearer uniqueness.
+    pub fn admit(
         &self,
         home: &Home,
-        ingress: &Ingress,
+        ingress: &AgreedIngress,
         target_home: Option<&WebhookHome>,
         domain: &str,
         secrets: &super::SecretSource,
         current_home_sources: Option<(&WebhookSources, &super::SecretSource)>,
     ) -> Result<SigningSecrets, WebhookAdmissionError> {
-        let resolved = self.resolve_on_ingress(home, Some(ingress), secrets)?;
+        let resolved = self.resolve_admitted(home, ingress, secrets)?;
         self.check_bearer_uniqueness(home, target_home, domain, &resolved, current_home_sources)?;
         Ok(resolved)
     }
@@ -533,7 +554,7 @@ fn secrets_overlap(a: &SigningSecrets, b: &SigningSecrets) -> bool {
 /// Whether any resolved current or previous secret of `(target_home, target_domain)`
 /// equals any resolved current or previous secret of another readable webhook
 /// source in the same home or across registered projects and company homes on
-/// ingress.
+/// this computer.
 pub fn bearer_secret_conflicts(
     home: &Home,
     target_home: Option<&WebhookHome>,
@@ -552,14 +573,14 @@ pub fn bearer_secret_conflicts(
             }
         }
     }
-    let inspection = home.clone();
     if let Ok(records) = crate::publication::PublishedRecord::load_all(home) {
         for record in records {
             let other_home = WebhookHome::Project(record.project.clone());
             if current_home_sources.is_some() && target_home == Some(&other_home) {
                 continue;
             }
-            let Ok(config) = super::Configuration::load(&inspection, Some(&record.checkout)) else {
+            let Ok(config) = super::Configuration::load_from_files(home, Some(&record.checkout))
+            else {
                 continue;
             };
             let Ok(sources) = config.webhooks() else {
@@ -576,13 +597,14 @@ pub fn bearer_secret_conflicts(
             }
         }
     }
-    if let Ok(companies) = super::company_homes(&inspection) {
-        for (company_name, config) in companies {
+    if let Ok(companies) = super::company_folders(home) {
+        for (company_name, _) in companies {
             let other_home = WebhookHome::Company(company_name.clone());
             if current_home_sources.is_some() && target_home == Some(&other_home) {
                 continue;
             }
-            let Ok(config) = config else {
+            let Ok(config) = super::Configuration::load_company_from_file(home, &company_name)
+            else {
                 continue;
             };
             let Ok(sources) = config.webhooks() else {
@@ -616,9 +638,9 @@ pub(super) fn editor_schema(layer: super::LayerKind) -> serde_json::Value {
     };
     let mut schema = schema_for::<WebhookSources>();
     schema["description"] = json!(format!(
-        "Inbound event sources, keyed by event domain (`[a-z][a-z0-9_]*`); each declared \
-         domain is served at `{endpoint}`, and a delivery's event type is \
-         `<domain>.<name>`."
+        "Inbound event sources, keyed by event domain (`[a-z][a-z0-9_]*`); deliveries for a \
+         declared domain arrive at `{endpoint}` and are verified on the computer that reacts to \
+         external facts, and a delivery's event type is `<domain>.<name>`."
     ));
     schema["propertyNames"] = json!({"pattern": "^[a-z][a-z0-9_]*$"});
     if let Some(props) = schema["additionalProperties"]["properties"].as_object_mut() {
@@ -690,7 +712,28 @@ mod tests {
 
     #[test]
     fn a_missing_secret_reference_is_refused() {
-        refuses("{erp: {}}", "webhooks");
+        refuses("{erp: {verify: native}}", "webhooks");
+    }
+
+    #[test]
+    fn a_missing_verification_scheme_is_refused_at_its_source() {
+        refuses("{erp: {secret: '${HOOK_KEY}'}}", "webhooks.erp.verify");
+    }
+
+    #[test]
+    fn a_native_source_admits_no_name() {
+        refuses(
+            "{erp: {verify: native, secret: '${HOOK_KEY}', name: paid}}",
+            "webhooks.erp",
+        );
+    }
+
+    #[test]
+    fn a_generic_source_requires_a_name() {
+        refuses(
+            "{erp: {verify: hmac-sha256, header: X-Sig, secret: '${HOOK_KEY}'}}",
+            "webhooks.erp",
+        );
     }
 
     #[test]
@@ -704,7 +747,7 @@ mod tests {
     #[test]
     fn a_declared_previous_reference_cannot_be_null() {
         refuses(
-            "{erp: {secret: '${HOOK_KEY}', previous_secret: null}}",
+            "{erp: {verify: native, secret: '${HOOK_KEY}', previous_secret: null}}",
             "webhooks",
         );
     }
@@ -712,7 +755,7 @@ mod tests {
     #[test]
     fn conflicting_name_sources_are_findings() {
         refuses(
-            "{erp: {secret: '${HOOK_KEY}', name: paid, name_from: type}}",
+            "{erp: {verify: hmac-sha256, header: X-Sig, secret: '${HOOK_KEY}', name: paid, name_from: type}}",
             "webhooks.erp",
         );
     }
@@ -720,7 +763,7 @@ mod tests {
     #[test]
     fn generic_hmac_requires_a_signature_header() {
         refuses(
-            "{erp: {verify: hmac-sha256, secret: '${HOOK_KEY}'}}",
+            "{erp: {verify: hmac-sha256, secret: '${HOOK_KEY}', name: paid}}",
             "webhooks.erp",
         );
     }
@@ -728,14 +771,17 @@ mod tests {
     #[test]
     fn fixed_names_must_match_the_name_grammar() {
         refuses(
-            "{erp: {secret: '${HOOK_KEY}', name: invoice..paid}}",
+            "{erp: {verify: hmac-sha256, header: X-Sig, secret: '${HOOK_KEY}', name: invoice..paid}}",
             "webhooks.erp",
         );
     }
 
     #[test]
     fn declared_domains_must_be_single_valid_segments() {
-        refuses("{er.p: {secret: '${HOOK_KEY}'}}", "webhooks");
+        refuses(
+            "{er.p: {verify: native, secret: '${HOOK_KEY}'}}",
+            "webhooks",
+        );
     }
 
     #[test]
@@ -782,16 +828,16 @@ mod tests {
             "webhooks.other",
         );
         refuses(
-            "{studio: {verify: bearer, secret: '${SHARED}', name: saved}, erp: {secret: '${SHARED}'}}",
+            "{studio: {verify: bearer, secret: '${SHARED}', name: saved}, erp: {verify: native, secret: '${SHARED}'}}",
             "webhooks.studio",
         );
         refuses(
-            "{studio: {verify: bearer, secret: '${NEW}', previous_secret: '${SHARED}', name: saved}, erp: {secret: '${SHARED}'}}",
+            "{studio: {verify: bearer, secret: '${NEW}', previous_secret: '${SHARED}', name: saved}, erp: {verify: native, secret: '${SHARED}'}}",
             "webhooks.studio",
         );
         // Signed sources continue to allow shared references.
         let signed = serde_yaml_ng::from_str(
-            "{erp: {secret: '${SHARED}'}, github: {verify: github, secret: '${SHARED}'}}",
+            "{erp: {verify: native, secret: '${SHARED}'}, github: {verify: github, secret: '${SHARED}'}}",
         )
         .unwrap();
         assert!(parse(Some(&signed)).is_ok());
@@ -829,7 +875,7 @@ mod tests {
         );
 
         let signed: super::WebhookSource =
-            serde_yaml_ng::from_str("{secret: '${SPACED}'}").unwrap();
+            serde_yaml_ng::from_str("{verify: native, secret: '${SPACED}'}").unwrap();
         assert!(
             signed
                 .resolve(&home, &crate::config::SecretSource::Machine)
@@ -838,7 +884,7 @@ mod tests {
     }
 
     #[test]
-    fn admit_on_ingress_enforces_https_and_bearer_uniqueness() {
+    fn admission_enforces_https_and_bearer_uniqueness() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let home = crate::home::Home::at_user_home(dir.path().to_path_buf());
@@ -856,16 +902,14 @@ mod tests {
             "{a: {verify: bearer, secret: '${TOK_A}', name: run}, b: {verify: bearer, secret: '${TOK_B}', name: run}, c: {verify: bearer, secret: '${TOK_C}', name: run}}",
         )
         .unwrap();
-        let no_url = super::Ingress {
-            computer: crate::machine::MachineId::parse("abcdef0123456789").unwrap(),
-            port: 8765,
-            reactions: None,
+        let computer = crate::machine::MachineId::parse("abcdef0123456789").unwrap();
+        let no_url = super::AgreedIngress {
+            reacting: computer.clone(),
+            computer,
             url: None,
-            conversations: std::collections::BTreeMap::new(),
-            tunnel: None,
         };
         assert!(matches!(
-            sources["c"].admit_on_ingress(
+            sources["c"].admit(
                 &home,
                 &no_url,
                 None,
@@ -876,12 +920,12 @@ mod tests {
             Err(super::WebhookAdmissionError::MissingHttpsIngressUrl)
         ));
 
-        let http_url = super::Ingress {
+        let http_url = super::AgreedIngress {
             url: Some("http://127.0.0.1:8765".into()),
             ..no_url.clone()
         };
         assert!(matches!(
-            sources["c"].admit_on_ingress(
+            sources["c"].admit(
                 &home,
                 &http_url,
                 None,
@@ -892,12 +936,12 @@ mod tests {
             Err(super::WebhookAdmissionError::InvalidHttpsIngressUrl)
         ));
 
-        let https_url = super::Ingress {
+        let https_url = super::AgreedIngress {
             url: Some("https://hooks.example.test".into()),
             ..no_url
         };
         assert!(matches!(
-            sources["a"].admit_on_ingress(
+            sources["a"].admit(
                 &home,
                 &https_url,
                 None,
@@ -909,7 +953,7 @@ mod tests {
         ));
         assert!(
             sources["c"]
-                .admit_on_ingress(
+                .admit(
                     &home,
                     &https_url,
                     None,

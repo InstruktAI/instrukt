@@ -62,7 +62,7 @@ fn a_company_is_added_beside_the_others_and_a_misnamed_folder_is_no_company() {
     company(
         &env,
         "northwind",
-        Some("{webhooks: {erp: {secret: '${NORTHWIND_HOOK}'}}}"),
+        Some("{webhooks: {erp: {verify: native, secret: '${NORTHWIND_HOOK}'}}}"),
     );
     let northwind = env.instrukt_home().join("companies/northwind/company.yaml");
     let before = std::fs::read(&northwind).unwrap();
@@ -70,7 +70,7 @@ fn a_company_is_added_beside_the_others_and_a_misnamed_folder_is_no_company() {
     company(
         &env,
         "acme",
-        Some("{webhooks: {erp: {secret: '${ACME_HOOK}'}}}"),
+        Some("{webhooks: {erp: {verify: native, secret: '${ACME_HOOK}'}}}"),
     );
     // The company's settings read back by its name, its reference unexpanded.
     insta::assert_snapshot!(
@@ -122,7 +122,7 @@ fn each_company_resolves_its_own_secret_and_never_the_machines_or_anothers() {
     let computer = Computer::new();
     let nats = NatsServer::new();
     // The machine's file holds HOOK_KEY too; the companies reuse the name.
-    declare(&computer, "{erp: {secret: '${HOOK_KEY}'}}");
+    declare(&computer, "{erp: {verify: native, secret: '${HOOK_KEY}'}}");
     let receiver = Receiver::start(&computer, &nats);
     let env = &computer.env;
     let values = [
@@ -136,7 +136,7 @@ fn each_company_resolves_its_own_secret_and_never_the_machines_or_anothers() {
         company(
             env,
             name,
-            Some("{webhooks: {erp: {secret: '${HOOK_KEY}'}}}"),
+            Some("{webhooks: {erp: {verify: native, secret: '${HOOK_KEY}'}}}"),
         );
     }
     // A home whose own file lacks the value gets none from the machine.
@@ -145,28 +145,26 @@ fn each_company_resolves_its_own_secret_and_never_the_machines_or_anothers() {
     std::fs::write(
         env.instrukt_home().join("companies/bare/company.yaml"),
         format!(
-            "schema_version: {}\ncompany: bare\nwebhooks: {{erp: {{secret: '${{HOOK_KEY}}'}}}}\n",
+            "schema_version: {}\ncompany: bare\nwebhooks: {{erp: {{verify: native, secret: '${{HOOK_KEY}}'}}}}\n",
             instrukt_core::config::COMPANY_SCHEMA_VERSION
         ),
     )
     .unwrap();
 
     let route = |name: &str| format!("/hooks/inbound/company/{name}/erp");
-    assert_eq!(
-        receiver.signed(&route("acme"), BODY, values[0].1, &[]).0,
-        202
-    );
-    assert_eq!(
-        receiver
-            .signed(&route("northwind"), BODY, values[1].1, &[])
-            .0,
-        202
-    );
+    receiver.stores_signed(&route("acme"), BODY, values[0].1);
+    receiver.stores_signed(&route("northwind"), BODY, values[1].1);
     for wrong in [values[1].1, SECRET] {
-        assert_eq!(receiver.signed(&route("acme"), BODY, wrong, &[]).0, 401);
+        receiver.stores_signed(&route("acme"), BODY, wrong);
     }
-    assert_eq!(receiver.signed(&route("bare"), BODY, SECRET, &[]).0, 500);
+    receiver.stores_signed(&route("bare"), BODY, SECRET);
+    hooks::react(env);
     assert_eq!(hooks::events(&nats).len(), 2);
+    assert_eq!(
+        hooks::refusals(&computer),
+        ["company/acme/erp unauthenticated 2"]
+    );
+    assert_eq!(hooks::waiting(&nats), 1);
 
     // Reads and the finding name references and homes, never a value.
     let home = env.instrukt_home().display().to_string();

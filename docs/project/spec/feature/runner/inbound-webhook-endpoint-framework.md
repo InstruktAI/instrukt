@@ -1,22 +1,25 @@
 ---
-description: "Domain-keyed signed project and company endpoints, scoped secret rotation and opaque event intake."
+description: "Webhook addresses, the declarations that open them, and how the reacting computer verifies, names and refuses a delivery."
 ---
 # Inbound Webhook Endpoint Framework — Spec
 
 ## What it is
 
 A project or a company home opens an inbound source by declaring `webhooks:`
-in its own `instrukt.yaml`. The designated ingress reads that declaration for each request,
-verifies the original bytes and publishes ordinary cluster events. Producers
-of ours map their own domain vocabulary; GitHub uses the built-in normalizer.
+in its own configuration. The ingress stores every delivery whose address has
+the form below, unread
+(`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`).
+The reacting computer holds the declaring home. It reads the declaration for
+each delivery, verifies the original bytes and publishes an ordinary cluster
+event, or refuses the delivery.
 
 ## Canonical fields
 
-### Declaration and endpoint identity
+### Declaration and address
 
 ```yaml
 webhooks:
-  erpnext: {secret: ${ERPNEXT_HOOK_SECRET}, previous_secret: ${ERPNEXT_HOOK_PREVIOUS_SECRET}}
+  erpnext: {verify: native, secret: ${ERPNEXT_HOOK_SECRET}, previous_secret: ${ERPNEXT_HOOK_PREVIOUS_SECRET}}
   github: {verify: github, secret: ${GITHUB_HOOK_SECRET}}
   billing: {verify: hmac-sha256, header: Billing-Signature, secret: ${BILLING_SECRET}, name_from: type}
   sentry: {verify: hmac-sha256, header: Sentry-Hook-Signature, secret: ${SENTRY_SECRET}, name: issue_alert}
@@ -24,13 +27,12 @@ webhooks:
 ```
 
 Sources sit directly under `webhooks`, keyed by the event domain, with no
-direction or `sources` subkey. Domain matches `[a-z][a-z0-9_]*`. Each registered
-project and each company home
+direction or `sources` subkey. Domain matches `[a-z][a-z0-9_]*`. Each
+registered project and each company home
 (`project/instrukt/spec/feature/configuration/company-homes`) can declare
 several domains, each selecting its own verification scheme, secret references
-and event-name source. The declaring home's configuration and its secrets must
-exist on ingress. The homes the procedures for its facts run in must exist on
-the reacting computer (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`).
+and event-name source. The declaring home and its secrets exist on the
+reacting computer. The ingress needs neither.
 
 | Source | Derived POST path | Origin and subject |
 | --- | --- | --- |
@@ -38,158 +40,186 @@ the reacting computer (`project/instrukt/spec/feature/runner/single-ingress-webh
 | A company home's declared domain | `/hooks/inbound/company/<name>/<domain>` | Company origin; `inbound_source:<domain>:company:<name>` subject |
 | GitHub example | `/hooks/inbound/project/<slug>/github` | Project origin; `inbound_source:github:project:<slug>` subject |
 
-The general path is `/hooks/inbound/<kind>/<slug>/<domain>`: kind and slug
-identify the origin home; domain selects its declared source and event domain.
-Projects and company homes have endpoints. A person home is vocabulary only and
-has no endpoint. No other path segment or query parameter is accepted;
-secrets never occur in URLs. The reserved conversation path
-`/hooks/inbound/conversations/<route>` uses the push-conversation verification
-boundary in `project/instrukt/spec/domain/runner`, accepting `POST` deliveries
-(with single- or multi-message batch admission) and, for push connector kinds
-that declare a subscription handshake, `GET` verification requests whose query
-parameters are never logged. It never selects a source or publishes a domain
-event. The sign-in path belongs to MCP access
-(`project/instrukt/spec/feature/runner/mcp-access`, The return): the MCP
-sign-in return (`/hooks/inbound/sign-in/<return id>`), which takes a `GET` or a
-same-origin form `POST` from the return page, verifies no webhook signature,
-publishes no event, and never logs its query, form, code, state, or ID token.
-Likewise, `/hooks/inbound/helpdesk/verify/<token>` belongs to public visitor
-assistance (`project/instrukt/spec/feature/company/visitor-assistance`): `GET`
-renders a non-mutating confirmation form (defeating automated mail link
-scanners), deliberate same-origin `POST` consumes the single-use hashed
-verification token in `state/helpdesk.db`, `HEAD` and other methods are
-rejected with 405, no webhook signature is verified, tokens and emails are
-never logged, and no domain event is published.
-An undeclared domain, an unregistered project or a company without a home has
-no endpoint, even with valid signing material. An empty map creates none.
-Declared sources are served only on the designated ingress computer when
-`runner.runtime` is configured or the computer acts as a receive-only ingress;
-on plain non-runner CLI machines without `runner.runtime` or ingress placement,
-source declarations validate as static configuration and create no NATS or
-receiver demand.
+The form of a delivery address is `/hooks/inbound/<kind>/<slug>/<domain>`, with
+kind `project` or `company`, a valid slug and a valid domain, and nothing
+after it: no further segment and no query. Kind and slug name the origin home;
+domain selects its declared source and the event domain. Secrets never occur in
+URLs. A person home is vocabulary only and has no address.
 
-`verify` defaults to `native`; supported values are `native`, `github`,
-`hmac-sha256` and `bearer`. An unknown scheme such as `stripe` is a validation
-finding naming the scheme, never an unauthenticated fallback. Generic HMAC
-requires a declared valid HTTP `header` name; `native`, `github` and `bearer`
-use their built-in headers and reject a header override. Static `bearer`
-authentication is strictly opt-in: it requires a fixed `name:` matching the
-event-name grammar and refuses `name_from:`, ensuring each bearer-authenticated
-webhook can raise only its one configured event type. Missing secrets, invalid
-domains, unknown source fields, conflicting name sources, invalid fixed names,
-empty `name_from` fields and bearer declarations without `name` are validation
-findings. Optional fields cannot be null.
+The form is all the ingress checks. Whether the home exists and declares the
+domain is decided on the reacting computer, so an address that names nothing is
+stored like any other and refused there. Declared sources on computers that are
+not the reacting computer validate as static configuration and verify nothing.
 
-### Secrets and per-request resolution
+Three other paths under the same prefix are no delivery addresses. The
+conversation path `/hooks/inbound/conversations/<route>` uses the
+push-conversation verification boundary in `project/instrukt/spec/domain/runner`,
+accepting `POST` deliveries (with single- or multi-message batch admission) and,
+for push connector kinds that declare a subscription handshake, `GET`
+verification requests whose query parameters are never logged. The sign-in path
+`/hooks/inbound/sign-in/<return id>` belongs to
+`project/instrukt/spec/feature/runner/mcp-access`, and
+`/hooks/inbound/helpdesk/verify/<token>` to
+`project/instrukt/spec/feature/company/visitor-assistance`. None of them selects
+a source or publishes a domain event.
+
+### Verification schemes
+
+`verify` is required. Supported values are `native`, `github`, `hmac-sha256`
+and `bearer`. An unknown scheme such as `stripe` is a validation finding naming
+the scheme, never an unauthenticated fallback.
+
+| Scheme | Proof | Event name |
+| --- | --- | --- |
+| `native` | `X-Hook-Signature: sha256=<hex digest>` over the raw body | The `name` of its own document |
+| `github` | `X-Hub-Signature-256: sha256=<hex digest>` over the raw body | GitHub's event header |
+| `hmac-sha256` | The declared `header`, a hex digest over the raw body with or without the `sha256=` prefix | `name` or `name_from` |
+| `bearer` | One `Authorization` header: `Bearer`, case-insensitive, one ASCII space and the exact token | `name` |
+
+Generic HMAC requires a declared valid HTTP `header` name; the other schemes
+use their built-in headers and reject a header override. `native` and `github`
+admit neither `name` nor `name_from`. `hmac-sha256` requires exactly one of
+them. Static `bearer` authentication is strictly opt-in: it requires a fixed
+`name` and refuses `name_from`, so each bearer-authenticated webhook can raise
+only its one configured event type. A bearer token is never read from a query
+string, a duplicate header or an alternative header. It never satisfies a
+signed source, and an HMAC signature never satisfies a bearer source.
+
+Missing secrets, a missing scheme, invalid domains, unknown source fields,
+missing or conflicting name sources, invalid fixed names and empty `name_from`
+fields are validation findings. Optional fields cannot be null.
+
+Verification precedes any reading of the body. HMAC-SHA256 verification uses
+constant-time comparison over the exact bytes the sender sent. A bearer
+comparison compares cryptographic digests of the presented and the stored token
+in constant time.
+
+### Secrets
 
 `secret` is required; `previous_secret` is optional. Both are raw `${NAME}`
 references, never literal signing material. Raw-reference validation precedes
-interpolation. On ingress a project source's references resolve solely from
-the owner-only machine-local `~/.instrukt/secrets.env`, and a company source's
-solely from its home's `secrets.env`, with permission checks on read under
-`project/instrukt/spec/feature/configuration/owned-files`. No `.env`,
-process environment or receiver cwd supplies a fallback. A missing,
-blank or unreadable required value (including a declared previous value) prevents
-that declaration from validating on ingress. Other computers validate reference
-shape without needing the values. Responses, configuration reads and logs expose
-reference names and the declaring home, never expanded values.
+interpolation. On the reacting computer a project source's references resolve
+solely from the owner-only machine-local `~/.instrukt/secrets.env`, and a
+company source's solely from its home's `secrets.env`, with permission checks on
+read under `project/instrukt/spec/feature/configuration/owned-files`. No `.env`,
+process environment or working directory supplies a fallback. A missing, blank or
+unreadable required value (including a declared previous value) prevents that
+declaration from validating on the reacting computer. Other computers, the
+ingress included, validate reference shape without needing the values. Responses,
+configuration reads and logs expose reference names and the declaring home,
+never expanded values.
 
-Added, changed, removed and rotated declarations take effect on the next request,
-without restarting ingress. HMAC-SHA256 verification uses constant-time comparison
-over the exact original body bytes. For `verify: bearer`, resolved token values
-must consist solely of nonempty visible ASCII without whitespace or control
-characters; verification compares cryptographic digests of the presented token
-and stored secret in constant time.
 Current and previous secrets both verify during overlap, without reporting which
-matched; removing previous immediately ends its acceptance. Verification always
-precedes structured body parsing (and for `verify: bearer`, precedes reading the
-request body). No request header naming a session supplies caller attribution.
+matched; removing previous immediately ends its acceptance. Resolved bearer
+tokens consist solely of nonempty visible ASCII without whitespace or control
+characters.
 
 A `verify: bearer` source's credential is scoped exclusively to that one webhook
 and fixed event type: its `secret` and `previous_secret` references cannot be
 reused by any other source in the same home's `webhooks:` map (whether bearer or
-signed), and on ingress any bearer source whose resolved current or previous
-token value matches another readable source's resolved current or previous
-secret across registered projects or company homes fails closed without
-disclosing values or sibling homes. A `verify: bearer` source on ingress also
-requires a strict `https` `ingress.url` (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`);
-missing or non-HTTPS `ingress.url` fails closed for that bearer source without
-affecting signed sources.
+signed), and on the reacting computer any bearer source whose resolved current
+or previous token value matches another readable source's resolved current or
+previous secret across registered projects or company homes fails closed without
+disclosing values or sibling homes. A `verify: bearer` source also requires a
+strict `https` `ingress.url` in the reacting computer's configuration; without
+it that bearer source verifies nothing and signed sources are unaffected.
 
-### Verification and event names
+Added, changed, removed and rotated declarations take effect on the next
+delivery the reacting computer takes, without restarting anything and without a
+change on the ingress. The files are read for it as they are then, also where
+the runner still works with the configuration it admitted before.
 
-Native verification requires `X-Hook-Signature: sha256=<hex digest>` over raw
-bytes. Generic `hmac-sha256` reads its declared header and accepts a hex digest
-with or without the `sha256=` prefix. Static `bearer` verification requires a
-single `Authorization` header whose scheme matches `Bearer` case-insensitively
-followed by a single ASCII space and the exact token (no query-string tokens,
-duplicate headers or alternative headers); a bearer token never satisfies a
-signed source, and an HMAC signature never satisfies a bearer source. All
-schemes use the same current/previous-secret overlap and require verification
-before decoding.
+### Event type, name and data
 
-Exactly one name source applies:
+Every event type is `<domain>.<name>`, with domain solely from the address and
+the matching declaration. A name is one or more dot-separated segments, each
+matching `[a-z][a-z0-9_]*`. Unknown well-formed event names require no catalog
+entry. The envelope extension `inbound_verify` records the verification scheme
+so consumers retain protocol provenance independently of the domain-named
+subject. No request header supplies session or caller attribution.
 
-- Without `name`, `name_from` or `verify: github`, the JSON object has exactly
-  `name` and `payload`. Name is one or more dot-separated segments, each matching
-  `[a-z][a-z0-9_]*`. Payload is an opaque object; a body `domain` field is refused.
-- `name_from: <field>` reads that top-level JSON object's string field, lowercases
-  ASCII letters and replaces each character other than ASCII letters, digits,
-  underscore or dot with underscore. The result must match the name grammar;
-  absent/nonstring fields and invalid results are client errors. The whole
-  object, including the original name field, is data.
-- Fixed `name:` must already match the name grammar. The whole JSON object is data,
-  and any `name`, `type` or `domain` field inside it is preserved as opaque data
-  without affecting the event type. Required for `verify: bearer`.
-- `verify: github` selects the built-in normalizer and admits neither name setting.
+A body is read only as far as the declaration names a way to read it:
 
-Every event type is `<domain>.<name>`, with domain solely from the path and
-matching declaration. Unknown well-formed event names require no catalog entry.
-The envelope extension `inbound_verify` records the verification scheme so
-consumers retain protocol provenance independently of the domain-named subject.
+| Declaration | What is read | Event data |
+| --- | --- | --- |
+| `verify: native` | instrukt's own document: a JSON object with exactly `name` and an object `payload` | The payload, opaque |
+| `verify: github` | GitHub's document (`project/instrukt/spec/feature/runner/github-webhook-normalization`) | The whole document |
+| `name_from` or `subject_from` | A JSON object whose named field is read | The whole object, the named field included |
+| A fixed `name` alone | Nothing | The body as received |
 
-### GitHub protocol
+With a fixed `name` alone, a body of any kind is accepted. Event data then has
+`content_type`, the sender's content type or null, and the body unchanged: as
+`body` when it is valid UTF-8 text, otherwise as `body_base64`. instrukt makes
+no statement about what it contains.
 
-`X-Hub-Signature-256: sha256=<hex digest>` signs the raw bytes. The body is a JSON
-object or `application/x-www-form-urlencoded` (media-type parameters allowed)
-with exactly one `payload` field containing that JSON object. Duplicate fields,
-additional fields, missing payload, malformed form/JSON or a nonobject fail.
-Both encodings carry identical event data after verification; signatures remain
-over their different original bytes. The GitHub normalizer owns type and property
-extraction. Neither native nor GitHub implements a subscription handshake.
+`name_from: <field>` reads that top-level string field, lowercases ASCII letters
+and replaces each character other than ASCII letters, digits, underscore or dot
+with underscore. The result must match the name grammar. Fixed `name:` must
+already match it, and any `name`, `type` or `domain` inside the body stays data
+without affecting the event type.
 
-### Responses and acceptance
+The native document belongs to producers of ours, which map their own domain
+vocabulary onto its `name`. A `domain` field in it is refused.
 
-| Condition | Response and effect |
+`verify: github` takes a JSON object or `application/x-www-form-urlencoded`
+(media-type parameters allowed) with exactly one `payload` field containing that
+JSON object. Duplicate fields, additional fields, missing payload, malformed
+form or JSON and a nonobject are malformed. Both encodings carry identical event
+data; signatures remain over their different original bytes.
+
+### Refusals and retries
+
+The ingress answers every delivery that has the right form in the same way
+(`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`), so
+the outcome of verification shows on the reacting computer and never in an
+answer to the sender.
+
+| Found on the reacting computer | Effect |
 | --- | --- |
-| Endpoint absent | 404, no relay |
-| Missing/invalid signature or bearer token | 401, no parse or relay (for bearer, before body read) |
-| Malformed verified body | 400, no relay |
-| Body larger than a source takes | 413, no relay |
-| Body malformed in transfer or ended early | 400, no relay |
-| Body not received in time | 408, no relay; the sender may retry |
-| Unsupported handshake method | Method refusal, no handshake or relay |
-| Declaring configuration/secret unreadable, shared bearer token conflict, or missing/non-HTTPS `ingress.url` for bearer | 500, no relay; diagnostic names home/reference safely |
-| Cluster claim/publication fails | Transient 502; sender must retry, no local acceptance buffer |
-| Appended or recognized duplicate claim | Successful accepted response |
+| The address names no registered project or company home | Refused: `unknown_home` |
+| The home declares no such domain | Refused: `undeclared_source` |
+| The signature or bearer token is missing, malformed, duplicated or wrong | Refused: `unauthenticated` |
+| A verified body does not have the document, field or name its declaration requires | Refused: `malformed` |
+| The event made from a verified body is larger than the event stream's server accepts in one message | Refused: `too_large` |
+| The home exists and its configuration or secret cannot be read, a bearer source fails its conditions, or the event cannot be published | Kept and tried again |
+| The event was appended, or recognized as a duplicate | Settled |
 
-Acceptance requires stream append or recognition of an already published
-source-scoped delivery. It is independent of subscription matches or runtime
-availability. Signature or bearer-token validity authenticates a source; event
-content remains untrusted data, not authorization to mutate work (`system/policy/information-boundaries`).
+A refused delivery publishes no event and is removed. A delivery that is kept
+holds up no delivery for another home. It is tried again until it settles or
+reaches the queue's age bound, soon at first and then at growing intervals of
+minutes. `instrukt events status` names each home or source that cannot verify
+its deliveries, with the unresolved reference and never a value.
+
+An event can be larger than the delivery it is made from: a body passed on
+unread is written as JSON text, and one that is not text in base64. That is why
+`too_large` is found only after verification.
+
+`instrukt events status` on the reacting computer shows how many deliveries
+wait, how long the oldest has waited, and the refusals: per address and reason,
+how many there were and when the latest arrived. A refusal keeps the address,
+the reason, the count and the time, and nothing a sender put in headers or body.
+The runner keeps them in `state/instrukt.db` for a bounded number of addresses
+and counts the remaining refusals together, overlong addresses among them, so a
+stranger who tries many addresses cannot grow the store. The refusals of an address the reacting
+computer's homes declare are kept in preference to those of unknown ones.
+
+Signature or bearer-token validity authenticates a source; event content remains
+untrusted data, not authorization to mutate work
+(`system/policy/information-boundaries`).
 
 ### External state declarations
 
 External names default to occurrence. A `webhooks.<domain>` source may
 set `state: [<name>, …]` and `subject_from: <dotted-payload-field>`. Names omit
 the domain prefix and follow the ordinary event-name grammar. State names
-require a nonempty subject field declaration. After signature verification,
-the field is read from the normalized payload and must be a nonempty string
-or number. Its UTF-8 percent-encoded value qualifies the source's ordinary
-`inbound_source:<domain>:<kind>:<slug>` subject. Missing or invalid values
-produce a client error with no relay. Other names remain occurrences. Ingress
-records `inbound_delivery: state` as producer metadata independently of payload
-text. Pending-state replacement is owned by procedure-event-delivery.
+require a nonempty subject field declaration. After verification, the field is
+read from the document the event's data holds and must be a nonempty string or
+number. Its UTF-8 percent-encoded value qualifies the source's ordinary
+`inbound_source:<domain>:<kind>:<slug>` subject. A delivery with a missing or
+invalid value is refused as malformed. Other names remain occurrences. The
+reacting computer records `inbound_delivery: state` as producer metadata
+independently of payload text. Pending-state replacement is owned by
+procedure-event-delivery.
 
 ## Use cases
 
@@ -201,12 +231,13 @@ When a caller attempts a subscription verification handshake
 Then no challenge is echoed and no event is relayed
 ```
 
-### UC-IF8: Correct malformed delivery input
+### UC-IF8: Find a delivery whose content does not fit its source
 
 ```gherkin
-Given a developer sends a correctly signed request with a malformed protocol body
-When ingress receives it
-Then it returns a client error and relays nothing
+Given a developer's sender correctly signs a delivery whose body does not fit the declared protocol
+When the delivery is handled
+Then no event is published
+And the developer finds the address, the reason and the time among the refused deliveries
 ```
 
 ### UC-IF16: Expose a company's event source
@@ -214,7 +245,7 @@ Then it returns a client error and relays nothing
 ```gherkin
 Given a developer has declared a source in a company's home
 When that company's producer sends a valid signed request to the source's derived path
-Then ingress accepts it and relays an event whose origin is that company
+Then an event is published whose origin is that company
 And whose subject is that company's source
 ```
 
@@ -222,8 +253,10 @@ And whose subject is that company's source
 
 ```gherkin
 Given a developer has not registered a project, has no home for the named company or has not declared the requested source
-When a request reaches its derived path
-Then ingress returns not found and relays nothing
+When a delivery is sent to its derived path
+Then no event is published
+And the sender's answer is the one a declared source gives
+And the developer finds the address among the refused deliveries
 ```
 
 ### UC-IF18: Authenticate every request before processing it
@@ -231,63 +264,65 @@ Then ingress returns not found and relays nothing
 ```gherkin
 Given a developer has a declared endpoint reachable even from loopback
 When a request has a missing or invalid raw-body signature
-Then it is unauthorized and no structured payload is parsed or relayed
+Then no event is published and nothing in its body is interpreted
+And the developer finds it among the refused deliveries as unauthenticated
 ```
 
 ### UC-IF19: Configure a valid signed source
 
 ```gherkin
-Given a developer declares a webhook with missing or literal secret references, an unsupported verification scheme or invalid domain, signature-header or name-source settings
+Given a developer declares a webhook with missing or literal secret references, a missing or unsupported verification scheme or invalid domain, signature-header or name-source settings
 When configuration is validated
 Then it is refused identifying the declaration or unsupported scheme without exposing signing material
 ```
 
-### UC-IF20: Add or remove a project source without restarting ingress
+### UC-IF20: Add or remove a source without touching the ingress
 
 ```gherkin
-Given a developer has a running ingress
-When they add, edit or remove a project domain source in valid configuration
-Then the next request uses that declaration without restart and a removed source has no endpoint
+Given a developer has a running ingress and a separate reacting computer
+When they add, edit or remove a project domain source in valid configuration on the reacting computer
+Then the next delivery is judged by that declaration without a restart
+And nothing on the ingress changes
 ```
 
 ### UC-IF21: Publish a domain fact without teaching instrukt its business schema
 
 ```gherkin
-Given a developer declares a domain source and sends a valid signed native wrapper with a new event name and opaque payload
-When ingress accepts it
+Given a developer declares a native domain source and sends a valid signed native document with a new event name and opaque payload
+When the delivery is handled
 Then the relayed type is domain dot name and its data is exactly the supplied payload
 ```
 
 ### UC-IF22: Correct an invalid native event name
 
 ```gherkin
-Given a developer sends a signed native wrapper whose name has an invalid or empty segment
-When ingress checks the wrapper
-Then it returns a client error and publishes no event
+Given a developer sends a signed native document whose name has an invalid or empty segment
+When the delivery is handled
+Then no event is published and the developer finds it among the refused deliveries as malformed
 ```
 
-### UC-IF23: Retry a delivery whose relay failed
+### UC-IF23: Retry a delivery that could not be stored
 
 ```gherkin
-Given a developer's source sends a verified delivery while cluster publication fails
+Given a developer's source sends a delivery while it cannot be stored for the reacting computer
 When ingress answers
 Then the answer is a transient failure and does not claim successful acceptance
 ```
 
-### UC-IF24: Diagnose an unreadable declaring project
+### UC-IF24: Recover deliveries after repairing a source's configuration
 
 ```gherkin
-Given a developer's registered source configuration or declared secret cannot be read on ingress
-When a request reaches it
-Then it receives a server error with no relay
-And diagnostics identify the home and unresolved reference without a secret value
+Given a developer's registered source configuration or declared secret cannot be read on the reacting computer
+When a valid delivery for it arrives
+Then diagnostics identify the home and unresolved reference without a secret value
+And once the developer repairs it the waiting delivery is published as an event
 ```
 
 ### UC-IF25: Receive either GitHub content type
 
 ```gherkin
 Given a developer sends the same GitHub document as JSON and as the sole form payload field with signatures over each original body
-When ingress verifies the deliveries
+When the deliveries are handled
 Then both relay the same document and GitHub event meaning
 ```
 
@@ -295,8 +330,8 @@ Then both relay the same document and GitHub event meaning
 
 ```gherkin
 Given a developer sends a signed GitHub form with missing, repeated or additional payload fields or a nonobject document
-When ingress receives it
-Then it returns a client error and relays nothing
+When the delivery is handled
+Then no event is published and the developer finds it among the refused deliveries as malformed
 ```
 
 ### UC-IF27: Rotate signing secrets without dropping valid deliveries
@@ -304,9 +339,9 @@ Then it returns a client error and relays nothing
 ```gherkin
 Given a developer has current and previous secret references during rotation
 When either secret signs a valid request
-Then ingress accepts it without disclosing which secret matched
+Then its event is published without disclosing which secret matched
 When the previous reference is removed
-Then a request signed only by that old secret is rejected on the next request
+Then a request signed only by that old secret publishes no event
 ```
 
 ### UC-IF28: Resolve machine-local signing references without disclosure
@@ -323,17 +358,18 @@ And neither a project environment file nor process environment can supply or ove
 ```gherkin
 Given a developer declares a signed source with name_from naming a top-level payload field
 When its JSON object supplies a string that normalizes to a valid event name
-Then ingress publishes domain dot normalized name and preserves the whole body as data
+Then an event is published as domain dot normalized name and preserves the whole body as data
 But when the field is absent, nonstring or normalizes to an invalid name
-Then ingress returns a client error and relays nothing
+Then no event is published and the delivery is refused as malformed
 ```
 
-### UC-IF30: Receive a single-kind sender's payload
+### UC-IF30: Receive a sender's payload in any format
 
 ```gherkin
-Given a developer declares a signed source with a fixed valid name
-When a verified JSON object arrives
-Then ingress publishes domain dot configured name and preserves the whole body as data
+Given a developer declares a source with a fixed valid name and no field to read
+When a verified body arrives that is not JSON
+Then an event is published as domain dot configured name
+And its data holds the body and its content type exactly as sent
 ```
 
 ### UC-IF31: Keep undeclared domains closed
@@ -341,7 +377,7 @@ Then ingress publishes domain dot configured name and preserves the whole body a
 ```gherkin
 Given a developer declares one domain source for a project
 When a correctly signed request targets another undeclared domain
-Then ingress returns not found and relays nothing
+Then no event is published
 ```
 
 ### UC-IF32: Verify a generic HMAC sender
@@ -349,9 +385,9 @@ Then ingress returns not found and relays nothing
 ```gherkin
 Given a developer declares hmac-sha256 with its signature header and current and previous secrets
 When either secret signs the original bytes with a hex digest optionally prefixed by sha256=
-Then ingress accepts the verified delivery
+Then the verified delivery's event is published
 But when the signature is absent, malformed, duplicated or incorrect
-Then ingress rejects it without relay
+Then no event is published
 ```
 
 ### UC-IF33: Isolate sources by their declared domains
@@ -359,7 +395,7 @@ Then ingress rejects it without relay
 ```gherkin
 Given a developer declares several domains with their own signing references in one project
 When identical body bytes arrive at each source
-Then each endpoint verifies only its domain's secret and publishes its own domain-qualified type and subject
+Then each source verifies only its domain's secret and publishes its own domain-qualified type and subject
 And source-scoped claims do not suppress another domain's delivery
 ```
 
@@ -370,25 +406,26 @@ Given a developer declares state names and a payload subject field on a signed w
 When verified requests concern different subjects
 Then their state classification and distinct typed subjects reach the event stream
 And other names remain occurrences
-But a missing subject value is refused without relay
+But a missing subject value publishes no event
 ```
 
 ### UC-IF35: Receive a single-event bearer-authenticated webhook
 
 ```gherkin
 Given an operator configures an HTTPS-backed inbound webhook source for static bearer authentication bound to one fixed event type with its own dedicated token
-When a sender posts a valid JSON object carrying that bearer token, even if the body attempts to name another event
-Then ingress accepts the delivery and relays only the configured event type with the payload as opaque data
-And a request with a missing, malformed, wrong, or rotated-out bearer token is rejected before payload processing
+When a sender posts a body carrying that bearer token, even if the body attempts to name another event
+Then only the configured event type is published with the body as opaque data
+And a request with a missing, malformed, wrong, or rotated-out bearer token publishes no event
 And the bearer token cannot authenticate a signed webhook or another webhook source
 ```
 
 ## Known caveats
 
-- A person home declares no source and has no endpoint.
+- A person home declares no source and has no address.
 - WhatsApp handshakes and multi-message delivery (UC-IF3, UC-IF4, UC-IF12) are outside this port and their IDs are not repurposed.
-- Ingress needs the declaring home's declaration and secret values locally; the reacting computer needs the home its procedures run in. Producer registration, TLS and edge abuse protection are operator prerequisites.
-- Retransmission is protected only within the cluster stream's duplicate window (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`); consumers own business idempotency. Senders without a provider delivery ID must include a per-delivery unique value in the JSON payload so distinct runs are not suppressed as repeats within that duplicate window.
+- A sender is never told that its delivery was refused. After connecting a sender, the evidence that it works is the published event; `instrukt events status` shows a refusal.
+- Producer registration, TLS and edge abuse protection are operator prerequisites.
+- Retransmission is protected only within the cluster stream's duplicate window (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`); consumers own business idempotency. Senders without a provider delivery ID must include a per-delivery unique value in the body so distinct runs are not suppressed as repeats within that duplicate window.
 - On a `verify: bearer` source with `state` and `subject_from`, possession of the token allows choosing the payload subject only within that source's own `inbound_source:<domain>:<kind>:<slug>/…` prefix.
 
 ## See Also
@@ -397,3 +434,4 @@ And the bearer token cannot authenticate a signed webhook or another webhook sou
 - [project/instrukt/spec/feature/runner/single-ingress-webhook-termination](single-ingress-webhook-termination.md)
 - [project/instrukt/spec/feature/runner/github-webhook-normalization](github-webhook-normalization.md)
 - [project/instrukt/spec/feature/configuration/layered-configuration](../configuration/layered-configuration.md)
+- [project/instrukt/adr/0014-verify-webhooks-where-their-home-is](../../../adr/0014-verify-webhooks-where-their-home-is.md)

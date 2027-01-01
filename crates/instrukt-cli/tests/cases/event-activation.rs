@@ -1228,4 +1228,14 @@ fn events_status_says_since_when_a_candidate_waits_and_when_asking_slows_down() 
         .unwrap();
     project.tick_at("2030-01-10T18:30:00Z").success();
     assert_eq!(waiting(&project, "2030-01-10T18:31:00Z"), "[]");
+    // Between updating the program and `instrukt install` it cannot be told.
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let current: u32 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    db.pragma_update(None, "user_version", current - 1).unwrap();
+    assert_eq!(waiting(&project, "2030-01-10T17:59:00Z"), "null");
 }

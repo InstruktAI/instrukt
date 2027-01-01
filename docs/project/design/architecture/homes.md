@@ -41,7 +41,6 @@ through existing operator attention
 (`project/instrukt/spec/feature/runner/product-feedback`,
 `project/instrukt/spec/domain/runner`).
 
-<!-- planned:webhook-verification-at-consumer -->
 
 A webhook delivery crosses from the ingress to the reacting computer through
 the cluster stream `INSTRUKT_INBOUND`, which holds what nobody has verified yet
@@ -49,7 +48,6 @@ and which no event consumer reads. Verified there, it becomes an event on the
 ordinary event stream
 (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`).
 
-<!-- /planned:webhook-verification-at-consumer -->
 
 ### Homes
 

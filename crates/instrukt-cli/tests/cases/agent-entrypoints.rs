@@ -1072,6 +1072,7 @@ members:
       erpnext: ${ANNA_ERP_KEY}
 webhooks:
   erp:
+    verify: native
     secret: ${ERP_WEBHOOK_SECRET}
 "#,
     );

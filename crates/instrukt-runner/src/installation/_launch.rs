@@ -222,55 +222,23 @@ fn live_process(scheduler: Scheduler, unit: &str) -> anyhow::Result<u32> {
         .ok_or_else(|| anyhow::anyhow!("receiver process is not running; run instrukt install"))
 }
 
-/// Which receiver route installation probes to verify live HTTP health without
-/// publishing an event or issuing a sign-in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ReceiverProbe {
-    /// A declared signed webhook route (`/hooks/inbound/<kind>/<slug>/<domain>`):
-    /// an unsigned `POST` must be rejected with `401`.
-    SignedWebhook { route: String },
-    /// The reserved sign-in return route on a sign-in-only ingress with no
-    /// declared webhook source: `PUT` must receive the sign-in handler's own
-    /// `405` refusal ([`crate::webhooks::SIGN_IN_METHOD_NOT_ALLOWED_BODY`]) and
-    /// privacy headers (`no-store`, `no-referrer`).
-    SignInReturn,
-    /// The reserved product feedback intake route on a feedback-only ingress:
-    /// `PUT` must receive the feedback handler's own `405` refusal
-    /// ([`crate::feedback::FEEDBACK_METHOD_NOT_ALLOWED_BODY`]).
-    Feedback,
-}
-
-impl ReceiverProbe {
-    fn route(&self) -> std::borrow::Cow<'_, str> {
-        match self {
-            Self::SignedWebhook { route } => std::borrow::Cow::Borrowed(route),
-            Self::SignInReturn => std::borrow::Cow::Owned(format!(
-                "{}00000000000000000000000000000000",
-                crate::webhooks::SIGN_IN_RETURN_PREFIX
-            )),
-            Self::Feedback => std::borrow::Cow::Borrowed(crate::feedback::FEEDBACK_HTTP_PATH),
-        }
-    }
-}
-
+/// A delivery address no request is stored from, as the probe asks for it with
+/// `GET`.
+const HEALTH_PATH: &str = "/hooks/inbound/project/instrukt/health";
 const RECEIVER_HEALTH_BODY_LIMIT: usize = 4096;
 
-pub(super) fn receiver_health(port: u16, probe: &ReceiverProbe) -> anyhow::Result<()> {
+/// Proves that the receiver answers at `port`, by its own refusal of a request
+/// that stores nothing.
+pub(super) fn receiver_health(port: u16) -> anyhow::Result<()> {
     let timeout = Duration::from_secs(3);
-    let url = format!("http://127.0.0.1:{port}{}", probe.route());
-    let (status, headers, body) = instrukt_outside::runtime::block_on(async {
+    let (status, body) = instrukt_outside::runtime::block_on(async {
         let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
             connect_timeout: timeout,
             request_timeout: timeout,
             follow_redirects: false,
             ..Default::default()
         })?;
-        // Rejection exercises the real receiver without publishing an event or
-        // issuing a sign-in.
-        let request = match probe {
-            ReceiverProbe::SignedWebhook { .. } => client.post(&url),
-            ReceiverProbe::SignInReturn | ReceiverProbe::Feedback => client.put(&url),
-        };
+        let request = client.get(format!("http://127.0.0.1:{port}{HEALTH_PATH}"));
         let response = request.send().await.map_err(|error| {
             if error.is_connect() {
                 anyhow::anyhow!(
@@ -283,7 +251,6 @@ pub(super) fn receiver_health(port: u16, probe: &ReceiverProbe) -> anyhow::Resul
             }
         })?;
         let status = response.status();
-        let headers = response.headers().clone();
         let body = instrukt_outside::http::read_bounded_body(response, RECEIVER_HEALTH_BODY_LIMIT)
             .await
             .map_err(|_| {
@@ -291,181 +258,12 @@ pub(super) fn receiver_health(port: u16, probe: &ReceiverProbe) -> anyhow::Resul
                     "receiver health timed out or failed; inspect the owned receiver and rerun instrukt install"
                 )
             })?;
-        anyhow::Ok((status, headers, body))
+        anyhow::Ok((status, body))
     })??;
-    validate_receiver_health_response(probe, status, &headers, &body)
-}
-
-fn validate_receiver_health_response(
-    probe: &ReceiverProbe,
-    status: reqwest::StatusCode,
-    headers: &reqwest::header::HeaderMap,
-    body: &[u8],
-) -> anyhow::Result<()> {
-    match probe {
-        ReceiverProbe::SignedWebhook { .. } => {
-            anyhow::ensure!(
-                status == reqwest::StatusCode::UNAUTHORIZED,
-                "receiver health did not reject an unsigned request; inspect placement, source secrets and the owned service before rerunning instrukt install"
-            );
-        }
-        ReceiverProbe::SignInReturn => {
-            let matched = status == reqwest::StatusCode::METHOD_NOT_ALLOWED
-                && body == crate::webhooks::SIGN_IN_METHOD_NOT_ALLOWED_BODY.as_bytes()
-                && has_header(
-                    headers,
-                    reqwest::header::CACHE_CONTROL,
-                    crate::webhooks::SIGN_IN_CACHE_CONTROL,
-                )
-                && has_header(
-                    headers,
-                    reqwest::header::REFERRER_POLICY,
-                    crate::webhooks::SIGN_IN_REFERRER_POLICY,
-                );
-            anyhow::ensure!(
-                matched,
-                "receiver health did not receive the sign-in handler's 405 refusal; inspect placement, ingress.url and the owned service before rerunning instrukt install"
-            );
-        }
-        ReceiverProbe::Feedback => {
-            let matched = status == reqwest::StatusCode::METHOD_NOT_ALLOWED
-                && body == crate::feedback::FEEDBACK_METHOD_NOT_ALLOWED_BODY.as_bytes();
-            anyhow::ensure!(
-                matched,
-                "receiver health did not receive the feedback handler's 405 refusal; inspect placement, feedback.receiver and the owned service before rerunning instrukt install"
-            );
-        }
-    }
+    anyhow::ensure!(
+        status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+            && body == crate::webhooks::DELIVERY_METHOD_NOT_ALLOWED_BODY.as_bytes(),
+        "another program answers at the receiver's port, or an earlier receiver does; inspect the owned service and rerun instrukt install"
+    );
     Ok(())
-}
-
-fn has_header(
-    headers: &reqwest::header::HeaderMap,
-    name: reqwest::header::HeaderName,
-    expected: &str,
-) -> bool {
-    headers
-        .get_all(name)
-        .iter()
-        .any(|value| value.to_str().ok().map(str::trim) == Some(expected))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ReceiverProbe, validate_receiver_health_response};
-    use crate::webhooks::{
-        SIGN_IN_CACHE_CONTROL, SIGN_IN_METHOD_NOT_ALLOWED_BODY, SIGN_IN_REFERRER_POLICY,
-    };
-    use reqwest::StatusCode;
-    use reqwest::header::{CACHE_CONTROL, HeaderMap, HeaderValue, REFERRER_POLICY};
-
-    fn sign_in_privacy_headers() -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            CACHE_CONTROL,
-            HeaderValue::from_static(SIGN_IN_CACHE_CONTROL),
-        );
-        headers.insert(
-            REFERRER_POLICY,
-            HeaderValue::from_static(SIGN_IN_REFERRER_POLICY),
-        );
-        headers
-    }
-
-    #[test]
-    fn sign_in_probe_accepts_sign_in_handlers_405_refusal_with_privacy_headers() {
-        let result = validate_receiver_health_response(
-            &ReceiverProbe::SignInReturn,
-            StatusCode::METHOD_NOT_ALLOWED,
-            &sign_in_privacy_headers(),
-            SIGN_IN_METHOD_NOT_ALLOWED_BODY.as_bytes(),
-        );
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn sign_in_probe_rejects_foreign_405_without_sign_in_handler_body() {
-        let result = validate_receiver_health_response(
-            &ReceiverProbe::SignInReturn,
-            StatusCode::METHOD_NOT_ALLOWED,
-            &sign_in_privacy_headers(),
-            b"<html>405 Not Allowed</html>",
-        );
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn sign_in_probe_rejects_405_missing_cache_control_no_store() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            REFERRER_POLICY,
-            HeaderValue::from_static(SIGN_IN_REFERRER_POLICY),
-        );
-        let result = validate_receiver_health_response(
-            &ReceiverProbe::SignInReturn,
-            StatusCode::METHOD_NOT_ALLOWED,
-            &headers,
-            SIGN_IN_METHOD_NOT_ALLOWED_BODY.as_bytes(),
-        );
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn sign_in_probe_rejects_405_missing_referrer_policy_no_referrer() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            CACHE_CONTROL,
-            HeaderValue::from_static(SIGN_IN_CACHE_CONTROL),
-        );
-        let result = validate_receiver_health_response(
-            &ReceiverProbe::SignInReturn,
-            StatusCode::METHOD_NOT_ALLOWED,
-            &headers,
-            SIGN_IN_METHOD_NOT_ALLOWED_BODY.as_bytes(),
-        );
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn sign_in_probe_rejects_non_405_status() {
-        let result = validate_receiver_health_response(
-            &ReceiverProbe::SignInReturn,
-            StatusCode::UNAUTHORIZED,
-            &sign_in_privacy_headers(),
-            SIGN_IN_METHOD_NOT_ALLOWED_BODY.as_bytes(),
-        );
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn signed_webhook_probe_accepts_401() {
-        let probe = ReceiverProbe::SignedWebhook {
-            route: "/hooks/inbound/project/demo/github".into(),
-        };
-        assert!(
-            validate_receiver_health_response(
-                &probe,
-                StatusCode::UNAUTHORIZED,
-                &HeaderMap::new(),
-                b"",
-            )
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn signed_webhook_probe_rejects_sign_in_405_refusal() {
-        let probe = ReceiverProbe::SignedWebhook {
-            route: "/hooks/inbound/project/demo/github".into(),
-        };
-        assert!(
-            validate_receiver_health_response(
-                &probe,
-                StatusCode::METHOD_NOT_ALLOWED,
-                &sign_in_privacy_headers(),
-                SIGN_IN_METHOD_NOT_ALLOWED_BODY.as_bytes(),
-            )
-            .is_err()
-        );
-    }
 }

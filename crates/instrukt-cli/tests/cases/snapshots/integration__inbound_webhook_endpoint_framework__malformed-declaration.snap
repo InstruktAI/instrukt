@@ -1,6 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/inbound-webhook-endpoint-framework.rs
-assertion_line: 116
+assertion_line: 161
 expression: stdout
 ---
-[PROJECT]/instrukt.yaml: webhooks: `webhooks` expected domain-keyed source maps with required secret and optional previous_secret, verify, header, name_from or name
+[PROJECT]/instrukt.yaml: webhooks: `webhooks` expected domain-keyed source maps with required secret and verify, and optional previous_secret, header, name_from, name, state or subject_from

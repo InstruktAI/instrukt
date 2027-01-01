@@ -1,13 +1,14 @@
 ---
-description: "One loopback receiver verifies and unconditionally relays authenticated external events to the cluster messaging endpoint, and one computer reacts to them."
+description: "One loopback receiver stores external deliveries unread in a bounded cluster queue, and one computer verifies them, publishes their events and reacts to them."
 ---
 # Single-Ingress Webhook Termination — Spec
 
 ## What it is
 
-One configured computer receives external requests for the cluster.
-For external events, the ingress or its designated reacting computer
-consumes the published facts through the same stream as remote consumers.
+One configured computer receives external requests for the cluster. It stores
+each webhook delivery unread. The reacting computer verifies the delivery
+against the home its address names and publishes the event, which every
+consumer reads from the same stream.
 Conversation requests have a separate destination and acceptance boundary
 (`project/instrukt/spec/domain/runner`).
 
@@ -19,10 +20,10 @@ The global-only `ingress.computer` names the existing stable instrukt machine ID
 Only that computer serves source endpoints, the MCP sign-in return and
 configured conversation routes.
 The receiver checks placement before serving and exits when no longer ingress.
-A valid nonempty `webhooks:` source set supplies receiver demand on the ingress
-computer whenever `runner.runtime` is configured or the computer acts as a
-receive-only ingress, and so does `ingress.url` set there; an empty map or a
-non-runner, non-receive-only machine does not. Installation/withdrawal
+The designation itself supplies receiver demand: the ingress computer runs the
+receiver whenever `runner.runtime` is configured there or it acts as a
+receive-only ingress. It needs no declared source for that, because it cannot
+know which homes declare one. Installation/withdrawal
 mechanisms belong to S7.
 
 The standalone receiver serves HTTP on `127.0.0.1` at global-only `ingress.port`.
@@ -30,9 +31,9 @@ A local operator-controlled edge terminates TLS, filters abuse, forwards only
 the inbound prefix with any `Authorization` header and body intact, excludes
 authorization headers and payloads from access logs (`sdlc/policy/security-awareness`),
 and never relies on plaintext HTTP-to-HTTPS redirects for bearer-authenticated
-webhooks. A local request to a source still requires its declared signature or
-bearer token, and a `verify: bearer` source requires a strict `https`
-`ingress.url` on the ingress computer. The sign-in return under the same prefix
+webhooks. The edge limits how fast one sender may send; the receiver adds no
+rate limit of its own. A delivery from the local computer is verified like any
+other. The sign-in return under the same prefix
 is unsigned and knows no company: it takes a `GET`, or a form `POST` whose
 origin is that of `ingress.url`, checks only the request's method, origin,
 form, size and path, and hands a code or an error, with an ID token when the
@@ -75,7 +76,6 @@ timeouts. The receiver outlives stopped/restarting `run` or scheduled tick;
 it is not hosted in a new consumer daemon and has no daemon fallback. A validated
 machine configuration change requiring restart is applied through receiver
 lifecycle; invalid configuration leaves its last valid running configuration.
-Source declarations themselves refresh per request.
 
 ### Bodies, connections and several requests at once
 
@@ -105,11 +105,9 @@ delivery below, the first return for a sign-in state
 (`project/instrukt/spec/feature/runner/mcp-access`) and the use of a
 verification link.
 
-The deliveries of one source are the exception. The receiver gives them their
-time and publishes them one after the other, in the order their bodies were
-received, because that time decides which pending state is the newest
-(`project/instrukt/spec/feature/runner/procedure-event-delivery`). Different
-sources do not wait for each other.
+The queue fixes the order of deliveries. An event's time is the time the queue
+stored its delivery, because that time decides which pending state is the newest
+(`project/instrukt/spec/feature/runner/procedure-event-delivery`).
 
 A receiver that is told to stop or is no longer the ingress takes no further
 request, lets the ones it has taken finish within a limited time and leaves
@@ -133,39 +131,78 @@ connection alone. Before a placement change, stop submissions and finish
 the active curation pass so the next reader takes over the same consumer
 position (`project/instrukt/spec/domain/runner`).
 
-### Publication and source-scoped repeat claims
+### Storing a delivery
 
-Every verified, well-formed domain-source delivery is published to the cluster
-endpoint's event stream
-regardless of matching subscribers or local reaction readiness. Its source is
-the ingress computer; origin is the declaring project or company; subject is
-its typed inbound source including domain. It references no session, regardless of
-request identity headers. Data is the producer document/native payload.
-Relayed names require no per-name registration.
+The receiver takes a `POST` whose address has the form
+`project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`
+declares and whose body it has received whole within the limits. It appends one
+entry to the webhook intake queue
+(`project/instrukt/spec/feature/runner/event-transport`): the address's kind,
+slug and domain, the request's headers and the exact body bytes. It reads no
+project, company home, declaration or webhook secret, and it interprets neither
+headers nor body. The entry is no event, and no event consumer can read it.
 
-One publication claims and appends a new authenticated delivery: the claim is
-the message's identity, so the stream stores it once and drops a repeat. The
-claim key includes domain, verification scheme, declaring home, provider
-delivery ID (GitHub's `X-GitHub-Delivery`, when present) or SHA-256 digest of
-verified raw body, then emitted-event index. A claim lasts the cluster stream's
-seven-day duplicate window. A repeat claim is accepted without a second append
-only when the stream holds or remembers that publication. A failed append
-stores nothing, so no false completed claim swallows retry.
-Two source domains, homes or verification schemes never share a claim. All
-admitted sources emit one event per verified document in this scope.
+| Condition | Answer |
+| --- | --- |
+| The address has no known form | 404, nothing stored |
+| A method other than `POST` on a delivery address | 405, nothing stored |
+| The delivery is larger than one queue entry may be | 413, nothing stored |
+| The body is malformed in transfer or ended early | 400, nothing stored |
+| The body did not arrive in time | 408, nothing stored; the sender may retry |
+| The queue is full, unreachable or did not confirm | Transient 502, no local buffer; the sender may retry |
+| The queue confirmed the entry | 202 |
 
-Ingress acceptance ends at append or recognized duplicate, never at a local
-SQLite-only buffer. An unavailable cluster endpoint yields transient failure. The
-receiver does not invoke procedure matching or provider reactions inline.
-All reactions use independent stream consumers. Protocol interpretation follows
+The answer depends on nothing but the form, the transfer and the storage. It is
+the same whether or not the address names an existing home or source, and it
+says nothing about the signature. A confirmed entry is a stored delivery, not an
+accepted one.
+
+Headers and body stay out of every log, status and diagnostic, whoever sent
+them. They can carry a static credential.
+
+### Verification and publication
+
+The reacting computer alone takes entries from the queue, in order, through one
+durable reader, which belongs to the queue and not to a computer: another
+reacting computer goes on where the one before it stopped. `instrukt run` reads as they arrive; `instrukt tick` takes a
+bounded pass before the change notices are read. For each entry it reads the
+declaring home's current declaration, verifies the delivery and publishes its
+event, or refuses it
+(`project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`). An
+entry leaves the queue once its event is appended, recognized as a duplicate, or
+refused. An interruption before that leaves the entry for the next pass, and the
+claim below keeps it from becoming two events. An entry that has to wait for a
+repair holds up none for another home and never moves to a dead-letter stream,
+which keeps its headers and body where they were sent.
+
+Every verified, well-formed delivery is published to the cluster endpoint's
+event stream regardless of matching subscribers or local reaction readiness. Its
+source is the ingress computer; origin is the declaring project or company;
+subject is its typed inbound source including domain. It references no session,
+regardless of request identity headers. Relayed names require no per-name
+registration.
+
+One publication claims and appends a new delivery: the claim is the message's
+identity, so the stream stores it once and drops a repeat. The claim key
+includes domain, verification scheme, declaring home, provider delivery ID
+(GitHub's `X-GitHub-Delivery`, when present) or SHA-256 digest of the verified
+raw body, then emitted-event index. A claim lasts the cluster stream's
+seven-day duplicate window. A failed append stores nothing, so no false
+completed claim swallows a retry. Two source domains, homes or verification
+schemes never share a claim. All admitted sources emit one event per verified
+delivery in this scope.
+
+Publishing invokes neither procedure matching nor provider reactions inline. All
+reactions use independent stream consumers. Protocol interpretation follows
 the retained `inbound_verify` extension, not the event type prefix: a native
-`github.push` stays native. GitHub normalization is shared wherever that provider document is
-translated, retaining original timestamp and payload; this does not install a
-second generic handler registry or postponed conversation adapters.
+`github.push` stays native. GitHub normalization is shared wherever that
+provider document is translated, retaining original timestamp and payload; this
+does not install a second generic handler registry or postponed conversation
+adapters.
 
 ### Activation reach
 
-An external fact is an event the receiver publishes from a verified delivery;
+An external fact is an event published from a verified webhook delivery;
 its subject is an inbound source (`inbound_source:…`). Each computer may read
 the cluster stream. Exactly one computer, the reacting computer, activates
 procedures for external facts. The global-only `ingress.reactions` names it by
@@ -181,15 +218,15 @@ When the ingress and the reacting computer differ, they need different things:
 
 | Computer | Needs | Does not need |
 | --- | --- | --- |
-| Ingress | What verification reads: each declaring project adopted and registered with its checkout, each declaring company home's `company.yaml`, and the signing values in the declaring home's owner-only secrets file | A runtime (`project/instrukt/spec/feature/runtime/adapter`), or any procedure run for an external fact |
-| Reacting computer | The homes the procedures run in: the registered project checkout or company home the fact's origin names, with its published procedures and configured `runner.runtime` | Signing values, or a receiver |
+| Ingress | The receiver, and the cluster endpoint to store deliveries | A project checkout, a company home, a webhook declaration or secret, a runtime (`project/instrukt/spec/feature/runtime/adapter`), or any procedure run for an external fact |
+| Reacting computer | The homes the deliveries are addressed to: the registered project checkout or company home, with its `webhooks:` declaration, the signing values in that home's owner-only secrets file, its published procedures and configured `runner.runtime` | A receiver |
 
 Changing `ingress.reactions` or `ingress.computer` is a change the operator
-coordinates while nothing is in flight. It is supported only when no
-participating computer's procedure consumer, the computer that reacted so far
-and the one that will react included, has entries from before the change still
-to read or settle, and the computer that reacted so far has settled what it
-accepted. Stopping intake keeps new entries from arriving; it does not satisfy
+coordinates while nothing is in flight. It is supported only when the webhook
+intake queue is empty, no participating computer's procedure consumer, the
+computer that reacted so far and the one that will react included, has entries
+from before the change still to read or settle, and the computer that reacted so
+far has settled what it accepted. Stopping intake keeps new entries from arriving; it does not satisfy
 the condition by itself. The setting is then changed on every participating
 computer and intake resumes. An
 activation a computer has accepted stays with that computer and runs there. A
@@ -213,17 +250,17 @@ Then each running computer can read the resulting fact without exposing an inbou
 ### UC-SIT-2: Accept a verified fact even with no local reaction
 
 ```gherkin
-Given a developer has no matching procedure or runtime available on ingress
+Given a developer has no matching procedure for a declared source
 When a valid signed delivery arrives
-Then ingress still publishes it to the cluster endpoint and acknowledges acceptance
+Then its event is still published to the cluster endpoint
 ```
 
-### UC-SIT-3: Reject unauthenticated external input at intake
+### UC-SIT-3: Keep unauthenticated external input out of the event stream
 
 ```gherkin
 Given a developer exposes only the loopback receiver through an edge
 When an invalidly signed request arrives
-Then it is rejected without publishing or dispatching a reaction
+Then no event is published and no reaction is dispatched
 ```
 
 ### UC-SIT-4: Keep external listeners off other computers
@@ -239,7 +276,7 @@ Then it serves no external endpoint
 ```gherkin
 Given a developer declares native and GitHub sources for multiple projects
 When each sends valid signed input to its derived path
-Then one ingress verifies each against its own project and publishes it
+Then each delivery through the one ingress is verified against its own project and published
 ```
 
 ### UC-SIT-6: Consume a relayed fact as an ordinary platform event
@@ -262,7 +299,7 @@ Then its event name can select the procedure without adding a catalog declaratio
 
 ```gherkin
 Given a developer receives a webhook carrying session or identity headers
-When ingress publishes its event
+When its event is published
 Then no session reference is inferred from those headers
 ```
 
@@ -286,16 +323,35 @@ Then verification metadata keeps them distinguishable and their claims do not co
 
 ```gherkin
 Given a developer's server is the ingress and names their other computer as the reacting computer
-And the other computer holds the project, its published procedure and a chosen runtime
+And the server holds no project, no company home and no webhook secret
+And the other computer holds the project with its declared source and secret, its published procedure and a chosen runtime
 When a valid signed delivery for that project matches the procedure
 Then the procedure runs on the other computer in that project's checkout
-And the server publishes the fact and runs no procedure for it
+```
+
+### UC-SIT-13: Keep deliveries while the reacting computer is away
+
+```gherkin
+Given a developer's reacting computer is switched off
+When a valid signed delivery arrives at the ingress and that computer later returns within the retention bound
+Then the delivery's event is published without the sender sending it again
+```
+
+### UC-SIT-14: Learn nothing about homes from the ingress
+
+```gherkin
+Given a stranger sends unsigned requests to addresses of the right form
+When some name a declared source and others name no existing project or company
+Then every answer is the same
+And none of the requests publishes an event
 ```
 
 ## Known caveats
 
 - UC-SIT-9's WhatsApp delivery is outside this port; its ID is not reused.
-- Ingress is a single intake point. Provider retry, provider timeout, cluster availability and bounded stream retention limit recovery.
+- Ingress is a single intake point. Cluster availability and the intake queue's bounds limit recovery. An entry that reaches the queue's age bound is removed without becoming an event.
+- A flood from many senders at once can pass the edge's limit per sender and fill the queue. Real deliveries then receive a transient failure until the reacting computer has made room. GitHub's changes are still found by the awaited reads and the sweep (`project/instrukt/spec/feature/runner/event-activation`); other senders depend on their own retries.
+- A static bearer credential rests in the cluster server's storage until its delivery settles. Every computer with access to the cluster endpoint could read it there.
 - Socket queuing survives receiver restart only within the provider timeout and an admitted service manager's support; it supplies no outage store-and-forward.
 - GitHub's delivery ID and event-type headers are not signed body fields. Source-scoped claim deduplication is bounded replay suppression, not independent authentication of those headers.
 - A scheduled-only reacting computer activates on its next tick within retention even while the receiver continues accepting.
@@ -308,3 +364,4 @@ And the server publishes the fact and runs no procedure for it
 - [project/instrukt/spec/feature/runtime/adapter](../runtime/adapter.md)
 - [project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework](inbound-webhook-endpoint-framework.md)
 - [project/instrukt/spec/feature/runner/event-transport](event-transport.md)
+- [project/instrukt/adr/0014-verify-webhooks-where-their-home-is](../../../adr/0014-verify-webhooks-where-their-home-is.md)

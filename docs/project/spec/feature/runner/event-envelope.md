@@ -83,16 +83,6 @@ readers retain unfamiliar kinds and identities unchanged.
 | `account` | A profile sessions run on, or `<profile>/<model>` for one model of it; a `/` or `%` in the profile's name is percent-encoded |
 
 
-<!-- planned-change:webhook-verification-at-consumer -->
-
-Vocabulary support creates no subsystem for signals, companies, people,
-operations, channels or memory. A relayed subject names its declaring source,
-including domain. The `inbound_source` kind is reserved to facts the ingress
-receiver verified and published, qualified subjects included; no other producer
-uses it, and a declaration that admits any reference kind does not admit it. Ingress retains the verification scheme in the
-`inbound_verify` extension, even when its type resembles another protocol's types.
-
-<!-- change:webhook-verification-at-consumer -->
 
 Vocabulary support creates no subsystem for signals, companies, people,
 operations, channels or memory. A relayed subject names its declaring source,
@@ -101,7 +91,6 @@ reacting computer published from a webhook delivery it verified, qualified subje
 uses it, and a declaration that admits any reference kind does not admit it. The publication retains the verification scheme in the
 `inbound_verify` extension, even when its type resembles another protocol's types.
 
-<!-- /planned-change:webhook-verification-at-consumer -->
 
 ### Typed declarations and evolution
 

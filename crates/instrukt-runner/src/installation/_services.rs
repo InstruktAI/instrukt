@@ -31,7 +31,7 @@ pub(super) struct Definition {
     /// Files written with the definition and kept when it is withdrawn: the
     /// local NATS server's configuration.
     pub kept: BTreeMap<PathBuf, String>,
-    pub(super) probe: Option<(u16, super::_launch::ReceiverProbe)>,
+    pub(super) probe: Option<u16>,
     pub registrations: Registrations,
 }
 impl Definition {
@@ -710,11 +710,7 @@ fn reconcile_unit(
 
 /// The receiver's definition at `port`: its socket and service, and the
 /// invocation the receiver reads at its boundary.
-pub(super) fn receiver_definition(
-    request: &Request<'_>,
-    port: u16,
-    probe: super::_launch::ReceiverProbe,
-) -> anyhow::Result<Definition> {
+pub(super) fn receiver_definition(request: &Request<'_>, port: u16) -> anyhow::Result<Definition> {
     as_registered(request, |request| {
         let mut definition = receiver_unit(request, port);
         let launch = super::_launch::ReceiverLaunch::desired(request, port);
@@ -722,7 +718,7 @@ pub(super) fn receiver_definition(
             super::_launch::ReceiverLaunch::file(request.home, port),
             launch.encode()?,
         );
-        definition.probe = Some((port, probe.clone()));
+        definition.probe = Some(port);
         Ok(definition)
     })
 }
@@ -806,8 +802,8 @@ fn receiver_resource(
     }
     restart_receiver(request.home, desired)?;
     super::_launch::verify(request.home, desired.scheduler, &desired.unit, port)?;
-    if let Some((port, probe)) = &desired.probe {
-        super::_launch::receiver_health(*port, probe)?;
+    if let Some(port) = desired.probe {
+        super::_launch::receiver_health(port)?;
     }
     // The replacement listens and answers before a listener it replaces is
     // withdrawn.

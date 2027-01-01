@@ -61,26 +61,6 @@ mutating `secrets.env`. Accordingly, `signing/` is excluded from
 (`project/instrukt/spec/feature/runner/home-backup`), and is never accessed or
 mutated by development builds or isolated homes.
 
-<!-- planned-change:webhook-verification-at-consumer -->
-
-The file is owner-only and permissions are checked on read. Missing, blank,
-unreadable or insufficiently protected required material refuses the dependent
-operation with the reference and cause, never its value. An operation needing
-no secret does not require unrelated values to be present. Only `instrukt secrets set`, `instrukt secrets generate`, guarded home restore
-(`instrukt backup restore`, restoring backed-up `secrets.env` files owner-only,
-`project/instrukt/spec/feature/runner/home-backup`), `instrukt install` writing
-an absent `INSTRUKT_NATS_SEED`
-(`project/instrukt/spec/feature/runner/module-installation`), and instrukt's
-atomic check-and-generate path under `secrets.lock` for an absent
-`INSTRUKT_STATE_KEY` (never overwriting an existing value or an
-unprotected/malformed file) write the file. At a
-terminal, `secrets set` asks for the value with echo off; from redirected input
-or `--from-file` it reads that. Writes
-are atomic, and values are never echoed or included in diagnostics. Reading,
-validation and masked configuration output never disclose them. Ingress still
-resolves current and previous signing references at each request for rotation.
-
-<!-- change:webhook-verification-at-consumer -->
 
 The file is owner-only and permissions are checked on read. Missing, blank,
 unreadable or insufficiently protected required material refuses the dependent
@@ -100,7 +80,6 @@ validation and masked configuration output never disclose them. The reacting
 computer resolves current and previous webhook signing references at each
 delivery, so a rotation takes effect without a restart.
 
-<!-- /planned-change:webhook-verification-at-consumer -->
 
 ### Owned-shape migration
 

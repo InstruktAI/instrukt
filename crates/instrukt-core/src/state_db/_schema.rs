@@ -320,6 +320,17 @@ pub(super) const SCHEMA: Schema = Schema {
         // Version 81: durable coverage floor for ad hoc turn-ending
         // observation on this computer (`fleet-attention`, `state-database`).
         Migration::Sql("ALTER TABLE wakeups ADD COLUMN adhoc_turns_at TEXT;"),
+        // Version 82: webhook deliveries the reacting computer refused, per
+        // address and reason. The row without an address counts the rest.
+        Migration::Sql(
+            "CREATE TABLE webhook_refusals (
+                 address   TEXT NOT NULL,
+                 reason    TEXT NOT NULL,
+                 count     INTEGER NOT NULL,
+                 latest_at TEXT NOT NULL,
+                 PRIMARY KEY (address, reason)
+             );",
+        ),
     ],
 };
 

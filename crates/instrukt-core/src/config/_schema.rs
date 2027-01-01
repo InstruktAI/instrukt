@@ -1258,7 +1258,7 @@ mod tests {
     fn a_company_home_holds_only_its_identity_and_sources() {
         use FindingKind::NotPermittedInLayer as N;
         let company = "schema_version: 1\ncompany: acme\n\
-            webhooks: {erp: {secret: '${ERP_HOOK}'}}\n";
+            webhooks: {erp: {verify: native, secret: '${ERP_HOOK}'}}\n";
         assert_eq!(check(&yaml(company), LayerKind::Company), []);
         assert_eq!(permitted(&yaml(company), LayerKind::Company), yaml(company));
         let layered = yaml(&format!("{BOTH}{PROJECT_ONLY}ticks: 'off'\n"));

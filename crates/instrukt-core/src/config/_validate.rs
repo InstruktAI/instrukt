@@ -129,7 +129,7 @@ fn findings_in_scope(
             given.skip_procedure_publication_check,
         ));
         let effective = effective_value(global.as_ref(), None)?;
-        found.extend(ingress_signing(
+        found.extend(webhook_signing(
             home,
             &effective,
             value,
@@ -158,7 +158,7 @@ fn findings_in_scope(
             .and_then(Value::as_str)
             .and_then(|slug| crate::ids::ProjectSlug::parse(slug).ok())
             .map(super::WebhookHome::Project);
-        found.extend(ingress_signing(
+        found.extend(webhook_signing(
             home,
             &effective,
             value,
@@ -321,9 +321,9 @@ fn build_computer_owner(home: &Home, value: &Value) -> Option<KeyFinding> {
     ))
 }
 
-/// On the ingress computer, every declared source must pass ingress admission
-/// owned by `_webhooks::WebhookSource::admit_on_ingress`.
-fn ingress_signing(
+/// On the computer that reacts to external facts, every declared source has to
+/// be able to verify its deliveries (`_webhooks::WebhookSource::admit`).
+fn webhook_signing(
     home: &Home,
     effective: &Value,
     value: &Value,
@@ -331,17 +331,17 @@ fn ingress_signing(
     current_home: Option<super::WebhookHome>,
 ) -> Vec<KeyFinding> {
     let mut found = Vec::new();
-    if let Ok(ingress) = super::_webhooks::ingress(effective.get("ingress"))
+    if let Some(ingress) = super::_webhooks::agreed(effective.get("ingress"))
         && std::fs::read_to_string(home.machine_id_file())
             .ok()
             .as_deref()
             .map(str::trim)
-            == Some(ingress.computer.as_str())
+            == Some(ingress.reacting.as_str())
         && let Ok(sources) = super::_webhooks::parse(value.get("webhooks"))
     {
         let mut reported_ingress_url = false;
         for (domain, source) in &sources {
-            match source.admit_on_ingress(
+            match source.admit(
                 home,
                 &ingress,
                 current_home.as_ref(),

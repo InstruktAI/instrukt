@@ -1,23 +1,24 @@
-//! What senders get from the loopback receiver over real connections, with a
-//! real `nats-server` behind it.
+//! What senders get from the loopback receiver over real connections, and what
+//! the reacting computer makes of their deliveries, with a real `nats-server`
+//! between the two.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use instrukt_core::config::{
-    Admitted, COMPANY_SCHEMA_VERSION, ConversationRouteIdentity, GLOBAL_SCHEMA_VERSION,
-    NatsSettings,
+    Admitted, COMPANY_SCHEMA_VERSION, Configuration, ConversationRouteIdentity, Current,
+    GLOBAL_SCHEMA_VERSION, NatsSettings, serve,
 };
 use instrukt_core::digest::sha256_hex;
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::machine::machine_id;
+use instrukt_core::state_db::StateRead;
 use instrukt_outside::CallMeter;
 use instrukt_runner::events::EventEnvelope;
 use instrukt_runner::interfaces::{
@@ -27,9 +28,10 @@ use instrukt_runner::interfaces::{
 use instrukt_runner::jailed::{
     HelpdeskStore, MintVerificationOutcome, VisitorChannelInput, mint_verification_token,
 };
-use instrukt_runner::transport::{EventScope, NatsClient};
+use instrukt_runner::state::RunnerState;
+use instrukt_runner::transport::{EventScope, EventTransport, NatsClient};
 use instrukt_runner::webhooks::{
-    HELPDESK_VERIFY_PREFIX, ServeRequest, WebhookError, serve_prepared,
+    HELPDESK_VERIFY_PREFIX, Pass, ServeRequest, WebhookError, WebhookIntake, serve_prepared,
 };
 use instrukt_test_support::nats::NatsServer;
 use instrukt_test_support::wait::wait_until;
@@ -74,10 +76,11 @@ impl ConversationIntake for NoConversations {
     }
 }
 
-/// A running receiver whose company `acme` declares the signed source `erp`.
-/// Each reading of its clock is one second after the one before.
+/// A running receiver that holds no home, and the computer that reacts, whose
+/// company `acme` declares the signed source `erp`.
 struct Receiver {
     home: Home,
+    reacting: Home,
     port: u16,
     nats: NatsClient,
     stop: watch::Sender<bool>,
@@ -97,42 +100,44 @@ impl Receiver {
         })?;
         let dir = fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-receiver-"))?;
         let home = Home::at_user_home(dir.path().join("this"));
-        // Another computer reacts, so this one needs no runtime.
-        let reacting = machine_id(&Home::at_user_home(dir.path().join("other")))?;
+        let reacting = Home::at_user_home(dir.path().join("other"));
         let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
-        fsx::create_dir_all(home.root())?;
-        fsx::write(
-            home.global_config(),
-            format!(
-                "schema_version: {GLOBAL_SCHEMA_VERSION}\n\
-                 nats: {{local: {{url: '{}'}}, seed: '${{NATS_SEED}}'}}\n\
-                 ingress: {{computer: '{}', reactions: '{reacting}', port: {port}, url: 'https://ingress.example.test'}}\n",
-                server.url,
-                machine_id(&home)?,
-            ),
+        let (ingress, reacts) = (machine_id(&home)?, machine_id(&reacting)?);
+        // The port is the ingress computer's own.
+        for (home, port) in [
+            (&home, format!("port: {port}, ")),
+            (&reacting, String::new()),
+        ] {
+            fsx::create_dir_all(home.root())?;
+            fsx::write(
+                home.global_config(),
+                format!(
+                    "schema_version: {GLOBAL_SCHEMA_VERSION}\n\
+                     nats: {{local: {{url: '{}'}}, seed: '${{NATS_SEED}}'}}\n\
+                     ingress: {{computer: '{ingress}', reactions: '{reacts}', {port}url: 'https://ingress.example.test'}}\n",
+                    server.url,
+                ),
+            )?;
+            secrets(home.root(), &format!("NATS_SEED={seed}\n"))?;
+        }
+        declare(
+            &reacting,
+            "acme",
+            "{erp: {verify: native, secret: '${HOOK}'}}",
         )?;
-        secrets(home.root(), &format!("NATS_SEED={seed}\n"))?;
-        let company = home.root().join("companies/acme");
-        fsx::create_dir_all(&company)?;
-        fsx::write(
-            company.join("company.yaml"),
-            format!(
-                "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\n\
-                 webhooks: {{erp: {{secret: '${{ACME_HOOK}}'}}}}\n"
-            ),
+        secrets(
+            &company(&reacting, "acme"),
+            &format!("HOOK={}\n", signing_key()),
         )?;
-        secrets(&company, &format!("ACME_HOOK={}\n", signing_key()))?;
 
         let (stop, stopped) = watch::channel(false);
         let serving = std::thread::spawn({
             let home = home.clone();
-            let readings = AtomicI64::new(0);
             move || {
                 serve_prepared(ServeRequest {
                     home: &home,
-                    clock: Arc::new(move || {
-                        let seconds = readings.fetch_add(1, Ordering::SeqCst);
-                        Timestamp::UNIX_EPOCH + SignedDuration::from_secs(1_900_000_000 + seconds)
+                    clock: Arc::new(|| {
+                        Timestamp::UNIX_EPOCH + SignedDuration::from_secs(1_900_000_000)
                     }),
                     socket_activation: false,
                     prepared: None,
@@ -147,6 +152,7 @@ impl Receiver {
         })?;
         Ok(Self {
             home,
+            reacting,
             port,
             nats,
             stop,
@@ -176,6 +182,31 @@ impl Receiver {
             .post(self.url(SIGNED))
             .header("X-Hook-Signature", signature(body)?)
             .body(body.to_owned()))
+    }
+
+    /// One pass of `home`'s computer over the stored deliveries; the first read
+    /// waits `patience` for one.
+    fn pass(&self, home: &Home, patience: Option<Duration>) -> Result<Pass, Failure> {
+        let transport = EventTransport::from_config(&Configuration::load_global(home)?)?;
+        let computer = machine_id(home)?;
+        let intake = WebhookIntake::new(
+            RunnerState::new(home),
+            Arc::new(transport),
+            computer.as_str(),
+        );
+        Ok(intake.pass(patience)?)
+    }
+
+    /// How many deliveries the queue holds.
+    fn stored(&self) -> Result<u64, Failure> {
+        let queue = self.nats.stream_info("INSTRUKT_INBOUND")?;
+        Ok(queue.map_or(0, |info| info.state.messages))
+    }
+
+    /// The events the reacting computer makes of what is stored.
+    fn reacted(&self) -> Result<Vec<EventEnvelope>, Failure> {
+        assert_eq!(self.pass(&self.reacting, None)?, Pass::Done);
+        self.events()
     }
 
     /// The published events, in the order the stream holds them.
@@ -210,6 +241,22 @@ impl Drop for Receiver {
             serving.join().ok();
         }
     }
+}
+
+fn company(home: &Home, name: &str) -> std::path::PathBuf {
+    home.root().join("companies").join(name)
+}
+
+/// Gives `home` the company `name` with `webhooks`, and no secret.
+fn declare(home: &Home, name: &str, webhooks: &str) -> Result<(), Failure> {
+    fsx::create_dir_all(company(home, name))?;
+    fsx::write(
+        company(home, name).join("company.yaml"),
+        format!(
+            "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: {name}\nwebhooks: {webhooks}\n"
+        ),
+    )?;
+    Ok(())
 }
 
 fn secrets(dir: &std::path::Path, values: &str) -> Result<(), Failure> {
@@ -323,13 +370,13 @@ fn a_signature_covers_the_bytes_sent_in_pieces() -> Result<(), Failure> {
         rest.len()
     ))?;
     let answer = sender.answer()?;
-    assert_eq!((answer.status, answer.body.as_str()), (202, "accepted\n"));
+    assert_eq!((answer.status, answer.body.as_str()), (202, "stored\n"));
     assert!(
         answer
             .head
             .contains("content-type: text/plain; charset=utf-8\r\n")
     );
-    assert_eq!(receiver.events()?[0].data["note"], "café/");
+    assert_eq!(receiver.reacted()?[0].data["note"], "café/");
     Ok(())
 }
 
@@ -340,7 +387,7 @@ fn repeats_of_one_delivery_that_arrive_together_are_published_once() -> Result<(
     let delivery = receiver.delivery(&client, &invoice(1))?;
     let statuses = at_once((0..12).filter_map(|_| delivery.try_clone()))?;
     assert_eq!(statuses, [202; 12]);
-    assert_eq!(receiver.events()?.len(), 1);
+    assert_eq!(receiver.reacted()?.len(), 1);
     Ok(())
 }
 
@@ -384,18 +431,118 @@ fn of_confirmations_with_one_link_that_arrive_together_one_verifies() -> Result<
     Ok(())
 }
 
-/// A later state replaces an earlier one by the time the receiver gave it, so
-/// that time and the place in the stream must agree for one source.
+/// A later state replaces an earlier one by the time of its event, so that is
+/// when the queue stored the delivery, however late it is read.
 #[test]
-fn deliveries_of_one_source_are_published_in_the_order_of_their_time() -> Result<(), Failure> {
+fn deliveries_of_one_source_are_published_in_the_order_they_were_stored() -> Result<(), Failure> {
     let receiver = Receiver::start()?;
     let client = reqwest::Client::new();
     let deliveries = (0..24).map(|number| receiver.delivery(&client, &invoice(number)));
     let statuses = at_once(deliveries.collect::<Result<Vec<_>, _>>()?)?;
     assert_eq!(statuses, [202; 24]);
-    let events = receiver.events()?;
+    let all_stored = Timestamp::now();
+    let events = receiver.reacted()?;
     assert_eq!(events.len(), 24);
     assert!(events.is_sorted_by_key(|event| event.time.timestamp()));
+    assert!(events[23].time.timestamp() <= all_stored);
+    assert_eq!(receiver.stored()?, 0);
+    Ok(())
+}
+
+/// The reacting computer's runner serves the configuration it last admitted. A
+/// home added since is read for its first delivery all the same.
+#[test]
+fn a_delivery_waits_for_its_homes_repair_and_holds_up_no_other() -> Result<(), Failure> {
+    let receiver = Receiver::start()?;
+    let reacting = &receiver.reacting;
+    serve(
+        reacting,
+        &Current::new(Admitted::load(reacting)?.generation),
+    );
+    declare(
+        reacting,
+        "beta",
+        "{erp: {verify: native, secret: '${BETA_HOOK}'}}",
+    )?;
+    let client = reqwest::Client::new();
+    let for_beta = client
+        .post(receiver.url("/hooks/inbound/company/beta/erp"))
+        .header("X-Hook-Signature", signature(&invoice(1))?)
+        .body(invoice(1));
+    assert_eq!(at_once([for_beta])?, [202]);
+    assert_eq!(at_once([receiver.delivery(&client, &invoice(2))?])?, [202]);
+
+    assert_eq!(receiver.pass(&receiver.home, None)?, Pass::NotReacting);
+    let homes = |events: Vec<EventEnvelope>| -> Vec<String> {
+        events.into_iter().map(|event| event.home.into()).collect()
+    };
+    assert_eq!(homes(receiver.reacted()?), ["company:acme"]);
+    assert_eq!(receiver.stored()?, 1);
+
+    secrets(
+        &company(reacting, "beta"),
+        &format!("BETA_HOOK={}\n", signing_key()),
+    )?;
+    receiver.pass(reacting, Some(PATIENCE))?;
+    assert_eq!(homes(receiver.events()?), ["company:acme", "company:beta"]);
+    assert_eq!(receiver.stored()?, 0);
+    Ok(())
+}
+
+/// A stranger tries more addresses than are recorded, and then the developer
+/// makes a typing error.
+#[test]
+fn many_unknown_addresses_neither_grow_the_record_nor_displace_a_declared_one()
+-> Result<(), Failure> {
+    let receiver = Receiver::start()?;
+    let client = reqwest::Client::new();
+    let unsigned = |path: &str| client.post(receiver.url(path)).body("{}");
+    let mut sent = vec![unsigned(SIGNED), unsigned(SIGNED)];
+    sent.extend((0..210).map(|n| unsigned(&format!("/hooks/inbound/company/stranger-{n}/erp"))));
+    let overlong = "x".repeat(200);
+    sent.push(unsigned(&format!("/hooks/inbound/company/{overlong}/erp")));
+    assert!(at_once(sent)?.iter().all(|status| *status == 202));
+    assert_eq!(
+        at_once([unsigned("/hooks/inbound/company/acne/erp")])?,
+        [202]
+    );
+    assert!(receiver.reacted()?.is_empty());
+    assert_eq!(receiver.stored()?, 0);
+
+    let db = StateRead::open(&receiver.reacting)?.ok_or("no state database")?;
+    let count = |condition: &str| -> Result<(i64, i64), Failure> {
+        Ok(db.conn().query_row(
+            &format!("SELECT count(*), sum(count) FROM webhook_refusals WHERE {condition}"),
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    };
+    assert_eq!(count("address = 'company/acme/erp'")?, (1, 2));
+    assert_eq!(count("address = 'company/acne/erp'")?, (1, 1));
+    assert_eq!(count("address != ''")?, (200, 201));
+    assert_eq!(count("address = ''")?, (1, 13));
+    Ok(())
+}
+
+/// Escaped as JSON text, this body takes more than one message can carry.
+#[test]
+fn a_delivery_whose_event_no_message_can_carry_does_not_stay() -> Result<(), Failure> {
+    let receiver = Receiver::start()?;
+    declare(
+        &receiver.reacting,
+        "acme",
+        "{erp: {verify: hmac-sha256, header: X-Hook-Signature, secret: '${HOOK}', name: saved}}",
+    )?;
+    let client = reqwest::Client::new();
+    let escaped_sixfold = "\u{1}".repeat(200 * 1024);
+    let carried = "a".repeat(1_000_000);
+    for body in [&escaped_sixfold, &carried] {
+        assert_eq!(at_once([receiver.delivery(&client, body)?])?, [202]);
+    }
+    let events = receiver.reacted()?;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].data["body"], carried.as_str());
+    assert_eq!(receiver.stored()?, 0);
     Ok(())
 }
 
@@ -408,7 +555,7 @@ fn a_delivery_being_received_is_accepted_before_the_receiver_stops() -> Result<(
     sender.send(invoice(1))?;
     assert_eq!(sender.answer()?.status, 202);
     receiver.ended()??;
-    assert_eq!(receiver.events()?.len(), 1);
+    assert_eq!(receiver.stored()?, 1);
     Ok(())
 }
 
@@ -446,7 +593,7 @@ fn next_request_stands_alone(request: &str, status: u16) -> Result<(), Failure> 
     let mut sender = receiver.connect()?;
     sender.send(NEXT)?;
     assert_eq!(sender.answer()?.status, 405);
-    assert!(receiver.events()?.is_empty());
+    assert_eq!(receiver.stored()?, 0);
     Ok(())
 }
 
@@ -466,21 +613,21 @@ fn chunked(path: &str, body: &str) -> String {
     )
 }
 
-const UNDECLARED: &str = "/hooks/inbound/company/acme/other";
+const NO_ADDRESS: &str = "/hooks/inbound/person/acme/erp";
 
-/// More than a signed source takes.
+/// More than one stored delivery takes.
 fn oversized() -> String {
-    "a".repeat(5 * 1024 * 1024 + 1)
+    "a".repeat(1024 * 1024)
 }
 
 #[test]
 fn a_request_after_a_refused_one_of_declared_length_stands_alone() -> Result<(), Failure> {
-    next_request_stands_alone(&declared(UNDECLARED, &"{}\r\n".repeat(20_000)), 404)
+    next_request_stands_alone(&declared(NO_ADDRESS, &"{}\r\n".repeat(20_000)), 404)
 }
 
 #[test]
 fn a_request_after_a_refused_one_in_pieces_stands_alone() -> Result<(), Failure> {
-    next_request_stands_alone(&chunked(UNDECLARED, &"{}\r\n".repeat(20_000)), 404)
+    next_request_stands_alone(&chunked(NO_ADDRESS, &"{}\r\n".repeat(20_000)), 404)
 }
 
 #[test]
@@ -623,10 +770,12 @@ fn no_record_holds_what_a_request_carried() -> Result<(), Failure> {
         sender.send(request)?;
         sender.answer()?;
     }
+    receiver.reacted()?;
     receiver.stop.send_replace(true);
     receiver.ended()??;
     let logged = logged.0.lock().map_err(|error| error.to_string())?;
     assert!(logged.contains("sign_in_return_post_refused"));
+    assert!(logged.contains("webhooks_refused"));
     assert!(!logged.contains("marker-"), "{logged}");
     assert!(!logged.contains(&sha256_hex(b"marker-state")), "{logged}");
     Ok(())

@@ -22,6 +22,10 @@ pub const STREAM_MAXLEN: i64 = 10_000;
 /// How long a stream drops a repeat of a message identity.
 pub const DUPLICATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
 
+/// What a message carries beside its identity and its event, which the server
+/// counts too.
+const IDENTITY_FRAMING: &str = "NATS/1.0\r\nNats-Msg-Id: \r\n\r\n";
+
 /// The stream on each server keeping the server's notices that a reader's
 /// attempts at a message ran out.
 pub const ADVISORY_STREAM: &str = "INSTRUKT_ADVISORIES";
@@ -246,19 +250,23 @@ impl EventTransport {
         self.append(scope, &event.id, event)
     }
 
-    /// Publishes an ingress fact under its claim: the stream stores one
+    /// Publishes an external fact under its claim: the stream stores one
     /// message per claim and drops a repeat. A publication whose answer was
-    /// lost may have been stored: the provider's retry is then dropped as a
-    /// repeat and answered as accepted, so it never stores a second message
-    /// nor leaves a claim that swallows the retry.
+    /// lost may have been stored: the next attempt is then dropped as a repeat
+    /// and answered as accepted, so it never stores a second message. `None`
+    /// when the event is larger than the server accepts in one message, which
+    /// no later attempt changes. The cluster stream has to be prepared.
     pub fn publish_claimed(
         &self,
         event: &EventEnvelope,
         claim: &str,
-    ) -> Result<TransportCoordinate, TransportError> {
+    ) -> Result<Option<TransportCoordinate>, TransportError> {
         let identity = format!("claim:{}", crate::events::occurrence_id(&[claim]));
-        self.prepare(EventScope::Cluster)?;
-        self.append(EventScope::Cluster, &identity, event)
+        let accepts = self.endpoint(EventScope::Cluster)?.max_payload();
+        if event.encode()?.len() + identity.len() + IDENTITY_FRAMING.len() > accepts {
+            return Ok(None);
+        }
+        self.append(EventScope::Cluster, &identity, event).map(Some)
     }
 
     fn append(

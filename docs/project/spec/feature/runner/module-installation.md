@@ -615,18 +615,6 @@ NATS server above.
 
 ### Ingress receiver and coverage
 
-<!-- planned-change:webhook-verification-at-consumer -->
-
-Receiver demand exists only on the configured `ingress.computer`, identified
-by instrukt's stable machine ID, when `runner.runtime` is configured or the
-computer acts as a receive-only ingress, and at least one of these applies.
-
-- An adopted project or company home declares a nonempty valid `webhooks:` map.
-- `ingress.url` is set.
-- The computer has admitted the feedback receiver under
-  `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`.
-
-<!-- change:webhook-verification-at-consumer -->
 
 Receiver demand exists only on the configured `ingress.computer`, identified
 by instrukt's stable machine ID. The designation is the demand whenever
@@ -635,37 +623,19 @@ ingress: no declared source, `ingress.url` or feedback receiver is needed for
 it. What the receiver serves beyond webhook deliveries depends on those settings
 (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`).
 
-<!-- /planned-change:webhook-verification-at-consumer -->
 
-<!-- planned-change:webhook-verification-at-consumer -->
-
-The sign-in return needs no company
-home on the ingress computer: the receiver knows no company, checks only the
-return's form and path, and writes its short-lived entry
-(`project/instrukt/spec/feature/runner/mcp-access`). Missing
-declaring homes or signing values fail with the home/reference named. Signing
-material resolves only on the ingress computer, from its owner-only
-`~/.instrukt/secrets.env` for a project source and from the company home's own
-secrets file for a company source; other computers need no signing values. Ticks and interactive paths use that same
-file for their required signing, NATS key and other instrukt secrets.
-All participants agree on ingress ID, reacting computer ID and the cluster NATS
-server; the local server, runtime and tick policy remain local.
-Configuration management distributes those facts; instrukt has no shared
-configuration layer. The reacting computer, when it is not the ingress,
-installs no receiver and needs no signing values; procedures for external facts
-need the homes they run in and the chosen runtime there, and the ingress needs
-neither (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`).
-
-<!-- change:webhook-verification-at-consumer -->
 
 The sign-in return needs no company
 home on the ingress computer: the receiver knows no company, checks only the
 return's form and path, and writes its short-lived entry
 (`project/instrukt/spec/feature/runner/mcp-access`). Webhook deliveries need no
-home there either: the receiver stores them for the reacting computer. On the
-reacting computer a declared source demands the webhook intake queue and its
-reader (`project/instrukt/spec/feature/runner/event-transport`), and a missing
-signing value is an unmet finding naming the home and reference. Signing
+home there either: the receiver stores them for the reacting computer. The
+ingress and the reacting computer both demand the webhook intake queue, and the
+reacting computer its reader
+(`project/instrukt/spec/feature/runner/event-transport`), whether or not a
+source is declared, since deliveries for undeclared ones are refused there. On
+the reacting computer a missing signing value is an unmet finding naming the
+home, source and reference. Signing
 material resolves only there, from its owner-only `~/.instrukt/secrets.env` for a
 project source and from the company home's own secrets file for a company source;
 other computers, the ingress included, need no signing values. Ticks and interactive paths use that same
@@ -678,7 +648,6 @@ installs no receiver; webhook sources and the procedures for external facts need
 their homes, signing values and the chosen runtime there, and the ingress needs
 none of them (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`).
 
-<!-- /planned-change:webhook-verification-at-consumer -->
 
 Conversation routes use the receiver demanded by the public ingress
 address. A remote route also needs the destination's running service to
@@ -693,24 +662,6 @@ daemon fallback. Cron can supply ticks but cannot meet receiver socket custody.
 Unsupported managers refuse receiver installation with the missing prerequisite.
 Non-ingress installations skip receiver creation; direct serving there refuses.
 
-<!-- planned-change:webhook-verification-at-consumer -->
-
-The socket and receiver agree on loopback and configured port. A receiver exits
-before serving after loss of ingress designation; a later convergence removes
-only its obsolete owned units. Valid source edits are read per request without
-restart. Invalid changes do not replace a working validated listener config.
-The receiver's invocation is written on every install and the receiver is
-restarted; the receiver validates the invocation it reads at its boundary.
-Same-port restarts retain the registered listening socket; health establishes
-the handler's own refusal of a request that cannot publish. See the
-[receiver activation implementation](../../../../../crates/instrukt-runner/src/installation/_launch.rs)
-for the concrete mechanism. A port change
-registers and checks the replacement listener before withdrawing the prior owned
-units, and reports the edge-route change for operator alignment without waiting
-for the operator. An interrupted replacement is completed by the next
-installation run.
-
-<!-- change:webhook-verification-at-consumer -->
 
 The socket and receiver agree on loopback and configured port. A receiver exits
 before serving after loss of ingress designation; a later convergence removes
@@ -726,7 +677,6 @@ units, and reports the edge-route change for operator alignment without waiting
 for the operator. An interrupted replacement is completed by the next
 installation run.
 
-<!-- /planned-change:webhook-verification-at-consumer -->
 
 Prepare all new retained readers at the present before admitting relevant
 producers or enabling intake. Existing readers keep their own progress; startup
@@ -856,18 +806,6 @@ And in a company environment history demands no NATS server, shared search conne
 And no event consumer or receiver is installed solely for history
 ```
 
-<!-- planned-change:webhook-verification-at-consumer -->
-
-### UC-MI4: Receive project webhooks only on the designated ingress
-
-```gherkin
-Given a developer configures a runner-enabled or receive-only ingress computer and declares a valid project webhook source
-When the configuration agent installs its dependencies on participating computers
-Then only ingress receives a loopback socket and receiver service with its declaring-project signing material
-And other computers, the reacting computer included, receive no listener
-```
-
-<!-- change:webhook-verification-at-consumer -->
 
 ### UC-MI4: Receive project webhooks only on the designated ingress
 
@@ -878,7 +816,6 @@ Then only ingress receives a loopback socket and receiver service, without any p
 And the reacting computer is ready to take the deliveries and receives no listener
 ```
 
-<!-- /planned-change:webhook-verification-at-consumer -->
 
 ### UC-MI5: Reuse a working setup and repair only drift
 
@@ -910,19 +847,6 @@ Then resources still required by the other project remain available
 And an unreadable project's demand prevents unsafe shared withdrawal
 ```
 
-<!-- planned-change:webhook-verification-at-consumer -->
-
-### UC-MI8: Keep intake available across receiver and runner restarts
-
-```gherkin
-Given an enabled ingress has its service-manager-owned loopback socket
-When the receiver restarts while the runner is stopped
-Then arriving connections wait on that socket within provider timeout
-And the receiver resumes verified cluster publication independently of the runner
-And existing consumer positions are not reset
-```
-
-<!-- change:webhook-verification-at-consumer -->
 
 ### UC-MI8: Keep intake available across receiver and runner restarts
 
@@ -934,7 +858,6 @@ And the receiver resumes storing deliveries on the cluster endpoint independentl
 And existing consumer positions are not reset
 ```
 
-<!-- /planned-change:webhook-verification-at-consumer -->
 
 ### UC-MI9: See receiver placement and manager limits before binding
 

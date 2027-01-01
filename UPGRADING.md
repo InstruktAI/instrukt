@@ -2,6 +2,51 @@
 
 ## 0.1.0
 
+### Webhooks are verified on the computer that holds their project or company
+
+The ingress now stores every webhook delivery unread, and the computer that
+reacts to external facts (`ingress.reactions`, or the ingress when that is left
+out) verifies it. A sender always hears that its delivery was stored. What was
+refused, and why, shows under `webhooks` in `instrukt events status` on the
+reacting computer. `instrukt install` migrates `state/instrukt.db` to schema
+version `82`. An installation without `webhooks:` and without an ingress has
+nothing to do.
+
+1. **Name the verification scheme in every source, before you update.** `verify`
+   is now required, and a source has to fit one of these forms. The earlier
+   version accepts them too. A document that still has an earlier form is
+   invalid as a whole after the update: a company's chat stops with it.
+
+   | Earlier declaration | Write |
+   | --- | --- |
+   | No `verify`, or `verify: native`, without `name` and `name_from` | `verify: native` |
+   | No `verify`, or `verify: native`, with `name` or `name_from` | `verify: hmac-sha256` and `header: X-Hook-Signature`, the rest unchanged |
+   | `verify: hmac-sha256` without `name` and `name_from` | Add `name`, or `name_from` with the field that names the event. The sender's whole document then is the event's data |
+
+2. **Adapt procedures that read events of a source with a fixed `name`.** Their
+   data is no longer the sender's JSON object. It has `content_type` and the
+   body as it was sent, in `body`, or in `body_base64` when it is not text. A
+   source that also declares `subject_from` keeps the object.
+3. **Bring the homes to the reacting computer.** Each project or company that
+   declares a source has to be there, with the source's secret in
+   `~/.instrukt/secrets.env` for a project and in the company's own
+   `secrets.env` for a company. If the ingress reacts itself, they are already.
+4. **Update the reacting computer first, then the ingress**, each with
+   `instrukt install`. Until the ingress is updated it verifies as before with
+   what it holds. Once it is, deliveries wait for the reacting computer for up
+   to a week. Installation names a source that cannot be verified, and a
+   cluster NATS server whose `max_payload` is below the default of 1 MiB. A
+   larger delivery is answered `413`; it never became an event before either.
+   Where that server limits what each computer's key may use, allow the ingress
+   and the reacting computer to provision and use the stream `INSTRUKT_INBOUND`
+   with its subject `instrukt.inbound.deliveries`.
+5. **Send one delivery from each source and look for its event.** On the
+   reacting computer, `webhooks` in `instrukt events status` shows no waiting
+   delivery and no new refusal.
+6. **Clear the ingress.** When it is not the reacting computer, remove the
+   webhook secrets from it, and each project or company that was there for its
+   webhooks alone. Replace a secret that should never have been on it.
+
 ### Dependency updates settle through `runner.dependency_update_waiting`
 
 The runner now emits state event `runner.dependency_update_waiting` (reasons

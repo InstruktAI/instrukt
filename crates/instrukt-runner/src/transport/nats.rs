@@ -316,6 +316,11 @@ impl NatsClient {
         self.jetstream.client().server_info().server_name
     }
 
+    /// The most bytes the server accepts in one message, headers included.
+    pub fn max_payload(&self) -> usize {
+        self.jetstream.client().max_payload()
+    }
+
     /// Creates the stream `config` names, or brings an existing one to
     /// `config`; repeating it changes nothing.
     pub fn ensure_stream(&self, config: stream::Config) -> Result<stream::Info, NatsError> {

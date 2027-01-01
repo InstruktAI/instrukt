@@ -91,25 +91,6 @@ or behavioral-extraction completion is a retention configuration value.
 
 ### Event enablement
 
-<!-- planned-change:webhook-verification-at-consumer -->
-
-Event transport and standing procedure activation are always active whenever
-`runner.runtime` is configured in the global layer (and intake/publication are
-active on a dedicated receive-only ingress computer where `ingress.computer`
-names this machine and `ingress.reactions` names another). There is no
-`modules.events` configuration toggle. On plain non-runner CLI machines without
-`runner.runtime` configured (and not acting as a receive-only ingress),
-subscriptions remain in published documentation and produce no activation, and
-neither NATS nor background runner services are required. A nonempty valid
-`webhooks:` map in a project layer or a company home adds receiver demand only
-on the designated ingress computer while events are active there; an empty map
-adds no receiver demand. `webhooks:` and `events.watch:` remain strictly opt-in
-with zero overhead when absent and never silently activate a runner on a
-non-runner machine. Installation and withdrawal are owned by
-`project/instrukt/spec/feature/runner/module-installation`; these schema rules
-install nothing.
-
-<!-- change:webhook-verification-at-consumer -->
 
 Event transport and standing procedure activation are always active whenever
 `runner.runtime` is configured in the global layer (and intake/publication are
@@ -127,7 +108,6 @@ non-runner machine. Installation and withdrawal are owned by
 `project/instrukt/spec/feature/runner/module-installation`; these schema rules
 install nothing.
 
-<!-- /planned-change:webhook-verification-at-consumer -->
 
 ### Product feedback
 
@@ -699,28 +679,6 @@ path, query, or fragment. A finding under `ingress.tunnel` withholds tunnel
 admission alone while leaving unrelated machine capabilities and modules
 admitted.
 
-<!-- planned-change:webhook-verification-at-consumer -->
-
-Project identities and checkouts and company homes needed for activation must
-exist on the activating computer: the emitting computer for its own events, the
-reacting computer for external facts. The ingress needs each declaring home's
-source declaration; it needs a home's procedures only when it is also the
-reacting computer. A project source's signing values needed on ingress resolve
-from the one owner-only machine-local
-`~/.instrukt/secrets.env`; a company source's resolve from its home's own
-secrets file (`project/instrukt/spec/feature/configuration/company-homes`). Source secret fields
-are exact raw `${NAME}` references; the same file also supplies the NATS key's
-seed and all other instrukt secrets on every entry path. Project `.env` and process
-environment supply no fallback. The protected read/write contract is
-`project/instrukt/spec/feature/configuration/owned-files`. A declared previous secret follows the same
-rules as current. Configuration reads preserve references and never expand
-source signing material. Source edits apply at the next request. The domain key selects
-the declaring home's `/hooks/inbound/<kind>/<slug>/<domain>` and the emitted type prefix; it is
-never taken from a body field. Sources use native `{name, payload}`, a payload
-field through `name_from`, fixed `name`, or GitHub normalization through
-`verify: github`, as defined by the inbound framework.
-
-<!-- change:webhook-verification-at-consumer -->
 
 Project identities and checkouts and company homes needed for activation must
 exist on the activating computer: the emitting computer for its own events, the
@@ -741,18 +699,7 @@ never taken from a body field. Every source declares `verify`; the inbound
 framework defines what each scheme reads and how it names an event
 (`project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`).
 
-<!-- /planned-change:webhook-verification-at-consumer -->
 
-<!-- planned-change:webhook-verification-at-consumer -->
-
-Invalid domains, unknown verification schemes, conflicting name sources, misplaced keys, malformed references, and unreadable ingress
-values are findings. Unknown
-keys remain findings; no direction or `sources` subkey is accepted. The typed
-configuration also generates editor schemas. Schema validation itself starts
-no receiver, NATS server or scheduler; infrastructure convergence belongs to
-`project/instrukt/spec/feature/runner/module-installation`.
-
-<!-- change:webhook-verification-at-consumer -->
 
 Invalid domains, missing or unknown verification schemes, conflicting name sources, misplaced keys, malformed references, and secret
 values unreadable on the reacting computer are findings. Unknown
@@ -761,7 +708,6 @@ configuration also generates editor schemas. Schema validation itself starts
 no receiver, NATS server or scheduler; infrastructure convergence belongs to
 `project/instrukt/spec/feature/runner/module-installation`.
 
-<!-- /planned-change:webhook-verification-at-consumer -->
 
 ### Enablement and installation demand
 

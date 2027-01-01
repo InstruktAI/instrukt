@@ -26,18 +26,6 @@ read the same message and files.
 
 ## Steps
 
-<!-- planned-change:webhook-verification-at-consumer -->
-
-1. **Prepare the destination.** Use `instrukt config schema` to check the
-   company's inbound source and procedure declarations. Have the operator
-   configure a separate HTTPS bearer webhook with a fixed event type for
-   this route. The operator uses `instrukt secrets generate` for a new
-   secret at ingress and `instrukt config patch` for the reference.
-   Follow `company/procedure/onboarding/service-connection` for the reviewed
-   configuration path. Resume once the endpoint is served. Keep the token
-   in protected settings under `system/policy/information-boundaries`.
-
-<!-- change:webhook-verification-at-consumer -->
 
 1. **Prepare the destination.** Use `instrukt config schema` to check the
    company's inbound source and procedure declarations. Have the operator
@@ -50,7 +38,6 @@ read the same message and files.
    configuration path. Resume once the endpoint is served. Keep the token
    in protected settings under `system/policy/information-boundaries`.
 
-<!-- /planned-change:webhook-verification-at-consumer -->
 
 2. **Check Studio access.** If Studio asks for
    [Workspace smart features](https://support.google.com/workspace-studio/answer/16666382),

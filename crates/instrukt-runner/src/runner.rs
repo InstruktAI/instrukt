@@ -756,7 +756,7 @@ fn run(
         let events_enabled = admitted.events_admitted();
         if platform.is_none() && events_enabled {
             match event_platform(cx, &state, &admitted, true) {
-                Ok(Some(prepared)) => match prepared.runtime.start(Arc::clone(&clock)) {
+                Ok(Some(prepared)) => match prepared.start(&clock) {
                     Ok(started) => {
                         crate::state::worker_state(cx.home, consumers::RUNNER_TRANSITION, None);
                         readers = Some(started);
@@ -1316,6 +1316,39 @@ struct EventPlatform {
     runtime: ConsumerRuntime,
     wakeups: tokio::sync::mpsc::Receiver<()>,
     notices: consumers::ChangeNoticeBox,
+    intake: Arc<crate::webhooks::WebhookIntake>,
+}
+
+impl EventPlatform {
+    /// Starts the retained consumers and, beside them, the reader of webhook
+    /// deliveries, which publishes what they read.
+    fn start(
+        &self,
+        clock: &Arc<dyn Fn() -> Timestamp + Send + Sync>,
+    ) -> Result<consumers::ConsumerWorkers, consumers::ConsumerError> {
+        let mut workers = self.runtime.start(Arc::clone(clock))?;
+        let (runtime, intake) = (self.runtime.clone(), Arc::clone(&self.intake));
+        let prepared = std::sync::atomic::AtomicBool::new(false);
+        workers.host("webhook-intake".into(), move || {
+            use std::sync::atomic::Ordering::Relaxed;
+            // A reader sees what is published once it exists, so the cluster
+            // stream's readers come before the first delivery.
+            if !prepared.load(Relaxed) {
+                if !runtime.prepare_scope(EventScope::Cluster) {
+                    return false;
+                }
+                prepared.store(true, Relaxed);
+            }
+            match intake.pass(Some(consumers::RECOVERY_SWEEP)) {
+                Ok(pass) => pass == crate::webhooks::Pass::Done,
+                Err(error) => {
+                    tracing::warn!(event = "webhook_intake_failed", %error);
+                    false
+                }
+            }
+        })?;
+        Ok(workers)
+    }
 }
 
 /// The event platform of an admitted generation: none while event responses
@@ -1355,6 +1388,11 @@ fn event_platform(
         )?,
     )?;
     Ok(Some(EventPlatform {
+        intake: Arc::new(crate::webhooks::WebhookIntake::new(
+            state.clone(),
+            Arc::clone(&transport),
+            computer.as_str(),
+        )),
         transport,
         runtime,
         wakeups,
@@ -1708,13 +1746,16 @@ fn wake(
         crate::maintenance::observe_project_hooks(&maintenance_cx, considered);
     }
     crate::maintenance::observe_installation(&maintenance_cx);
-    // On a bounded tick, drain cluster retained consumers before event sources
-    // and todo dispatch run so webhook change notices delivered while no runner
-    // was active are picked up in the same tick.
+    // On a bounded tick, take webhook deliveries and then drain cluster retained
+    // consumers before event sources and todo dispatch run, so that change
+    // notices delivered while no runner was active are picked up in the same tick.
     if drain
         && let Some(platform) = platform
         && platform.runtime.prepare_scope(EventScope::Cluster)
     {
+        if let Err(error) = platform.intake.pass(None) {
+            tracing::warn!(event = "webhook_intake_failed", %error);
+        }
         platform.runtime.drain_scope(EventScope::Cluster, now);
     }
     let round_notices = platform
