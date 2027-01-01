@@ -135,9 +135,9 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         Ok(None)
     }
 
-    /// Finished turns (`Completed` or `Failed`) currently projected for
-    /// `session`, used for startup/gap/outage catch-up alongside
-    /// [`Self::capacity_watch`].
+    /// Turns that ran and ended (`Completed`, `Failed`, or `Interrupted`,
+    /// excluding pre-start cancellations) currently projected for `session`,
+    /// used for startup/gap/outage catch-up alongside [`Self::capacity_watch`].
     fn ended_turns(&self, _session: &SessionRef) -> Result<Vec<EndedTurn>, RuntimeError> {
         Ok(Vec::new())
     }
