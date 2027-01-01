@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use instrukt_core::config::{
     Configuration, LlmAdmission, LlmEndpoints, REVIEW_ROLE, inspect_global_screening,
 };
-use instrukt_core::github::{AppError, Bot};
+use instrukt_core::github::{self, AppError, Bot, ResolveError};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_outside::OrderedBudget;
@@ -240,11 +240,12 @@ impl CoreviewContext {
     ) -> Result<Self, ReviewError> {
         let config = Configuration::load(home, Some(&project.root))
             .map_err(|err| refused(err.to_string()))?;
-        let repository = config
-            .github_repository()
-            .map_err(|err| refused(err.to_string()))?
-            .ok_or_else(|| refused("this project has no `github.repository` configured"))?
-            .to_owned();
+        let api_url = github::api_url(home).map_err(|err| refused(err.to_string()))?;
+        let repository =
+            github::repository(&config, &api_url, &project.root).map_err(|err| match err {
+                ResolveError::Git(err) => ReviewError::Git(err),
+                err => refused(err.to_string()),
+            })?;
         let owner_approval_setting = config
             .review_owner_approval()
             .map_err(|err| refused(err.to_string()))?;

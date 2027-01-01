@@ -5,10 +5,13 @@ use std::collections::BTreeMap;
 
 use instrukt_runner::interfaces::{
     ConfirmedMentionHandover, GitHubContextEntry, HandoverDisposition, MentionStanding,
-    PendingGitHubMention, Reflection as _, ReflectionScope, TodoKind::Change,
+    PendingGitHubMention, Reflection as _, ReflectionScope, RefreshedMention, TodoKind::Change,
 };
 use instrukt_test_support::github::PullSeed;
+use instrukt_test_support::repo;
 use instrukt_test_support::screening::{ScreeningStub, Verdict};
+use instrukt_todos::evidence::ApprovalGate;
+use instrukt_todos::work::{GitHubCommentStampRequest, GitHubDecisionKind};
 
 use crate::computer::{Computer, EVERY_TYPE, REPOSITORY, slug};
 
@@ -299,4 +302,54 @@ fn a_mention_answered_from_the_state_stays_in_the_next_ones_context() {
     assert_eq!(thread.replies(issue).len(), 1);
     thread.says("alice", issue, "@instruktai-author and now?");
     insta::assert_snapshot!("context-after-a-reply", read(&thread.handed_over()));
+}
+
+/// Nothing but the remote its default branch tracks names the repository.
+fn forget_the_setting(computer: &Computer) {
+    let remote = format!("https://127.0.0.1/{REPOSITORY}.git");
+    for args in [
+        ["remote", "add", "origin", &remote],
+        ["config", "--add", "branch.main.remote", "origin"],
+    ] {
+        repo::git(&computer.project().root, args).unwrap();
+    }
+    computer.configure("github: {repository: fixture/project}\n", "");
+}
+
+#[test]
+fn a_project_without_the_repository_setting_answers_and_refreshes_its_mentions() {
+    let thread = Thread::new(Verdict::Benign);
+    let computer = &thread.computer;
+    let issue = computer.number("mentioned");
+    let comment = thread.says("alice", issue, "@instruktai-author please look.");
+    let key = format!("issue-comment:{comment}");
+    let id = computer.show("mentioned").record.id;
+    forget_the_setting(computer);
+
+    let work = computer.work();
+    let refreshed = work
+        .refresh_mention(computer.project(), id.as_str(), &key, computer.now())
+        .unwrap();
+    assert!(
+        matches!(refreshed, RefreshedMention::Admitted { .. }),
+        "{refreshed:?}"
+    );
+    // Both get as far as asking who calls, which is nobody here.
+    let name = slug("mentioned");
+    let reply = work
+        .reply_to_github_comment(computer.project(), &name, &key, "I am on it.")
+        .map(|_| ())
+        .unwrap_err();
+    insta::assert_snapshot!(reply, @"`instrukt todo reply` requires an active bound `todo-owner` session");
+    let request = GitHubCommentStampRequest {
+        kind: GitHubDecisionKind::Approve(ApprovalGate::Prd),
+        comment_key: key,
+        digest_prefix: None,
+        comment_digest_prefix: None,
+    };
+    let stamp = work
+        .stamp_from_github_comment(computer.project(), &name, &request)
+        .map(|_| ())
+        .unwrap_err();
+    insta::assert_snapshot!(stamp, @"`--github-comment` requires an active `todo-owner` session handling a GitHub mention for this todo");
 }

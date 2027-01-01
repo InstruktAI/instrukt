@@ -85,6 +85,8 @@ pub(crate) fn check_adopted_checkout(
         if !project.checkout.is_dir() {
             continue;
         }
+        // The setting alone, on purpose: where the repository cannot be
+        // derived, it still says that this checkout was meant.
         let configured_matches = project
             .config
             .github_repository()
