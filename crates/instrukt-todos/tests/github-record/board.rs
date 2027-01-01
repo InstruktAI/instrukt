@@ -183,22 +183,32 @@ fn a_card_write_failure_after_field_recreation_leaves_that_card_owed() {
 #[test]
 fn a_card_github_cannot_find_waits_for_a_sweep_or_a_change_of_the_card() {
     let computer = Computer::new(EVERY_TYPE);
-    let github = computer.github();
-    github.set_issue_unresolved(REPOSITORY, 1, true).unwrap();
+    let unresolved = |unresolved: bool| {
+        for issue in [1, 2] {
+            computer
+                .github()
+                .set_issue_unresolved(REPOSITORY, issue, unresolved)
+                .unwrap();
+        }
+    };
+    unresolved(true);
     computer.create("unseen-card", Bug, "GitHub shows it to nobody here.");
     computer.round();
     insta::assert_snapshot!(computer.reflection("unseen-card"), @"GitHub refused the board card: GitHub answered POST /graphql with 200: Could not resolve to a node with the global id of 'I_1013'.");
+    computer.create("changing-card", Bug, "Is held later.");
+    computer.round();
     computer.idle();
 
-    computer.hold("unseen-card");
-    assert!(!computer.round().is_empty(), "a changed card is tried");
+    // The App gets to see both issues. Nothing tells this computer.
+    unresolved(false);
     computer.idle();
+    computer.hold("changing-card");
+    computer.round();
+    insta::assert_snapshot!(status(&computer, "changing-card"), @"held");
+    insta::assert_snapshot!(status(&computer, "unseen-card"), @"");
 
-    // The App gets to see the issue: the next sweep finds out.
-    github.set_issue_unresolved(REPOSITORY, 1, false).unwrap();
-    computer.idle();
     computer.sweep();
-    insta::assert_snapshot!(status(&computer, "unseen-card"), @"held");
+    insta::assert_snapshot!(status(&computer, "unseen-card"), @"active");
     insta::assert_snapshot!(computer.reflection("unseen-card"), @"reflected");
     computer.idle();
 }
