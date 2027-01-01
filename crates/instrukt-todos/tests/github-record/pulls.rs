@@ -8,7 +8,7 @@ use instrukt_test_support::repo;
 use instrukt_todos::work::{ReflectionStatus, TodoAddress, describe};
 use serde_json::json;
 
-use crate::computer::{Computer, EVERY_TYPE, REPOSITORY, slug};
+use crate::computer::{Computer, EVERY_TYPE, REPOSITORY, answer, slug};
 
 const BRANCH: &str = "finished/work";
 
@@ -121,6 +121,43 @@ fn a_review_whose_commit_never_reached_the_closed_pull_request_is_tried_at_a_swe
     let reviews = github.reviews(REPOSITORY, pull).unwrap();
     assert_eq!(reviews.len(), 1);
     assert_eq!(reviews[0]["commit_id"], reviewed.as_str());
+    insta::assert_snapshot!(reflection(&computer, &id), @"reflected");
+    computer.idle();
+}
+
+#[test]
+fn a_pull_request_github_refused_is_looked_up_again_only_at_a_sweep() {
+    let computer = Computer::new(EVERY_TYPE);
+    let github = computer.github();
+    let head = repo::git(&computer.project().root, ["rev-parse", "HEAD"]).unwrap();
+    let id = built(&computer);
+    github.set_branch(REPOSITORY, BRANCH, &head).unwrap();
+    computer.next(
+        "POST",
+        "/pulls",
+        answer(422, "No commits between main and finished/work"),
+    );
+    computer.round();
+    assert!(github.pulls(REPOSITORY).unwrap().is_empty());
+    computer.idle();
+
+    // Someone opens it by hand. Nothing tells this computer.
+    github
+        .seed_pull(
+            REPOSITORY,
+            PullSeed {
+                title: "finished".into(),
+                head: BRANCH.into(),
+                base: "main".into(),
+                draft: false,
+                login: Some("alice".into()),
+                association: None,
+                fork: None,
+            },
+        )
+        .unwrap();
+    computer.idle();
+    computer.sweep();
     insta::assert_snapshot!(reflection(&computer, &id), @"reflected");
     computer.idle();
 }

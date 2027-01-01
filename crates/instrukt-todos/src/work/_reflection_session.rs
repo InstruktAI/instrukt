@@ -726,7 +726,7 @@ impl<'w> ReflectionSession<'w> {
             }
             let issue_write_owed =
                 reflected.reflection.pending || sign_off_sync_owed || native_sync_owed;
-            let pull_request_due = _reflect::pull_request_due(&reflected, self.sweep);
+            let pull_request_due = _reflect::pull_request_due(&reflected, &self.base, self.sweep);
             let adopted_delivery_owed = reflected.record.delivery.is_some()
                 && super::intake::adopted_source_for_todo(
                     self.session.work,

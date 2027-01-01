@@ -444,7 +444,9 @@ candidate (`project/instrukt/spec/feature/workflow/integration-gate`), and the
 checks of a second pull request on it would take the place of the candidate's
 own. The todo states what its pull request waits for. This wait is decided
 from the project's checkout and costs no GitHub call: none per tick, none per
-change, however many todos wait. The pull request
+change, however many todos wait. A pull
+request GitHub refused to open is looked up again at the sweep or once what
+opens it changed. The pull request
 carries the commits under review and each recorded build-review verdict as a
 native review of the exact reviewed commit, written by the reviewing role's
 App (`project/instrukt/spec/feature/work/github-apps`). A verdict is

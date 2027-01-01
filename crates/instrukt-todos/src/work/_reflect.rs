@@ -372,10 +372,43 @@ pub(crate) fn pull_request_owed(item: &LocalItem) -> bool {
 /// Whether this pass asks GitHub about what [`pull_request_owed`] names. Once
 /// delivery closed the pull request, instrukt pushes nothing to it any more: a
 /// review still owed waits for what a person does there, which a `sweep`
-/// finds, or for its findings, which the issue owes first.
-pub(crate) fn pull_request_due(item: &LocalItem, sweep: bool) -> bool {
-    let closed = item.record.delivery.is_some() && item.reflection.pull_closed;
-    pull_request_owed(item) && (sweep || !closed || item.reflection.pending)
+/// finds, or for its findings, which the issue owes first. Likewise a pull
+/// request GitHub refused to open stays refused until what opens it changes;
+/// one that a person opened meanwhile is found by a `sweep`.
+pub(crate) fn pull_request_due(item: &LocalItem, base: &str, sweep: bool) -> bool {
+    let reflection = &item.reflection;
+    let closed = item.record.delivery.is_some() && reflection.pull_closed;
+    let refused = reflection.pull.is_none()
+        && reflection
+            .issue
+            .and_then(|issue| pull_creation(item, issue, base))
+            .is_some_and(|(_, identity)| {
+                refused_before(
+                    &reflection.refusals,
+                    &RefusedTarget::PullCreation,
+                    &identity,
+                )
+            });
+    pull_request_owed(item) && (sweep || reflection.pending || !(closed || refused))
+}
+
+/// The request that opens the todo's pull request against `base`, and its
+/// identity.
+fn pull_creation(item: &LocalItem, issue: IssueRef, base: &str) -> Option<(Value, String)> {
+    let body = json!({
+        "title": item.record.slug.as_str(),
+        "head": item.record.branch.as_ref()?,
+        "base": base,
+        "body": pull_body(&item.record, issue),
+    });
+    let head = item.reflection.published_head.as_ref();
+    let identity = request_identity(
+        "POST",
+        "/pulls",
+        &body,
+        head.map(instrukt_core::ids::CommitSha::as_str),
+    );
+    Some((body, identity))
 }
 
 /// The item's issue, created when GitHub holds none yet; `None` while
@@ -877,6 +910,10 @@ fn reflect_pull_request(
         let existing = gh.list(&format!("/pulls?state=all&head={head}"))?;
         if let Some(number) = existing.first().and_then(|p| p["number"].as_u64()) {
             item.reflection.pull = Some(number);
+            // One GitHub refused to open is open after all.
+            item.reflection
+                .refusals
+                .retain(|kept| kept.target != RefusedTarget::PullCreation);
         } else {
             match gh.read(&format!("/branches/{}", encode(&branch))) {
                 Ok(_) => {}
@@ -904,21 +941,9 @@ fn reflect_pull_request(
                 }
                 Err(err) => return Err(err),
             }
-            let body = json!({
-                "title": item.record.slug.as_str(),
-                "head": branch,
-                "base": base,
-                "body": pull_body(&item.record, issue),
-            });
-            let identity = request_identity(
-                "POST",
-                "/pulls",
-                &body,
-                item.reflection
-                    .published_head
-                    .as_ref()
-                    .map(instrukt_core::ids::CommitSha::as_str),
-            );
+            let Some((body, identity)) = pull_creation(item, issue, base) else {
+                return Ok(());
+            };
             match send(
                 &mut item.reflection,
                 RefusedTarget::PullCreation,
