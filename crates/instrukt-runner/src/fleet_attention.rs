@@ -483,8 +483,6 @@ pub(crate) fn classify_session_ownership(
                     UNION ALL
                     SELECT 1 FROM executions WHERE session = ?1
                     UNION ALL
-                    SELECT 1 FROM connected_conversations WHERE session = ?1
-                    UNION ALL
                     SELECT 1 FROM runtime_inputs WHERE runtime = ?2 AND session = ?3
                 )",
                 params![session_text, session.runtime.as_str(), session.id.as_str()],
@@ -1319,14 +1317,7 @@ mod tests {
                     [],
                 )
                 .map_err(state::sql(&path))?;
-                // 7. connected_conversations
-                tx.execute(
-                    "INSERT INTO connected_conversations (company, connector, conversation, semantic_key, session)
-                     VALUES ('acme', 'slack', 'c1', 'k:conv', 't3:company-conv')",
-                    [],
-                )
-                .map_err(state::sql(&path))?;
-                // 8. runtime_inputs
+                // 7. runtime_inputs
                 tx.execute(
                     "INSERT INTO runtime_inputs (runtime, session, input_id, intent, content, state, kind, arrived_at)
                      VALUES ('t3', 'queued-input', 'in-1', 'asap', 'hi', 'pending', 'standing', '2026-11-25T12:00:00Z')",
@@ -1347,7 +1338,6 @@ mod tests {
             "manual-bound",
             "manual-observed",
             "exec-session",
-            "company-conv",
             "queued-input",
         ] {
             assert_eq!(
@@ -1364,6 +1354,48 @@ mod tests {
                 "expected {name} to be classified as Governed"
             );
         }
+
+        // Company conversation ownership is resolved strictly through CompanyPorts::owns_session.
+        let company = crate::test_doubles::FakeCompanyPorts::new()
+            .with_owned_session(governed("company-conv"));
+        assert_eq!(
+            classify_session_ownership(
+                &home,
+                &state,
+                &project,
+                &governed("company-conv"),
+                None,
+                Some(&company),
+                false
+            ),
+            SessionOwnership::Governed
+        );
+        assert_eq!(
+            classify_session_ownership(
+                &home,
+                &state,
+                &project,
+                &adhoc,
+                None,
+                Some(&company),
+                false
+            ),
+            SessionOwnership::AdHoc
+        );
+        let unreadable_company =
+            crate::test_doubles::FakeCompanyPorts::new().with_failing_owns_session("store unread");
+        assert_eq!(
+            classify_session_ownership(
+                &home,
+                &state,
+                &project,
+                &adhoc,
+                None,
+                Some(&unreadable_company),
+                false
+            ),
+            SessionOwnership::Pending
+        );
 
         // Unrelated ad hoc thread is still AdHoc while manual reservation has retry_allowed=1.
         assert_eq!(
