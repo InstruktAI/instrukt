@@ -33,6 +33,7 @@ that owner's contract and decides none of it again
 | An attention episode ends: while one is open, the project's last active todo that is unheld and not a structural holder leaves active work or is held. | Work's record of the todo's status and hold (`project/instrukt/spec/feature/work/todos`). | `runner.attention.fleet_quiet`, through the fleet-attention contract, in the record change's own transaction. |
 | The project's canonical main branch advances to a newer remote commit while the project holds at least one active manual dispatch hold. | The runner's canonical checkout synchronization (`project/instrukt/spec/domain/runner`) and work's record of active manual holds (`project/instrukt/spec/feature/work/dependencies-and-holds`). | `runner.attention.main_advanced`, by the runner, once canonical main fast-forwards to that commit. |
 | A worker waits for input its orchestrator cannot supply. | That orchestrator, by raising it. | `runner.attention.raised`, when the raise is admitted. |
+| An eligible ad hoc agent turn ran and ended (normal completion, failure, or interruption; excluding pre-start cancellations) in an ordinary registered project, locally or on a linked computer of the developer's fleet. | The runtime's thread-change observation and projection runs (`project/instrukt/spec/feature/runtime/adapter`), positive governed-session ownership on both the observing computer and the project's home computer (`project/instrukt/spec/domain/runner`, `project/instrukt/spec/domain/work`), and work's project keeper (`project/instrukt/spec/feature/runner/build-computers`). | `runner.attention.adhoc_turn_ended`, by the project's home computer runner, once per ended turn, even when the project has no active or held todo. |
 | The work of two or more live todos of the project converges, overlaps or conflicts. | The agent that meets it, by raising it. | `runner.attention.raised`. |
 | An agent working a live todo finds that a solution existing outside the project already provides what the todo is building. | That agent, by raising it. | `runner.attention.raised`. |
 | An agent meets a decision owned by a person and has no conversation with that person to ask it in. | That agent, by raising it. | `runner.attention.raised`. |
@@ -98,11 +99,13 @@ publishes nothing. It never searches other projects for a matching slug.
 ### What an attention event carries
 
 - Its origin is the project the condition arose in, and its subject is the
-  todo it concerns (or the project's canonical main ref for
-  `runner.attention.main_advanced`). A condition between todos names every todo
-  involved.
-- It carries addresses: the todo, the session, the role and attempt, the hold
-  or the raise. Conversation content stays in its session
+  todo it concerns, the project's canonical main ref for
+  `runner.attention.main_advanced`, or the session for
+  `runner.attention.adhoc_turn_ended`. A condition between todos names every
+  todo involved.
+- It carries addresses only: the todo, the session, the originating computer
+  and runtime environment coordinates when known, the turn, the role and
+  attempt, the hold or the raise. Conversation content stays in its session
   (`general/principle/session-lifecycle`).
 - One occurrence of a condition is published once. Observing the same
   occurrence again publishes nothing. A new hold, a release, a new failure or
@@ -124,10 +127,18 @@ publishes nothing. It never searches other projects for a matching slug.
   episode open.
 - A canonical main advance while the project has no active manual dispatch
   hold.
-- A project with no active todo. Every condition concerns active work (or
-  canonical main advancing while an active todo carries a manual hold), so a
-  quiet project starts no standing agent for fleet attention
-  (`project/instrukt/spec/feature/runner/procedure-standing-agent`).
+- A governed session (a standing agent, including the project's coordinator, a
+  todo orchestrator or worker locally or on a build computer, a task preparer,
+  a feedback curator, or a company conversation), a delegated child whose
+  parent owns its completion, a thread update during the same turn, a metadata
+  edit on an already-observed or pre-cutover turn, or any session belonging to
+  a company home.
+- A project with no active todo for todo-scoped conditions. Todo conditions and
+  `runner.attention.main_advanced` concern active or manually held todos,
+  whereas `runner.attention.adhoc_turn_ended` delivers to the project's home
+  coordinator even when no todo is active or held. An ad hoc turn ending opens
+  an attention episode only while runnable todo work exists; on a quiet project
+  it emits no synthetic `runner.attention.fleet_quiet`.
 
 A standing agent answering fleet attention is woken by these events alone. It
 inspects no sessions or records on a timer to find out whether anything changed
@@ -160,12 +171,28 @@ But while a todo's orchestrator has ended its turn with a role attempt of that t
 Then that orchestrator receives no recovery input and no attention event is produced for it
 ```
 
+### UC-FA2: An ad hoc turn ending reaches the project's home coordinator once without disturbing governed sessions
+
+```gherkin
+Given a developer's ordinary project has a standing coordinator subscribed to fleet attention on its home computer
+And no todo of that project is running or held
+When an eligible ad hoc session finishes a turn (including normal completion, failure, or interruption) locally or on a linked computer of the developer's fleet
+Then that turn ending is delivered once as `runner.attention.adhoc_turn_ended` to the project's home coordinator with only the project, originating computer, session and turn addresses
+And a subsequent metadata update on that same turn produces no second event
+And if the home computer was unreachable when the turn ended on the linked computer, it is delivered once after connectivity returns
+But when a governed session (a standing agent, the coordinator itself, a todo orchestrator or worker locally or hosted on a build computer, or a company conversation) or a delegated child whose parent owns completion finishes a turn
+Then no `runner.attention.adhoc_turn_ended` event is produced
+```
+
 ## Known caveats
 
-- A project worked from more than one computer has one answering agent on each
-  computer for the conditions that computer emits; no agent sees the fleet
-  across computers
-  (`project/instrukt/spec/feature/runner/procedure-subscription-routing`).
+- Todo-scoped fleet-attention conditions are emitted on the project's home
+  computer; `runner.attention.adhoc_turn_ended` observations from linked
+  computers of the developer's fleet are forwarded over the vouched peer
+  exchange to the project's home computer so its single home coordinator
+  answers both local and linked ad hoc work
+  (`project/instrukt/spec/feature/runner/build-computers`,
+  `project/instrukt/spec/feature/runner/procedure-subscription-routing`).
 - An attention event reports a condition as it was established. The condition
   can have cleared before the event is answered; the answering agent reads the
   current record before acting.

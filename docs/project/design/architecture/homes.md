@@ -90,13 +90,20 @@ delivery applies it. No other schedule, queue or table takes part
 `project/instrukt/spec/feature/runner/session-continuity`).
 
 **What a runtime reports as it happens.** A runtime can report facts about
-its sessions or computer (such as runs ending on quota or host pressure grade
-changes) over a standing connection. Its adapter keeps the connection's shapes
-and hands the runner the same neutral fact a read gives. The runner's service
-keeps each such report on a thread of its own, records what it says where a
-read's result is recorded, and stores no position. What the report missed is
-found by the reads that exist without it
-(`project/instrukt/spec/feature/runtime/adapter`).
+its sessions or computer (such as runs ending on quota, finished ad hoc turns,
+or host pressure grade changes) over a standing connection. Its adapter keeps
+the connection's shapes and hands the runner the same neutral fact a read
+gives. The runner's service keeps each such report on a thread of its own,
+records what it says where a read's result is recorded, and keeps stream replay
+positions ephemeral in memory. For quota and pressure reports, what the stream
+missed is found by the reads that exist without it. For ad hoc turn endings —
+which have no separate todo-execution read — the runner keeps a single
+monotonic coverage floor (`wakeups.adhoc_turns_at`) in `state/instrukt.db` to
+exclude pre-cutover historical turns and runs bounded catch-up and pending-turn
+reconciliation across stream gaps, outages, and safety sweeps through the same
+watch and the runner's wake loop
+(`project/instrukt/spec/feature/runtime/adapter`,
+`project/instrukt/spec/feature/runner/fleet-attention`).
 
 
 
@@ -126,10 +133,13 @@ in the recorded start which computer a session is on, so nothing above it tells
 the two apart, and a computer that cannot be reached is an unknown observation,
 never a session that is gone. Between the computers themselves goes only what
 the runtime cannot know: whether the other takes a todo, that a todo runs there
-now, who keeps a project's list, and commands on that list
+now, who keeps a project's list, commands on that list, and vouched ad hoc
+turn-ending notices routed to a project's home computer for ownership
+classification and fleet-attention delivery
 (`project/instrukt/spec/feature/runner/build-computers`,
 `project/instrukt/spec/domain/runner`,
-`project/instrukt/spec/feature/runtime/adapter`).
+`project/instrukt/spec/feature/runtime/adapter`,
+`project/instrukt/spec/feature/runner/fleet-attention`).
 
 **A project's list.** One computer keeps it, and work alone decides which one,
 where a command on the list enters. On every other computer the same operation

@@ -160,6 +160,9 @@ fn answer(commands: &dyn PeerCommands, hosting: &Hosting, question: Question) ->
         PeerMessage::Host(hosted) => {
             serde_json::to_vec(&hosting.host(&question.from, &hosted)).ok()
         }
+        PeerMessage::AdhocTurnEnded(notice) => {
+            serde_json::to_vec(&hosting.adhoc_turn_ended(&question.from, &notice)).ok()
+        }
     }
 }
 

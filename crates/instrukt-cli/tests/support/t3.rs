@@ -1007,6 +1007,80 @@ impl FakeT3 {
         std::fs::rename(fixture, self.state.join(format!("{id}.json"))).unwrap();
         crate::common::t3_readiness::_quota::announce(&self.state, &id);
     }
+    /// Marks thread `id`'s latest run as ended with `status` (`completed`,
+    /// `failed`, `interrupted`, etc.) and `completed_at`, and pushes a live
+    /// `thread.updated` event over `orchestration.subscribeShell`.
+    pub fn finish_turn(&self, id: &str, status: &str, completed_at: &str) {
+        let id = self.native_id(id);
+        let mut t = self.read(&id);
+        let run = t["latestRunId"].clone();
+        t["status"] = serde_json::json!(status);
+        t["activeRunId"] = serde_json::Value::Null;
+        t["updatedAt"] = serde_json::json!(completed_at);
+        if let Some(messages) = t["messages"].as_array_mut()
+            && let Some(input) = messages
+                .iter_mut()
+                .find(|message| message["role"] == "user" && message["runId"] == run)
+        {
+            input["runStatus"] = serde_json::json!(status);
+            input["completedAt"] = serde_json::json!(completed_at);
+        }
+        let fixture = self.state.join(format!("{id}.fixture"));
+        std::fs::write(&fixture, serde_json::to_vec(&t).unwrap()).unwrap();
+        std::fs::rename(fixture, self.state.join(format!("{id}.json"))).unwrap();
+        crate::common::t3_readiness::_quota::announce(&self.state, &id);
+    }
+    /// Appends a new user run to thread `id` with explicit `run_id`, `status`,
+    /// and optional `completed_at`, and pushes `thread.updated` over
+    /// `orchestration.subscribeShell`.
+    pub fn record_run(
+        &self,
+        id: &str,
+        run_id: &str,
+        status: &str,
+        started_at: &str,
+        completed_at: Option<&str>,
+    ) {
+        let id = self.native_id(id);
+        let mut t = self.read(&id);
+        t["status"] = serde_json::json!(status);
+        t["latestRunId"] = serde_json::json!(run_id);
+        t["activeRunId"] = if completed_at.is_none() {
+            serde_json::json!(run_id)
+        } else {
+            serde_json::Value::Null
+        };
+        t["updatedAt"] = serde_json::json!(completed_at.unwrap_or(started_at));
+        t["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": format!("msg:{run_id}"),
+                "role": "user",
+                "text": "Follow-up prompt.",
+                "runId": run_id,
+                "queued": false,
+                "runStatus": status,
+                "requestedAt": started_at,
+                "startedAt": started_at,
+                "completedAt": completed_at,
+            }));
+        let fixture = self.state.join(format!("{id}.fixture"));
+        std::fs::write(&fixture, serde_json::to_vec(&t).unwrap()).unwrap();
+        std::fs::rename(fixture, self.state.join(format!("{id}.json"))).unwrap();
+        crate::common::t3_readiness::_quota::announce(&self.state, &id);
+    }
+    /// Pushes a live `thread.updated` event for thread `id` without changing
+    /// its runs (used for metadata-only updates such as renames).
+    pub fn announce_change(&self, id: &str) {
+        let id = self.native_id(id);
+        crate::common::t3_readiness::_quota::announce(&self.state, &id);
+    }
+    /// The thread's current `latestRunId`.
+    pub fn latest_run_id(&self, id: &str) -> String {
+        let id = self.native_id(id);
+        self.read(&id)["latestRunId"].as_str().unwrap().to_owned()
+    }
     /// Whether a subscriber was brought up to date with every thread change.
     pub fn watched(&self) -> bool {
         self.state

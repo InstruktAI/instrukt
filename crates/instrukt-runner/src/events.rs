@@ -10,7 +10,8 @@ mod _reference;
 #[cfg(test)]
 mod _tests;
 
-use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoId, TodoSlug};
+use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, RunId, SessionRef, TodoId, TodoSlug};
+use instrukt_core::machine::MachineId;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -147,6 +148,9 @@ acquisition_events! {
     AttentionRaised, "runner.attention.raised", "An agent raised a condition about active todos of the project it works in.", Occurrence, Todo [Todo, Session] {
         project: ProjectSlug, todo: TodoSlug, related: Vec<TodoSlug>, obligation: String, raise: String
     };
+    AttentionAdhocTurnEnded, "runner.attention.adhoc_turn_ended", "An eligible ad hoc session turn ended in a project.", Occurrence, Session [Computer] {
+        project: ProjectSlug, computer: MachineId, environment: Option<String>, computer_name: Option<String>, session: SessionRef, turn: RunId
+    };
 }
 
 impl Event {
@@ -179,7 +183,8 @@ impl Event {
             | Self::AttentionAttemptsFailing { project, .. }
             | Self::AttentionFleetQuiet { project, .. }
             | Self::AttentionMainAdvanced { project, .. }
-            | Self::AttentionRaised { project, .. } => project,
+            | Self::AttentionRaised { project, .. }
+            | Self::AttentionAdhocTurnEnded { project, .. } => project,
         }
     }
 
@@ -398,6 +403,20 @@ impl Event {
             Self::AttentionFleetQuiet { opened_by, .. } => key.push(opened_by.as_str()),
             Self::AttentionMainAdvanced { head, .. } => key.push(head.as_str()),
             Self::AttentionRaised { raise, .. } => key.push(raise.as_str()),
+            Self::AttentionAdhocTurnEnded {
+                computer,
+                session,
+                turn,
+                ..
+            } => {
+                return occurrence_id(&[
+                    self.name(),
+                    self.project().as_str(),
+                    computer.as_str(),
+                    &session.to_string(),
+                    turn.as_str(),
+                ]);
+            }
         }
         occurrence_id(&key)
     }

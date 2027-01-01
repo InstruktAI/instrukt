@@ -1004,3 +1004,55 @@ fn attention_main_advanced_uses_head_for_occurrence_and_targets_canonical_main_r
     );
     assert!(env.related.is_empty());
 }
+
+#[test]
+fn attention_adhoc_turn_ended_carries_addressing_facts_and_deduplicates_by_session_and_turn() {
+    use instrukt_core::ids::RunId;
+    use instrukt_core::machine::MachineId;
+
+    let computer_a = MachineId::parse("aaaaaaaaaaaaaaaa").unwrap();
+    let computer_b = MachineId::parse("bbbbbbbbbbbbbbbb").unwrap();
+    let make = |computer: MachineId,
+                environment: Option<&str>,
+                computer_name: Option<&str>,
+                turn: &str| Event::AttentionAdhocTurnEnded {
+        project: demo(),
+        computer,
+        environment: environment.map(str::to_owned),
+        computer_name: computer_name.map(str::to_owned),
+        session: session("adhoc-1"),
+        turn: RunId::parse(turn).unwrap(),
+    };
+
+    let first = make(computer_a.clone(), Some("env-1"), Some("laptop"), "run-1");
+    let same_turn_different_label = make(computer_a.clone(), None, None, "run-1");
+    let next_turn = make(computer_a, Some("env-1"), Some("laptop"), "run-2");
+    let other_computer = make(computer_b, Some("env-2"), Some("mini"), "run-1");
+
+    assert_eq!(
+        first.occurrence_id(),
+        same_turn_different_label.occurrence_id()
+    );
+    assert_ne!(first.occurrence_id(), next_turn.occurrence_id());
+    assert_ne!(first.occurrence_id(), other_computer.occurrence_id());
+
+    let env = first.envelope(&context()).unwrap();
+    assert_eq!(env.event_type, "runner.attention.adhoc_turn_ended");
+    assert_eq!(env.home, EventHome::Project(demo()));
+    assert_eq!(
+        env.subject,
+        EventRef::new(ReferenceKind::Session, "t3:adhoc-1").unwrap()
+    );
+    assert_eq!(
+        env.related,
+        vec![EventRef::new(ReferenceKind::Computer, "aaaaaaaaaaaaaaaa").unwrap()]
+    );
+    assert_eq!(env.data["computer"], "aaaaaaaaaaaaaaaa");
+    assert_eq!(env.data["environment"], "env-1");
+    assert_eq!(env.data["computer_name"], "laptop");
+    assert_eq!(env.data["session"], "t3:adhoc-1");
+    assert_eq!(env.data["turn"], "run-1");
+
+    let catalog = EventCatalog::builtin().unwrap();
+    catalog.get(first.name()).unwrap().validate(&env).unwrap();
+}

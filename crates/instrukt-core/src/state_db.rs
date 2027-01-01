@@ -2132,4 +2132,32 @@ mod tests {
         conn.execute("DELETE FROM todos WHERE id='t1'", []).unwrap();
         assert_eq!(placements(&conn), 0);
     }
+
+    #[test]
+    fn version_81_adds_nullable_adhoc_turns_at_to_wakeups() {
+        let mut conn = at_version(80);
+        conn.execute(
+            "INSERT INTO wakeups(last_at, last_sweep_at) VALUES ('2030-01-01T10:00:00Z', '2030-01-01T09:55:00Z')",
+            [],
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+
+        let kept: (String, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT last_at, last_sweep_at, adhoc_turns_at FROM wakeups",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            kept,
+            (
+                "2030-01-01T10:00:00Z".into(),
+                Some("2030-01-01T09:55:00Z".into()),
+                None
+            )
+        );
+    }
 }

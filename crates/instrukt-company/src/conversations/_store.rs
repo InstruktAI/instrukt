@@ -241,6 +241,18 @@ pub(super) fn role_sessions(state: &RunnerState) -> Result<Vec<RoleSession>, Con
         .collect())
 }
 
+pub(super) fn owns_session(state: &RunnerState, session: &SessionRef) -> Result<bool, StateError> {
+    let owned = state.read(|conn, path| {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM connected_conversations WHERE session = ?1)",
+            [session.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(state::sql(path))
+    })?;
+    Ok(owned.unwrap_or(false))
+}
+
 pub(super) fn reread(
     state: &RunnerState,
     c: &Conversation,
@@ -1061,4 +1073,36 @@ pub fn prune_removed_connectors(home: &Home) -> Result<(), ConversationError> {
     super::_channel_store::prune_channels(&state, &serde_json::to_string(&channels)?)?;
     crate::website_chat::_store::prune_removed_connector_conversations(home, &configured_json)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use instrukt_core::state_db::StateDb;
+
+    #[test]
+    fn owns_session_matches_recorded_connected_conversations_only()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        drop(StateDb::open(&home)?);
+        let state = RunnerState::new(&home);
+        let owned = SessionRef::parse("t3:company-conv")?;
+        let other = SessionRef::parse("t3:adhoc-session")?;
+
+        assert!(!owns_session(&state, &owned)?);
+        state.write(|tx| -> Result<(), StateError> {
+            tx.execute(
+                "INSERT INTO connected_conversations (company, connector, conversation, semantic_key, session)
+                 VALUES ('acme', 'slack', 'c1', 'k:conv', ?1)",
+                [owned.to_string()],
+            )
+            .map_err(state::sql(&state::db_path(tx)))?;
+            Ok(())
+        })?;
+
+        assert!(owns_session(&state, &owned)?);
+        assert!(!owns_session(&state, &other)?);
+        Ok(())
+    }
 }

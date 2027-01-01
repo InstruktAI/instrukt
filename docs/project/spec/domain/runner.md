@@ -2432,8 +2432,9 @@ path, optional submitting session, and submission identity stay in data.
 | `runner.worktree_submitted` | `instrukt repo submit` admits a clean non-todo, non-company-home linked worktree on a non-canonical branch of an ordinary registered project and persists its submission record | Project, branch, exact `head` commit, canonicalized `worktree` path, nullable `session`, and `submission_id` (with `session` as related reference when present) | Project, `submission_id`: a deliberate re-submission of the same `head` wakes the integrator afresh, while undelivered duplicates on the same branch coalesce via state supersession and transport retries retain the same ID | Workflow's subscribed integrator, which assesses review coverage and composes the head into a candidate; the event authorizes nothing by itself |
 
 Fleet attention's conditions are occurrences in their project origin (with a
-todo subject, or the project's canonical main ref for
-`runner.attention.main_advanced`); which facts count, and from what point, is
+todo subject, the project's canonical main ref for
+`runner.attention.main_advanced`, or the session for
+`runner.attention.adhoc_turn_ended`); which facts count, and from what point, is
 `project/instrukt/spec/feature/runner/fleet-attention`'s.
 
 | Event | Emitted when | Payload | Idempotency key | Consumer |
@@ -2446,6 +2447,7 @@ todo subject, or the project's canonical main ref for
 | `runner.attention.fleet_quiet` | While the project's attention episode is open, its last active todo that is unheld and not a structural holder leaves active work or is held | Project, the todo whose change closed the episode | Project, the event that opened the episode | The procedure subscribed to fleet attention in the project |
 | `runner.attention.main_advanced` | The runner fast-forwards the project's canonical main branch to a newer remote commit while the project has at least one active manual dispatch hold | Project, previous local main commit, and new canonical main commit | Project, new canonical main commit | The procedure subscribed to fleet attention in the project |
 | `runner.attention.raised` | An agent raises a condition about active todos of the project it works in | Project, the todos named, the obligation at stake; the raising session as the caller reference | One identity per raise | The procedure subscribed to fleet attention in the project |
+| `runner.attention.adhoc_turn_ended` | An eligible ad hoc session turn ran and ended (normal completion, failure, or interruption; excluding pre-start cancellations) in an ordinary registered project, locally or forwarded over the vouched peer exchange from a linked computer of the developer's fleet to the project's home computer | Project, originating computer machine ID, optional originating runtime environment ID and computer label, runtime-scoped session reference, and ended turn ID (`computer` as related reference) | Project, originating computer, session, turn | The procedure subscribed to fleet attention in the project on its home computer |
 
 Operator attention travels through the retained `operator-alert` consumer on
 the local stream by default, and on the cluster stream (`INSTRUKT_EVENTS`) when
@@ -2472,7 +2474,9 @@ stop, a wait's in the transaction that records the wait, and an exhausted
 start's in a transaction of its own; `runner.attention.main_advanced` once
 canonical main fast-forwards while an active manual hold exists;
 `runner.attention.raised` when the raise
-is admitted.
+is admitted; `runner.attention.adhoc_turn_ended` on the project's home computer
+once the runtime's thread-change watch or catch-up confirms an eligible ad hoc
+turn ended (opening an attention episode only while runnable todo work remains).
 
 The project upkeep families of Maintenance attention are platform lifecycle
 families (`project/instrukt/spec/feature/runner/event-envelope`): each declares
