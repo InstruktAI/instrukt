@@ -718,6 +718,7 @@ impl<'w> ReflectionSession<'w> {
             }
             let issue_write_owed =
                 reflected.reflection.pending || sign_off_sync_owed || native_sync_owed;
+            let pull_request_due = _reflect::pull_request_due(&reflected, self.sweep);
             let adopted_delivery_owed = reflected.record.delivery.is_some()
                 && super::intake::adopted_source_for_todo(
                     self.session.work,
@@ -727,10 +728,8 @@ impl<'w> ReflectionSession<'w> {
                 .ok()
                 .flatten()
                 .is_some_and(|src| src.delivery_closed_at.is_none());
-            let owed = issue_write_owed
-                || _reflect::pull_request_owed(&reflected)
-                || card.is_some()
-                || adopted_delivery_owed;
+            let owed =
+                issue_write_owed || pull_request_due || card.is_some() || adopted_delivery_owed;
             if owed {
                 if let Some(reason) = self.down_reason() {
                     reflected.reflection.failure = Some(describe(&reason));
@@ -750,6 +749,7 @@ impl<'w> ReflectionSession<'w> {
                         preserve_remote_bidirectional_labels,
                         sign_off_sync_owed,
                         native_sync_owed,
+                        pull_request_due,
                         orchestrator_link,
                         native: super::_native_issue::NativeFlushContext {
                             catalog: &catalog,

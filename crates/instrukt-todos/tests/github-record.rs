@@ -16,6 +16,8 @@ mod labels;
 mod mentions;
 #[path = "github-record/native_issue.rs"]
 mod native_issue;
+#[path = "github-record/pulls.rs"]
+mod pulls;
 #[path = "support/reflecting.rs"]
 mod reflecting;
 

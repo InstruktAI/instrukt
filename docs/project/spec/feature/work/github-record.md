@@ -452,6 +452,15 @@ Delivery closes the pull request with the delivered commit. The integrator
 owns merging and the integration gate; pull-request state alone never proves
 delivery.
 
+Delivery ends the publication of the branch. A delivered todo that never had a
+pull request and whose branch is no longer on GitHub is settled once: it waits
+for neither, and none is opened for it later. A verdict whose commit is not on
+the closed pull request stays owed, because a person can still reopen the pull
+request and bring the commit there. Its review is tried at each sweep, and the
+todo states what it waits for. The record keeps every verdict and report.
+Under `sdlc/policy/outside-call-cost`, such a todo costs nothing between
+sweeps, and at a sweep one charged read while the commit is missing.
+
 ### Artifacts and stamps
 
 Artifacts are the published work evidence. Each artifact version the record

@@ -76,7 +76,8 @@ pub(crate) struct ReflectionState {
     /// The build verdicts whose review is on the pull request, by their
     /// stamps' record order.
     pub reviews: Vec<u64>,
-    /// Whether delivery closed the pull request.
+    /// Whether delivery closed the pull request or, without one, settled that
+    /// none is opened.
     pub pull_closed: bool,
     /// The last reflection failure that left the item pending.
     pub failure: Option<String>,

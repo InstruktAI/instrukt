@@ -380,7 +380,8 @@ to `project/instrukt/spec/feature/work/github-record`.
 | `events_page`, `events_last` | The page of the issue's events holding the last event read before the first bidirectional-label action still outstanding (the last event read when none is), and that event's identity: the next read starts at that page. When that page no longer holds that event the events are read once in full. |
 | `reviews` | The build verdicts whose review is on the pull request, by their stamps' record order, as JSON. Each verdict is reflected on its own: one not yet reflected, or refused, holds back no other. |
 | `sign_off_reflected` | Whether the last accepted issue update reflected an active irreversibility sign-off wait (`0` or `1`, added with default `0` by schema migration v52), so mid-flight `workflow.irreversible_sign_off` changes flush the issue body and `needs-sign-off` label independently of board state and without bypassing `If-None-Match` conditional reads. |
-| `issue_id`, `pull_outstanding`, `pull_closed`, `board`, `board_item`, `board_status`, `board_failure` | Reflection bookkeeping. |
+| `pull_closed` | Whether delivery closed the linked pull request or, without one, found its branch gone and settled that none is opened. |
+| `issue_id`, `pull_outstanding`, `board`, `board_item`, `board_status`, `board_failure` | Reflection bookkeeping. |
 
 
 GitHub mention and pull-request co-review observation share one compact
