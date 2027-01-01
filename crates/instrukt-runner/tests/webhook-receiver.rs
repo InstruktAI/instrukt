@@ -18,6 +18,7 @@ use instrukt_core::fsx;
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::machine::machine_id;
+use instrukt_core::state_db::StateRead;
 use instrukt_outside::CallMeter;
 use instrukt_runner::events::EventEnvelope;
 use instrukt_runner::interfaces::{
@@ -485,6 +486,41 @@ fn a_delivery_waits_for_its_homes_repair_and_holds_up_no_other() -> Result<(), F
     receiver.pass(reacting, Some(PATIENCE))?;
     assert_eq!(homes(receiver.events()?), ["company:acme", "company:beta"]);
     assert_eq!(receiver.stored()?, 0);
+    Ok(())
+}
+
+/// A stranger tries more addresses than are recorded, and then the developer
+/// makes a typing error.
+#[test]
+fn many_unknown_addresses_neither_grow_the_record_nor_displace_a_declared_one()
+-> Result<(), Failure> {
+    let receiver = Receiver::start()?;
+    let client = reqwest::Client::new();
+    let unsigned = |path: &str| client.post(receiver.url(path)).body("{}");
+    let mut sent = vec![unsigned(SIGNED), unsigned(SIGNED)];
+    sent.extend((0..210).map(|n| unsigned(&format!("/hooks/inbound/company/stranger-{n}/erp"))));
+    let overlong = "x".repeat(200);
+    sent.push(unsigned(&format!("/hooks/inbound/company/{overlong}/erp")));
+    assert!(at_once(sent)?.iter().all(|status| *status == 202));
+    assert_eq!(
+        at_once([unsigned("/hooks/inbound/company/acne/erp")])?,
+        [202]
+    );
+    assert!(receiver.reacted()?.is_empty());
+    assert_eq!(receiver.stored()?, 0);
+
+    let db = StateRead::open(&receiver.reacting)?.ok_or("no state database")?;
+    let count = |condition: &str| -> Result<(i64, i64), Failure> {
+        Ok(db.conn().query_row(
+            &format!("SELECT count(*), sum(count) FROM webhook_refusals WHERE {condition}"),
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    };
+    assert_eq!(count("address = 'company/acme/erp'")?, (1, 2));
+    assert_eq!(count("address = 'company/acne/erp'")?, (1, 1));
+    assert_eq!(count("address != ''")?, (200, 201));
+    assert_eq!(count("address = ''")?, (1, 13));
     Ok(())
 }
 
