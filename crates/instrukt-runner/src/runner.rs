@@ -34,6 +34,8 @@ use crate::transport::{EventScope, EventTransport, TransportError};
 /// How long `instrukt run` waits for a tick in progress to finish.
 const RUN_LOCK_WAIT: Duration = Duration::from_secs(120);
 
+mod _awaited;
+pub(crate) use _awaited::CANDIDATE_BOUND;
 mod _command;
 pub use _command::{Command, Invocation, LaunchOutcome, Maintenance, WorkerIdentity};
 mod _dependency_updates;
@@ -1341,6 +1343,11 @@ pub(crate) struct ProjectOwedSources {
     pub(crate) proposals: bool,
     pub(crate) sweep: bool,
     pub(crate) review_readiness_unmet: bool,
+    /// GitHub refused a CI read: the service's rounds ask again after the
+    /// next sweep did.
+    pub(crate) ci_refused: bool,
+    /// As `ci_refused`, for the open pull-request listing.
+    pub(crate) listing_refused: bool,
 }
 
 impl ProjectOwedSources {
@@ -1352,6 +1359,25 @@ impl ProjectOwedSources {
             && !self.proposals
             && !self.sweep
             && !self.review_readiness_unmet
+            && !self.ci_refused
+            && !self.listing_refused
+    }
+
+    /// Notes a CI read that failed. A refusal stands until the next sweep:
+    /// a later failure that passes by itself says nothing of it.
+    fn ci_failed(&mut self, refused: bool) {
+        self.ci_refused |= refused;
+    }
+
+    /// Keeps the CI reads of `wanted` owed to the next round, but for those
+    /// that were only awaited: the next round decides on them afresh.
+    fn owe_ci(
+        &mut self,
+        wanted: std::collections::BTreeSet<instrukt_core::ids::CommitSha>,
+        awaited: &std::collections::BTreeSet<instrukt_core::ids::CommitSha>,
+    ) {
+        self.ci_commits
+            .extend(wanted.into_iter().filter(|sha| !awaited.contains(sha)));
     }
 
     /// Whether a sweep of the project's review sources is done. A pull request
@@ -2021,6 +2047,7 @@ impl EventWake<'_, '_> {
         if let Some(observed) = self.mains.get(&considered.project.slug) {
             let gate_hold = check_local_candidate_gate_holds(self.cx, log, considered, observed);
             let mut trigger = _github_pass::RoundTrigger {
+                service: !self.drain,
                 sweep: effective_sweep,
                 notices,
                 owed: &mut owed,

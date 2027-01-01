@@ -273,6 +273,7 @@ pub(super) fn serve(
         .iter()
         .position(|p| p.method == method && path.ends_with(&p.path_suffix))
         .and_then(|at| guard.pauses.remove(at));
+    let allowance = guard.allowance;
     guard.requests.push(RecordedRequest {
         app_login: app_id.map(app_login),
         method,
@@ -309,7 +310,14 @@ pub(super) fn serve(
         .any(|(name, _)| name.eq_ignore_ascii_case("x-ratelimit-remaining"))
     {
         response.add_header(header("X-RateLimit-Limit", "5000")?);
-        response.add_header(header("X-RateLimit-Remaining", "4999")?);
+        let (remaining, reset) = allowance.unzip();
+        response.add_header(header(
+            "X-RateLimit-Remaining",
+            &remaining.unwrap_or(4999).to_string(),
+        )?);
+        if let Some(reset) = reset {
+            response.add_header(header("X-RateLimit-Reset", &reset.to_string())?);
+        }
     }
     for (name, value) in &reply.headers {
         response.add_header(header(name, value)?);

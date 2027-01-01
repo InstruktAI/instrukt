@@ -1,5 +1,5 @@
 ---
-description: What a system may spend on a service it does not run — calls follow changes and requests, a periodic read is a safety net or a declared fallback, every design states its cost when nothing happens, and calls are counted per caller.
+description: What a system may spend on a service it does not run — calls follow changes and requests, a periodic read is a safety net, a declared fallback or an uncharged check on something awaited, every design states its cost when nothing happens, and calls are counted per caller.
 ---
 
 # Outside Call Cost — Policy
@@ -16,13 +16,19 @@ description: What a system may spend on a service it does not run — calls foll
   its changes that way and reads only the subject the event names. The event
   says where to look; the subject's current state is what the system reads,
   so a repeated or reordered delivery changes nothing.
-- **A periodic read is a safety net or a declared fallback.** As a safety net
+- **A periodic read is a safety net, a declared fallback or an awaited read.**
+  As a safety net
   it catches a change whose event was missed: it runs at start and at a
   cadence slow enough that its cost when nothing changed is negligible against
   the service's allowance. As a fallback it replaces events where none can
   arrive, such as a service that sends nothing or an installation no service
   can reach; it is a setting that installation declares, and its design
-  states what it costs per subject and per hour.
+  states what it costs per subject and per hour. As an awaited read it asks
+  about something a next step is waiting for, so that step never depends on
+  an event arriving. It covers only what is awaited, its design says when
+  each wait ends, an unchanged answer is not charged, and it steps back
+  before any other call when the service asks to wait or the allowance runs
+  low.
 - **Prefer knowing recurring external state from the system's own record,
   weighed against architectural economy.** For repeated or sweeping reflection,
   write where the local record differs from what was last written and read back

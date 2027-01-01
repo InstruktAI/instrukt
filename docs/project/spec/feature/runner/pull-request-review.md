@@ -24,13 +24,14 @@ canonical branch through the integration candidate.
 ### Observation
 
 The runner observes the opted-in project repository's open pull requests and
-their current heads, with conditional requests, at the round after a GitHub
-change names a pull request of the repository and at the sweep, under the same
-source acquisition rules as the other GitHub sources in
-`project/instrukt/spec/feature/runner/event-activation`. Between those
-moments it reads nothing of them, and a missed event is caught by the next
-sweep reading current state. A webhook delivery only causes the read: what
-the read finds, not the delivery, decides which reviews are owed. A read or
+their current heads, with conditional requests, at every round of the runner
+service (`project/instrukt/spec/feature/runner/event-activation`, Awaited
+reads), at the round after a GitHub change names a pull request of the
+repository and at the sweep, under the same source acquisition rules as the
+other GitHub sources there. One round lists them once. A webhook delivery
+only causes the read: what the read finds, not the delivery, decides which
+reviews are owed. A `tick` process lists them on a change and at the sweep
+alone. A read or
 an opening a round could not finish stays owed to the next round, after any
 wait the outside gate set. A company home's knowledge-proposal pass also runs
 when its Git fetch finds a proposal head it has not opened yet.
@@ -48,7 +49,9 @@ neither credentials nor readiness.
 
 Cost under `sdlc/policy/outside-call-cost`:
 
-- **Idle** (nothing changes between sweeps): no GitHub call.
+- **Idle** (nothing changes between sweeps): the listing reads each round,
+  none of them charged, except for the first after a credential is renewed.
+  In a `tick` process, no GitHub call.
 - **Per change naming a pull request:** one conditional read per page of the
   open pull-request listing, 100 pull requests per page. A page is charged
   only where GitHub answers other than `304 Not Modified`.

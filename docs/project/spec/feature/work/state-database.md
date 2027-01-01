@@ -1147,7 +1147,7 @@ Change notices and the sweep; added in schema migration 55). Key:
 | `subject_kind` | Closed subject kind: `candidate`, `canonical`, `dependency`, or `proposal`. |
 | `subject_key` | Empty string for `candidate` and `canonical`; branch name for `dependency` and `proposal`. |
 | `head` | Full 40-character commit SHA whose GitHub read (or proposal opening or unmet readiness check) last finished. |
-| `observed_at` | RFC 3339 UTC timestamp when that read, opening, or readiness check finished. |
+| `observed_at` | RFC 3339 UTC timestamp when that read, opening, or readiness check first finished for this head. |
 
 Rows are written in one short transaction under `state/writer.lock` after the
 GitHub read (or proposal opening or unmet readiness check) finishes, never

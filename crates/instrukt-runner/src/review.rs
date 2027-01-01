@@ -193,7 +193,7 @@ pub(crate) fn observe(
         || force_listing;
     let pulls_refreshed = need_listing;
     let pulls = if need_listing {
-        let mut interval = None;
+        let mut pacing = crate::ci::Pacing::default();
         let listed = _observation::open_pulls(
             &_observation::OpenPullsRequest {
                 state: pass.state,
@@ -205,19 +205,9 @@ pub(crate) fn observe(
                 meter: pass.meter,
                 caller: "runner.review.observe",
             },
-            &mut interval,
+            &mut pacing,
         );
-        if let Some(seconds) = interval
-            && let Ok(until) = pass
-                .now
-                .checked_add(jiff::SignedDuration::from_secs(seconds))
-        {
-            pass.gate.pace_until(
-                &crate::ci::source_gate_key(project),
-                instrukt_outside::Reason::RateLimited,
-                until,
-            );
-        }
+        pacing.hold(pass.gate, project, pass.repository, pass.now);
         match listed {
             Ok(pulls) => {
                 trigger.owed.review_listing = false;

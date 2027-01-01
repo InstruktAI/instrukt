@@ -27,6 +27,8 @@ pub mod mcp;
 pub mod reviewed;
 #[path = "support/runtime.rs"]
 pub mod runtime;
+#[path = "support/service.rs"]
+pub mod service;
 #[path = "support/slack.rs"]
 pub mod slack;
 #[path = "support/t3.rs"]
