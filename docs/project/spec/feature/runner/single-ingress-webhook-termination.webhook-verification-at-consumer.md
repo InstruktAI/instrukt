@@ -20,10 +20,10 @@ The global-only `ingress.computer` names the existing stable instrukt machine ID
 Only that computer serves source endpoints, the MCP sign-in return and
 configured conversation routes.
 The receiver checks placement before serving and exits when no longer ingress.
-A valid nonempty `webhooks:` source set supplies receiver demand on the ingress
-computer whenever `runner.runtime` is configured or the computer acts as a
-receive-only ingress, and so does `ingress.url` set there; an empty map or a
-non-runner, non-receive-only machine does not. Installation/withdrawal
+The designation itself supplies receiver demand: the ingress computer runs the
+receiver whenever `runner.runtime` is configured there or it acts as a
+receive-only ingress. It needs no declared source for that, because it cannot
+know which homes declare one. Installation/withdrawal
 mechanisms belong to S7.
 
 The standalone receiver serves HTTP on `127.0.0.1` at global-only `ingress.port`.
@@ -298,7 +298,7 @@ Then its event name can select the procedure without adding a catalog declaratio
 
 ```gherkin
 Given a developer receives a webhook carrying session or identity headers
-When ingress publishes its event
+When its event is published
 Then no session reference is inferred from those headers
 ```
 

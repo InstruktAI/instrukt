@@ -55,7 +55,7 @@ ordinary event stream
 
 | Concern | Home | Specified in |
 |---|---|---|
-| Learning a fact from an outside system | The runner's sources. A change arrives as a signed event through the ingress receiver; the runner's change-notice reader turns it into the subject it names, and the source that owns that subject reads it at its next round. A subject the runner's own Git observation finds new is read once when it is found. What a next step waits for is also asked about at each round of the service, uncharged while unchanged. A sweep, at the runner service's start and at the sweep cadence, reads state that can be asked for with conditional requests and catches a missed event; an installation without an ingress may declare a faster one. | `project/instrukt/spec/feature/runner/event-activation`, `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`, `project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`, `sdlc/policy/outside-call-cost` |
+| Learning a fact from an outside system | The runner's sources. A change arrives as an event published from a verified webhook; the runner's change-notice reader turns it into the subject it names, and the source that owns that subject reads it at its next round. A subject the runner's own Git observation finds new is read once when it is found. What a next step waits for is also asked about at each round of the service, uncharged while unchanged. A sweep, at the runner service's start and at the sweep cadence, reads state that can be asked for with conditional requests and catches a missed event; an installation without an ingress may declare a faster one. | `project/instrukt/spec/feature/runner/event-activation`, `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`, `project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`, `sdlc/policy/outside-call-cost` |
 | Showing instrukt's own state on an outside system | The owning context's reflection: for recurring reflection, it writes where its own record differs from what it last wrote there (or where a source's read shows external change) and reads back only to confirm a write or settle an uncertain write; for rare or one-shot event-driven transitions, bounded live reconciliation is permitted when maintaining a persistent local cache would add disproportionate state or recovery complexity (`sdlc/policy/outside-call-cost`). | `project/instrukt/spec/feature/work/github-record` |
 | Recording that something happened, for others to react to | An event of a declared type, appended to the event log in the transaction that records the fact. | `project/instrukt/spec/feature/runner/event-envelope`, `project/instrukt/spec/feature/runner/event-transport` |
 | Getting an event to whoever wants it, retrying, and setting aside what keeps failing | NATS JetStream on the two messaging endpoints owns delivery: keeping a message until it is acknowledged, offering it again, dropping a repeat of its occurrence ID, counting attempts, setting aside what keeps failing in a dead-letter stream, and each reader's position. instrukt keeps the event log with each fact's publication state, published by the recording command at once and again by the runner's round until accepted, and the retained consumers' one matcher. | `project/instrukt/spec/feature/runner/event-transport`, `project/instrukt/spec/feature/runner/event-consumers` |
@@ -185,8 +185,8 @@ A change that needs one of these returns it to its dispatcher as an architecture
   is permitted when maintaining a persistent local cache would add
   disproportionate state or recovery complexity (`sdlc/policy/outside-call-cost`,
   `sdlc/policy/code-quality`).
-- What others changed in an outside system reaches instrukt as a signed
-  event through the ingress receiver, and the source that reads the named
+- What others changed in an outside system reaches instrukt as an event
+  published from a verified webhook, and the source that reads the named
   thing reads it at its next round. A sweep at the runner service's start
   and at the sweep cadence makes the sources' conditional reads and catches
   a missed event; between sweeps a round reads only what an event named,
@@ -223,9 +223,8 @@ A change that needs one of these returns it to its dispatcher as an architecture
 
 ## Primary flows
 
-1. An outside system changes. The runner's source reads the change, or the
-   ingress receiver accepts the signed webhook, and an event of a declared
-   type is appended.
+1. An outside system changes. The runner's source reads the change, or its
+   webhook arrives and is verified, and an event is appended.
 2. A command records a fact in its own store and appends the event in the
    same transaction.
 3. The event platform publishes the event and its consumers accept it. The

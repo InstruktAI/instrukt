@@ -45,7 +45,7 @@ this feature adds no second grammar or authored schema table
   declarations with required current and optional previous secret references,
   native/GitHub/generic HMAC verification and exclusive event-name sources.
   Project editor schemas reject global-only NATS and ingress keys; source
-  domains, verification/name-source constraints and reference shapes match configuration validation. Runtime ingress
+  domains, verification/name-source constraints and reference shapes match configuration validation. Runtime
   secret resolution remains a validation operation, not secret data in a schema.
 - The project editor schema rejects the entire global `feedback` mapping.
   Discover sender and collector settings through the global configuration

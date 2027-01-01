@@ -91,6 +91,8 @@ or behavioral-extraction completion is a retention configuration value.
 
 ### Event enablement
 
+<!-- planned-change:webhook-verification-at-consumer -->
+
 Event transport and standing procedure activation are always active whenever
 `runner.runtime` is configured in the global layer (and intake/publication are
 active on a dedicated receive-only ingress computer where `ingress.computer`
@@ -106,6 +108,26 @@ with zero overhead when absent and never silently activate a runner on a
 non-runner machine. Installation and withdrawal are owned by
 `project/instrukt/spec/feature/runner/module-installation`; these schema rules
 install nothing.
+
+<!-- change:webhook-verification-at-consumer -->
+
+Event transport and standing procedure activation are always active whenever
+`runner.runtime` is configured in the global layer (and intake/publication are
+active on a dedicated receive-only ingress computer where `ingress.computer`
+names this machine and `ingress.reactions` names another). There is no
+`modules.events` configuration toggle. On plain non-runner CLI machines without
+`runner.runtime` configured (and not acting as a receive-only ingress),
+subscriptions remain in published documentation and produce no activation, and
+neither NATS nor background runner services are required. The designated ingress
+computer has receiver demand while events are active there, whatever is declared.
+A nonempty valid `webhooks:` map in a project layer or a company home is served
+by the reacting computer. `webhooks:` and `events.watch:` remain strictly opt-in
+with zero overhead when absent and never silently activate a runner on a
+non-runner machine. Installation and withdrawal are owned by
+`project/instrukt/spec/feature/runner/module-installation`; these schema rules
+install nothing.
+
+<!-- /planned-change:webhook-verification-at-consumer -->
 
 ### Product feedback
 
@@ -441,7 +463,7 @@ unrelated settings, and the generated editor schema declares the key.
 | `modules: {blueprint, todos, events, history}` (booleans; history defaults on; todos defaults on for adopted project repositories and off outside one; blueprint and events default off; core has no switch) | both (project overrides global; either overrides defaults) | each module |
 | `ci.dependency_branch_prefixes` (list of nonempty strings; `[]` disables dependency-branch observation) | project only | runner CI observation |
 | `events.watch: [{remote, ref}]` | project only | runner |
-| `webhooks.<domain>` | project layer or company home; required `secret`, optional `previous_secret` references, `verify` (native default, github, hmac-sha256, bearer), generic `header` (`hmac-sha256` only), exclusive `name_from` or `name` (`name` required for `bearer`) | runner intake |
+| `webhooks.<domain>` | project layer or company home; required `secret`, optional `previous_secret` references, `verify` (native, github, hmac-sha256, bearer), generic `header` (`hmac-sha256` only), exclusive `name_from` or `name` | runner intake (`project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`) |
 | `company` | company home only; equals the home folder's name | configuration |
 | `members.<member>` (`name`, `email`, `credentials.<tool>` references) | company home only | configuration stores and validates; runner resolves a speaker's tool logins |
 | `profiles` (ordered list of profile names the machine's `agents.yaml` declares) | company home only | configuration validates the names; agent selection uses the order for sessions in that home |

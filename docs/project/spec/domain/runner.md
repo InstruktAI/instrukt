@@ -2777,6 +2777,11 @@ concern this computer's installation, `install:<computer>/instrukt`, with
   runner-owned OpenID Connect claim layer and its dynamic registration is a
   direct RFC 7591 request, rather than adopting `openidconnect`.
 
+- `project/instrukt/adr/0014-verify-webhooks-where-their-home-is`
+  — why the reacting computer verifies a webhook delivery that the ingress
+  stored unread, rather than the ingress verifying it or the sender waiting for
+  the verdict.
+
 ## Context map position
 
 | Supplier → customer | Relationship | Contract crossing the boundary |

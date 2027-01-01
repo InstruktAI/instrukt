@@ -53,7 +53,7 @@ unused; withdrawal waits for a complete demand read.
 | A company home's declared connector | A selected capable runtime and the owned runner service that keeps the long-lived `instrukt run` running. No receiver solely for conversations; once `nats` is written, the runner service keeps the local NATS server (Local NATS server below). |
 | Todos enabled in an adopted project (default; implicitly enables blueprint) | One shared minute wake-up unless `ticks: off`; release-pinned Graphify in the instrukt home via `uv tool install graphifyy==<pin>` (`uv` is an unmet prerequisite when installation is needed and `uv` is absent; non-blocking graceful fallback on plain CLI machines without `graphifyy`); selected capable runtime and existing GitHub repository/access/reflection prerequisites. No receiver solely for todos; on a runner-enabled host (`runner.runtime` configured, not receive-only, and ticks not off), the local NATS server, event streams/readers, and the owned runner service (`instrukt run`, keeping the standing host-pressure watch connected) converge alongside it. Repositories with `modules.todos: false` demand no `graphifyy`. |
 | `runner.runtime` configured (or receive-only ingress), no receiver demand | Shared wake-up unless `ticks: off`; the local NATS server (Local NATS server below) with its event streams and readers prepared before producers on both messaging endpoints; `Feature::StandingAgents` and runtime projects for adopted projects (including `modules.todos: false` repositories), company homes, and `~/.instrukt/platform/` when this computer activates standing procedures (excluding receive-only ingress computers). No receiver. |
-| `runner.runtime` configured (or receive-only ingress) with nonempty valid `webhooks:` in a project or a company home | The events dependencies, plus receiver/socket service on the designated ingress computer only. Other computers, the reacting computer included, retain consumers without listeners. |
+| `runner.runtime` configured (or receive-only ingress) with receiver demand (Ingress receiver and coverage below) | The events dependencies, plus receiver/socket service on the designated ingress computer only. Other computers, the reacting computer included, retain consumers without listeners. |
 | A company home's MCP server declared with sign-in (`project/instrukt/spec/feature/runner/mcp-access`) | On the computer that holds the home: the cluster NATS endpoint reachable and `ingress.url` set. Without them it is an unmet finding naming the company and the server, with its door: set the missing settings, then `instrukt install`. No receiver on that computer solely for sign-in. |
 | The ingress computer with `runner.runtime` configured (or receive-only ingress) and `ingress.url` set | The events dependencies and the receiver/socket service, which serves the sign-in return whether or not a source is declared. |
 | Feedback receiver enabled on ingress | Events dependencies, the shared loopback receiver even without sources or sign-in, and the bounded cluster stream and durable reader described under Ingress receiver and coverage. |
@@ -615,6 +615,8 @@ NATS server above.
 
 ### Ingress receiver and coverage
 
+<!-- planned-change:webhook-verification-at-consumer -->
+
 Receiver demand exists only on the configured `ingress.computer`, identified
 by instrukt's stable machine ID, when `runner.runtime` is configured or the
 computer acts as a receive-only ingress, and at least one of these applies.
@@ -623,6 +625,17 @@ computer acts as a receive-only ingress, and at least one of these applies.
 - `ingress.url` is set.
 - The computer has admitted the feedback receiver under
   `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`.
+
+<!-- change:webhook-verification-at-consumer -->
+
+Receiver demand exists only on the configured `ingress.computer`, identified
+by instrukt's stable machine ID. The designation is the demand whenever
+`runner.runtime` is configured there or the computer acts as a receive-only
+ingress: no declared source, `ingress.url` or feedback receiver is needed for
+it. What the receiver serves beyond webhook deliveries depends on those settings
+(`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`).
+
+<!-- /planned-change:webhook-verification-at-consumer -->
 
 <!-- planned-change:webhook-verification-at-consumer -->
 
@@ -897,6 +910,8 @@ Then resources still required by the other project remain available
 And an unreadable project's demand prevents unsafe shared withdrawal
 ```
 
+<!-- planned-change:webhook-verification-at-consumer -->
+
 ### UC-MI8: Keep intake available across receiver and runner restarts
 
 ```gherkin
@@ -906,6 +921,20 @@ Then arriving connections wait on that socket within provider timeout
 And the receiver resumes verified cluster publication independently of the runner
 And existing consumer positions are not reset
 ```
+
+<!-- change:webhook-verification-at-consumer -->
+
+### UC-MI8: Keep intake available across receiver and runner restarts
+
+```gherkin
+Given an enabled ingress has its service-manager-owned loopback socket
+When the receiver restarts while the runner is stopped
+Then arriving connections wait on that socket within provider timeout
+And the receiver resumes storing deliveries on the cluster endpoint independently of the runner
+And existing consumer positions are not reset
+```
+
+<!-- /planned-change:webhook-verification-at-consumer -->
 
 ### UC-MI9: See receiver placement and manager limits before binding
 
