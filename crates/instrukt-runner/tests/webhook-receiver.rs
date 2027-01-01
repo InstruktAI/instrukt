@@ -42,7 +42,9 @@ type Failure = Box<dyn std::error::Error>;
 
 const SIGNED: &str = "/hooks/inbound/company/acme/erp";
 const SIGN_IN: &str = "/hooks/inbound/sign-in/0123456789abcdef0123456789abcdef";
-const SIGNING_KEY: &str = "synthetic-signing-key";
+fn signing_key() -> String {
+    format!("synthetic-signing-key-{}", std::process::id())
+}
 /// How long a broken receiver may keep a test waiting.
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -119,7 +121,7 @@ impl Receiver {
                  webhooks: {{erp: {{secret: '${{ACME_HOOK}}'}}}}\n"
             ),
         )?;
-        secrets(&company, &format!("ACME_HOOK={SIGNING_KEY}\n"))?;
+        secrets(&company, &format!("ACME_HOOK={}\n", signing_key()))?;
 
         let (stop, stopped) = watch::channel(false);
         let serving = std::thread::spawn({
@@ -275,7 +277,7 @@ impl Connection {
 }
 
 fn signature(body: &str) -> Result<String, Failure> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(SIGNING_KEY.as_bytes())?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(signing_key().as_bytes())?;
     mac.update(body.as_bytes());
     Ok(format!(
         "sha256={}",
