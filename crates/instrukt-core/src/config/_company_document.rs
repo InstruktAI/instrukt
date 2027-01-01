@@ -2,6 +2,7 @@
 //! project layer its repository commits
 //! (`project/instrukt/spec/feature/configuration/company-homes`, The home).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -11,10 +12,10 @@ use super::_error::{ConfigError, Finding, FindingKind};
 use super::_layer::{
     InitOutcome, Layer, MigrationOutcome, WRITE_LOCK_TIMEOUT, elapsed_ms, lock_path, migrate, write,
 };
-use super::_schema::COMPANY_SCHEMA_VERSION;
+use super::_schema::{COMPANY_SCHEMA_VERSION, LayerKind};
 use crate::fsx::{LockGuard, atomic_write};
 use crate::home::Home;
-use crate::ids::ProjectSlug;
+use crate::ids::{ProjectSlug, SnippetId};
 
 /// The file name of a company home's settings document.
 pub const COMPANY_DOCUMENT: &str = "company.yaml";
@@ -215,11 +216,131 @@ pub(super) fn local_material(
     local_material_in(name, &home.company_dir(name))
 }
 
+/// Canonical procedure snippet IDs selected by a company repository's
+/// `company.yaml` (`procedures.<key>.procedure`, `connectors.<name>.procedure`
+/// on `admit: public_visitors`, `helpdesk.procedure`, and
+/// `email_responders.<key>.procedure` / `reviewer_procedure`).
+///
+/// Refuses a symlinked `company.yaml` fail-closed. Absent, unparseable,
+/// unsupported-schema, or company-mismatched documents return an empty set so
+/// documentation validation leaves `company.yaml` schema findings to
+/// `instrukt config validate --company <name>`.
+pub(crate) fn company_referenced_procedures(
+    repo_root: &Path,
+    expected_company: &ProjectSlug,
+) -> Result<BTreeSet<SnippetId>, ConfigError> {
+    let Some(path) = resolve_in(repo_root)? else {
+        return Ok(BTreeSet::new());
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(source) => return Err(ConfigError::Read { path, source }),
+    };
+    let Ok(raw) = serde_yaml_ng::from_slice::<Value>(&bytes) else {
+        return Ok(BTreeSet::new());
+    };
+    let Value::Mapping(_) = raw else {
+        return Ok(BTreeSet::new());
+    };
+    let current = LayerKind::Company.current_schema_version();
+    let baseline = LayerKind::Company.baseline_schema_version();
+    let value = match raw.get("schema_version").and_then(Value::as_u64) {
+        Some(v) if v == current => raw,
+        Some(v) if (baseline..current).contains(&v) => {
+            super::_migrate::upcycle(raw, LayerKind::Company, None)
+        }
+        _ => return Ok(BTreeSet::new()),
+    };
+    let Some(declared_company) = value
+        .get("company")
+        .and_then(Value::as_str)
+        .and_then(|s| ProjectSlug::parse(s).ok())
+    else {
+        return Ok(BTreeSet::new());
+    };
+    if &declared_company != expected_company {
+        return Ok(BTreeSet::new());
+    }
+
+    let mut referenced = BTreeSet::new();
+    if let Some(procedures) = value.get("procedures").and_then(Value::as_mapping) {
+        for (key, entry) in procedures {
+            let mut single = Mapping::new();
+            single.insert(key.clone(), entry.clone());
+            let single_val = Value::Mapping(single);
+            let mut findings = Vec::new();
+            super::_company::check_procedures(&single_val, "procedures", &mut findings);
+            let mut wrapper = Mapping::new();
+            wrapper.insert(Value::String("procedures".to_owned()), single_val);
+            super::_company::check_procedures_reach(
+                expected_company,
+                &Value::Mapping(wrapper),
+                &mut findings,
+            );
+            if findings.is_empty()
+                && let Some(raw_id) = entry.get("procedure").and_then(Value::as_str)
+                && let Some(id) = in_company_procedure_reach(raw_id, expected_company)
+            {
+                referenced.insert(id);
+            }
+        }
+    }
+    if let Some(connectors) = value.get("connectors").and_then(Value::as_mapping) {
+        for entry in connectors.values() {
+            if entry.get("admit").and_then(Value::as_str) == Some("public_visitors")
+                && let Some(raw_id) = entry.get("procedure").and_then(Value::as_str)
+                && let Some(id) = in_company_procedure_reach(raw_id, expected_company)
+            {
+                referenced.insert(id);
+            }
+        }
+    }
+    if let Some(helpdesk) = value.get("helpdesk").and_then(Value::as_mapping)
+        && let Some(raw_id) = helpdesk.get("procedure").and_then(Value::as_str)
+        && let Some(id) = in_company_procedure_reach(raw_id, expected_company)
+    {
+        referenced.insert(id);
+    }
+    if let Some(responders) = value.get("email_responders").and_then(Value::as_mapping) {
+        for entry in responders.values() {
+            let Some(fields) = entry.as_mapping() else {
+                continue;
+            };
+            for field in ["procedure", "reviewer_procedure"] {
+                if let Some(raw_id) = fields.get(field).and_then(Value::as_str)
+                    && let Some(id) = in_company_procedure_reach(raw_id, expected_company)
+                {
+                    referenced.insert(id);
+                }
+            }
+        }
+    }
+    Ok(referenced)
+}
+
+fn in_company_procedure_reach(raw: &str, company: &ProjectSlug) -> Option<SnippetId> {
+    let id = SnippetId::parse(raw).ok()?;
+    if id.taxonomy() != Some("procedure") {
+        return None;
+    }
+    if id.domain().as_ref().map(|d| d.as_str()) == Some("system") {
+        return None;
+    }
+    if let Some(slug) = id.project_slug()
+        && super::_identity::company_key_from_repository(&slug).as_ref() != Some(company)
+    {
+        return None;
+    }
+    Some(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::_layer::CONFIG_FILE_NAME;
     use super::{
-        COMPANY_DOCUMENT, ConfigError, Home, PathBuf, ProjectSlug, lock_path, resolve,
+        BTreeSet, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, ConfigError, Home, LayerKind, PathBuf,
+        ProjectSlug, SnippetId, company_referenced_procedures, lock_path, resolve,
         write_company_settings,
     };
 
@@ -357,5 +478,111 @@ mod tests {
             findings[0].kind,
             super::FindingKind::CompanyDocumentNotTracked
         );
+    }
+
+    #[test]
+    fn company_referenced_procedures_extracts_valid_selectors_and_ignores_invalid_or_out_of_reach()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = format!(
+            r#"schema_version: {COMPANY_SCHEMA_VERSION}
+company: acme
+procedures:
+  scheduled:
+    procedure: project/company-acme/procedure/evening-round
+    schedule: '0 19 * * *'
+  paused-subscribed:
+    procedure: project/company-acme/procedure/on-invoice
+    subscriptions: ['erpnext.invoice.*']
+    enabled: false
+  shared-routine:
+    procedure: erpnext/procedure/ask-about-the-day
+    schedule: '0 19 * * *'
+  missing-trigger:
+    procedure: project/company-acme/procedure/no-trigger
+  bad-cron:
+    procedure: project/company-acme/procedure/bad-cron
+    schedule: '60 19 * * *'
+  other-company:
+    procedure: project/company-other/procedure/foreign
+    schedule: '0 9 * * *'
+  system-proc:
+    procedure: system/procedure/forbidden
+    schedule: '0 9 * * *'
+  non-procedure:
+    procedure: project/company-acme/policy/not-a-proc
+    schedule: '0 9 * * *'
+connectors:
+  public-web:
+    kind: website
+    handle: '@help'
+    admit: public_visitors
+    procedure: project/company-acme/procedure/visitor-desk
+  internal-slack:
+    kind: slack
+    handle: '@office'
+    admit: members
+    procedure: project/company-acme/procedure/ignored-internal
+helpdesk:
+  procedure: project/company-acme/procedure/default-desk
+email_responders:
+  support:
+    procedure: project/company-acme/procedure/mail-author
+    reviewer_procedure: project/company-acme/procedure/mail-review
+  foreign-mail:
+    procedure: project/company-other/procedure/mail-foreign
+"#
+        );
+        std::fs::write(dir.path().join(COMPANY_DOCUMENT), yaml).unwrap();
+
+        let referenced = company_referenced_procedures(dir.path(), &acme()).unwrap();
+        let expected: BTreeSet<SnippetId> = [
+            "project/company-acme/procedure/evening-round",
+            "project/company-acme/procedure/on-invoice",
+            "erpnext/procedure/ask-about-the-day",
+            "project/company-acme/procedure/visitor-desk",
+            "project/company-acme/procedure/default-desk",
+            "project/company-acme/procedure/mail-author",
+            "project/company-acme/procedure/mail-review",
+        ]
+        .into_iter()
+        .map(|id| SnippetId::parse(id).unwrap())
+        .collect();
+        assert_eq!(referenced, expected);
+
+        // Mismatched company key returns no references.
+        let other = ProjectSlug::parse("other").unwrap();
+        assert!(
+            company_referenced_procedures(dir.path(), &other)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Older supported schema version upcycles in memory.
+        let baseline = LayerKind::Company.baseline_schema_version();
+        std::fs::write(
+            dir.path().join(COMPANY_DOCUMENT),
+            format!(
+                "schema_version: {baseline}\ncompany: acme\nprocedures:\n  round:\n    procedure: project/company-acme/procedure/evening-round\n    schedule: '0 19 * * *'\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            company_referenced_procedures(dir.path(), &acme()).unwrap(),
+            BTreeSet::from([
+                SnippetId::parse("project/company-acme/procedure/evening-round").unwrap()
+            ])
+        );
+
+        // Symlinked company.yaml is refused fail-closed.
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("outside.yaml");
+        std::fs::write(&target, COMPANY_YAML).unwrap();
+        std::fs::remove_file(dir.path().join(COMPANY_DOCUMENT)).unwrap();
+        std::os::unix::fs::symlink(&target, dir.path().join(COMPANY_DOCUMENT)).unwrap();
+        assert!(matches!(
+            company_referenced_procedures(dir.path(), &acme()),
+            Err(ConfigError::LinkedCompanyDocument { .. })
+        ));
     }
 }

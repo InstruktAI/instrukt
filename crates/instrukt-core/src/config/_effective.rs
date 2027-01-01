@@ -282,6 +282,20 @@ impl Configuration {
         self.project_root.as_deref()
     }
 
+    /// When the loaded project layer declares `company_repository: true` with a
+    /// `company-<key>` project slug, returns that company key (`<key>`).
+    pub fn company_repository_key(&self) -> Option<ProjectSlug> {
+        let project = self.project_value.as_ref()?;
+        if project.get("company_repository").and_then(Value::as_bool) != Some(true) {
+            return None;
+        }
+        let slug = project
+            .get("project")
+            .and_then(Value::as_str)
+            .and_then(|s| ProjectSlug::parse(s).ok())?;
+        super::_identity::company_key_from_repository(&slug)
+    }
+
     /// The value at dotted `path` (the whole configuration when `None`),
     /// interpolated in `env`. Transport, GitHub App, and home backup
     /// credentials are masked before expansion; typed accessors resolve them

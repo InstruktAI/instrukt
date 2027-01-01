@@ -685,9 +685,34 @@ fn a_required_read_another_required_read_already_brings_is_reported() {
 #[test]
 fn a_snippet_nothing_names_is_a_notice_that_does_not_fail_the_run() {
     let env = TestEnv::new();
-    let repo = project(&env);
-    valid_tree(&repo);
+    let repo = env.git_repo("company-acme");
     repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\n"
+        ),
+    )
+    .write(
+        "company.yaml",
+        &format!(
+            "schema_version: {}\ncompany: acme\nprocedures:\n  evening-round:\n    procedure: project/company-acme/procedure/evening-round\n    schedule: '0 19 * * *'\n",
+            instrukt_core::config::COMPANY_SCHEMA_VERSION
+        ),
+    )
+    .write("docs/project/index.yaml", "listed: []\n")
+    .write(
+        "docs/domain/erpnext/index.yaml",
+        "description: ERPNext routines.\nskill: false\n",
+    )
+    .write(
+        "docs/domain/erpnext/procedure/shared-round.md",
+        &snippet("procedure", "default_schedule: '0 19 * * *'\n", ""),
+    )
+    .write(
+        "docs/project/procedure/evening-round.md",
+        &snippet("procedure", "visibility: local\n", ""),
+    )
+    .write(
         "docs/project/concept/orphan.md",
         &snippet("concept", "", ""),
     );

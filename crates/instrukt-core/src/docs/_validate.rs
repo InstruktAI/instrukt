@@ -167,7 +167,7 @@ fn documentation(
         schemas: &schemas,
     };
     let (mut findings, mut notices) = check_all(&corpus, &env)?;
-    notices.extend(unreferenced(&corpus, request.repo_root)?);
+    notices.extend(unreferenced(&corpus, request.repo_root, config)?);
     super::_directives::check(
         &corpus,
         request.repo_root,
@@ -922,10 +922,14 @@ fn check_visibility_closure(
 }
 
 /// A notice for each delivered snippet of the repository that no
-/// `index.yaml` names and no snippet names as a required read — in the
-/// working tree, or published on the computer for a domain the repository
-/// does not publish.
-fn unreferenced(corpus: &Corpus, repo_root: &Path) -> Result<Vec<Notice>, DocsError> {
+/// `index.yaml` names, no snippet names as a required read, and no company
+/// procedure exemption covers — in the working tree, or published on the
+/// computer for a domain the repository does not publish.
+fn unreferenced(
+    corpus: &Corpus,
+    repo_root: &Path,
+    config: &Configuration,
+) -> Result<Vec<Notice>, DocsError> {
     let mut named: BTreeSet<SnippetId> = BTreeSet::new();
     let owned = corpus.published_domains();
     let mut positions: Vec<Position> = owned.iter().map(Position::of_domain).collect();
@@ -936,6 +940,11 @@ fn unreferenced(corpus: &Corpus, repo_root: &Path) -> Result<Vec<Notice>, DocsEr
             named.extend(index_ids(position, &text));
         }
     }
+    if let Some(company) = config.company_repository_key() {
+        named.extend(crate::config::company_referenced_procedures(
+            repo_root, &company,
+        )?);
+    }
     for snippet in corpus.snippets() {
         named.extend(snippet_targets(snippet.current()));
         for next in snippet.companions().iter().filter_map(|c| c.next()) {
@@ -945,7 +954,7 @@ fn unreferenced(corpus: &Corpus, repo_root: &Path) -> Result<Vec<Notice>, DocsEr
     let mut candidates: Vec<&super::Snippet> = corpus
         .snippets()
         .iter()
-        .filter(|s| !s.is_pending() && !named.contains(s.id()))
+        .filter(|s| !s.is_pending() && !named.contains(s.id()) && !is_company_offered_procedure(s))
         .collect();
     if !candidates.is_empty() {
         let published = published_references(corpus, owned)?;
@@ -959,6 +968,29 @@ fn unreferenced(corpus: &Corpus, repo_root: &Path) -> Result<Vec<Notice>, DocsEr
             value: Some(s.id().to_string()),
         })
         .collect())
+}
+
+/// Whether `snippet` is a delivered domain procedure whose valid frontmatter
+/// explicitly offers it for company use (`default_schedule`,
+/// `default_subscriptions`, `jail`, or `subscriptions` targeting
+/// `subscription_home: company`).
+fn is_company_offered_procedure(snippet: &super::Snippet) -> bool {
+    if snippet.taxonomy() != Taxonomy::Procedure {
+        return false;
+    }
+    if !matches!(snippet.class().domain.position(), Position::Domain(_)) {
+        return false;
+    }
+    let current = snippet.current();
+    if !current.frontmatter_valid() {
+        return false;
+    }
+    let entry = &current.frontmatter().entry;
+    entry.default_schedule.is_some()
+        || !entry.default_subscriptions.is_empty()
+        || entry.jail.is_some()
+        || (!entry.subscriptions.is_empty()
+            && entry.subscription_home == Some(crate::subscription::SubscriptionHome::Company))
 }
 
 /// The ids an `index.yaml` names, through `expanded`, `listed` or

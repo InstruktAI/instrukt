@@ -2,4 +2,4 @@
 source: crates/instrukt-cli/tests/cases/snippet-validation.rs
 expression: run.out
 ---
-notice: docs/project/concept/orphan.md: unreferenced-snippet: project/demo/concept/orphan
+notice: docs/project/concept/orphan.md: unreferenced-snippet: project/company-acme/concept/orphan

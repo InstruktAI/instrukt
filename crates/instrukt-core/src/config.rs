@@ -87,6 +87,7 @@ pub use _capabilities::{
 pub use _channel::{CHANNEL_KEY, ReleaseChannel};
 pub use _committed::committed_tree_blob;
 pub use _company::{DeclaredCompanyProcedure, Member, Members};
+pub(crate) use _company_document::company_referenced_procedures;
 pub use _company_document::{COMPANY_DOCUMENT, write_company_settings};
 pub use _connectors::{
     ConnectorAdmit, DeclaredConnector, SessionScope, connector_declaration,
