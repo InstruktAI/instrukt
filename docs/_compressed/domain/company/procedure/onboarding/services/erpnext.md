@@ -1,6 +1,6 @@
 ---
-source_sha256: 79c797cb6ba71a359cb309bc1a3ba7bde6bb46ad50414a198acb024bd1e8dd5d
-model: gemini-4-neon
+source_sha256: 51e7d1d11f2c489c95cca498a61e6f7ac10cea27fe2bb07ad7df79a86c1ac8aa
+model: gpt-6.3-astra
 ---
 - MUST read company/procedure/onboarding/services/overview.
 - MUST connect company ERPNext in `mcp` via `company/procedure/onboarding/service-connection`, every person using own canonical-email ERPNext login (`speaker_login: sign-in`).
@@ -15,7 +15,7 @@ model: gemini-4-neon
 ## 3. Proof
 - MUST have each person sign in during service-connection proof with ERPNext account matching canonical workspace email -- MCP applies that user's ERPNext permissions every tool call.
 ## 4. Offer routines
-- MUST once ERPNext declared and proven (or ready for first sign-in) query `instrukt docs index --areas procedure --domain erpnext` to discover delivered ERPNext routines and advisory `default_schedule` / `default_catch_up` or `default_subscriptions` defaults; present ready-to-enable out-of-the-box routines in plain business words with safe default cadences or event triggers, state clearly unattended automated ERPNext routines require company-scoped ERPNext service credential rather than per-person browser sign-in (`speaker_login: sign-in`), and enable only routines operator or verified company admin chooses via `instrukt config patch --company <name>` (pointing `procedures.<key>.procedure` directly at `erpnext/procedure/...` out of box or layering `visibility: local` override under `docs/project/procedure/` when tailored rules wanted) committed via `company/procedure/onboarding/service-connection` worktree flow.
+- MUST once ERPNext declared and proven (or ready for first sign-in) query `instrukt docs index --areas procedure --domain erpnext` to discover delivered ERPNext routines and advisory `default_schedule` / `default_catch_up` or `default_subscriptions` defaults; present ready-to-enable out-of-the-box routines in plain business words with safe default cadences or event triggers, state clearly unattended automated ERPNext routines require company-scoped ERPNext service credential rather than per-person browser sign-in (`speaker_login: sign-in`), and enable only routines operator or verified company admin chooses; follow `company/procedure/onboarding/service-connection` for entry point, config and reviewed worktree change.
 ## 5. Dedicated read-only help-desk entry (optional, platform operator)
 - MUST keep internal `mcp.erpnext` at `allow_in_jail: false` (default) so jailed stranger-facing turns never reach staff permissions.
 - when jailed help-desk procedure needs read-only ERPNext lookups:

@@ -125,6 +125,11 @@ for that (`general/principle/agent-boundaries`,
        suggestions with `instrukt docs index --areas procedure` (narrowing
        with `--domain <domain>` or `--project company-<name>` as needed).
        Advisory defaults never activate on their own.
+     - **Choose the entry point before enabling or adapting a routine.**
+       Read `general/procedure/procedure-composition`. Keep the shared
+       procedure when company knowledge supplies the requested choices.
+       Verify what the routine can read, whom it may contact and what it
+       may change under the company's instructions.
      - **Verified workspace administrator in a direct message (`admin=true` and
        `direct=true`; if asked in a channel, show the available routines and
        invite them to message directly per `company/procedure/assistance`):**
@@ -137,9 +142,9 @@ for that (`general/principle/agent-boundaries`,
        `instrukt config patch --company <name> --revision <rev> --yaml ...`
        (never hand-editing `company.yaml`) and commit `company.yaml` via the
        reviewed company configuration path so runner admission activates it:
-       - **Turn on a shared domain routine out of the box:** Reference its
-         canonical domain ID directly (for example
-         `<domain>/procedure/<name>`) with no wrapper file.
+       - **Use a shared routine.** Set `procedures.<key>.procedure` to its
+         canonical domain ID directly, including when it consults company
+         knowledge.
        - **Pause or resume a routine:** Patch `procedures.<key>.enabled` to
          `false` (or `true`) while preserving its procedure, schedule,
          subscriptions, and catch-up settings (`enabled: false` pauses both
@@ -147,14 +152,12 @@ for that (`general/principle/agent-boundaries`,
        - **Reschedule or adjust subscriptions:** Patch
          `procedures.<key>.schedule`, `procedures.<key>.subscriptions`, or
          top-level `timezone`.
-       - **Override a shared domain routine with company-specific behavior:**
-         Author a company-owned procedure under
-         `docs/project/procedure/<slug>.md` with `visibility: local` (so it can
-         require shared domain procedures in `## Required reads` without
-         crossing standalone skill boundaries while staying readable to the
-         company's own sessions), publish/commit it on the default branch, and
-         patch `procedures.<key>.procedure` to
-         `project/company-<name>/procedure/<slug>`.
+       - **Use a company procedure when the workflow differs.** Publish
+         `docs/project/procedure/<slug>.md` with `visibility: local` on
+         the reviewed default branch first. For a variation, require the
+         shared procedure in `## Required reads` and verify that the
+         company session can load it. Set `procedures.<key>.procedure` to
+         `project/company-<name>/procedure/<slug>` for that same entry.
        Keep active schedules, company-scoped subscriptions, and pause toggles
        strictly in `company.yaml` — never duplicate active schedules or
        subscriptions inside Markdown prose or frontmatter

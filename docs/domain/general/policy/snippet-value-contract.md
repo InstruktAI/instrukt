@@ -54,7 +54,9 @@ The default is **skip unless justified**, not "produce when applicable."
   cites it with a gist and the owner's id
   (`general/policy/referencing-doc-snippets`). This holds between two
   policies, between a principle and the policy that operationalizes it, and
-  between a snippet's own sections.
+  between a snippet's own sections. A local variation owns only what
+  changes. Copying the shared steps into it leaves the copy behind when
+  their owner corrects a mistake or adds a safeguard.
   The permitted reference boundary governs this citation rule
   (`general/policy/referencing-doc-snippets`); an author's duty to keep a
   skill body complete is not discharged by an outside citation or by bundling

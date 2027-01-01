@@ -375,7 +375,10 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
      contains its branch — or its pull request is closed, remove the authoring
      worktree and delete the branch locally and on the remote.
    - **Authoring and overriding company procedures (and donating reusable
-     craft):** Company procedures follow three shapes:
+     craft):** Before drafting a procedure, read
+     `general/procedure/procedure-composition`. Keep company decisions in
+     company knowledge where the shared routine consults it. Company
+     procedures follow three shapes:
      1. *Plain SOPs* under `docs/project/procedure/` with no trigger (read on
         demand or required by other procedures via `## Required reads`).
      2. *Triggered procedures* are exceptional. Every reader of the company's
@@ -386,17 +389,10 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
         company-scoped event subscriptions) configured operationally in
         committed `company.yaml` under `procedures.<key>` (never by writing
         active schedules or subscriptions into company Markdown prose or
-        frontmatter). Point `procedures.<key>.procedure` directly at a shared
-        domain procedure (such as `<domain>/procedure/<name>`) when it fits out of
-        the box; when the company wants tailored rules on top of (or replacing)
-        a shared routine, author a `visibility: local` override under
-        `docs/project/procedure/<slug>.md` (extending the shared domain
-        procedure via `## Required reads`, which keeps it valid on the company
-        computer while excluding it from the published standalone company
-        skill) and patch `procedures.<key>.procedure` to
-        `project/company-<own>/procedure/<slug>` during a verified
-        administrator direct message (preserving its schedule, subscriptions,
-        and pause state).
+        frontmatter). For the choice of a shared or local entry point and
+        its activation, follow `company/procedure/scheduling`. When changing
+        the procedure alone, preserve the schedule, subscriptions and pause
+        state.
      When a procedure has you ask someone something, it says where the answer
      belongs: with `--reply-to-me` when the conversation that asks needs it to
      go on, and without it when the person's own agent can finish the work

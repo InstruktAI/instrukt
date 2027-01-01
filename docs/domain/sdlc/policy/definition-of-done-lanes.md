@@ -677,7 +677,14 @@ is **Important** unless the consequence warrants a higher severity. State
 the affected reader and consequence. For a clean result, briefly show how
 the reader gets there and why any such cue is necessary.
 
-**Procedure composition check.** When a changed procedure carries root
+**Procedure composition check.** For a new or changed procedure, apply
+`general/procedure/procedure-composition` even when configuration alone
+selects it. Compare the requested outcome with the shared work available.
+Flag copied steps and unnecessary local procedures as **Important**. Check
+that the acting agent reaches the local decisions and retains the shared
+safeguards within its authority.
+
+When a changed procedure carries root
 frontmatter, or its subscriptions or Required reads changed, the reviewer reads
 the frontmatter of every other procedure in the corpus, pending ones included,
 and applies what `general/procedure/procedure-composition` requires of a

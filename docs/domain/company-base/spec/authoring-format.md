@@ -93,20 +93,25 @@ Company procedures take one of three shapes depending on how they are invoked:
   or subscriptions into company Markdown prose or frontmatter) and projected
   into **Company Capabilities** (active and paused routines plus company
   timezone):
-  - **Out-of-the-box domain routine:** When a shared domain procedure fits as
-    written, the live operations agent points `procedures.<key>.procedure`
-    directly at that shared domain procedure with no wrapper document under
-    `docs/project/procedure/`.
-  - **Custom company override:** When the company wants tailored rules on top
-    of (or replacing) a shared routine, author a `visibility: local` procedure
-    under `docs/project/procedure/<name>.md` (optionally extending the shared
-    domain procedure via `## Required reads`, which stays valid on the company
-    computer while `visibility: local` excludes the override from the published
-    standalone company skill). Hand off the operational `company.yaml` change
-    (pointing `procedures.<key>.procedure` to the override, or enabling,
-    pausing, rescheduling, or subscribing it) to the documented live operations
-    agent (for example `@office`) via `company-base/procedure/route-work` —
-    never edit `company.yaml` directly from cloud sessions.
+  - **Use the shared routine directly** when it does the work. If it
+    consults company knowledge for a choice such as who receives a report,
+    record the company's answer there and keep the shared procedure ID.
+  - **Describe only the difference** when the company changes the workflow.
+    For example, a planner may take over follow-up after the first report.
+    Draft a `visibility: local` procedure under
+    `docs/project/procedure/<name>.md` that names the shared routine in
+    `## Required reads`, says what it handles and specifies the handoff.
+    The local procedure is the single entry point. Keep the shared safeguards
+    and the company's limits on outreach and changes to records intact.
+  - **Write a separate routine** when the business process is genuinely
+    different. Reuse smaller procedures where they apply. Keep automated
+    procedures that depend on shared domain instructions `visibility: local`.
+
+  Hand off operational changes to the documented live operations agent
+  (for example `@office`) via `company-base/procedure/route-work`. That agent
+  verifies the chosen procedure and its prerequisites are available on the
+  company computer before enabling it in `company.yaml`.
+  Cloud sessions leave configuration changes to that agent.
 
 ### References and prerequisites
 

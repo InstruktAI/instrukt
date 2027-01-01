@@ -1,5 +1,5 @@
 ---
-source_sha256: 7b9d86a03c0d4727436ee014c2790b2a6e82a3f12ef87709f030736dddac3211
+source_sha256: e7e0780d5a8bb63536caf4d4c186455e5d162e8e2ed5a47ab42ac0b859e3f8c3
 model: gpt-6.3-astra
 ---
 - primary review question = is this change a good, economical evolution of this system in service of the authorized outcome?
@@ -137,6 +137,7 @@ model: gpt-6.3-astra
 - MUST trace changed instruction from each affected entry to decision through actual callers, required reads, compressed instructions and affected skills. Check references arrive in time and what still delivers work after route removal or narrowing.
 - MUST apply `general/procedure/index-curation` to cues added, changed or relied on incl. unchanged frontmatter. Independently identify concrete occasion, nearby non-matching occasion and what existing routes miss.
 - Needless or overbroad cue | required instruction fails to reach reader = Important unless consequence warrants higher severity. MUST state reader and consequence. Clean result -> briefly show route and why each such cue is necessary.
+- MUST new/changed procedure incl. configuration alone -> apply `general/procedure/procedure-composition`, compare requested outcome to available shared work, check acting agent reaches local decisions and retains shared safeguards within authority; copied steps | unnecessary local procedure = Important.
 - MUST changed procedure carrying root frontmatter or changed subscriptions/Required reads: read frontmatter of ALL other procedures incl. pending; apply `general/procedure/procedure-composition`: unique role, event/trigger responsibility already held by standing role routed in its entry procedure, no own subprocedures Required reads; each violation Important; cross-todo check.
 - MUST frontmatter liveness per `general/spec/snippet-authoring-schema`: `delivered_by` provenance not dispatch gate; check shape/stale delivered relationships; known delivered slug finding (should fold); absent local slug not finding (computer-local work records); NEVER use `instrukt todo show <slug>` 404 as undeliverable evidence.
 - MUST each changed general procedure ask whether project-specific behavior necessary (`general/procedure/index-curation`); if yes named extension point + purpose, no project-specific content, report absent fill on run; each changed fill uses declared name, listed in `docs/project/index.yaml`: `listed` if only procedure needs, `expanded` only all agents every run; check other end of every affected declaration or fill.
