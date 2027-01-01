@@ -24,15 +24,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+#[path = "ci/_pacing.rs"]
+mod _pacing;
 #[path = "ci/_requirements.rs"]
 mod _requirements;
 
+pub(crate) use _pacing::{Pacing, awaited_gate_key, defer_source, source_gate_key};
 pub use _requirements::{
     CandidateChecks, CandidateRequirements, ReviewerIdentity, cached_candidate_checks,
 };
 
 use instrukt_core::ids::{CommitSha, ProjectSlug};
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use serde::Deserialize;
 
 use crate::events::{CiResult, Event};
@@ -313,6 +316,16 @@ pub enum CiError {
     State(#[from] StateError),
 }
 
+impl CiError {
+    /// Whether GitHub refused the read in a way only a repair can change: a
+    /// `401` also follows a credential that ended, and the next is issued
+    /// afresh.
+    pub(crate) fn refused(&self) -> bool {
+        matches!(self, Self::Status { status, .. }
+            if (400..500).contains(status) && !matches!(status, 401 | 408 | 425 | 429))
+    }
+}
+
 /// What one candidate read found.
 #[derive(Debug)]
 pub enum CiRead {
@@ -369,12 +382,6 @@ impl CheckRun {
         self.status == "completed"
             && matches!(self.conclusion.as_deref(), Some("success" | "neutral"))
     }
-}
-
-/// Host-owned outside-gate key for one project's GitHub observation source
-/// pacing (`X-Poll-Interval`, `Retry-After`, and App-issuance rate limits).
-pub(crate) fn source_gate_key(project: &ProjectSlug) -> instrukt_outside::Key {
-    instrukt_outside::Key::new("github-source", [project.as_str()])
 }
 
 /// Removes cached CI commit-endpoint validator rows for `project` whose commit
@@ -609,7 +616,7 @@ impl<'a> CiClient<'a> {
         }
         let validators = RequestValidators::new(self.state.clone());
         let mut touched = ValidatorDelta::new();
-        let mut interval = None;
+        let mut pacing = Pacing::default();
         let mut states = Vec::with_capacity(commits.len());
         let mut failure = None;
         let mut candidate_evidence = None;
@@ -629,7 +636,7 @@ impl<'a> CiClient<'a> {
                 self.api_url, self.repository
             );
             match walk_commit_checks(&base, status_route, reviewer_bot, |url| {
-                self.get(url, &validators, &mut touched, &mut interval)
+                self.get(url, &validators, &mut touched, &mut pacing)
                     .map(Some)
             }) {
                 Ok(Some(evidence)) => {
@@ -661,7 +668,7 @@ impl<'a> CiClient<'a> {
                 evidence,
                 &validators,
                 &mut touched,
-                &mut interval,
+                &mut pacing,
             ))
         } else {
             None
@@ -669,12 +676,7 @@ impl<'a> CiClient<'a> {
         // A source's poll interval binds whether or not its answer was
         // usable: an error carrying `X-Poll-Interval` still defers the
         // next pass via the host-owned outside gate.
-        if let Some(secs) = interval
-            && let Ok(until) = now.checked_add(SignedDuration::from_secs(secs))
-        {
-            self.gate
-                .pace_until(&source_key, instrukt_outside::Reason::RateLimited, until);
-        }
+        pacing.hold(self.gate, self.project, &self.repository, now);
         if !touched.is_empty() {
             validators.save(self.project, &touched)?;
         }
@@ -692,7 +694,7 @@ impl<'a> CiClient<'a> {
         url: &str,
         validators: &RequestValidators,
         touched: &mut ValidatorDelta,
-        interval: &mut Option<i64>,
+        pacing: &mut Pacing,
     ) -> Result<String, CiError> {
         let cached = match touched.get(url) {
             Some(entry) => entry.clone(),
@@ -703,7 +705,7 @@ impl<'a> CiClient<'a> {
             &self.token,
             cached.as_ref(),
             self.gate,
-            interval,
+            pacing,
             self.meter,
             "runner.ci",
         )? {
@@ -743,34 +745,18 @@ pub(crate) enum Fetched {
     Fresh { etag: Option<String>, body: String },
 }
 
-fn apply_poll_headers(headers: &http::HeaderMap, now: Timestamp, interval: &mut Option<i64>) {
-    let poll_secs = headers
-        .get("X-Poll-Interval")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<i64>().ok());
-    let retry_secs = instrukt_outside::http::retry_after(headers, now).map(|n| match n {
-        instrukt_outside::Named::After { delay, .. } => {
-            i64::try_from(delay.as_secs()).unwrap_or(i64::MAX)
-        }
-        instrukt_outside::Named::At(at) => (at.as_second() - now.as_second()).max(0),
-    });
-    for secs in poll_secs.into_iter().chain(retry_secs) {
-        *interval = Some(interval.map_or(secs, |known| known.max(secs)));
-    }
-}
-
 /// One conditional `GET` of a GitHub API `url` under `token`, executed through
 /// [`octocrab::Octocrab`] and [`instrukt_outside::Gate`]. `cached` is the
 /// answer the caller keeps for `url`; a `304` is `Unchanged` only when one was
 /// sent. `X-Poll-Interval` and `Retry-After` (parsed via
-/// [`instrukt_outside::http::retry_after`]) raise `interval` whether or not the
-/// answer is usable.
+/// [`instrukt_outside::http::retry_after`]) and a nearly spent allowance reach
+/// `pacing` whether or not the answer is usable.
 pub(crate) fn conditional_get(
     url: &str,
     token: &str,
     cached: Option<&CachedValidator>,
     gate: &instrukt_outside::Gate,
-    interval: &mut Option<i64>,
+    pacing: &mut Pacing,
     meter: Option<&instrukt_outside::CallMeter>,
     caller: &str,
 ) -> Result<Fetched, CiError> {
@@ -985,14 +971,14 @@ pub(crate) fn conditional_get(
             ..
         } => {
             if let Some(resp_headers) = headers {
-                apply_poll_headers(&resp_headers, now, interval);
+                pacing.heed(&resp_headers, now);
             }
             return Err(err);
         }
         instrukt_outside::Attempted::Wait { wait, error: None } => {
             let secs = (wait.at().as_second() - now.as_second()).max(0);
             if secs > 0 {
-                *interval = Some(interval.map_or(secs, |known| known.max(secs)));
+                pacing.leave(secs);
             }
             return Err(if wait.reason() == instrukt_outside::Reason::RateLimited {
                 CiError::RateLimited {
@@ -1008,7 +994,7 @@ pub(crate) fn conditional_get(
         }
     };
 
-    apply_poll_headers(&resp_headers, now, interval);
+    pacing.heed(&resp_headers, now);
     if status == 304
         && let Some(cached) = cached
     {

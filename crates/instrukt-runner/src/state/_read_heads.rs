@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use instrukt_core::ids::{CommitSha, ProjectSlug};
-use instrukt_core::state_db::rusqlite::params;
+use instrukt_core::state_db::rusqlite::{OptionalExtension as _, params};
 use jiff::Timestamp;
 
 use super::{RunnerState, StateError, db_path, invalid, sql};
@@ -75,6 +75,33 @@ pub fn load_read_heads(
         Ok(out)
     })?;
     Ok(loaded.unwrap_or_default())
+}
+
+/// The head recorded for the project's one subject of `kind` (`candidate` or
+/// `canonical`), with the moment its read first finished.
+pub fn head_first_read(
+    state: &RunnerState,
+    project: &ProjectSlug,
+    kind: ReadSubjectKind,
+) -> Result<Option<(CommitSha, Timestamp)>, StateError> {
+    let found = state.read(|conn, path| {
+        conn.query_row(
+            "SELECT head, observed_at FROM read_heads
+             WHERE project = ?1 AND subject_kind = ?2 AND subject_key = ''",
+            params![project.as_str(), kind.as_str()],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(sql(path))?
+        .map(|(head, at)| {
+            Ok((
+                CommitSha::parse(&head).map_err(|err| invalid(path, err))?,
+                at.parse::<Timestamp>().map_err(|err| invalid(path, err))?,
+            ))
+        })
+        .transpose()
+    })?;
+    Ok(found.flatten())
 }
 
 /// Persists completed subject heads for `project` in one short `state/writer.lock`

@@ -2284,10 +2284,18 @@ for a company knowledge proposal, its opening or an unmet readiness check —
 has finished. A bounded tick therefore reads nothing again that an earlier
 tick already read.
 
+What the runner service asks about at every round while a next step waits for
+it, and when that ends, is declared in
+`project/instrukt/spec/feature/runner/event-activation` (Awaited reads). Its
+plan is made from records that exist: the cached answers say whether a
+subject still waits, and its read-heads row says since when. What GitHub's
+answers say of waiting and of the allowance holds those reads back through
+the outside gate, per repository owner.
+
 | Aspect | Declaration |
 | --- | --- |
 | Notices | Transient: held in the runner process until the round that reads their subjects, and acknowledged to the stream once noted. A bounded tick reads the stream before its sources, so its notices are read in the same tick. A notice whose read the tick could not finish is caught by the next sweep. |
-| Read heads | External bookkeeping: per project and Git-observed subject, the head the runner last finished reading GitHub for (or, for a knowledge proposal, opening or checking readiness as unmet), kept in `state/instrukt.db` and written in one short transaction after that read, off the network. Owner: the runner. Loss costs one conditional read per subject, and for a proposal one lookup or readiness check. Scope: one home. Bound: one row per subject Git observation currently finds; a row is removed when observation no longer finds its subject (candidate promoted or replaced, branch deleted, proposal merged or closed). |
+| Read heads | External bookkeeping: per project and Git-observed subject, the head the runner last finished reading GitHub for (or, for a knowledge proposal, opening or checking readiness as unmet) and the moment it first did, kept in `state/instrukt.db` and written in one short transaction after that read, off the network. Owner: the runner. Loss costs one conditional read per subject, and for a proposal one lookup or readiness check. Scope: one home. Bound: one row per subject Git observation currently finds; a row is removed when observation no longer finds its subject (candidate promoted or replaced, branch deleted, proposal merged or closed). |
 | Last sweep | External bookkeeping: the moment of this computer's last completed sweep, kept beside the last wake-up in `state/instrukt.db`, so a sweep runs once the cadence has passed since it, whichever invocation runs it. Loss costs one sweep. Scope: one home. |
 | Cadence | `runner.sweep`, global only (`project/instrukt/spec/feature/configuration/layered-configuration`). |
 

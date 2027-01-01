@@ -409,6 +409,13 @@ impl FakeGitHub {
             .unwrap_or_default())
     }
 
+    /// Every answer from now on says that `remaining` of the allowance's 5000
+    /// requests are left until `reset`, as GitHub says it on each answer.
+    pub fn set_allowance(&self, remaining: u64, reset: jiff::Timestamp) -> Result<&Self> {
+        self.lock()?.allowance = Some((remaining, reset.as_second()));
+        Ok(self)
+    }
+
     /// Hands an App the credential it was issued before while that one lives,
     /// where separate processes of a test stand for one runner service: the
     /// service keeps its credential, while GitHub issues each process its own.

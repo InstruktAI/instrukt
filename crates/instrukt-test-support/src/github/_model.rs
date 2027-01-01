@@ -89,6 +89,10 @@ pub(super) struct State {
     pub(super) active_token: Option<String>,
     /// Whether an App asking again for a credential that still lives gets it.
     pub(super) keeps_tokens: bool,
+    /// What every answer says of the allowance: how much remains of 5000 and
+    /// the Unix second it is whole again. Untold, 4999 remain and no moment
+    /// is named.
+    pub(super) allowance: Option<(u64, i64)>,
     /// Each App's installation permissions a test set, by App id.
     pub(super) installation_permissions: BTreeMap<u64, Value>,
     /// The account type GitHub shows for a login a test named
@@ -120,6 +124,7 @@ impl State {
             tokens: BTreeMap::new(),
             active_token: None,
             keeps_tokens: false,
+            allowance: None,
             installation_permissions: BTreeMap::new(),
             accounts: BTreeMap::new(),
             org_installations: std::collections::BTreeSet::new(),

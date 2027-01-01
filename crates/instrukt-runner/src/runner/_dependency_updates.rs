@@ -171,26 +171,55 @@ pub(crate) fn classify_dependency_update(
     None
 }
 
-pub(super) enum DependencyPullsFetch {
+/// What one listing of a project's open pull requests came to.
+pub(super) enum PullsFetch {
     Fetched(Vec<Value>),
-    Unauthorized,
+    /// GitHub refused it, or this computer is not set up for it: only a
+    /// repair changes that.
+    Refused,
     Transient,
 }
 
+/// Who asks for a listing, and with which credential.
+#[derive(Clone, Copy)]
+pub(super) enum PullsAsked {
+    ForReview,
+    ForDependencies,
+}
+
+impl PullsAsked {
+    fn operation(self) -> github::Operation {
+        match self {
+            Self::ForReview => github::Operation::ReviewObserve,
+            Self::ForDependencies => github::Operation::ReviewRead,
+        }
+    }
+
+    fn caller(self) -> &'static str {
+        match self {
+            Self::ForReview => "runner.review.observe",
+            Self::ForDependencies => "runner.dependency.observe",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct DependencyPullsTarget<'a> {
     pub(super) project: &'a ProjectSlug,
     pub(super) api_url: &'a str,
     pub(super) repository: &'a str,
 }
 
-pub(super) fn fetch_dependency_pulls(
+/// Lists the project's open pull requests under the credential of who asks.
+pub(super) fn fetch_pulls(
     cx: &RunnerContext<'_>,
     state: &RunnerState,
     target: &DependencyPullsTarget<'_>,
+    asked: PullsAsked,
     gate: &instrukt_outside::Gate,
     clock: &dyn Fn() -> Timestamp,
     now: Timestamp,
-) -> DependencyPullsFetch {
+) -> PullsFetch {
     let DependencyPullsTarget {
         project,
         api_url,
@@ -202,36 +231,31 @@ pub(super) fn fetch_dependency_pulls(
             project = %project,
             cause = "work credential capability unavailable"
         );
-        return DependencyPullsFetch::Unauthorized;
+        return PullsFetch::Refused;
     };
-    let credential =
-        match credentials.credential(repository, github::Operation::ReviewRead, clock()) {
-            Ok(credential) => credential,
-            Err(error) => {
-                if let github::AppError::RateLimited { until: Some(until) } = &error {
-                    gate.pace_until(
-                        &ci::source_gate_key(project),
-                        instrukt_outside::Reason::RateLimited,
-                        *until,
-                    );
-                }
-                let transient = matches!(
-                    error,
-                    github::AppError::Unreachable | github::AppError::RateLimited { .. }
-                );
-                tracing::warn!(
-                    event = "dependency_pulls_credential_unavailable",
-                    project = %project,
-                    error = %error
-                );
-                return if transient {
-                    DependencyPullsFetch::Transient
-                } else {
-                    DependencyPullsFetch::Unauthorized
-                };
+    let credential = match credentials.credential(repository, asked.operation(), clock()) {
+        Ok(credential) => credential,
+        Err(error) => {
+            if let github::AppError::RateLimited { until: Some(until) } = &error {
+                ci::defer_source(gate, project, repository, *until);
             }
-        };
-    let mut interval = None;
+            let transient = matches!(
+                error,
+                github::AppError::Unreachable | github::AppError::RateLimited { .. }
+            );
+            tracing::warn!(
+                event = "dependency_pulls_credential_unavailable",
+                project = %project,
+                error = %error
+            );
+            return if transient {
+                PullsFetch::Transient
+            } else {
+                PullsFetch::Refused
+            };
+        }
+    };
+    let mut pacing = ci::Pacing::default();
     let listed = crate::review::open_pulls(
         &crate::review::OpenPullsRequest {
             state,
@@ -241,45 +265,21 @@ pub(super) fn fetch_dependency_pulls(
             token: credential.token(),
             gate,
             meter: cx.meter,
-            caller: "runner.dependency.observe",
+            caller: asked.caller(),
         },
-        &mut interval,
+        &mut pacing,
     );
-    if let Some(seconds) = interval
-        && let Ok(until) = now.checked_add(SignedDuration::from_secs(seconds))
-    {
-        gate.pace_until(
-            &ci::source_gate_key(project),
-            instrukt_outside::Reason::RateLimited,
-            until,
-        );
-    }
+    pacing.hold(gate, project, repository, now);
     match listed {
-        Ok(pulls) => DependencyPullsFetch::Fetched(pulls),
+        Ok(pulls) => PullsFetch::Fetched(pulls),
         Err(err) => {
-            let unauthorized = matches!(
-                err,
-                ci::CiError::Status {
-                    status: 401 | 403,
-                    ..
-                }
-            );
+            let refused = err.refused();
             match &err {
                 ci::CiError::Status { status, .. } => {
-                    credentials.observe_http_status(
-                        repository,
-                        github::Operation::ReviewRead,
-                        *status,
-                        false,
-                    );
+                    credentials.observe_http_status(repository, asked.operation(), *status, false);
                 }
                 ci::CiError::RateLimited { status, .. } => {
-                    credentials.observe_http_status(
-                        repository,
-                        github::Operation::ReviewRead,
-                        *status,
-                        true,
-                    );
+                    credentials.observe_http_status(repository, asked.operation(), *status, true);
                 }
                 _ => {}
             }
@@ -288,10 +288,10 @@ pub(super) fn fetch_dependency_pulls(
                 project = %project,
                 error = %err
             );
-            if unauthorized {
-                DependencyPullsFetch::Unauthorized
+            if refused {
+                PullsFetch::Refused
             } else {
-                DependencyPullsFetch::Transient
+                PullsFetch::Transient
             }
         }
     }

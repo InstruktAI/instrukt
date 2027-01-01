@@ -7,7 +7,8 @@ use instrukt_core::github;
 use instrukt_core::ids::CommitSha;
 use jiff::Timestamp;
 
-use super::_dependency_updates;
+use super::_awaited::{Awaited, ask_awaited};
+use super::_dependency_updates::{self, PullsAsked, PullsFetch};
 use super::{Considered, ProjectOwedSources, RunnerContext};
 use crate::ci::{self, CiClient, CiRead};
 use crate::consumers::ProjectNotices;
@@ -33,6 +34,9 @@ pub(super) struct CandidateObservation<'a> {
 /// change notices since the previous round, and transient in-process owed
 /// reads carried from an unfinished earlier round.
 pub(crate) struct RoundTrigger<'a> {
+    /// The round of the long-lived service, which also asks about what a next
+    /// step waits for; a bounded tick does not.
+    pub(crate) service: bool,
     pub(crate) sweep: bool,
     pub(crate) notices: &'a ProjectNotices,
     pub(crate) owed: &'a mut ProjectOwedSources,
@@ -46,6 +50,16 @@ struct CiPlan {
     git_found_new_deps: Vec<(String, CommitSha)>,
     active_commits: BTreeSet<CommitSha>,
     wanted: BTreeSet<CommitSha>,
+    /// Of `wanted`, what is read only because a next step waits for it: never
+    /// owed to a later round.
+    awaited: BTreeSet<CommitSha>,
+}
+
+impl CiPlan {
+    /// Whether anything is wanted for another reason than that it is awaited.
+    fn owed(&self) -> bool {
+        self.wanted.len() > self.awaited.len()
+    }
 }
 
 fn plan_ci_reads(
@@ -53,6 +67,7 @@ fn plan_ci_reads(
     project: &instrukt_core::ids::ProjectSlug,
     observed: &sources::MainObservation,
     dependencies: Option<Vec<(String, CommitSha)>>,
+    awaited: BTreeSet<CommitSha>,
     trigger: &mut RoundTrigger<'_>,
 ) -> CiPlan {
     let read_heads = match load_read_heads(state, project) {
@@ -99,7 +114,7 @@ fn plan_ci_reads(
             .retain(|sha| active_commits.contains(sha));
     }
 
-    let wanted: BTreeSet<CommitSha> = if trigger.sweep {
+    let owed: BTreeSet<CommitSha> = if trigger.sweep {
         active_commits.clone()
     } else {
         trigger
@@ -112,12 +127,15 @@ fn plan_ci_reads(
             .cloned()
             .collect()
     };
+    let wanted = owed.union(&awaited).cloned().collect();
+    let awaited = awaited.difference(&owed).cloned().collect();
     CiPlan {
         read_heads,
         dependencies,
         git_found_new_deps,
         active_commits,
         wanted,
+        awaited,
     }
 }
 
@@ -188,9 +206,38 @@ pub(super) fn github_pass(
         }
     };
 
+    let has_dependencies = dependencies.as_ref().is_some_and(|deps| !deps.is_empty());
+    if !has_dependencies {
+        trigger.owed.dependency_listing = false;
+    }
+    let dep_target = _dependency_updates::DependencyPullsTarget {
+        project: &project.slug,
+        api_url: &api_url,
+        repository: &repository,
+    };
+    let Awaited {
+        commits: awaited,
+        listed,
+    } = ask_awaited(
+        cx,
+        runtime,
+        considered,
+        &candidate_obs,
+        &dep_target,
+        dependencies.as_deref().unwrap_or_default(),
+        trigger,
+    );
+
     // Single-owner local planners built once before `port.readiness` and
     // consumed directly by `ci_read` and `review::pass`.
-    let ci_plan = plan_ci_reads(state, &project.slug, observed, dependencies, trigger);
+    let ci_plan = plan_ci_reads(
+        state,
+        &project.slug,
+        observed,
+        dependencies,
+        awaited,
+        trigger,
+    );
     let prepared_review = if considered.review {
         Some(crate::review::prepare(
             cx,
@@ -203,13 +250,6 @@ pub(super) fn github_pass(
     } else {
         None
     };
-    let has_dependencies = ci_plan
-        .dependencies
-        .as_ref()
-        .is_some_and(|deps| !deps.is_empty());
-    if !has_dependencies {
-        trigger.owed.dependency_listing = false;
-    }
     let dep_listing_owed = if !has_dependencies {
         false
     } else if trigger.sweep
@@ -217,7 +257,7 @@ pub(super) fn github_pass(
         || trigger.owed.dependency_listing
     {
         true
-    } else if !ci_plan.git_found_new_deps.is_empty() {
+    } else if !listed && !ci_plan.git_found_new_deps.is_empty() {
         match crate::review::load_cached_open_pulls(state, &project.slug) {
             Ok(cached) => {
                 let matched = _dependency_updates::match_dependency_pulls(&cached, &repository);
@@ -231,7 +271,7 @@ pub(super) fn github_pass(
     } else {
         false
     };
-    let ci_owed = !ci_plan.wanted.is_empty();
+    let ci_owed = ci_plan.owed();
     let review_owed = prepared_review
         .as_ref()
         .is_some_and(|prepared| prepared.github_owed);
@@ -419,31 +459,27 @@ pub(super) fn github_pass(
             }
         };
 
-    let dep_target = _dependency_updates::DependencyPullsTarget {
-        project: &project.slug,
-        api_url: &api_url,
-        repository: &repository,
-    };
     let mut dep_pulls_ok = true;
     if has_dependencies && allow_standalone_dep_pulls {
         if dep_listing_owed {
-            match _dependency_updates::fetch_dependency_pulls(
+            match _dependency_updates::fetch_pulls(
                 cx,
                 state,
                 &dep_target,
+                PullsAsked::ForDependencies,
                 gate,
                 clock,
                 now,
             ) {
-                _dependency_updates::DependencyPullsFetch::Fetched(pulls) => {
+                PullsFetch::Fetched(pulls) => {
                     trigger.owed.dependency_listing = false;
                     dep_pulls = Some(pulls);
                     pulls_refreshed = true;
                 }
-                _dependency_updates::DependencyPullsFetch::Unauthorized => {
+                PullsFetch::Refused => {
                     trigger.owed.dependency_listing = false;
                 }
-                _dependency_updates::DependencyPullsFetch::Transient => {
+                PullsFetch::Transient => {
                     trigger.owed.dependency_listing = true;
                     dep_pulls_ok = false;
                 }
@@ -605,6 +641,7 @@ fn ci_read(
         git_found_new_deps: _,
         active_commits,
         mut wanted,
+        mut awaited,
     } = plan;
     // Prune durable `read_heads` only when loaded rows contain a subject key
     // absent from live Git observation (zero writer-lock writes on idle rounds).
@@ -675,7 +712,7 @@ fn ci_read(
     // enables local candidate-gate re-evaluation against cached CI state.
     let (review, reviewer) = if review_gate {
         let Some(port) = &cx.wiring.review else {
-            trigger.owed.ci_commits.extend(wanted);
+            trigger.owed.owe_ci(wanted, &awaited);
             tracing::warn!(event = "review_unavailable", project = %project.slug, cause = "work's automatic review capability unavailable");
             return CiReadOutcome {
                 completed: false,
@@ -693,7 +730,7 @@ fn ci_read(
                 }),
             ),
             Err(error) => {
-                trigger.owed.ci_commits.extend(wanted);
+                trigger.owed.owe_ci(wanted, &awaited);
                 tracing::warn!(event = "review_identities_unreadable", project = %project.slug, error = %error);
                 return CiReadOutcome {
                     completed: false,
@@ -802,13 +839,16 @@ fn ci_read(
             Some(cached) => cached_head_state = Some(cached.state),
             None => {
                 wanted.insert(main_head.clone());
+                if awaited.contains(cand) {
+                    awaited.insert(main_head.clone());
+                }
             }
         }
     }
 
     let Some(credentials) = &cx.wiring.github_credentials else {
         tracing::warn!(event="ci_app_unavailable",project=%project.slug,cause="work credential capability unavailable");
-        trigger.owed.ci_commits.extend(wanted);
+        trigger.owed.owe_ci(wanted, &awaited);
         return CiReadOutcome {
             completed: false,
             results: BTreeMap::new(),
@@ -823,14 +863,14 @@ fn ci_read(
         Ok(credential) => credential,
         Err(error) => {
             if let github::AppError::RateLimited { until: Some(until) } = &error {
-                gate.pace_until(
-                    &ci::source_gate_key(&project.slug),
-                    instrukt_outside::Reason::RateLimited,
-                    *until,
-                );
+                ci::defer_source(gate, &project.slug, repository, *until);
             }
+            trigger.owed.ci_failed(!matches!(
+                error,
+                github::AppError::RateLimited { .. } | github::AppError::Unreachable
+            ));
             tracing::warn!(event="ci_app_unavailable",project=%project.slug,error=%error);
-            trigger.owed.ci_commits.extend(wanted);
+            trigger.owed.owe_ci(wanted, &awaited);
             return CiReadOutcome {
                 completed: false,
                 results: BTreeMap::new(),
@@ -870,15 +910,17 @@ fn ci_read(
                 Some(Ok(req)) => (Some(req), false),
                 Some(Err(err)) => {
                     report_ci_error(credentials.as_ref(), repository, &project.slug, &err);
-                    (Some(ci::CandidateRequirements::Unavailable), true)
+                    trigger.owed.ci_failed(err.refused());
+                    (Some(ci::CandidateRequirements::Unavailable), !err.refused())
                 }
                 None => (None, false),
             };
 
             // Persist durable `read_heads` strictly off the network after the
             // read completed, skipping rows whose recorded head already matches.
-            // A candidate whose policy could not be established stays owed and
-            // does not advance its `read_heads` row.
+            // A candidate whose policy could not be read stays owed and does
+            // not advance its `read_heads` row, unless GitHub refused it: then
+            // only a repair changes the answer, and the sweep asks again.
             let mut to_record: Vec<(ReadSubjectKind, &str, &CommitSha)> = Vec::new();
             if !policy_failed
                 && let Some(sha) = candidate.as_ref()
@@ -915,7 +957,9 @@ fn ci_read(
                 trigger.owed.ci_commits.remove(sha);
             }
             if policy_failed && let Some(cand) = candidate.as_ref() {
-                trigger.owed.ci_commits.insert(cand.clone());
+                trigger
+                    .owed
+                    .owe_ci(BTreeSet::from([cand.clone()]), &awaited);
             }
 
             let fallback_candidate = if let Some(cand) = candidate.as_ref()
@@ -998,7 +1042,7 @@ fn ci_read(
             }
         }
         Ok(CiRead::Deferred(until)) => {
-            trigger.owed.ci_commits.extend(wanted);
+            trigger.owed.owe_ci(wanted, &awaited);
             tracing::debug!(event = "ci_poll_deferred", project = %project.slug, until = %until);
             CiReadOutcome {
                 completed: false,
@@ -1009,7 +1053,8 @@ fn ci_read(
         }
         Err(err) => {
             report_ci_error(credentials.as_ref(), repository, &project.slug, &err);
-            trigger.owed.ci_commits.extend(wanted);
+            trigger.owed.ci_failed(err.refused());
+            trigger.owed.owe_ci(wanted, &awaited);
             CiReadOutcome {
                 completed: false,
                 results: BTreeMap::new(),

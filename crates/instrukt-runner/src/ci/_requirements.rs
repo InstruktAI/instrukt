@@ -18,7 +18,7 @@ use serde::Deserialize;
 
 use super::{
     CheckRun, CheckRuns, CiClient, CiError, CiState, CombinedStatus, CommitChecks, CommitEvidence,
-    StatusRoute, ValidatorDelta, parse, walk_commit_checks,
+    Pacing, StatusRoute, ValidatorDelta, parse, walk_commit_checks,
 };
 use crate::state::RunnerState;
 use crate::validators::RequestValidators;
@@ -470,13 +470,13 @@ pub(crate) fn read_live_branch_requirements(
     branch: &str,
     validators: &RequestValidators,
     touched: &mut ValidatorDelta,
-    interval: &mut Option<i64>,
+    pacing: &mut Pacing,
 ) -> Result<Vec<RequiredCheck>, CiError> {
     let branch_req_url = branch_url(&client.api_url, &client.repository, branch);
     let mut last_url = branch_req_url.clone();
     let result = walk_branch_requirements(&client.api_url, &client.repository, branch, |url| {
         last_url = url.to_owned();
-        client.get(url, validators, touched, interval).map(Some)
+        client.get(url, validators, touched, pacing).map(Some)
     });
     match result {
         Ok(Some((requirements, rules_pages))) => {
@@ -524,10 +524,9 @@ pub(crate) fn evaluate_live_candidate_requirements(
     evidence: &CommitEvidence,
     validators: &RequestValidators,
     touched: &mut ValidatorDelta,
-    interval: &mut Option<i64>,
+    pacing: &mut Pacing,
 ) -> Result<CandidateRequirements, CiError> {
-    let requirements =
-        read_live_branch_requirements(client, branch, validators, touched, interval)?;
+    let requirements = read_live_branch_requirements(client, branch, validators, touched, pacing)?;
     evaluate_requirements(
         &requirements,
         &evidence.status,
@@ -537,7 +536,7 @@ pub(crate) fn evaluate_live_candidate_requirements(
         |slug| {
             let url = app_url(&client.api_url, slug);
             let parsed = client
-                .get(&url, validators, touched, interval)
+                .get(&url, validators, touched, pacing)
                 .and_then(|body| parse_app_record(&url, slug, &body));
             match parsed {
                 Ok(id) => Ok(AppResolution::Resolved(id)),

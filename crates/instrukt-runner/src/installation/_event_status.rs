@@ -5,8 +5,8 @@
 use instrukt_core::config::{Admitted, Candidate, Configuration};
 
 use super::{
-    _demand, _proposals, InstallationError, Report, Request, converge_demand, inspection_error,
-    runner_service,
+    _demand, _github_changes, _proposals, InstallationError, Report, Request, converge_demand,
+    inspection_error, runner_service,
 };
 
 /// Read retained transport/activation facts without enabling events or creating groups.
@@ -215,11 +215,6 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     let host_pressure = crate::host_resources::host_pressure_events_status_json(request.home);
     let outside_pull_requests = pending_outside_pull_requests_json(request.home);
     let jailed_runtime = crate::jailed::events_status_json(request.home);
-    let github_sweep_only_projects = candidate
-        .as_ref()
-        .ok()
-        .map(github_sweep_only_projects)
-        .unwrap_or_default();
     if candidate.is_err() {
         // Nothing read from the full configuration can be shown: what depends
         // on it is absent, while local backup/self-update/disk-headroom standing
@@ -230,7 +225,8 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
                 "computer": computer,
                 "ingress": null,
                 "enabled_projects": null,
-                "github_sweep_only_projects": null,
+                "learns_github_by_asking": null,
+                "candidates_waiting": null,
                 "transport": null,
                 "infrastructure": null,
                 "findings": [],
@@ -247,8 +243,13 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
         ));
     }
     let mut report = Report::default();
+    let (mut learned_by_asking, mut candidates_waiting) = (Vec::new(), Vec::new());
     if let Ok(candidate) = &candidate {
         _proposals::findings(request, candidate, &mut report);
+        let sweep = candidate.generation.global().runner_sweep()?;
+        learned_by_asking = _github_changes::learned_by_asking(request.home, candidate, sweep);
+        candidates_waiting =
+            _github_changes::candidates_waiting(request.home, candidate, sweep, request.now)?;
     }
     let mut inspection = Report::default();
     let demand = _demand::read(request.home, request.cwd, &mut inspection, request.company)
@@ -318,7 +319,8 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
             "computer": computer,
             "ingress": ingress_json,
             "enabled_projects": demand.events,
-            "github_sweep_only_projects": github_sweep_only_projects,
+            "learns_github_by_asking": learned_by_asking,
+            "candidates_waiting": candidates_waiting,
             "transport": readers,
             "infrastructure": infrastructure,
             "findings": report.findings,
@@ -435,39 +437,6 @@ fn load_cached_open_heads(
         }
     }
     Some(map)
-}
-
-/// Projects admitted for runner work whose GitHub changes cannot arrive on
-/// this computer (event platform inactive, or no `webhooks.<domain>` with
-/// `verify: github`), so they learn GitHub changes at the sweep
-/// (`project/instrukt/spec/feature/runner/event-activation`).
-fn github_sweep_only_projects(
-    candidate: &instrukt_core::config::Candidate,
-) -> Vec<serde_json::Value> {
-    let events_active = candidate.generation.events_admitted();
-    let mut out = Vec::new();
-    for project in candidate.generation.projects() {
-        if !project.switched {
-            continue;
-        }
-        let has_github_source = project.config.webhooks().ok().is_some_and(|sources| {
-            sources.values().any(|source| {
-                source.protocol().ok() == Some(instrukt_core::config::WebhookProtocol::Github)
-            })
-        });
-        if !events_active {
-            out.push(serde_json::json!({
-                "project": project.slug.as_str(),
-                "reason": "event platform is inactive on this computer; GitHub changes are learned at the sweep",
-            }));
-        } else if !has_github_source {
-            out.push(serde_json::json!({
-                "project": project.slug.as_str(),
-                "reason": "no GitHub webhook source (webhooks.<domain> with verify: github) declared; GitHub changes are learned at the sweep",
-            }));
-        }
-    }
-    out
 }
 
 fn merge_status(

@@ -339,6 +339,24 @@ fn header_i64(headers: &HeaderMap, name: &str) -> Option<i64> {
     header_str(headers, name)?.parse::<i64>().ok()
 }
 
+/// The limit, the remaining count and the reset moment of the allowance a
+/// GitHub answer counted against, when what remains meets
+/// [`ALLOWANCE_ALERT_DIVISOR`].
+fn github_allowance_near_end(headers: &HeaderMap) -> Option<(u64, u64, Timestamp)> {
+    let limit_total = header_u64(headers, "x-ratelimit-limit")?;
+    let remaining = header_u64(headers, "x-ratelimit-remaining")?;
+    let reset = Timestamp::from_second(header_i64(headers, "x-ratelimit-reset")?).ok()?;
+    (limit_total > 0 && remaining.saturating_mul(ALLOWANCE_ALERT_DIVISOR) <= limit_total)
+        .then_some((limit_total, remaining, reset))
+}
+
+/// The moment the allowance a GitHub answer counted against is whole again,
+/// when that answer says a fifth or less of it remains: until then a caller
+/// whose calls can wait leaves the rest to those that cannot.
+pub fn github_allowance_low_until(headers: &HeaderMap) -> Option<Timestamp> {
+    github_allowance_near_end(headers).map(|(_, _, reset)| reset)
+}
+
 /// Extracts GitHub's `x-ratelimit-*` headers and marks the allowance window
 /// when remaining capacity meets [`ALLOWANCE_ALERT_DIVISOR`].
 fn parse_github_allowance(
@@ -349,21 +367,9 @@ fn parse_github_allowance(
     let resource = header_str(headers, "x-ratelimit-resource")
         .unwrap_or("")
         .to_owned();
-    let Some(limit_total) = header_u64(headers, "x-ratelimit-limit") else {
+    let Some((limit_total, remaining, reset_ts)) = github_allowance_near_end(headers) else {
         return (resource, None);
     };
-    let Some(remaining) = header_u64(headers, "x-ratelimit-remaining") else {
-        return (resource, None);
-    };
-    let Some(reset_secs) = header_i64(headers, "x-ratelimit-reset") else {
-        return (resource, None);
-    };
-    let Ok(reset_ts) = Timestamp::from_second(reset_secs) else {
-        return (resource, None);
-    };
-    if limit_total == 0 || remaining.saturating_mul(ALLOWANCE_ALERT_DIVISOR) > limit_total {
-        return (resource, None);
-    }
     let mark = AllowanceValue {
         limit_total,
         remaining,

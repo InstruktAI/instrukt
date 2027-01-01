@@ -7,6 +7,7 @@ mod _demand;
 mod _documents;
 mod _environment;
 mod _event_status;
+mod _github_changes;
 pub(crate) mod _launch;
 mod _nats;
 mod _package;

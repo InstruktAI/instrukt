@@ -506,10 +506,12 @@ for extractions or `--repo` + `--revision` for repository reads). The
 
 GitHub CI observation, automatic pull-request review and co-review observation,
 company proposal opening, todo reflection inbound reads, and verdict
-publication now react to GitHub webhook change notices rather than polling
-GitHub every minute, backed by a slower safety sweep (`runner.sweep`, default
-`30m`, minimum `1m`) and per-service outside-call accounting (`outside_calls`
-in `instrukt status` and once-per-window `<= 20%` remaining allowance alerts).
+publication no longer poll GitHub for everything every minute. They ask about
+what a next step waits for with requests GitHub does not charge while nothing
+changed, and read the rest when a webhook names it or at a slower safety sweep
+(`runner.sweep`, default `30m`, minimum `1m`). Every call is counted
+(`outside_calls` in `instrukt status`), and an allowance with a fifth or less
+remaining raises one alert per window.
 This release advances `state/instrukt.db` from schema version `54` to `55`
 (adding `outside_call_counts`, `outside_allowance_marks`, `read_heads`,
 `review_publications`, and `wakeups.last_sweep_at`) and global
@@ -524,7 +526,13 @@ Complete these steps in order for each serving host and GitHub-backed project:
    `~/.instrukt/backups/pre-migrate-<time>/`, migrates `state/instrukt.db`
    from `54` to `55`, migrates global `~/.instrukt/instrukt.yaml` from `15` to
    `16`, and restarts the runner service onto the new binary.
-2. **Configure a GitHub repository webhook for every GitHub-backed project (when an ingress is available).**
+2. **Optional: let GitHub send its changes, with a repository webhook per project.**
+   No project needs this. The runner service asks GitHub about once a minute
+   for what it is waiting for: the CI of a waiting integration candidate, the
+   CI of the newest commit on main, and the open pull requests. While nothing
+   changes that costs a few requests an hour of GitHub's allowance. Everything
+   else, such as an edited issue or a review comment, it learns at the sweep.
+   A webhook makes both faster, and it needs an ingress GitHub can reach:
    - Declare a `webhooks.github` entry in project `instrukt.yaml` (using
      `instrukt config patch`) with `verify: github` and `secret: '${<SECRET_NAME>}'`
      (storing `<SECRET_NAME>` via `instrukt secrets set <SECRET_NAME>`).
@@ -539,21 +547,22 @@ Complete these steps in order for each serving host and GitHub-backed project:
      project configuration, then run `instrukt install` so the host provisions
      and activates the webhook receiver route and the `change-notices` durable
      consumer.
-3. **Choose `runner.sweep` for installations without an ingress.**
-   Installations with a working GitHub webhook ingress should keep the default
-   `runner.sweep: 30m` safety sweep (or leave `runner.sweep` unset).
-   Installations without an ingress that need faster GitHub pickup may declare
-   a shorter global safety sweep (for example `5m`; minimum `1m`) in
+3. **Keep `runner.sweep` at its default of `30m`.**
+   It decides only how soon the runner learns what it is not waiting for when
+   no webhook tells it. If that is too slow for you, declare a shorter global
+   sweep (for example `10m`; minimum `1m`) in
    `~/.instrukt/instrukt.yaml` by reading the current revision with
    `instrukt config get --revision --global` and applying
-   `instrukt config patch --global --revision <rev> --yaml 'runner: {sweep: 5m}'`.
+   `instrukt config patch --global --revision <rev> --yaml 'runner: {sweep: 10m}'`.
 4. **Verify call counts and source coverage.**
    - Run `instrukt status` (or `instrukt status --json`) and inspect the
-     `outside_calls` section to confirm charged GitHub calls drop to zero on
-     idle rounds and no `nearing_allowances` entry appears.
-   - Run `instrukt events status` to confirm the `change-notices` cluster
-     consumer is healthy and check `github_sweep_only_projects` for any
-     GitHub-backed project still relying solely on `runner.sweep`.
+     `outside_calls` section to confirm that charged GitHub calls stay near
+     zero between sweeps while nothing changes, and that no
+     `nearing_allowances` entry appears.
+   - Run `instrukt events status`. `learns_github_by_asking` says which
+     projects GitHub's events do not reach, why, and how long a change can
+     take to be noticed there. With a webhook configured, confirm that the
+     `change-notices` cluster consumer is healthy.
 
 ### Verified MCP issuer-proof profiles and signed-return relay (schema v54)
 
