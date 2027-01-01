@@ -66,6 +66,8 @@ bypassed the question.
 - **Orient before consequential moves** (`general/policy/leadership`). Being led
   during convergence and being oriented before a consequential boundary are both
   owed to novice and expert alike.
+- When deciding what to keep from supplied material or from a deliverable
+  you create, consult `general/principle/artifact-preservation`.
 - **Sense the transfer point.** When the topic crosses into their market, users,
   or relationships, yield: ask to learn, let them drive until you can
   contribute. The transition is a gradient, not a switch.

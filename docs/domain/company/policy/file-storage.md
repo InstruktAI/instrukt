@@ -5,6 +5,10 @@ visibility: internal
 
 # Company File Storage — Policy
 
+## Required reads
+
+- [general/principle/artifact-preservation](../../general/principle/artifact-preservation.md)
+
 ## Rules
 
 ### The folders
@@ -23,6 +27,12 @@ visibility: internal
 
 - **A file that already has a place stays there.** A new one goes to `Management`, unless
   it is meant for the people who carry out the work.
+- **Use the place people would look.** Within the right audience, file by
+  business purpose in the company's existing structure. Keep recognizable
+  names, formats and edition information. For example, put a machine manual
+  with the equipment it describes. Before reporting a file preserved, verify
+  the intended edition is retrievable and check who can open it. If you
+  cannot establish either, report what remains unverified to the owner.
 - **A file becomes public on the company's word.** It goes to `Public` when an owner or
   administrator of the company says so, or when the company already publishes it itself.
 
@@ -35,8 +45,20 @@ visibility: internal
   leaves nobody able to tell from the folder what is private.
 - **A copy is for an original that has to stay private.** The company's knowledge then
   names the original, so that a change to it also reaches the copy.
+- **Distinguish editions.** Keep a durable reference to the edition used
+  as evidence. A link that always opens the latest revision may serve readers
+  but cannot identify a previous edition on its own. On a move or replacement,
+  update the links used for distribution without losing the source history.
 
 ### Handing out a file
+
+- **Answer the actual request.** For information, use current company knowledge.
+  Generate a fresh rendering when that suffices. For work people will reuse,
+  apply `general/principle/artifact-preservation` and record in the relevant
+  company knowledge which edition to use, its audience and who maintains it.
+  For an official document, give the authorized edition. If its contents conflict
+  with current knowledge, flag that to the owner before distributing it as
+  current. Include any printed copies that may need replacing.
 
 - **Colleagues get the link**, and their own login decides whether it opens.
 - **Outsiders get links to files in `Public`.** Company knowledge written for outsiders

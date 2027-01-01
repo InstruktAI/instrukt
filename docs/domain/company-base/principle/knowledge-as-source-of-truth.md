@@ -16,7 +16,14 @@ When product descriptions, policies, pricing terms, or service boundaries live i
 
 - **Invest in the authority so agents grow sharper.** Capture durable company facts, decisions, policies, and offerings in the company's raw knowledge base and have agents maintain it as the business evolves, so every company agent draws from the sharpest possible authority.
 - **Update truth once, let it inform outward channels.** When a company builds or updates a public-facing website or other outward channel, update the company's knowledge first and let that inform the outward material rather than maintaining separate competing truths.
-- **Derive and reconcile mechanically.** Treat websites, help desks, customer guides, handbooks, and published skills as mechanical derivatives that agents can extract from company knowledge, inform from it, or compare against it to surface drift.
+- **Respect the work as well as the facts.** Generate a presentation when
+  needed. Keep the structure or editable template when it matters for reuse.
+  Preserve the exact edition when its artwork, recognition, approval,
+  distribution or evidentiary value would be lost by recreating it. Identify
+  its owner, audience and when to review or retire it. Check affected
+  editions, including printed copies, when the facts change. A new draft
+  cannot inherit approval. Withdrawing an edition from use leaves the
+  separate decision about disposal with the authorized owner.
 - **Prescribe the foundation, leave channel choices to the business.** Prescribe the raw, agent-maintained company knowledge base as the straightforward conventional foundation, without dictating how any channel consumes, formats, or publishes it — automated extraction, editorial drafting, and periodic comparison audits are all valid business choices.
 - **Keep audience boundaries explicit.** One source of truth does not mean one audience: classify each document by who may read it (`local`, `internal`, or `public`) so outward channels draw only from material intended for their audience.
 

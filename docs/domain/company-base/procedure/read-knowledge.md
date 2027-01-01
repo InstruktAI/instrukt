@@ -22,7 +22,10 @@ repository.
 2. Find the documents relevant to the request from their descriptions, and
    read them before answering or acting. Distinguish documented facts from
    assumptions, and return any missing company fact to the person who knows
-   it.
+   it. When someone needs an official file, use the authorized edition
+   linked from company knowledge. Give outsiders only links explicitly
+   offered in public knowledge for that audience. If an edition is missing,
+   disputed or outdated, refer it to its owner before presenting it as current.
 3. Read live agents, channels, and connected services from the computed Company
    Capabilities section, and record and read each person's business function
    and area ownership (who handles what and who decides what, identified by

@@ -89,6 +89,9 @@ the conversation with the person in plain business language.
 
 ### Ingesting company material
 
+Keep transaction evidence with the business record. Include it here only
+when it also serves as a source of company knowledge.
+
 When a person hands over a file, a zip archive, or a folder of company material
 to take into the company's knowledge, process the handed material on the fly
 and carry the resulting snippets and `sources/` entries through steps 2–4:
@@ -119,12 +122,17 @@ and carry the resulting snippets and `sources/` entries through steps 2–4:
      its entry, tell the human which file it was without repeating the
      credential, and direct any needed credential to the company's secret
      storage rather than knowledge documents.
-2. **Walk through the extraction before writing anything.** Present a light
-   summary of the run over the new and changed material: per source, what it
-   became (the proposed snippet ids) and what was left out. Walk through it
-   with the human for validity and currency — never snippet-by-snippet approval
-   and never visibility. Ask once per source where the original lives in the
-   company's own storage (`none` is a valid answer). Apply every correction:
+2. **Recommend what to keep before writing.** Group new and changed files by
+   what would be lost if only the facts survived. Suggest consolidating the
+   facts, doing that while preserving the original, keeping a reference to
+   the work itself, or leaving it out. Group uncertain cases for the owner
+   with the decision needed. Explain why, what each source would produce
+   (proposed snippet IDs) and what would be left out. These are recommendations,
+   not new source-record fields. Check validity, currency and preservation
+   with the person in one walk-through. Never ask for snippet-by-snippet
+   approval or for visibility choices. Confirm the location once per source
+   or propose one for a new upload. `none` means no original was kept.
+   Exclusion never authorizes deletion. Apply every correction:
    - a discarded file produces no snippets and receives a `rejected` entry;
    - an ignored part appears in no snippet and is recorded under `part-ignored`
      with its `left_out` notes;
@@ -133,16 +141,26 @@ and carry the resulting snippets and `sources/` entries through steps 2–4:
    Write no snippet and no `sources/` entry until this walk-through is done.
 3. **Write snippets, source citations, visibility, and entries.** On the branch
    from step 2:
-   - Author the accepted and revised snippets under `docs/project/`, citing in
-     each snippet where its source lives in the company's own storage (or that
-     the original was not retained).
+   - Keep an existing original in place when its access fits. For a new one
+     use the company's folder for the intended audience, then its usual
+     location for that business purpose. Keep recognizable names, formats
+     and editions. Verify the durable reference, the edition it opens and
+     who can read it. A public file must already be published by the company
+     or approved for publication by its owner or administrator. Keep access
+     on the folder. Leave an unresolved choice or missing access open
+     with the owner. Never widen sharing to make a link work.
+   - Author the accepted and revised snippets under `docs/project/` following
+     the source citation rules in `company-base/spec/authoring-format`.
+     For a reference, identify when to consult the original. When replacing
+     an edition, correct distribution links and preserve earlier provenance.
    - Set and curate each snippet's `visibility` (`local`, `internal` default,
      or `public`) under `company-base/spec/authoring-format` without involving
      the human. While the company's public line is not yet established in
      company knowledge, keep every snippet from ingestion non-public.
    - Write each `sources/<64-hex>.yaml` entry (accepted, rejected, and
      part-ignored alike) matching the post-walk-through outcome, and leave all
-     handed files and unpacked scratch files outside the repository.
+     handed files and unpacked scratch files outside the repository. Clear
+     temporary working copies after processing and verification.
    - Take the branch through step 3's pull request, automated checks, and
      independent review (which confirms visibility).
 4. **Deliver the closing report.** Once independent review has confirmed the
