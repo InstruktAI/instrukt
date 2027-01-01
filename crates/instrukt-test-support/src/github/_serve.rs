@@ -148,8 +148,8 @@ pub(super) fn serve(
         guard
             .tokens
             .get(t)
-            .filter(|(_, expiry, _)| *expiry > now)
-            .map(|(id, _, _)| (*id, t.to_owned()))
+            .filter(|token| token.expires > now)
+            .map(|token| (token.app, t.to_owned()))
     });
     let app_id = jwt.or(token.as_ref().map(|(id, _)| *id));
     let jwt_endpoint = path == "/app"

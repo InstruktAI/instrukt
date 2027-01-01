@@ -395,7 +395,9 @@ fn permissions_list(operation: Operation) -> &'static [(&'static str, &'static s
             ("pull_requests", "write"),
             ("issues", "write"),
         ],
-        Operation::Board => &[("organization_projects", "write")],
+        // GitHub says a private issue does not exist to a credential that may
+        // not read issues, so a card needs both.
+        Operation::Board => &[("organization_projects", "write"), ("issues", "read")],
         Operation::Observe => &[
             ("checks", "read"),
             ("statuses", "read"),
@@ -808,10 +810,9 @@ impl Apps {
         let required_list = permissions_list(op);
         let required_permissions = permissions_map(op);
         check_permissions(&installation["permissions"], required_list)?;
-        let unscoped = op == Operation::Board || organisation;
         let mut token_request = octocrab::models::apps::CreateInstallationAccessToken::default();
         token_request.permissions = Some(required_permissions.clone());
-        if !unscoped {
+        if !organisation {
             let (_, repo) = repository
                 .split_once('/')
                 .ok_or_else(|| setup("invalid repository"))?;
@@ -836,7 +837,7 @@ impl Apps {
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| setup("issuance returned no installation credential"))?;
         let token_crab = build_bearer_octocrab(&self.api, token)?;
-        if !unscoped {
+        if !organisation {
             let repos = get_json(
                 &token_crab,
                 "/installation/repositories?per_page=100",

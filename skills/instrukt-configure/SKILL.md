@@ -121,10 +121,23 @@ configuration-editing contracts. Reuse the project,
 author and reviewer Apps already present on the installation; record their
 observed App ids, slugs and stable bot account ids/node ids/logins.
 For a new installation, guide the developer through creating and installing
-three distinct Apps, using the actual assigned identities and the repository
-and account permissions required by their responsibilities. The project App
+three distinct Apps, using the actual assigned identities. The project App
 maintains records, issues, bugs and the board; authoring and native review use
 different Apps. Preserve the role's other capabilities and model choices.
+Create each App with the permissions its work needs:
+
+- Project App: on repositories, read and write issues, and read contents, pull
+  requests, checks and commit statuses; on the organization, read and write
+  projects. Where instrukt creates company repositories, also read and write
+  repository administration.
+- Author App: on repositories, read and write contents, pull requests and
+  issues.
+- Reviewer App: on repositories, read and write pull requests, issues and
+  commit statuses, and read contents.
+
+On Apps that already exist, compare the permissions of the installation itself.
+A permission added to an App later takes effect on an installation only after
+an owner of that account accepts it there.
 
 Store each private key through `instrukt secrets set NAME`, with redirected
 stdin or a protected input file, and put only `${NAME}` in the public profile's

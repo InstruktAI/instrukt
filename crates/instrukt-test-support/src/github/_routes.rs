@@ -3,7 +3,9 @@
 use serde_json::{Value, json};
 
 use super::_apps::{app_login, auth_time};
-use super::_model::{ArtifactVersion, CLIENT_ASSOCIATION, Label, Pull, Repo, State, Status, actor};
+use super::_model::{
+    ArtifactVersion, CLIENT_ASSOCIATION, Label, Pull, Repo, State, Status, Token, actor,
+};
 use super::_projects::graphql;
 use super::_routes_pulls::pull_route;
 use super::_serve::{Reply, decode, paginate, query_param};
@@ -86,29 +88,34 @@ pub(super) fn route(
                 "The permissions requested are not granted to this installation.",
             ));
         }
-        let has_repo_access = input["permissions"].as_object().is_some_and(|perms| {
-            perms
-                .keys()
-                .any(|key| key != "organization_projects" && key != "members")
+        let repositories = input["repositories"].as_array().map(|names| {
+            names
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
         });
-        state
-            .tokens
-            .insert(token.clone(), (id, expires, has_repo_access));
+        state.tokens.insert(
+            token.clone(),
+            Token {
+                app: id,
+                expires,
+                permissions: input["permissions"].clone(),
+                repositories,
+            },
+        );
         return Ok(Reply::created(
             json!({"token":token,"expires_at":expires.to_string(),"permissions":input["permissions"]}),
         ));
     }
     if method == "GET" && path == "/installation/repositories" {
-        let has_repo_access = state
-            .active_token
-            .as_deref()
-            .and_then(|t| state.tokens.get(t))
-            .is_none_or(|(_, _, has_repo)| *has_repo);
-        let repositories: Vec<Value> = if has_repo_access {
-            state.repos.values().map(Repo::json).collect()
-        } else {
-            Vec::new()
-        };
+        let token = state.active_token();
+        let repositories: Vec<Value> = state
+            .repos
+            .iter()
+            .filter(|(name, _)| token.is_none_or(|token| token.reaches(name)))
+            .map(|(_, repo)| repo.json())
+            .collect();
         return Ok(Reply::ok(json!({"repositories": repositories})));
     }
     if method == "POST" && path == "/graphql" {

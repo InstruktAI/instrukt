@@ -11,7 +11,10 @@ use serde_json::{Value, json};
 
 use super::_apps::{auth_time, configure_apps_at};
 use super::_front::{Front, Reach, accept, lock_front, serve_requests};
-use super::_model::{Canned, PausedRequest, Pull, Release, ReleaseAssetData, Repo, State, Status};
+use super::_model::{
+    Canned, PausedRequest, Pull, Release, ReleaseAssetData, Repo, State, Status, Token,
+    default_installation_permissions,
+};
 
 use super::{
     CannedResponse, CheckRun, FixtureError, IssueSeed, IssueView, PullSeed, RecordedRequest,
@@ -438,7 +441,15 @@ impl FakeGitHub {
             .checked_add(jiff::SignedDuration::from_hours(1))
             .map_err(failure("calculate token expiry"))?;
         let token = format!("app-token-{app_id}-{}", guard.tokens.len() + 1);
-        guard.tokens.insert(token.clone(), (app_id, expires, true));
+        guard.tokens.insert(
+            token.clone(),
+            Token {
+                app: app_id,
+                expires,
+                permissions: default_installation_permissions(),
+                repositories: None,
+            },
+        );
         Ok(token)
     }
 

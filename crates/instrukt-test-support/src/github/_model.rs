@@ -25,8 +25,35 @@ pub(super) const REVIEW_BODY_LIMIT: usize = 65_536;
 
 /// What an installation of each App may do on a repository unless a test set
 /// otherwise.
-fn default_installation_permissions() -> Value {
+pub(super) fn default_installation_permissions() -> Value {
     json!({"issues":"write","contents":"write","pull_requests":"write","checks":"read","statuses":"read","metadata":"read","organization_projects":"write"})
+}
+
+/// An installation token as GitHub issued it.
+pub(super) struct Token {
+    pub(super) app: u64,
+    pub(super) expires: jiff::Timestamp,
+    pub(super) permissions: Value,
+    /// The repositories it is limited to, by name; `None` for all of the
+    /// installation's.
+    pub(super) repositories: Option<Vec<String>>,
+}
+
+impl Token {
+    /// Whether the token reaches repository `full_name` at all.
+    pub(super) fn reaches(&self, full_name: &str) -> bool {
+        let repository_permission = self.permissions.as_object().is_some_and(|permissions| {
+            permissions
+                .keys()
+                .any(|name| name != "organization_projects" && name != "members")
+        });
+        repository_permission
+            && self.repositories.as_ref().is_none_or(|names| {
+                names
+                    .iter()
+                    .any(|name| full_name.rsplit('/').next() == Some(name))
+            })
+    }
 }
 
 pub(super) struct Canned {
@@ -58,7 +85,7 @@ pub(super) struct State {
     /// Whether GitHub refuses this viewer's project visibility changes.
     pub(super) project_visibility_refused: bool,
     pub(super) auth_clock: std::path::PathBuf,
-    pub(super) tokens: BTreeMap<String, (u64, jiff::Timestamp, bool)>,
+    pub(super) tokens: BTreeMap<String, Token>,
     pub(super) active_token: Option<String>,
     /// Each App's installation permissions a test set, by App id.
     pub(super) installation_permissions: BTreeMap<u64, Value>,
@@ -95,6 +122,28 @@ impl State {
             org_installations: std::collections::BTreeSet::new(),
             remotes: None,
         }
+    }
+
+    /// The installation token the request being answered came with.
+    pub(super) fn active_token(&self) -> Option<&Token> {
+        self.tokens.get(self.active_token.as_deref()?)
+    }
+
+    /// Whether GitHub knows an issue by node id `content` for this request's
+    /// token: a private one only when the token may read that repository's
+    /// issues.
+    pub(super) fn resolves_issue(&self, content: &str) -> bool {
+        let Some((name, repo)) = self.repos.iter().find(|(_, repo)| {
+            repo.issues
+                .values()
+                .any(|issue| content == format!("I_{}", issue.id))
+        }) else {
+            return false;
+        };
+        repo.public
+            || self
+                .active_token()
+                .is_none_or(|token| token.reaches(name) && !token.permissions["issues"].is_null())
     }
 
     /// The permissions App `id`'s installation holds.
