@@ -248,14 +248,15 @@ gitignored, owner-only `secrets.env` on this computer.
     metadata), present them in plain business words with their safe default
     cadences or event triggers and note clearly that unattended automated
     routines use the company's own login (step 6) rather than a person's
-    sign-in (`speaker_login: sign-in`). Never pre-activate routines
-    automatically; if the operator or verified administrator chooses any
-    routines, inspect `instrukt config schema --company <name> procedures`,
+    sign-in (`speaker_login: sign-in`). Enable only the routines the operator
+    or verified administrator chooses. For each, read
+    `general/procedure/procedure-composition` to choose the entry point.
+    Use the shared ID for choices the routine takes from company knowledge.
+    For a different workflow, verify the `visibility: local` procedure and
+    its prerequisites are published on the company computer before enabling it.
+    Inspect `instrukt config schema --company <name> procedures`,
     patch `timezone` (when needed) and the chosen `procedures.<key>` entries
-    via `instrukt config patch --company <name>` (pointing
-    `procedures.<key>.procedure` directly at the shared domain procedure out of
-    the box, or layering a `visibility: local` override under
-    `docs/project/procedure/` when custom rules are requested), validate, and
+    via `instrukt config patch --company <name>`, validate, and
     commit the change through Step 8–9's worktree flow.
 
 

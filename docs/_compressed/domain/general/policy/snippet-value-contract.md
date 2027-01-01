@@ -1,5 +1,5 @@
 ---
-source_sha256: df8ed4280fa66977abec67b8cd2ba0b642cf72768783cf2c9adf38b8b16969de
+source_sha256: 48f553c0108ef1c90e41dddbbf1a27393d88aef5709d02900abfa0b0f9bce9d5
 model: gpt-6.3-astra
 ---
 ## Required reads
@@ -18,6 +18,7 @@ model: gpt-6.3-astra
 - NEVER restate code/config/workflow YAML; point to authoritative artifact.
 - NEVER copy values owned by code/config/schema/runtime registry (numbers, durations, limits, thresholds, ports, paths, defaults, cadences, retention, enum members, configured services, registry contents); state purpose/invariants/owner, declaration carries value; never copy owned example shape (JSON/YAML, generated file contents, captured output), name schema/source instead -- stale copies compete with authority.
 - MUST one owning snippet per normative rule; other snippets cite gist + owner id (`general/policy/referencing-doc-snippets`); applies across global/local, policies, principle vs operational policy, own sections; permitted reference boundary governs, external citation/bundling outside declared authored skill body cannot satisfy completeness.
+- MUST local variation own only what changes -- copied steps miss corrections and safeguards.
 - NEVER section echo: Enforcement names who detects violation and where (gate/review lane/check), one line if reviewers applying Rules are whole mechanism; never re-list Rules as violations; Rationale names protected invariant not rule.
 - MUST test consumer restatement by deleting every `Then` clause or sentence whose outcome another context's spec owns; actor/surface/transport/location words (operator, view, row, pane, command, adapter, computer, relay) not predicate; if nothing remains remove use case, cite owner once in prose; if own gesture/request contents/display remains, use case only if falsifiable without owner's outcome in `Then` clauses, else at most one sentence + owner id (`general/policy/referencing-doc-snippets`); deciding context = domain ownership question; pending owner's rule discover via `instrukt docs index` slug suffix, render `instrukt docs get <id> --target <slug>`.
 - NEVER layer bleed: principle owns disposition/reasons/tensions not enforcement-grade rules; operational policy owns rules not procedure mechanics; procedure owns steps.

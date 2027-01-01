@@ -1,5 +1,5 @@
 ---
-source_sha256: 25f344075e243e63f8be8901bd3c41ce7ea009f02caf9e960df37c178bd79a53
+source_sha256: 13caf9b84acdb9a95c94120901cddf8c6f31504f6671ed915ac212c4e1362011
 model: gpt-6.3-astra
 ---
 - Required reads = [general/policy/agent-facing-text](../policy/agent-facing-text.md), [general/policy/documentation-discipline](../policy/documentation-discipline.md), [general/policy/snippet-value-contract](../policy/snippet-value-contract.md).
@@ -25,7 +25,7 @@ model: gpt-6.3-astra
 14. MUST every normative rule reach its reason in 1 hop (invariant/failure, not restatement): `principle`/`policy` Rationale or 1 clause; `concept` Why; `adr` decision sections; `procedure`/`spec`/`design` cite principle/policy/ADR only (`general/policy/snippet-value-contract`).
 15. current-state snippets hold no reasoning logs; default no ADR -> consult `general/policy/adr-discipline`.
 16. MUST hold every changed region (incl. pending blocks) to `general/policy/snippet-value-contract` (replace externally owned values/paths/examples/rules with owner name/id; no consumer restatement) and verify all citations in edited file (`general/policy/referencing-doc-snippets`).
-17. authoring/changing launch-root frontmatter (`role`, `subscriptions`) or factoring sub-procedures -> read `general/procedure/procedure-composition` and `general/spec/snippet-authoring-schema` first.
+17. MUST creating/changing procedure incl. company configuration alone -> read `general/procedure/procedure-composition` before drafting; launch-root frontmatter (`role`, `subscriptions`) | factoring large routes into sub-procedures -> also read `general/spec/snippet-authoring-schema` first.
 18. company home knowledge = ordinary project position (`docs/project/index.yaml`, `instrukt docs validate`, Step 5 self-contained skill boundary); authoring company home knowledge or company-facing shared instructions -> read `general/principle/agent-boundaries` (business facts, operating policies, documented company-side routes only; zero platform leakage); MUST author on separate branch/worktree keeping serving home on reviewed default branch, independently reviewed before integration (`general/policy/commits`, `general/policy/documentation-discipline`).
 - MUST renew every stale/missing compressed unit and remove orphans in same worktree via `general/procedure/compressed-unit-authoring` before review (`instrukt docs units`, target-slug mode in `<slug>/work` for pending todo docs — see help).
 - outputs = valid snippet, citations and current compressed units; recovery = fix `instrukt docs validate`/`instrukt docs units` findings and rerun.

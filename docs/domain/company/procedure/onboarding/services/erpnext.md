@@ -87,11 +87,8 @@ sign-in`) matching their canonical email address.
    automated ERPNext routines require a company-scoped ERPNext service
    credential rather than per-person browser sign-in (`speaker_login: sign-in`),
    and enable only the routines the operator or verified company administrator
-   chooses via `instrukt config patch --company <name>` (pointing
-   `procedures.<key>.procedure` directly at the `erpnext/procedure/...` ID out
-   of the box, or layering a `visibility: local` override under
-   `docs/project/procedure/` when the company wants tailored rules) committed
-   through `company/procedure/onboarding/service-connection`'s worktree flow.
+   chooses. Follow `company/procedure/onboarding/service-connection` for
+   entry point selection, configuration and the reviewed worktree change.
 5. **Declare a separate read-only help-desk entry when jailed procedures need
    ERPNext data (optional, platform operator).** Keep the internal staff
    `mcp.erpnext` entry at `allow_in_jail: false` (omitted by default) so
