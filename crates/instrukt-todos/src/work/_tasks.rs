@@ -656,7 +656,13 @@ pub(super) fn cancel_unsent_task_run(
     reason: &str,
 ) -> Result<bool, WorkInterfaceError> {
     let mut s = Session::open(work, project)?;
-    let index = s.enter(todo)?;
+    let index = match s.enter(todo) {
+        Ok(index) => index,
+        // The todo ended or is gone, and its reservations with it. One that is
+        // recorded on another computer is refused instead.
+        Err(WorkError::UnknownTodo { .. }) => return Ok(true),
+        Err(error) => return Err(error.into()),
+    };
     let machine = s.machine()?;
     let record = &s.items[index].record;
     let Some(binding) = record.bindings.iter().find(|b| {
@@ -664,7 +670,8 @@ pub(super) fn cancel_unsent_task_run(
             && b.attempt.assignment == AssignmentKind::Task
             && b.attempt.released_at.is_none()
     }) else {
-        return Ok(false);
+        // Released already: the occurrence ended, or was retired before.
+        return Ok(true);
     };
     let Some(occurrence) = binding.attempt.occurrence else {
         return Ok(false);

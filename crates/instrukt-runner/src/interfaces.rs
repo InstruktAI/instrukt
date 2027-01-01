@@ -380,7 +380,8 @@ pub trait SessionBindings: Send + Sync {
 
     /// Retire a proven-unsent task reservation (no `TaskFiringStarted` recorded
     /// and still holding only the runner's unassigned claim), returning `true`
-    /// when a reservation was retired.
+    /// when none is outstanding under `key` any more: retired now, released
+    /// before, or ended with its todo. `false` keeps one that started.
     fn cancel_unsent_task_run(
         &self,
         project: &ProjectRef,

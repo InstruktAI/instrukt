@@ -561,6 +561,15 @@ fn retire_obsolete_task(
 ) -> Result<bool, SessionsError> {
     if task_gate.cancel_unsent(meta, reason)? {
         fail_input(state, target, input_id, reason, false)?;
+        tracing::info!(
+            event = "task_wake_retired",
+            project = %meta.project,
+            todo = %meta.todo,
+            key = %meta.key,
+            session = %target,
+            reason,
+            "a task wake that can no longer be delivered is settled"
+        );
         Ok(true)
     } else {
         Ok(false)

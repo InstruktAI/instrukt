@@ -58,6 +58,12 @@ the run. Preserve outstanding or ambiguous starts across upgrades, including
 earlier native launches. Never launch or replay another executor to recover
 one. Completed occurrences stay consumed.
 
+A run can end before its wake was sent, as when the preparing session acts
+on the approval itself. Such a wake, and one whose todo ended or is no longer
+recorded, is settled once: it keeps the reason it was not delivered and holds
+back no later input of that session. A wake stays pending while its run is
+outstanding, and while the todo is recorded on another computer.
+
 ### Wake-up installation and visibility
 
 `instrukt install` converges a single shared minute wake-up only when a
