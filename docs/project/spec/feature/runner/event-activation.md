@@ -56,7 +56,7 @@ origin and typed subject; external source payloads remain open domain facts.
 | Repository maintenance | Observe remote main with Git on each tick, fetch and fast-forward a canonical checkout without tracked, staged, or colliding local changes (`project/instrukt/spec/domain/runner`) | Post-merge publishes docs and hands the revision to blueprint; checkouts with blocking local changes or diverged history are reported and preserved, with no main-ahead event. |
 | Workflow | `workflow.finalized` | Finalize-ready work wakes the subscribed standing integrator. |
 | Repositories | `git ls-remote` for configured watched refs (`events.watch`) on each tick | A changed `upstream` ref (default `purpose`) produces `runner.upstream_changed` after its first observation; an `integration` branch ref (`purpose: integration`, under `refs/heads/`) produces `runner.branch_submitted` on its first observation and each subsequent head not yet contained in remote canonical main, clearing its stored observation quietly when absent. |
-| Candidate CI | Conditional reads of the active candidate's statuses, check runs and the canonical branch's required checks when Git finds a new candidate, a GitHub change names its commit or a sweep runs | The runner wakes the integrator with `runner.ci_completed` for a completed result under `project/instrukt/spec/feature/workflow/integration-gate` (Candidate and verification). |
+| Candidate CI | Conditional reads of the active candidate's statuses, check runs and the canonical branch's required checks when Git finds a new candidate, a GitHub change names its commit, a round awaits its result (Awaited reads) or a sweep runs | The runner wakes the integrator with `runner.ci_completed` for a completed result under `project/instrukt/spec/feature/workflow/integration-gate` (Candidate and verification). |
 | Dependency-update observation | Remote branch heads whose names start with a configured project dependency-update prefix (`ci.dependency_branch_prefixes`), combining conditional CI status/check-run reads with the shared conditional open pull-request listing | Produces state event `runner.dependency_update_waiting` (subject `repository_ref:<project>/refs/heads/<branch>`) when a selected dependency head is `failing` (red with no running check runs, including failed commit statuses as well as check runs), `held` (open non-draft repository PR carries the `needs-agent` label with green CI, or nothing reported at sweep), or `stalled` (at sweep only, open non-draft repository PR neither failing nor held open at least 7 days). Reaches the subscribed integrator through the same event log, transport and activation path as red-main checks. |
 | Canonical CI | Conditional requests for the CI status of remote canonical main's head commit, at the same moments | When that commit's CI completes red, produce `runner.main_failing` once for that commit and wake the integrator. |
 
@@ -111,8 +111,9 @@ failure delivery service.
 
 On a project that opted in to automatic review, the same conditional reads
 cover the repository's open pull requests, every page, with a credential
-scoped to that read, when a GitHub change names a pull request of the
-repository and at the sweep. Where the pages and their validators are kept is
+scoped to that read, at every round of the runner service (Awaited reads),
+when a GitHub change names a pull request of the repository and at the
+sweep. Where the pages and their validators are kept is
 owned by `project/instrukt/spec/feature/runner/pull-request-review`
 (Observation validators). An owed head produces `runner.review_needed`
 for the procedure subscribed to it; which heads are owed, how a request is
@@ -155,11 +156,49 @@ dependency-update branch, a company home's knowledge-proposal head not yet
 opened — is read once when it is found, in a long-lived service and across
 bounded ticks alike, because the runner records the head it last read for
 each such subject (`project/instrukt/spec/domain/runner`, Change notices and
-the sweep). Its later changes arrive as events. A read a round could not
+the sweep). Its later changes arrive as events, and the ones a next step
+waits for are also asked about (Awaited reads). A read a round could not
 finish stays owed to a later round of the same runner process, after any
 wait the outside gate set. A Git-found subject whose head is not yet recorded
 is read again by any later round. An owed read lost when its process ends is
 caught by the next sweep.
+
+#### Awaited reads
+
+At every round, about once a minute, the runner service also asks GitHub for
+what a next step is waiting for, whether or not GitHub's events can arrive
+here. It asks about these three subjects and no others:
+
+| Awaited | Asked about while | Until at most |
+| --- | --- | --- |
+| The active candidate's CI | It has no result (`project/instrukt/spec/feature/workflow/integration-gate`, Candidate and verification) and only an answer from GitHub can give it one, its review status included | Six hours after the runner first read that commit, the longest a job on a GitHub-hosted runner may run ([limits](https://docs.github.com/en/actions/reference/limits)) |
+| Remote canonical main's CI | Its head commit has no CI result: checks are unfinished, or none has reported | One hour after the runner first read that commit |
+| The open pull-request listing | The project observes it here: for automatic review, or because a selected dependency-update branch exists | No end; it is one request per 100 open pull requests |
+
+A candidate still without a result after its six hours most likely waits for
+a required check that never starts. From then on it is read only when a
+GitHub change names it and at the sweep. `instrukt events status` names every
+candidate that waits for a result: the commit, since when it waits, and how
+often it is still asked about.
+
+An awaited read costs nothing while nothing changes, and gives way to all
+other work:
+
+- It is the source's ordinary conditional read. A subject that a notice
+  names, that Git observation found new, or that is still owed in the same
+  round is read once, so an event makes it earlier and never adds a read.
+- It steps back first. Once GitHub asks any source of the same repository
+  owner to wait, or an answer says that a fifth or less of the allowance
+  remains, no awaited read of that owner's repositories is made until the
+  moment GitHub named. Reads that are owed, and everything a person asked
+  for, continue under their own waits.
+- It is never owed. One that failed is asked again by the next round that
+  still awaits its subject. One that GitHub refused is left to the next
+  sweep, because only a repair can change the answer.
+- It belongs to the runner service. GitHub's validators hold for the
+  credential they were answered to, and a `tick` process starts without one,
+  so each of its reads would be charged. A `tick` leaves awaited subjects to
+  the notices, its Git observation and the sweep.
 
 A sweep is the safety net for a missed delivery
 (`sdlc/policy/outside-call-cost`). It runs when the runner service starts and
@@ -168,12 +207,15 @@ state of every active subject of every source, so it depends on no delivery
 guarantee: a missed event is caught by the next sweep. The cadence is the
 installation's `runner.sweep`
 (`project/instrukt/spec/feature/configuration/layered-configuration`); an
-installation without an ingress declares a shorter one and learns GitHub's
-changes from the sweep alone. Between sweeps a round reads GitHub for these
-sources only for what a notice named or Git observation found new. A project
-whose GitHub changes cannot arrive here — it declares no GitHub source, or
-this computer's event platform does not run — learns them at the sweep, and
-`instrukt events status` names it. Watched upstream refs and remote main are
+installation without an ingress may declare a shorter one. Between sweeps a
+round reads GitHub for these sources only for what a notice named, what Git
+observation found new and what is awaited. A project whose GitHub changes
+cannot arrive here — it declares no GitHub source, or this computer's event
+platform does not run — learns them only by asking: the awaited subjects at
+the next round of the runner service, and everything else, such as an edited
+issue or a review comment, at the sweep. `instrukt events status` names each
+such project in a sentence a person understands, with the reason and how long
+a change of either kind can take to be noticed. Watched upstream refs and remote main are
 observed with Git on each tick and consume no API quota.
 
 An event's read and the sweep cover only active subjects: a waiting integrate
@@ -186,8 +228,8 @@ source wait, and API requests reuse the previous ETag. Where GitHub sends
 
 A round asks GitHub for a project's App credentials and automatic-review
 readiness only when it owes that project a GitHub read or write: a notice, a
-subject Git observation found new, a read left owed, a write owed by
-instrukt's own record, or the sweep. A round that owes nothing makes no
+subject Git observation found new, a read left owed, an awaited read, a write
+owed by instrukt's own record, or the sweep. A round that owes nothing makes no
 GitHub call, credential issuance included, whether the runner is a
 long-lived service or a `tick` process
 (`project/instrukt/spec/feature/work/github-apps`, Installation credentials).
@@ -200,9 +242,9 @@ other than `304 Not Modified`:
 
 | Source | While nothing changes | Per change | At a sweep, and growth |
 | --- | --- | --- | --- |
-| Candidate CI | no call | the candidate's status and check-run pages, one canonical branch read, every page of active rules for that branch and one lookup per distinct App needed to verify a required status's source | the same reads for the one active candidate, with branch requirements and each needed App read once per round |
-| Canonical CI | no call | status pages and *p* check-run pages for the canonical head | the same reads for that one commit |
-| Dependency-update observation | no call | status pages and *p* check-run pages for the named dependency-update head, plus the shared conditional open pull-request listing (1 request per 100 open PRs, shared with automatic review when enabled and skipped when no selected dependency branch exists) | the same reads for each selected dependency-update head (linear in their number) plus one shared conditional open pull-request listing (ceil(open PRs / 100)) |
+| Candidate CI | no call once it has its result; while awaited, the reads of its next column each round, uncharged | the candidate's status and check-run pages, one canonical branch read, every page of active rules for that branch and one lookup per distinct App needed to verify a required status's source | the same reads for the one active candidate, with branch requirements and each needed App read once per round |
+| Canonical CI | no call once its checks have finished; while awaited, the reads of its next column each round, uncharged | status pages and *p* check-run pages for the canonical head | the same reads for that one commit |
+| Dependency-update observation | the shared open pull-request listing each round, uncharged | status pages and *p* check-run pages for the named dependency-update head, plus the shared conditional open pull-request listing (1 request per 100 open PRs, shared with automatic review when enabled and skipped when no selected dependency branch exists) | the same reads for each selected dependency-update head (linear in their number) plus one shared conditional open pull-request listing (ceil(open PRs / 100)) |
 | Automatic review's open pull requests | no call | as `project/instrukt/spec/feature/runner/pull-request-review` (Observation) states | as there |
 | Todo reflection | no call | as `project/instrukt/spec/feature/work/github-record` (Reading GitHub) states | as there |
 
@@ -210,6 +252,13 @@ Reading the canonical branch's rules requires repository metadata read
 access on the CI observation credential. The candidate's status listing
 identifies each reporter. A source restriction that a check run already
 satisfies needs no App lookup. Cached reevaluation makes no outside call.
+
+GitHub does not charge an authorized conditional request it answers `304`
+([conditional requests](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests-if-appropriate)).
+A validator holds for the credential it was answered to, so the first read of
+each subject after a credential is renewed is charged, unchanged or not. At a
+round between sweeps that concerns the awaited subjects alone: once an hour,
+each of their pages.
 
 A round that reads also spends one credential issuance when its process
 holds no live credential (`project/instrukt/spec/feature/work/github-apps`,
@@ -360,6 +409,17 @@ When the remote branch advances to a newer unmerged commit
 Then their integrator receives the updated state event for that newer revision
 But while the remote branch is absent or points to a commit already contained in remote canonical main, no runner.branch_submitted event is emitted
 And deleting and later recreating the branch with a new unmerged commit wakes the integrator again
+```
+
+### UC-EA10: A developer's integrator learns an awaited result within minutes without GitHub sending it
+
+```gherkin
+Given a developer's project whose GitHub changes cannot reach their runner service
+And their integrator subscribes to the completion of a candidate's CI
+When rounds pass in which the candidate's CI is still running
+Then the runner asks about it without a call that GitHub charges
+When the candidate's CI completes on GitHub
+Then their integrator receives the completed result at the next round without waiting for the next sweep
 ```
 
 ## Known caveats
