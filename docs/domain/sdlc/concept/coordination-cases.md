@@ -49,6 +49,9 @@ applies, and a condition that has cleared opens none.
 | `runner.attention.main_advanced` | `NC-51` |
 | `runner.attention.attempts_failing` | `NC-40`, `NC-08` |
 | `runner.attention.raised` | `NC-44-a` to `NC-44-e`, `NC-45`, `NC-46`, `NC-47` |
+<!-- planned:coordinate-ad-hoc-turn-endings -->
+| `runner.attention.adhoc_turn_ended` | `NC-53`, `NC-34`, `NC-36` |
+<!-- /planned:coordinate-ad-hoc-turn-endings -->
 | An origin's message about a return | `NC-48` |
 | A technical coordinator's question | `NC-49` |
 | A person's message in the coordinator's thread | `NC-30`, `NC-32`, `NC-33`, `NC-35` |
@@ -747,6 +750,48 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
   `NC-46`; a reason that names no readable evidence is `NC-15-b`.
 - **Stop and settlement:** settles on the corrected statement, or on reading
   that it matches; the next wake reads it again.
+
+<!-- planned:coordinate-ad-hoc-turn-endings -->
+##### NC-53 — An ad hoc turn ended
+
+- **Evidence available:** the `runner.attention.adhoc_turn_ended` event
+  (`project`, `computer`, optional `environment` and `computer_name`,
+  `session`, `turn`), the live thread read through `runtime.read_thread`
+  (passing `environment` for a linked computer, retaining its returned direct
+  thread link), and current repository, worktree-submission, review, or
+  pull-request state.
+- **Ownership:** the original ad hoc agent owns technical execution and
+  submission, the independent reviewer owns review verdicts, the standing
+  integrator owns merging into `main`, and Human owns product intent, explicit
+  stops, and human-lane decisions (`general/policy/human-contract`). The
+  Coordinator judges only continuity: whether anything remains stranded,
+  whether a wait is legitimate, whether a specific follow-up reminder is owed,
+  whether the original responsible agent should be woken, or whether Human
+  should be informed.
+- **Coordinator:** read the thread and current work evidence before deciding.
+  - Ordinary healthy completion with nothing outstanding -> `NC-36` (no action,
+    no report).
+  - Ongoing human collaboration, explicit human stop, or a healthy wait whose
+    downstream event will wake its owner -> `NC-34` / `NC-36` (leave untouched).
+  - Legitimate wait whose later state change would otherwise go unnoticed (for
+    example, temporary connectivity loss during a handoff or waiting for an
+    external merge/check to confirm closure) -> set or adjust one specific
+    one-shot follow-up reminder through `runtime.schedule_check` bound to this
+    thread; on each reminder wake recheck current live evidence before acting
+    and delete the reminder once settled.
+  - Stranded handoff, failed submission, or missed post-delivery update where
+    current evidence shows the original responsible agent owns the next move ->
+    wake that session once by address through `runtime.message_peer` (with
+    `environment` on linked computers) without doing its technical execution,
+    review, or integration.
+  - Human decision or human-facing update owed -> post concisely in this thread
+    naming the work, explaining what needs attention, and citing the direct T3
+    thread link returned by the thread read (including on linked computers).
+- **Stop and settlement:** settles on finding nothing owed, on waking the
+  responsible agent with evidence of uptake or deliberate waiting, on informing
+  Human, or on clearing any scheduled follow-up once live evidence confirms
+  completion or closure.
+<!-- /planned:coordinate-ad-hoc-turn-endings -->
 
 #### Responsibility 7 — Converging work and origin routing
 

@@ -1084,6 +1084,7 @@ the developer was notified. Key: `(project, todo_id)`. Columns: `project`,
 set for).
 
 
+<!-- planned-change:coordinate-ad-hoc-turn-endings -->
 **`wakeups`** — one row: `last_at`, the last wake-up, and `last_sweep_at`
 (added in schema migration 55; nullable RFC 3339 UTC timestamp of this
 computer's last completed GitHub source sweep, `NULL` before any sweep
@@ -1094,6 +1095,23 @@ SHA-256 digest of each role's effective choices as the last wake-up read them,
 `NULL` before any were recorded;
 `project/instrukt/spec/feature/configuration/agent-selection`, A change of a
 role's choices).
+<!-- change:coordinate-ad-hoc-turn-endings -->
+**`wakeups`** — one row: `last_at`, the last wake-up, `last_sweep_at`
+(added in schema migration 55; nullable RFC 3339 UTC timestamp of this
+computer's last completed GitHub source sweep, `NULL` before any sweep
+completes; `project/instrukt/spec/domain/runner`, Change notices and the
+sweep), `role_choices` (added in schema migration 71;
+nullable JSON object holding, for ordinary starts and each company home, one
+SHA-256 digest of each role's effective choices as the last wake-up read them,
+`NULL` before any were recorded;
+`project/instrukt/spec/feature/configuration/agent-selection`, A change of a
+role's choices), and `adhoc_turns_at` (added in schema migration 81; nullable
+RFC 3339 UTC timestamp marking the ad hoc turn-ending coverage floor on this
+computer, initialized on first observation so historical turns pre-dating
+activation do not fire on later metadata updates and advanced only once
+observed ad hoc turn endings have been confirmed by their project's home
+computer; `project/instrukt/spec/feature/runner/fleet-attention`).
+<!-- /planned-change:coordinate-ad-hoc-turn-endings -->
 
 
 **`outside_call_counts`** — runner-owned authoritative per-home outside-call
