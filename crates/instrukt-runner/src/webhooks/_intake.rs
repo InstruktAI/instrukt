@@ -501,7 +501,12 @@ pub(crate) fn status(
         .into_iter()
         .map(|found| json!({"home": found.home, "source": found.domain, "cause": found.cause}))
         .collect();
-    let (refused, others) = _refusals::read(&RunnerState::new(home))?;
+    let (refused, others) = match _refusals::read(&RunnerState::new(home)) {
+        Ok((refused, others)) => (json!(refused), json!(others)),
+        // The status says so of the database itself.
+        Err(error) if error.of_another_version() => (Value::Null, Value::Null),
+        Err(error) => return Err(error),
+    };
     Ok(json!({
         "waiting": waiting,
         "oldest_waiting_since": oldest.map(|oldest| oldest.to_string()),

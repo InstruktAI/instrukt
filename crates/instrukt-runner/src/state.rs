@@ -61,6 +61,21 @@ impl From<StoreError> for StateError {
     }
 }
 
+impl StateError {
+    /// Whether the database is at another build's schema version, which a
+    /// diagnosis reports instead of failing on.
+    pub(crate) fn of_another_version(&self) -> bool {
+        matches!(
+            self,
+            Self::Db(
+                StateDbError::Newer { .. }
+                    | StateDbError::Older { .. }
+                    | StateDbError::Behind { .. }
+            )
+        )
+    }
+}
+
 /// One home's runner state.
 #[derive(Debug, Clone)]
 pub struct RunnerState {

@@ -321,6 +321,22 @@ fn a_delivery_waits_while_its_source_has_an_unresolved_secret() {
     assert_eq!(waiting(&nats), 0);
 }
 
+/// As between updating the program and `instrukt install`.
+#[test]
+fn status_shows_what_waits_while_the_state_database_is_not_migrated_yet() {
+    let (computer, _nats, receiver) = setup();
+    receiver.stores_signed(NATIVE, BODY, SECRET);
+    let db = computer.db();
+    let current: u32 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    db.pragma_update(None, "user_version", current - 1).unwrap();
+    let shown = status(&computer);
+    assert!(shown["state_database"].is_object());
+    assert_eq!(shown["webhooks"]["waiting"], 1);
+    assert!(shown["webhooks"]["refused"].is_null());
+}
+
 #[test]
 fn unresolved_signing_reference_has_a_redacted_config_validation_diagnostic() {
     let computer = Computer::new();
