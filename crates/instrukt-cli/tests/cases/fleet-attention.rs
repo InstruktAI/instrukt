@@ -446,3 +446,460 @@ fn a_raise_uses_the_checkout_and_requires_all_its_todos_to_be_active() {
         ]
     );
 }
+
+fn adhoc_events(project: &Tracked) -> Vec<EventEnvelope> {
+    attention(project)
+        .into_iter()
+        .filter(|e| matches!(typed(e), Event::AttentionAdhocTurnEnded { .. }))
+        .collect()
+}
+
+struct AdhocTurnFields {
+    project: ProjectSlug,
+    computer: instrukt_core::machine::MachineId,
+    environment: Option<String>,
+    computer_name: Option<String>,
+    session: SessionRef,
+    turn: instrukt_core::ids::RunId,
+}
+
+fn adhoc_turn_fields(envelope: &EventEnvelope) -> AdhocTurnFields {
+    match typed(envelope) {
+        Event::AttentionAdhocTurnEnded {
+            project,
+            computer,
+            environment,
+            computer_name,
+            session,
+            turn,
+        } => Some(AdhocTurnFields {
+            project,
+            computer,
+            environment,
+            computer_name,
+            session,
+            turn,
+        }),
+        _ => None,
+    }
+    .unwrap()
+}
+
+fn start_ad_hoc_thread(project: &Tracked, title: &str, prompt: &str) -> String {
+    let start = project
+        .env
+        .command(std::path::Path::new("t3"), project.repo.path())
+        .args([
+            "thread",
+            "start",
+            "--title",
+            title,
+            "--",
+            project.repo.path().to_str().unwrap(),
+            prompt,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        start.status.success(),
+        "t3 thread start failed: {}",
+        String::from_utf8_lossy(&start.stderr)
+    );
+    String::from_utf8(start.stdout).unwrap().trim().to_owned()
+}
+
+struct ServiceProcess(std::process::Child);
+
+impl ServiceProcess {
+    fn start(project: &Tracked) -> Self {
+        Self(
+            project
+                .env
+                .instrukt_process(&project.env.path(""))
+                .arg("run")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    }
+
+    fn stop(mut self) {
+        if self.0.try_wait().unwrap().is_none() {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for ServiceProcess {
+    fn drop(&mut self) {
+        if self.0.try_wait().unwrap().is_none() {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
+}
+
+fn set_runner_setting(project: &Tracked, key: &str, value: serde_yaml_ng::Value) {
+    let path = project.env.instrukt_home().join("instrukt.yaml");
+    let mut global: serde_yaml_ng::Mapping =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let runner = global
+        .get_mut("runner")
+        .and_then(serde_yaml_ng::Value::as_mapping_mut)
+        .unwrap();
+    runner.insert(key.into(), value);
+    instrukt_core::fsx::write(&path, serde_yaml_ng::to_string(&global).unwrap().as_bytes())
+        .unwrap();
+}
+
+// spec: project/instrukt/spec/feature/runner/fleet-attention UC-FA2
+#[test]
+fn an_eligible_ad_hoc_turn_ending_wakes_the_home_coordinator_once_across_local_and_linked_sessions()
+{
+    assert_local_ad_hoc_turn_endings();
+    assert_linked_build_computer_ad_hoc_turn_endings();
+}
+
+fn assert_local_ad_hoc_turn_endings() {
+    use crate::common::clock::OperatorClock;
+    use crate::common::wait_until;
+    use std::time::Duration;
+
+    let mut project = attended();
+    let _clock = OperatorClock::on(&mut project.env, "2026-11-06T10:05:00Z");
+
+    // Pre-cutover historical ad hoc thread finished long before the watch starts.
+    let historical = start_ad_hoc_thread(&project, "Old exploration", "Look at old logs.");
+    project
+        .rt
+        .fake()
+        .finish_turn(&historical, "completed", "2026-11-06T09:00:00Z");
+
+    let _service = ServiceProcess::start(&project);
+    wait_until("watch synchronizes", Duration::from_secs(30), || {
+        project.rt.fake().watched()
+    });
+    // Wait for initial cutover to be recorded on startup.
+    wait_until("cutover recorded", Duration::from_secs(30), || {
+        let home = Home::at_user_home(project.env.home().to_path_buf());
+        instrukt_runner::ticks::adhoc_turns_at(&instrukt_runner::state::RunnerState::new(&home))
+            .ok()
+            .flatten()
+            .is_some()
+    });
+
+    // Metadata update on pre-cutover historical thread must emit nothing.
+    project.rt.fake().change(
+        &historical,
+        "title",
+        serde_json::json!("Renamed old thread"),
+    );
+    project.rt.fake().announce_change(&historical);
+
+    // Delegated children (both local subagent lineage and remote delegatedFrom) must emit nothing.
+    let local_child = start_ad_hoc_thread(&project, "Local child", "Run a check.");
+    project.rt.fake().change(
+        &local_child,
+        "lineage",
+        serde_json::json!({"relationshipToParent": "subagent"}),
+    );
+    project
+        .rt
+        .fake()
+        .finish_turn(&local_child, "completed", "2026-11-06T10:06:00Z");
+
+    let remote_child = start_ad_hoc_thread(&project, "Remote child", "Run a remote check.");
+    project.rt.fake().change(
+        &remote_child,
+        "delegatedFrom",
+        serde_json::json!({"threadId": "parent-thread-1", "environmentId": "env-home"}),
+    );
+    project
+        .rt
+        .fake()
+        .finish_turn(&remote_child, "completed", "2026-11-06T10:06:01Z");
+
+    // Genuine ad hoc thread finishes a healthy turn with zero active todos.
+    let adhoc = start_ad_hoc_thread(&project, "Ad hoc task", "Check the parser.");
+    let first_run_id = project.rt.fake().latest_run_id(&adhoc);
+    project
+        .rt
+        .fake()
+        .finish_turn(&adhoc, "completed", "2026-11-06T10:06:05Z");
+
+    wait_until(
+        "ad hoc turn delivered to standing coordinator",
+        Duration::from_secs(30),
+        || {
+            let events = adhoc_events(&project);
+            events.len() == 1
+                && deliveries(&project)
+                    .iter()
+                    .any(|(id, _)| id == &events[0].id)
+        },
+    );
+
+    let events = adhoc_events(&project);
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(
+        event.subject,
+        EventRef::new(ReferenceKind::Session, &format!("t3:{adhoc}")).unwrap()
+    );
+    let fields = adhoc_turn_fields(event);
+    let expected_computer =
+        instrukt_core::machine::machine_id(&Home::at_user_home(project.env.home().to_path_buf()))
+            .unwrap();
+    assert_eq!(fields.project, ProjectSlug::parse("demo").unwrap());
+    assert_eq!(fields.computer, expected_computer);
+    assert!(fields.environment.is_some());
+    assert!(fields.computer_name.is_some());
+    assert_eq!(
+        fields.session,
+        SessionRef::parse(&format!("t3:{adhoc}")).unwrap()
+    );
+    assert_eq!(fields.turn.as_str(), first_run_id);
+
+    // Zero active todos: no attention episode opened.
+    let open_episodes: i64 = db(&project)
+        .query_row("SELECT COUNT(*) FROM attention_episodes", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(open_episodes, 0);
+
+    // Post-turn metadata update on the already-ended ad hoc thread must not emit a second event.
+    project
+        .rt
+        .fake()
+        .change(&adhoc, "title", serde_json::json!("Ad hoc task (renamed)"));
+    project.rt.fake().announce_change(&adhoc);
+
+    // The standing coordinator's own session completing a turn must never trigger recursion.
+    let coordinator_target = deliveries(&project)
+        .into_iter()
+        .find(|(id, _)| id == &event.id)
+        .unwrap()
+        .1;
+    let coordinator_native = coordinator_target
+        .strip_prefix("t3:")
+        .unwrap_or(&coordinator_target);
+    project
+        .rt
+        .fake()
+        .finish_turn(coordinator_native, "completed", "2026-11-06T10:06:10Z");
+
+    // An interrupted turn on the ad hoc thread ran and ended, so it emits once too.
+    project.rt.fake().record_run(
+        &adhoc,
+        "run-interrupted",
+        "interrupted",
+        "2026-11-06T10:06:12Z",
+        Some("2026-11-06T10:06:13Z"),
+    );
+
+    // A subsequent failed turn on the ad hoc thread emits one more occurrence (proving
+    // earlier ignored updates were processed by the stream without emitting).
+    project.rt.fake().record_run(
+        &adhoc,
+        "run-failed-2",
+        "failed",
+        "2026-11-06T10:06:15Z",
+        Some("2026-11-06T10:06:16Z"),
+    );
+    wait_until(
+        "interrupted and failed ad hoc turns recorded",
+        Duration::from_secs(30),
+        || adhoc_events(&project).len() == 3,
+    );
+
+    let all = adhoc_events(&project);
+    assert_eq!(all.len(), 3);
+    let turns: Vec<String> = all
+        .iter()
+        .map(|envelope| adhoc_turn_fields(envelope).turn.as_str().to_owned())
+        .collect();
+    assert_eq!(
+        turns,
+        vec![
+            first_run_id,
+            "run-interrupted".into(),
+            "run-failed-2".into()
+        ]
+    );
+}
+
+fn assert_linked_build_computer_ad_hoc_turn_endings() {
+    use crate::common::clock::OperatorClock;
+    use crate::common::nats::NatsServer;
+    use crate::common::t3_readiness::_links;
+    use crate::common::wait_until;
+    use instrukt_core::machine::MachineId;
+    use instrukt_runner::interfaces::PeerMessage;
+    use instrukt_runner::transport::peers::Peers;
+    use std::time::Duration;
+
+    const HOME_ID: &str = "aaaaaaaaaaaaaaaa";
+    const LAPTOP_ID: &str = "bbbbbbbbbbbbbbbb";
+    const ASKER_ID: &str = "cccccccccccccccc";
+
+    let cluster = NatsServer::shared_by(&[HOME_ID, LAPTOP_ID, ASKER_ID]);
+    let home_local = NatsServer::new();
+    let laptop_local = NatsServer::new();
+    let mut home = Tracked::without_nats(true);
+    let mut laptop = Tracked::without_nats(false);
+
+    // Publish the standing fleet-attention coordinator on home (and pull it onto laptop).
+    home.repo.write(
+        PROCEDURE,
+        &documented::snippet(
+            "procedure",
+            "Attend",
+            "Attend to the project's fleet.",
+            "role: attender\nsubscription_home: project\nsubscriptions:\n  - runner.attention.*\n",
+            &[],
+            "Read the current record and attend to the condition.\n",
+        ),
+    );
+    home.repo.commit("docs: attend to the fleet");
+    home.repo.git(["push", "--quiet", "origin", "main"]);
+    documented::sync(&home.env, &home.repo);
+    if !home.repo.git(["status", "--porcelain"]).is_empty() {
+        home.repo
+            .commit("fixture: include generated publication files");
+        home.repo.git(["push", "--quiet", "origin", "main"]);
+    }
+
+    let origin = home.repo.git(["remote", "get-url", "origin"]);
+    laptop
+        .repo
+        .git(["remote", "set-url", "origin", origin.trim()]);
+    laptop.repo.git(["fetch", "-q", "origin"]);
+    laptop.repo.git(["reset", "-q", "--hard", "origin/main"]);
+    documented::sync(&laptop.env, &laptop.repo);
+
+    let wire_nats = |env: &crate::common::TestEnv, local: &NatsServer, id: &str| {
+        let state_dir = env.instrukt_home().join("state");
+        instrukt_core::fsx::create_dir_all(&state_dir).unwrap();
+        instrukt_core::fsx::write(state_dir.join("machine-id"), format!("{id}\n").as_bytes())
+            .unwrap();
+        if let Some(seed) = cluster.seed(id) {
+            let h = Home::at_user_home(env.home().into());
+            instrukt_core::config::set_secret(&h, "INSTRUKT_NATS_SEED", seed).unwrap();
+        }
+        let path = env.instrukt_home().join("instrukt.yaml");
+        let mut global = std::fs::read_to_string(&path).unwrap();
+        global.push_str(&local.declaration(env, Some(&cluster)));
+        std::fs::write(path, global).unwrap();
+    };
+    wire_nats(&home.env, &home_local, HOME_ID);
+    wire_nats(&laptop.env, &laptop_local, LAPTOP_ID);
+    set_runner_setting(&home, "max_active_todos", 1.into());
+    set_runner_setting(&laptop, "build_computer", true.into());
+    let laptop_global = laptop.env.instrukt_home().join("instrukt.yaml");
+    let mut laptop_cfg: serde_yaml_ng::Mapping =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&laptop_global).unwrap()).unwrap();
+    laptop_cfg.remove("llm");
+    instrukt_core::fsx::write(
+        &laptop_global,
+        serde_yaml_ng::to_string(&laptop_cfg).unwrap().as_bytes(),
+    )
+    .unwrap();
+    let mut home_clock = OperatorClock::on(&mut home.env, "2026-11-06T10:05:00Z");
+    let mut laptop_clock = OperatorClock::on(&mut laptop.env, "2026-11-06T10:05:00Z");
+    _links::link(&home.env, &laptop.env);
+
+    let wait_peer_ready = |id: &str| {
+        let asker = Peers::new(
+            cluster.client_of(ASKER_ID),
+            MachineId::parse(ASKER_ID).unwrap(),
+        );
+        let target = MachineId::parse(id).unwrap();
+        let reach = serde_json::to_vec(&PeerMessage::Reach).unwrap();
+        wait_until("peer listens", Duration::from_secs(30), || {
+            asker
+                .ask(&target, reach.clone(), Duration::from_secs(1))
+                .is_ok()
+        });
+    };
+
+    let home_runner = ServiceProcess::start(&home);
+    let _laptop_runner = ServiceProcess::start(&laptop);
+    wait_peer_ready(HOME_ID);
+    wait_peer_ready(LAPTOP_ID);
+    wait_until("laptop watch synchronizes", Duration::from_secs(30), || {
+        laptop.rt.fake().watched()
+    });
+    wait_until("laptop cutover recorded", Duration::from_secs(30), || {
+        let laptop_home = Home::at_user_home(laptop.env.home().to_path_buf());
+        instrukt_runner::ticks::adhoc_turns_at(&instrukt_runner::state::RunnerState::new(
+            &laptop_home,
+        ))
+        .ok()
+        .flatten()
+        .is_some()
+    });
+
+    // Place a home-owned todo on the build computer: `first` fills home's 1 slot,
+    // so `hosted-on-laptop` is placed on the build computer.
+    change(&home, "first");
+    change(&home, "hosted-on-laptop");
+    home_clock.advance(2);
+    wait_until(
+        "hosted todo starts on laptop",
+        Duration::from_secs(30),
+        || !laptop.rt.fake().threads().is_empty(),
+    );
+    let hosted_thread = laptop.rt.fake().threads().remove(0);
+
+    // Finish a turn on the home-owned hosted todo thread on laptop -> MUST NOT emit adhoc_turn_ended.
+    laptop
+        .rt
+        .fake()
+        .finish_turn(&hosted_thread, "completed", "2026-11-06T10:08:00Z");
+
+    // Stop home runner to simulate home outage while laptop stays up.
+    home_runner.stop();
+
+    // Start and complete an independent ad hoc thread on laptop while home is offline.
+    let adhoc = start_ad_hoc_thread(&laptop, "Build-box exploration", "Profile the build.");
+    let adhoc_run = laptop.rt.fake().latest_run_id(&adhoc);
+    laptop
+        .rt
+        .fake()
+        .finish_turn(&adhoc, "completed", "2026-11-06T10:08:05Z");
+
+    // Laptop itself never emits local adhoc_turn_ended events for a project homed at home.
+    assert!(adhoc_events(&laptop).is_empty());
+
+    // Bring home back online; advance laptop clock so its runner wakes and retries its pending observation.
+    let _home_runner_again = ServiceProcess::start(&home);
+    wait_peer_ready(HOME_ID);
+    laptop_clock.advance(2);
+    wait_until(
+        "home receives build-computer ad hoc turn ending after outage",
+        Duration::from_secs(30),
+        || {
+            let events = adhoc_events(&home);
+            events.len() == 1 && deliveries(&home).iter().any(|(id, _)| id == &events[0].id)
+        },
+    );
+
+    let events = adhoc_events(&home);
+    assert_eq!(events.len(), 1);
+    let fields = adhoc_turn_fields(&events[0]);
+    assert_eq!(fields.project, ProjectSlug::parse("demo").unwrap());
+    assert_eq!(fields.computer, MachineId::parse(LAPTOP_ID).unwrap());
+    assert!(fields.environment.is_some());
+    assert!(fields.computer_name.is_some());
+    assert_eq!(
+        fields.session,
+        SessionRef::parse(&format!("t3:{adhoc}")).unwrap()
+    );
+    assert_eq!(fields.turn.as_str(), adhoc_run);
+    // Hosted todo thread never produced any event; laptop itself never activated.
+    assert!(adhoc_events(&laptop).is_empty());
+    assert!(deliveries(&laptop).is_empty());
+}

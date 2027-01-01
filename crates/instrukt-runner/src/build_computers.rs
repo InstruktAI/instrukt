@@ -19,8 +19,9 @@ use sha2::{Digest as _, Sha256};
 
 use crate::computer_fleet::{self, LastSeen, Unopened};
 use crate::interfaces::{
-    ChosenComputer, HostReply, HostedTodo, Introduction, ListStanding, Offer, OpenOffer,
-    PeerMessage, Placements, ProjectRef, TodoPlacement, WorkInterfaceError,
+    AdhocTurnNotice, AdhocTurnReply, ChosenComputer, HostReply, HostedTodo, Introduction,
+    ListStanding, Offer, OpenOffer, PeerMessage, Placements, ProjectRef, TodoPlacement,
+    WorkInterfaceError,
 };
 use crate::runtime::{RuntimeAdapter, SessionPlace};
 use crate::sessions::SessionsError;
@@ -40,6 +41,35 @@ const PROOF_WAIT: Duration = Duration::from_secs(15);
 
 /// How long a computer may take to introduce itself.
 const INTRODUCTION_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a project home computer may take to classify and record a
+/// forwarded ad hoc turn ending.
+const ADHOC_TURN_WAIT: Duration = Duration::from_secs(10);
+
+/// Forwards an observed ad hoc turn ending to the project's home computer over
+/// the vouched peer channel. Returns `Ok(None)` when the home computer did not
+/// answer within the timeout so the caller retains the observation for retry.
+pub(crate) fn report_adhoc_turn(
+    home: &Home,
+    now: Timestamp,
+    keeper: &MachineId,
+    notice: &AdhocTurnNotice,
+) -> Result<Option<AdhocTurnReply>, String> {
+    takes_part(home)?;
+    let computers = BuildComputers::new(home, true, now);
+    let Some((peers, others)) = computers.join()? else {
+        return Ok(None);
+    };
+    let computers = BuildComputers {
+        fleet: OnceCell::from(Some((peers, others))),
+        ..computers
+    };
+    Ok(computers.ask(
+        keeper,
+        &PeerMessage::AdhocTurnEnded(notice.clone()),
+        ADHOC_TURN_WAIT,
+    ))
+}
 
 /// The developer's other computers seen lately, each with what it says of
 /// itself; `None` for one that does not answer.

@@ -1038,7 +1038,8 @@ mod tests {
         drop(StateDb::open(home).unwrap());
         let db = rusqlite::Connection::open(home.state_db_file()).unwrap();
         db.execute_batch(
-            "DROP TABLE customer_channels;
+            "ALTER TABLE wakeups DROP COLUMN adhoc_turns_at;
+             DROP TABLE customer_channels;
              DROP TABLE channel_agents;
              DROP TABLE channel_thread_notes;
              ALTER TABLE conversation_turns DROP COLUMN channel;

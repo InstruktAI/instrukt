@@ -12,8 +12,11 @@
 //! conditions only its judgment establishes through [`raise`], within the
 //! selected project.
 
+use instrukt_core::config::{Configuration, Env, HomeOwner, Module, home_owner, module_enabled};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoId, TodoSlug};
+use instrukt_core::machine::MachineId;
+use instrukt_core::publication::PublishedRecord;
 use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
 use jiff::Timestamp;
 
@@ -22,7 +25,10 @@ use crate::events::{
     AppendOutcome, AttentionHoldSource, EmissionContext, Event, EventHomeOwner, EventLogError,
     occurrence_id,
 };
-use crate::interfaces::{FleetRecord, WorkInterfaceError};
+use crate::interfaces::{
+    AdhocTurnNotice, AdhocTurnReply, CompanyPorts, FleetRecord, HistoryScope, RunnerWiring,
+    SessionBindings, WorkInterfaceError,
+};
 use crate::state::{self, RunnerState, StateError};
 
 /// A dispatch hold as one side of a record change carries it.
@@ -414,6 +420,364 @@ pub(crate) fn context(
         project_owner: EventHomeOwner::Unresolved,
         caller_session,
     })
+}
+
+/// Authoritative ownership classification of a runtime session for
+/// `runner.attention.adhoc_turn_ended` (`fleet-attention`).
+///
+/// Classification fails closed: if any required store cannot be read or an
+/// unbound manual standing reservation is in flight for the project or
+/// platform, classification returns [`Self::Pending`] so the caller retries
+/// instead of risking a false-positive wake on a governed session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionOwnership {
+    /// Owned by an instrukt responsibility, runtime binding/generation, todo
+    /// binding/claim/task preparer, execution watch, or company conversation.
+    Governed,
+    /// Ownership cannot be settled yet (for example an unbound manual standing
+    /// reservation is in flight or a required store could not be read).
+    Pending,
+    /// Positively confirmed not governed by any instrukt record on this home.
+    AdHoc,
+}
+
+/// Whether `config` belongs to a company repository (`company_repository: true`).
+pub(crate) fn is_company_repository(config: &Configuration) -> bool {
+    config.company_repository_key().is_some()
+        || config
+            .get(Some("company_repository"), &Env::default())
+            .ok()
+            .and_then(|value| value.as_bool())
+            == Some(true)
+}
+
+/// Positively classifies whether `session` is governed by instrukt on `home`
+/// for `project` (`fleet-attention`). Checks every runner, standing, work, and
+/// company session store and fails closed to [`SessionOwnership::Pending`] on
+/// unreadable state or an unbound manual standing reservation.
+pub(crate) fn classify_session_ownership(
+    home: &Home,
+    state: &RunnerState,
+    project: &ProjectSlug,
+    session: &SessionRef,
+    work: Option<&dyn SessionBindings>,
+    company: Option<&dyn CompanyPorts>,
+    todos_enabled: bool,
+) -> SessionOwnership {
+    let session_text = session.to_string();
+    let project_home = format!("project:{project}");
+    let runner_check = state.read(|conn, path| {
+        let governed: bool = conn
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM runtime_bindings WHERE session = ?1 OR replaced_session = ?1
+                    UNION ALL
+                    SELECT 1 FROM runtime_generations WHERE session = ?1 OR replaced_session = ?1
+                    UNION ALL
+                    SELECT 1 FROM procedure_responsibilities WHERE session = ?1
+                    UNION ALL
+                    SELECT 1 FROM procedure_generations WHERE session = ?1
+                    UNION ALL
+                    SELECT 1 FROM manual_standing_reservations
+                    WHERE session = ?1 OR json_extract(request, '$.observed_session') = ?1
+                    UNION ALL
+                    SELECT 1 FROM executions WHERE session = ?1
+                    UNION ALL
+                    SELECT 1 FROM runtime_inputs WHERE runtime = ?2 AND session = ?3
+                )",
+                params![session_text, session.runtime.as_str(), session.id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(state::sql(path))?;
+        if governed {
+            return Ok(SessionOwnership::Governed);
+        }
+        // An unbound manual standing reservation has no native session id yet
+        // until `bind_manual` runs; defer ambiguous candidates until it binds
+        // or confirms no-start so a fast first turn never wakes as ad hoc.
+        let pending_manual: bool = conn
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM manual_standing_reservations
+                    WHERE session IS NULL
+                      AND retry_allowed = 0
+                      AND no_start_reason IS NULL
+                      AND (home = ?1 OR home = 'platform')
+                )",
+                params![project_home],
+                |row| row.get(0),
+            )
+            .map_err(state::sql(path))?;
+        if pending_manual {
+            return Ok(SessionOwnership::Pending);
+        }
+        Ok(SessionOwnership::AdHoc)
+    });
+    match runner_check {
+        Ok(Some(SessionOwnership::Governed)) => return SessionOwnership::Governed,
+        Ok(Some(SessionOwnership::Pending)) => return SessionOwnership::Pending,
+        Ok(Some(SessionOwnership::AdHoc)) | Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(
+                event = "adhoc_turn_ownership_state_unread",
+                %project,
+                %session,
+                %error
+            );
+            return SessionOwnership::Pending;
+        }
+    }
+
+    match work {
+        Some(bindings) => match bindings.owns_session(session) {
+            Ok(true) => return SessionOwnership::Governed,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(
+                    event = "adhoc_turn_ownership_work_unread",
+                    %project,
+                    %session,
+                    %error
+                );
+                return SessionOwnership::Pending;
+            }
+        },
+        None if todos_enabled => return SessionOwnership::Pending,
+        None => {}
+    }
+
+    if let Some(company) = company {
+        match company.owns_session(home, session) {
+            Ok(true) => return SessionOwnership::Governed,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(
+                    event = "adhoc_turn_ownership_company_unread",
+                    %project,
+                    %session,
+                    %error
+                );
+                return SessionOwnership::Pending;
+            }
+        }
+    }
+
+    SessionOwnership::AdHoc
+}
+
+/// Whether this computer is the authoritative home of `project` for ad hoc
+/// turn-ending attention (`build-computers`, "Taking part"). Uses work's
+/// `project_keeper` when wired so a build computer that is itself the project's
+/// home before its first todo is admitted; returns `Err` when home cannot be
+/// decided yet so the caller retains the turn as `Pending`.
+fn serves_project_as_home(
+    home: &Home,
+    build_computer: bool,
+    project: &ProjectSlug,
+    work: Option<&dyn SessionBindings>,
+) -> Result<bool, String> {
+    use instrukt_core::todo_lists::Keeper;
+    if let Some(bindings) = work {
+        return match bindings.project_keeper(project) {
+            Ok(Keeper::Here) => Ok(true),
+            Ok(Keeper::At(_)) => Ok(false),
+            Err(error) => Err(error.to_string()),
+        };
+    }
+    if !build_computer {
+        return Ok(true);
+    }
+    match instrukt_core::todo_lists::known(home, project).map_err(|e| e.to_string())? {
+        Some(Keeper::Here) => Ok(true),
+        Some(Keeper::At(_)) => Ok(false),
+        None => {
+            if instrukt_core::todo_lists::has_todos(home, project).map_err(|e| e.to_string())? {
+                Ok(true)
+            } else {
+                Err(format!(
+                    "home of `{project}` is undecided without work port"
+                ))
+            }
+        }
+    }
+}
+
+/// Verifies project home authority and session ownership on `home`, then
+/// appends and announces `runner.attention.adhoc_turn_ended` for an eligible
+/// ad hoc turn ending (`fleet-attention`).
+///
+/// `computer` is always the originating computer's verified [`MachineId`]
+/// (this computer's own identity for local observations, or the vouched peer
+/// sender for remote observations).
+pub(crate) fn record_adhoc_turn_ended(
+    home: &Home,
+    computer: MachineId,
+    notice: &AdhocTurnNotice,
+    wiring: &RunnerWiring,
+    now: Timestamp,
+) -> AdhocTurnReply {
+    match home_owner(home) {
+        Ok(HomeOwner::Operator) => {}
+        Ok(HomeOwner::Company(_)) => {
+            return AdhocTurnReply::Refused {
+                reason: "company environments do not emit ad hoc turn-ending attention".into(),
+            };
+        }
+        Err(error) => {
+            tracing::warn!(event = "adhoc_turn_home_owner_unread", %error);
+            return AdhocTurnReply::Pending;
+        }
+    }
+    if let Some(company) = wiring.company.as_deref()
+        && matches!(company.history_scope(home), Ok(HistoryScope::Company(_)))
+    {
+        return AdhocTurnReply::Refused {
+            reason: "company environments do not emit ad hoc turn-ending attention".into(),
+        };
+    }
+    let global = match Configuration::load_global(home) {
+        Ok(config) => config,
+        Err(error) => {
+            tracing::warn!(event = "adhoc_turn_global_config_unread", %error);
+            return AdhocTurnReply::Pending;
+        }
+    };
+    if global.installation_guest().unwrap_or(true) {
+        return AdhocTurnReply::Refused {
+            reason: "company guest environments do not emit ad hoc turn-ending attention".into(),
+        };
+    }
+
+    let published = match PublishedRecord::load(home, &notice.project) {
+        Ok(Some(record)) => record,
+        Ok(None) => {
+            return AdhocTurnReply::Refused {
+                reason: format!(
+                    "project `{}` is not published on this computer",
+                    notice.project
+                ),
+            };
+        }
+        Err(error) => {
+            tracing::warn!(
+                event = "adhoc_turn_published_unread",
+                project = %notice.project,
+                %error
+            );
+            return AdhocTurnReply::Pending;
+        }
+    };
+    let config = match Configuration::load(home, Some(&published.checkout)) {
+        Ok(config) => config,
+        Err(error) => {
+            tracing::warn!(
+                event = "adhoc_turn_project_config_unread",
+                project = %notice.project,
+                %error
+            );
+            return AdhocTurnReply::Pending;
+        }
+    };
+    if is_company_repository(&config) {
+        return AdhocTurnReply::Refused {
+            reason: format!(
+                "company repository `{}` does not emit ad hoc turn-ending attention",
+                notice.project
+            ),
+        };
+    }
+    let build_computer = config.runner_build_computer().unwrap_or(true);
+    match serves_project_as_home(
+        home,
+        build_computer,
+        &notice.project,
+        wiring.work.as_ref().map(|w| w.bindings.as_ref()),
+    ) {
+        Ok(true) => {}
+        Ok(false) => {
+            return AdhocTurnReply::Refused {
+                reason: format!("this computer does not serve `{}` as home", notice.project),
+            };
+        }
+        Err(error) => {
+            tracing::warn!(
+                event = "adhoc_turn_keeper_unread",
+                project = %notice.project,
+                %error
+            );
+            return AdhocTurnReply::Pending;
+        }
+    }
+
+    let todos_enabled = match module_enabled(home, Some(&published.checkout), Module::Todos) {
+        Ok(enabled) => enabled,
+        Err(error) => {
+            tracing::warn!(
+                event = "adhoc_turn_todos_switch_unread",
+                project = %notice.project,
+                %error
+            );
+            return AdhocTurnReply::Pending;
+        }
+    };
+    let state = RunnerState::new(home);
+    match classify_session_ownership(
+        home,
+        &state,
+        &notice.project,
+        &notice.session,
+        wiring.work.as_ref().map(|w| w.bindings.as_ref()),
+        wiring.company.as_deref(),
+        todos_enabled,
+    ) {
+        SessionOwnership::Governed => return AdhocTurnReply::Governed,
+        SessionOwnership::Pending => return AdhocTurnReply::Pending,
+        SessionOwnership::AdHoc => {}
+    }
+
+    let event = Event::AttentionAdhocTurnEnded {
+        project: notice.project.clone(),
+        computer,
+        environment: notice.environment.clone(),
+        computer_name: notice.computer_name.clone(),
+        session: notice.session.clone(),
+        turn: notice.turn.clone(),
+    };
+    let emission = match context(home, now, None) {
+        Ok(emission) => emission,
+        Err(error) => {
+            tracing::warn!(
+                event = "adhoc_turn_emission_context_failed",
+                project = %notice.project,
+                session = %notice.session,
+                %error
+            );
+            return AdhocTurnReply::Pending;
+        }
+    };
+    let outcome = state.write(|tx| -> Result<AppendOutcome, MainAdvancedError> {
+        let runnable = match wiring.work.as_ref() {
+            Some(work) if todos_enabled => work.fleet.runnable_remains(tx, &notice.project)?,
+            _ => false,
+        };
+        Ok(condition(tx, &emission, &event, runnable)?)
+    });
+    match outcome {
+        Ok(AppendOutcome::Appended) => {
+            crate::transport::announce(home, now);
+            AdhocTurnReply::Accepted
+        }
+        Ok(AppendOutcome::AlreadyLogged) => AdhocTurnReply::Duplicate,
+        Err(error) => {
+            tracing::warn!(
+                event = "adhoc_turn_append_failed",
+                project = %notice.project,
+                session = %notice.session,
+                %error
+            );
+            AdhocTurnReply::Pending
+        }
+    }
 }
 
 #[cfg(test)]
@@ -880,5 +1244,440 @@ mod tests {
         );
         assert_eq!(envelope["data"]["raise"], identity.as_str());
         assert!(episode(&home).is_some());
+    }
+
+    #[test]
+    fn session_ownership_excludes_every_governed_table_and_defers_pending_manual_reservations() {
+        let (_dir, home) = home();
+        let state = RunnerState::new(&home);
+        let project = slug("demo");
+        let adhoc = SessionRef::parse("t3:adhoc-session").unwrap();
+
+        // Empty DB with todos disabled: positively ad hoc.
+        assert_eq!(
+            classify_session_ownership(&home, &state, &project, &adhoc, None, None, false),
+            SessionOwnership::AdHoc
+        );
+        // When todos are enabled without a work port: fail closed as Pending.
+        assert_eq!(
+            classify_session_ownership(&home, &state, &project, &adhoc, None, None, true),
+            SessionOwnership::Pending
+        );
+
+        let governed = |name: &str| SessionRef::parse(&format!("t3:{name}")).unwrap();
+
+        state
+            .write(|tx| -> Result<(), StateError> {
+                let path = state::db_path(tx);
+                // 1. runtime_bindings (including accepted=0 pre-acceptance & replaced_session)
+                tx.execute(
+                    "INSERT INTO runtime_bindings (runtime, semantic_key, kind, project, subject, session, checkout, accepted, replaced_session)
+                     VALUES ('t3', 'k:pre', 'todo', 'demo', 'todo-1', 't3:pre-accepted', '/tmp/p', 0, 't3:replaced-binding')",
+                    [],
+                )
+                .map_err(state::sql(&path))?;
+                // 2. runtime_generations
+                tx.execute(
+                    "INSERT INTO runtime_generations (runtime, semantic_key, generation, session, accepted, replaced_session)
+                     VALUES ('t3', 'k:gen', 1, 't3:gen-session', 1, 't3:gen-replaced')",
+                    [],
+                )
+                .map_err(state::sql(&path))?;
+                // 3. procedure_responsibilities
+                tx.execute(
+                    "INSERT INTO procedure_responsibilities (responsibility, procedure, exact_home, generation, semantic_key, checkout, declaration, request, session)
+                     VALUES ('resp-1', 'sdlc/procedure/lifecycle/coordinate', 'project:demo', 1, 'k:coord', '/tmp/p', '{}', '{}', 't3:coordinator')",
+                    [],
+                )
+                .map_err(state::sql(&path))?;
+                // 4. procedure_generations
+                tx.execute(
+                    "INSERT INTO procedure_generations (responsibility, generation, semantic_key, session, declaration, request, terminal)
+                     VALUES ('resp-1', 0, 'k:coord:0', 't3:old-coordinator', '{}', '{}', 'rolled')",
+                    [],
+                )
+                .map_err(state::sql(&path))?;
+                // 5. manual_standing_reservations (bound & observed_session)
+                tx.execute(
+                    "INSERT INTO manual_standing_reservations (responsibility, token, caller, home, declaration, request, session)
+                     VALUES ('resp-bound', 'tok-1', 't3:caller', 'project:demo', '{}', '{}', 't3:manual-bound')",
+                    [],
+                )
+                .map_err(state::sql(&path))?;
+                tx.execute(
+                    "INSERT INTO manual_standing_reservations (responsibility, token, caller, home, declaration, request, session, retry_allowed, no_start_reason)
+                     VALUES ('resp-obs', 'tok-2', 't3:caller', 'project:demo', '{}', '{\"observed_session\":\"t3:manual-observed\"}', NULL, 1, 'aborted')",
+                    [],
+                )
+                .map_err(state::sql(&path))?;
+                // 6. executions
+                tx.execute(
+                    "INSERT INTO executions (project, todo_id, role, session, workflow_state, recovery_sent, anomaly_raised)
+                     VALUES ('demo', 'todo-1', 'todo-owner', 't3:exec-session', 'active', 0, 0)",
+                    [],
+                )
+                .map_err(state::sql(&path))?;
+                // 7. runtime_inputs
+                tx.execute(
+                    "INSERT INTO runtime_inputs (runtime, session, input_id, intent, content, state, kind, arrived_at)
+                     VALUES ('t3', 'queued-input', 'in-1', 'asap', 'hi', 'pending', 'standing', '2026-11-25T12:00:00Z')",
+                    [],
+                )
+                .map_err(state::sql(&path))?;
+                Ok(())
+            })
+            .unwrap();
+
+        for name in [
+            "pre-accepted",
+            "replaced-binding",
+            "gen-session",
+            "gen-replaced",
+            "coordinator",
+            "old-coordinator",
+            "manual-bound",
+            "manual-observed",
+            "exec-session",
+            "queued-input",
+        ] {
+            assert_eq!(
+                classify_session_ownership(
+                    &home,
+                    &state,
+                    &project,
+                    &governed(name),
+                    None,
+                    None,
+                    false
+                ),
+                SessionOwnership::Governed,
+                "expected {name} to be classified as Governed"
+            );
+        }
+
+        // Company conversation ownership is resolved strictly through CompanyPorts::owns_session.
+        let company = crate::test_doubles::FakeCompanyPorts::new()
+            .with_owned_session(governed("company-conv"));
+        assert_eq!(
+            classify_session_ownership(
+                &home,
+                &state,
+                &project,
+                &governed("company-conv"),
+                None,
+                Some(&company),
+                false
+            ),
+            SessionOwnership::Governed
+        );
+        assert_eq!(
+            classify_session_ownership(
+                &home,
+                &state,
+                &project,
+                &adhoc,
+                None,
+                Some(&company),
+                false
+            ),
+            SessionOwnership::AdHoc
+        );
+        let unreadable_company =
+            crate::test_doubles::FakeCompanyPorts::new().with_failing_owns_session("store unread");
+        assert_eq!(
+            classify_session_ownership(
+                &home,
+                &state,
+                &project,
+                &adhoc,
+                None,
+                Some(&unreadable_company),
+                false
+            ),
+            SessionOwnership::Pending
+        );
+
+        // Unrelated ad hoc thread is still AdHoc while manual reservation has retry_allowed=1.
+        assert_eq!(
+            classify_session_ownership(&home, &state, &project, &adhoc, None, None, false),
+            SessionOwnership::AdHoc
+        );
+
+        // Live unbound manual reservation (session IS NULL, retry_allowed=0, no_start_reason IS NULL)
+        // defers ambiguous threads until bound.
+        state
+            .write(|tx| -> Result<(), StateError> {
+                tx.execute(
+                    "INSERT INTO manual_standing_reservations (responsibility, token, caller, home, declaration, request, session, retry_allowed, no_start_reason)
+                     VALUES ('resp-live', 'tok-3', 't3:caller', 'project:demo', '{}', '{}', NULL, 0, NULL)",
+                    [],
+                )
+                .map_err(state::sql(&state::db_path(tx)))?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            classify_session_ownership(&home, &state, &project, &adhoc, None, None, false),
+            SessionOwnership::Pending
+        );
+
+        // Once bound, the bound session is Governed and the ad hoc thread resolves back to AdHoc.
+        state
+            .write(|tx| -> Result<(), StateError> {
+                tx.execute(
+                    "UPDATE manual_standing_reservations SET session = 't3:newly-bound' WHERE responsibility = 'resp-live'",
+                    [],
+                )
+                .map_err(state::sql(&state::db_path(tx)))?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            classify_session_ownership(
+                &home,
+                &state,
+                &project,
+                &governed("newly-bound"),
+                None,
+                None,
+                false
+            ),
+            SessionOwnership::Governed
+        );
+        assert_eq!(
+            classify_session_ownership(&home, &state, &project, &adhoc, None, None, false),
+            SessionOwnership::AdHoc
+        );
+    }
+
+    #[test]
+    fn record_adhoc_turn_ended_deduplicates_and_respects_company_repos_and_episodes() {
+        let (_dir, home) = home();
+        let checkout = _dir.path().join("demo");
+        instrukt_core::fsx::create_dir_all(&checkout).unwrap();
+        instrukt_core::fsx::write(
+            home.global_config(),
+            format!(
+                "schema_version: {}\n",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        instrukt_core::fsx::write(
+            checkout.join("instrukt.yaml"),
+            format!(
+                "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
+                instrukt_core::config::PROJECT_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        let write_published = |slug: &ProjectSlug, path: &std::path::Path| {
+            let dir = home.publication_state_dir();
+            instrukt_core::fsx::create_dir_all(&dir).unwrap();
+            let record = PublishedRecord {
+                project: slug.clone(),
+                commit: CommitSha::parse(&"a".repeat(40)).unwrap(),
+                checkout: path.to_path_buf(),
+                remote: None,
+            };
+            instrukt_core::fsx::write(
+                dir.join(format!("{slug}.yaml")),
+                serde_yaml_ng::to_string(&record).unwrap().as_bytes(),
+            )
+            .unwrap();
+        };
+        let project = slug("demo");
+        write_published(&project, &checkout);
+
+        let notice = AdhocTurnNotice {
+            project: project.clone(),
+            environment: Some("env-local".into()),
+            computer_name: Some("dev".into()),
+            session: SessionRef::parse("t3:adhoc-1").unwrap(),
+            turn: instrukt_core::ids::RunId::parse("run-1").unwrap(),
+        };
+        let computer = MachineId::parse("aaaaaaaaaaaaaaaa").unwrap();
+        let wiring = RunnerWiring::default();
+
+        assert_eq!(
+            record_adhoc_turn_ended(&home, computer.clone(), &notice, &wiring, now()),
+            AdhocTurnReply::Accepted
+        );
+        // Same (project, computer, session, turn) deduplicates cleanly.
+        assert_eq!(
+            record_adhoc_turn_ended(&home, computer.clone(), &notice, &wiring, now()),
+            AdhocTurnReply::Duplicate
+        );
+        assert_eq!(logged(&home), ["runner.attention.adhoc_turn_ended"]);
+        // With no runnable todos, no attention episode opens.
+        assert_eq!(episode(&home), None);
+
+        // Company repositories are refused and emit nothing.
+        let company_checkout = _dir.path().join("company-acme");
+        instrukt_core::fsx::create_dir_all(&company_checkout).unwrap();
+        instrukt_core::fsx::write(
+            company_checkout.join("instrukt.yaml"),
+            format!(
+                "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\n",
+                instrukt_core::config::PROJECT_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        let company_slug = slug("company-acme");
+        write_published(&company_slug, &company_checkout);
+        let company_notice = AdhocTurnNotice {
+            project: company_slug,
+            ..notice
+        };
+        assert!(matches!(
+            record_adhoc_turn_ended(&home, computer, &company_notice, &wiring, now()),
+            AdhocTurnReply::Refused { .. }
+        ));
+        assert_eq!(logged(&home), ["runner.attention.adhoc_turn_ended"]);
+    }
+
+    #[test]
+    fn build_computer_as_project_home_is_admitted_before_first_todo_and_undecided_stays_pending() {
+        use instrukt_core::todo_lists::Keeper;
+
+        struct StubKeeper(Result<Keeper, &'static str>);
+        impl SessionBindings for StubKeeper {
+            fn release_unstarted(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &TodoSlug,
+                _: &str,
+            ) -> Result<(), WorkInterfaceError> {
+                unreachable!()
+            }
+            fn reserve_dispatch(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &TodoSlug,
+                _: &RoleName,
+                _: &crate::interfaces::Lane,
+            ) -> Result<crate::interfaces::DispatchReservation, WorkInterfaceError> {
+                unreachable!()
+            }
+            fn session_binding(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &TodoSlug,
+                _: &RoleName,
+            ) -> Result<Option<crate::interfaces::SessionBinding>, WorkInterfaceError> {
+                unreachable!()
+            }
+            fn session_owner(
+                &self,
+                _: &SessionRef,
+            ) -> Result<Option<crate::interfaces::SessionOwner>, WorkInterfaceError> {
+                unreachable!()
+            }
+            fn role_sessions(
+                &self,
+            ) -> Result<Vec<crate::interfaces::RoleSession>, WorkInterfaceError> {
+                unreachable!()
+            }
+            fn check_dispatch_replacement(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &str,
+                _: &SessionRef,
+            ) -> Result<(), WorkInterfaceError> {
+                unreachable!()
+            }
+            fn replace_dispatch(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &crate::interfaces::SessionBinding,
+                _: &SessionRef,
+                _: &mut dyn FnMut(&Transaction<'_>) -> Result<(), StateError>,
+            ) -> Result<(), WorkInterfaceError> {
+                unreachable!()
+            }
+            fn record_dispatch(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &TodoSlug,
+                _: &crate::interfaces::AcceptedDispatch,
+            ) -> Result<(), WorkInterfaceError> {
+                unreachable!()
+            }
+            fn reserve_task_run(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &TodoSlug,
+                _: &crate::interfaces::TaskRunReservationRequest,
+            ) -> Result<crate::interfaces::ReservedTaskRun, WorkInterfaceError> {
+                unreachable!()
+            }
+            fn cancel_unsent_task_run(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &TodoSlug,
+                _: &str,
+                _: &str,
+            ) -> Result<bool, WorkInterfaceError> {
+                unreachable!()
+            }
+            fn active_task_bindings(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+            ) -> Result<Vec<crate::interfaces::ActiveTaskBinding>, WorkInterfaceError> {
+                unreachable!()
+            }
+            fn active_session_binding(
+                &self,
+                _: &crate::interfaces::ProjectRef,
+                _: &TodoSlug,
+                _: &SessionRef,
+            ) -> Result<Option<crate::interfaces::ActiveSessionBinding>, WorkInterfaceError>
+            {
+                unreachable!()
+            }
+            fn owns_session(&self, _: &SessionRef) -> Result<bool, WorkInterfaceError> {
+                Ok(false)
+            }
+            fn project_keeper(&self, _: &ProjectSlug) -> Result<Keeper, WorkInterfaceError> {
+                match &self.0 {
+                    Ok(keeper) => Ok(keeper.clone()),
+                    Err(reason) => Err(WorkInterfaceError::Refused {
+                        reason: (*reason).into(),
+                    }),
+                }
+            }
+        }
+
+        let (_dir, home) = home();
+        let project = slug("demo");
+        // Build computer with no todos and no remembered keeper row:
+        // when Work::keeper answers Here, this computer serves the project as home.
+        assert_eq!(
+            serves_project_as_home(&home, true, &project, Some(&StubKeeper(Ok(Keeper::Here)))),
+            Ok(true)
+        );
+        // When Work::keeper answers At(other), this computer does not serve it.
+        let other = MachineId::parse("bbbbbbbbbbbbbbbb").unwrap();
+        assert_eq!(
+            serves_project_as_home(
+                &home,
+                true,
+                &project,
+                Some(&StubKeeper(Ok(Keeper::At(other))))
+            ),
+            Ok(false)
+        );
+        // When Work::keeper cannot decide (home unreachable), stays Pending (Err), never Refused.
+        assert!(
+            serves_project_as_home(
+                &home,
+                true,
+                &project,
+                Some(&StubKeeper(Err("home computer unreachable")))
+            )
+            .is_err()
+        );
+        // Without a work port on a build computer with no todos or remembered keeper, undecided.
+        assert!(serves_project_as_home(&home, true, &project, None).is_err());
     }
 }

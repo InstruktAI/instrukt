@@ -24,6 +24,8 @@ pub(crate) struct FakeCompanyPorts {
     cold_membership: Option<MembershipFn>,
     fail_alert: Option<String>,
     sent_alerts: Mutex<Vec<(ConnectorNotify, String)>>,
+    owned_sessions: Vec<instrukt_core::ids::SessionRef>,
+    fail_owns_session: Option<String>,
 }
 
 impl FakeCompanyPorts {
@@ -51,6 +53,16 @@ impl FakeCompanyPorts {
 
     pub(crate) fn sent_alerts(&self) -> Vec<(ConnectorNotify, String)> {
         self.sent_alerts.lock().unwrap().clone()
+    }
+
+    pub(crate) fn with_owned_session(mut self, session: instrukt_core::ids::SessionRef) -> Self {
+        self.owned_sessions.push(session);
+        self
+    }
+
+    pub(crate) fn with_failing_owns_session(mut self, message: impl Into<String>) -> Self {
+        self.fail_owns_session = Some(message.into());
+        self
     }
 }
 
@@ -98,6 +110,17 @@ impl CompanyPorts for FakeCompanyPorts {
 
     fn role_sessions(&self, _: &Home) -> Result<Vec<crate::interfaces::RoleSession>, CompanyError> {
         Ok(Vec::new())
+    }
+
+    fn owns_session(
+        &self,
+        _: &Home,
+        session: &instrukt_core::ids::SessionRef,
+    ) -> Result<bool, CompanyError> {
+        if let Some(error) = &self.fail_owns_session {
+            return Err(CompanyError(error.clone()));
+        }
+        Ok(self.owned_sessions.iter().any(|owned| owned == session))
     }
 
     fn admitted_proposal(

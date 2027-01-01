@@ -1,5 +1,5 @@
 ---
-source_sha256: 6b89f92b59e133514115bfd925a0820493987f5333642eeab995776bc33411ec
+source_sha256: ec78064546d6798ad3b28d315a4011f033cb588fdf9bce953d351fc788f68d70
 model: gemini-4-neon
 ---
 - catalog = recognition semantics/runtime branches for `sdlc/procedure/lifecycle/coordinate` (posture/mechanism); outsider reads role session states, judgment owner, smallest coordinator act, stop, settlement; read applicable case on fleet-attention event or message, not checklist; most sessions need nothing.
@@ -20,6 +20,7 @@ model: gemini-4-neon
 - `runner.attention.main_advanced` -> `NC-51`.
 - `runner.attention.attempts_failing` -> `NC-40`, `NC-08`.
 - `runner.attention.raised` -> `NC-44-a` to `NC-44-e`, `NC-45`, `NC-46`, `NC-47`.
+- `runner.attention.adhoc_turn_ended` -> `NC-53`, `NC-34`, `NC-36`.
 - origin message about return -> `NC-48`; technical coordinator question -> `NC-49`; person's message in coordinator thread -> `NC-30`, `NC-32`, `NC-33`, `NC-35`; message stated hold condition met -> `NC-51`.
 - MUST every wake before rest read external-condition holds per `NC-51` and each hold's statement of whether it waits on a person per `NC-52`.
 
@@ -226,6 +227,12 @@ model: gemini-4-neon
 ### NC-52 Hold states wrongly whether it waits on a person
 - evidence = reason, source, person-wait statement (`instrukt todo show <slug>`), record at address reason names; judgment = mechanically determined by hold rule in `sdlc/policy/todo-creation-discipline`; execution = Coordinator whoever placed hold; state = todo mechanism.
 - MUST on placement event and every later wake before rest read statement against release condition under hold rule, correct wrong statement in place via `instrukt todo update` and inspect outcome; person decision no conversation of work can ask -> `NC-46`; no readable evidence -> `NC-15-b`; settle corrected or matching statement, reread next wake.
+
+### NC-53 An ad hoc turn ended
+- evidence = `runner.attention.adhoc_turn_ended` (`project`, `computer`, optional `environment` and `computer_name`, `session`, `turn`), live thread read via `runtime.read_thread` (passing `environment` on linked computer, retaining returned direct thread link), and current repository, worktree-submission, review or pull-request state.
+- ownership = original ad hoc agent owns technical execution and submission; independent reviewer owns review verdicts; standing integrator owns merging into `main`; Human owns product intent, explicit stops and human-lane decisions (`general/policy/human-contract`); Coordinator judges continuity only (whether anything remains stranded, wait is legitimate, specific follow-up reminder is owed, original responsible agent should be woken, or Human should be informed).
+- MUST read live thread and current work evidence before deciding: ordinary healthy completion with nothing outstanding -> `NC-36` (no action, no report); ongoing human collaboration, explicit human stop or healthy wait whose downstream event wakes owner -> `NC-34` / `NC-36` (leave untouched); legitimate wait whose later state change would go unnoticed -> set/adjust one specific one-shot follow-up reminder via `runtime.schedule_check` bound to this thread, recheck live evidence on each wake before acting, delete once settled, NEVER run periodic AI polling when no specific follow-up is owed; stranded handoff/failed submission/missed post-delivery update owned by original agent -> wake that session once by address via `runtime.message_peer` (with `environment` on linked computer) without doing its technical execution, review or integration; human decision or human-facing update owed -> post concisely in this thread naming work, what needs attention and direct T3 thread link returned by thread read (including on linked computers).
+- settle = finding nothing owed, waking responsible agent with evidence of uptake or deliberate waiting, informing Human, or clearing scheduled follow-up once live evidence confirms completion/closure.
 
 ## Responsibility 7 -- Converging work and origin routing
 

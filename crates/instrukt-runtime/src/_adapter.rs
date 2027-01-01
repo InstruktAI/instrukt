@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use instrukt_core::config::{AgentSelection, Env};
 use instrukt_core::home::Home;
-use instrukt_core::ids::SessionRef;
+use instrukt_core::ids::{RunId, SessionRef};
 use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup, ConfiguredInstance};
 use instrukt_core::process::ProcessError;
 use jiff::Timestamp;
@@ -31,6 +31,34 @@ pub trait Readiness: Send {
     fn stopper(&self) -> Box<dyn Fn() + Send + Sync>;
 }
 
+/// Factual outcome of a finished agent turn reported by a runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndedTurnOutcome {
+    Completed,
+    Failed,
+    Interrupted,
+}
+
+/// One finished agent turn observed on a runtime session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedTurn {
+    /// Runtime-scoped session reference (`<runtime>:<thread_id>`).
+    pub session: SessionRef,
+    /// Native runtime project identity owning this session, when known.
+    pub project_id: Option<String>,
+    /// The finished run/turn identity.
+    pub turn: RunId,
+    /// Factual outcome of the ended turn (completed, failed, or interrupted).
+    pub outcome: EndedTurnOutcome,
+    /// When the turn completed, as the runtime recorded it.
+    pub completed_at: Option<Timestamp>,
+    /// True when the runtime's parent/delegation metadata marks this session
+    /// as a delegated child whose parent owns its completion.
+    pub delegated_child: bool,
+    /// True when the thread is archived or deleted.
+    pub non_present: bool,
+}
+
 /// What a [`CapacityWatch`] reports.
 #[derive(Debug)]
 pub enum CapacityReport<'a> {
@@ -39,6 +67,8 @@ pub enum CapacityReport<'a> {
     Watching { gap: bool },
     /// A run of this session ended on its quota.
     Exhausted(&'a SessionRef, &'a CapacityOutcome),
+    /// A turn of this session ran and ended (completed, failed, or interrupted).
+    TurnEnded(&'a EndedTurn),
 }
 
 /// Runs that end on their quota, of any session of the runtime, reported as
@@ -103,6 +133,13 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         _session: &SessionRef,
     ) -> Result<Option<CapacityOutcome>, RuntimeError> {
         Ok(None)
+    }
+
+    /// Turns that ran and ended (`Completed`, `Failed`, or `Interrupted`,
+    /// excluding pre-start cancellations) currently projected for `session`,
+    /// used for startup/gap/outage catch-up alongside [`Self::capacity_watch`].
+    fn ended_turns(&self, _session: &SessionRef) -> Result<Vec<EndedTurn>, RuntimeError> {
+        Ok(Vec::new())
     }
 
     /// The runtime's report of runs that end on their quota, if it has one.
