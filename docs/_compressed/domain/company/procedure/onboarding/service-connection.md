@@ -16,7 +16,7 @@ model: gpt-6.3-astra
 ## Steps
 1. Take services
 - MUST ask which services and uses | read company docs.
-- MUST when first setting up route from selected business mail or documents use `company/procedure/onboarding/document-intake` unless already governing, continue here for services needed.
+- MUST when first setting up route from selected business messages or documents use `company/procedure/onboarding/document-intake` unless already governing, continue here for services needed.
 2. Record knowledge
 - MUST write services and uses under `docs/` in separate worktree, serving home checkout stays on reviewed default branch (`general/policy/commits`); follow `general/policy/snippet-value-contract` (self-contained current truth, present tense, no history); run `instrukt docs render` / `instrukt docs render --check`, commit there.
 - NEVER write address, login or connection state in docs; company agent uses docs and `instrukt mcp list` (`company/procedure/assistance`).

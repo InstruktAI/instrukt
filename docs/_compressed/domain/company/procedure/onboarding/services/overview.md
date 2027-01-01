@@ -1,6 +1,6 @@
 ---
-source_sha256: cc0d6d311eb4bc49d2514e96e16b21793163687bb121383de73ee2a53a25e4a9
-model: gemini-4-neon
+source_sha256: c9742d43c03bdc092229dbf651e7e43798f4de8624d824cd00b94c241c821434
+model: gpt-6.3-astra
 ---
 - goal = route operator or verified company administrator from named service to vendor-specific guide, separate from generic flow and company knowledge documents.
 - MUST internal staff connect under own accounts (`speaker_login: sign-in` by canonical messaging email, or least-privilege per-member `speaker_login: stored` when service lacks OAuth sign-in) with `allow_in_jail: false` (default); stranger-facing jailed help-desk procedures -> MUST declare separate dedicated read-only `mcp.<service>-helpdesk` with `allow_in_jail: true` and own read-only service credential so jailed turns never reach internal staff MCP servers.
@@ -12,6 +12,7 @@ model: gemini-4-neon
 1. MUST select matching guide when present, read alongside `company/procedure/onboarding/service-connection`; apply endpoint convention, OAuth client settings and one-time vendor administrator handoffs during discovery, client registration, vendor approval and proof.
 - ERPNext = `company/procedure/onboarding/services/erpnext`: per-site `/api/v2/mcp` endpoint (`https://<company>.erpnext.instrukt.ai/api/v2/mcp`), live OAuth/DCR discovery, per-person ERPNext sign-in, optional dedicated read-only `mcp.erpnext-helpdesk` (`allow_in_jail: true`).
 - Google Workspace = `company/procedure/onboarding/services/google-workspace`: company's own Internal Google OAuth client and Cloud project, agreed Workspace MCP services enabled and declared, Workspace admin settings, per-person Google Workspace sign-in.
+- Google Workspace Studio = `company/procedure/onboarding/services/google-workspace-studio`. MUST start optional mail routing with `company/procedure/onboarding/document-intake`. Studio runs flow, Gmail and Drive provide agent connections.
 - Traccar = `company/procedure/onboarding/services/traccar`: automatic hours from phone locations on shared Traccar server: login limited to company's own phones and used by company's own routines only, phone address per company (`https://<company>.traccar.instrukt.ai`), code per person given automatically, hours round, removal.
 - WordPress / WooCommerce = `company/procedure/onboarding/services/wordpress`: WordPress 6.9+ native Abilities API and official `WordPress/mcp-adapter`, `/wp-json/mcp/*` page-cache bypass, separate internal (`mcp.wordpress`) and dedicated read-only help-desk (`mcp.wordpress-helpdesk`, `allow_in_jail: true`) accounts, server-side `_verified_customer_email` ownership scoping.
 2. MUST for unlisted services follow `company/procedure/onboarding/service-connection` directly using Official MCP Registry, current vendor documentation and `instrukt mcp discover`.

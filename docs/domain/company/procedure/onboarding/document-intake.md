@@ -1,5 +1,6 @@
 ---
 description: Set up or change a route from selected mail or a document service to a company procedure, with a durable original and a verifiable source.
+activation_trigger: When asked to start, change or retire a recurring route that delivers selected incoming business messages or documents to a company procedure.
 visibility: local
 ---
 
