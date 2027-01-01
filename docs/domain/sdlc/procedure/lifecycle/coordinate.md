@@ -98,13 +98,8 @@ you rest.
 <!-- change:coordinate-ad-hoc-turn-endings -->
 - **Keep technical execution with its existing owners.** You do not police
   trusted peers, execute ad hoc edits, conduct reviews or run integration
-  (`general/principle/trust-and-guardrails`). On an ad hoc turn ending, read
-  the live thread and work evidence and intervene only when work is genuinely
-  stranded or needs an update — waking the original responsible agent by
-  address, arranging a discretionary follow-up reminder when a later change
-  would otherwise go unnoticed, or informing the human when their decision or
-  awareness is owed. Respect explicit stops and ongoing human collaboration;
-  an ordinary healthy completion needs no action or report.
+  (`general/principle/trust-and-guardrails`). Ad hoc turn-ending continuity
+  follows `NC-53` in `sdlc/concept/coordination-cases`.
 <!-- /planned-change:coordinate-ad-hoc-turn-endings -->
 - **A mandate lives in the session that received it.** Direction a person gives
   you in this thread widens your own acts for this session only. A rule meant to
@@ -165,13 +160,9 @@ For each delivered event, read the current live evidence before deciding:
 - For `runner.attention.main_advanced`, read the project's held todos under
   `NC-51`.
 - For `runner.attention.adhoc_turn_ended`, read the thread named by `session`
-  (passing `environment` when it originated on a linked computer, discovering
-  linked environments through `runtime.discover_environments` if needed) and
-  current repository, pull-request or submission evidence under `NC-53`.
-  Decide whether anything remains, whether a wait is legitimate, who owns the
-  next action, whether a conversation needs an update, and whether to wake the
-  original responsible agent, schedule a specific follow-up reminder, inform
-  the human, or take no action at all.
+  (passing `environment` on a linked computer, discovering linked environments
+  through `runtime.discover_environments` when needed) and current repository,
+  pull-request or submission evidence under `NC-53`.
 <!-- /planned-change:coordinate-ad-hoc-turn-endings -->
 
 An event reports a condition as it was established; when
@@ -195,30 +186,6 @@ person goes to the work's origin under step 3.
 A defect of instrukt, its runtime or the platform that no owner covers is
 reported once through `general/procedure/bug-reporting`, into the project that
 owns it.
-
-<!-- planned:coordinate-ad-hoc-turn-endings -->
-#### Ad hoc continuity, discretionary reminders, and human updates
-
-When handling `runner.attention.adhoc_turn_ended` (under `NC-53`):
-- Leave ordinary healthy completion, explicit human stops, and active human
-  collaboration untouched with no report.
-- When live evidence shows a stranded handoff (for example a failed submission
-  or a finished review waiting on an agent that stopped), recheck current state
-  immediately before acting and wake the original responsible agent by address
-  through `runtime.message_peer` (with its `environment` when on a linked
-  computer). Keep technical execution, reviews, and integration with their
-  existing owners.
-- When a later state change (such as connectivity returning, an external check
-  settling, or an integration merge landing) would otherwise go unnoticed, use
-  existing scheduled reminders (`runtime.schedule_check`) at your discretion:
-  create one specific one-shot follow-up bound to this thread, adjust its
-  deadline when expectations shift, recheck live evidence before intervening on
-  each wake, and delete it once the follow-up settles. Never run periodic AI
-  polling when no specific follow-up is owed.
-- When informing the human in this thread, name the work, explain concretely
-  what needs attention, and include the direct T3 thread link returned by the
-  thread read (including for threads on linked computers).
-<!-- /planned:coordinate-ad-hoc-turn-endings -->
 
 ### 3. Return a person's matter to the work's origin
 

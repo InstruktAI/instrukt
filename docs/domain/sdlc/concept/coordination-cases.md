@@ -778,7 +778,8 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
     external merge/check to confirm closure) -> set or adjust one specific
     one-shot follow-up reminder through `runtime.schedule_check` bound to this
     thread; on each reminder wake recheck current live evidence before acting
-    and delete the reminder once settled.
+    and delete the reminder once settled. Never run periodic AI polling when no
+    specific follow-up is owed.
   - Stranded handoff, failed submission, or missed post-delivery update where
     current evidence shows the original responsible agent owns the next move ->
     wake that session once by address through `runtime.message_peer` (with
