@@ -63,8 +63,10 @@ struct AdhocState {
     pending_turns: BTreeMap<(SessionRef, RunId), PendingTurn>,
     /// Set when a gap occurred or a catch-up pass had an error on any project.
     catch_up_owed: bool,
+    /// A safety sweep ran since the last reconciliation began.
+    sweep_owed: bool,
     /// When the last clean catch-up completed with no errors and no pending
-    /// turns.
+    /// turns, and its coverage was recorded.
     last_clean_catch_up: Option<Timestamp>,
 }
 
@@ -86,6 +88,8 @@ struct Recorder {
     current: Current,
     wiring: RunnerWiring,
     clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
+    /// When this watch started: the coverage floor until one is recorded.
+    started: Timestamp,
     adhoc: Mutex<AdhocState>,
     catch_up_lock: Mutex<()>,
 }
@@ -242,7 +246,7 @@ impl Recorder {
         };
         let state = RunnerState::new(&self.home);
         let now = (self.clock)();
-        let coverage = match crate::ticks::init_adhoc_turns_at(&state, now) {
+        let coverage = match crate::ticks::init_adhoc_turns_at(&state, self.started) {
             Ok(ts) => ts,
             Err(error) => {
                 tracing::warn!(event = "adhoc_turn_coverage_unread", %error);
@@ -447,7 +451,7 @@ impl Recorder {
         let _guard = lock(&self.catch_up_lock);
         let scan_started = (self.clock)();
         let db = RunnerState::new(&self.home);
-        let coverage = match crate::ticks::init_adhoc_turns_at(&db, scan_started) {
+        let coverage = match crate::ticks::init_adhoc_turns_at(&db, self.started) {
             Ok(ts) => ts,
             Err(error) => {
                 tracing::warn!(event = "adhoc_turn_coverage_unread", %error);
@@ -566,22 +570,26 @@ impl Recorder {
             }
         }
 
-        let no_pending = {
+        let clean = {
             let mut state = lock(&self.adhoc);
             state.catch_up_owed = !all_scanned;
-            let clean = all_scanned && state.pending_turns.is_empty();
-            if clean {
-                state.last_clean_catch_up = Some((self.clock)());
-            }
-            clean
+            all_scanned && state.pending_turns.is_empty()
         };
-        if no_pending && let Err(error) = crate::ticks::record_adhoc_turns_at(&db, scan_started) {
-            tracing::warn!(event = "adhoc_turn_coverage_unrecorded", %error);
+        if !clean {
+            return;
+        }
+        match crate::ticks::record_adhoc_turns_at(&db, scan_started) {
+            Ok(true) => lock(&self.adhoc).last_clean_catch_up = Some((self.clock)()),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(event = "adhoc_turn_coverage_unrecorded", %error);
+            }
         }
     }
 
     /// Reconciles pending turns and periodic/owed catch-up on a runner wake.
-    fn reconcile_adhoc_turns(&self, sweep: bool) {
+    fn reconcile_adhoc_turns(&self) {
+        let sweep = std::mem::take(&mut lock(&self.adhoc).sweep_owed);
         if !self.adhoc_allowed() {
             return;
         }
@@ -637,12 +645,14 @@ impl Worker {
         let on_stop = Arc::clone(&stop);
         instrukt_core::process::on_stop(Box::new(move || on_stop()))?;
         let (wake, wakes) = mpsc::sync_channel::<()>(1);
+        let started = clock();
         let recorder = Arc::new(Recorder {
             home: home.clone(),
             adapter,
             current,
             wiring,
             clock,
+            started,
             adhoc: Mutex::default(),
             catch_up_lock: Mutex::new(()),
         });
@@ -700,10 +710,19 @@ impl Worker {
         }
     }
 
-    /// Retries any retained unconfirmed ad hoc turn endings and runs catch-up
-    /// when a safety sweep or gap recovery is owed.
-    pub(super) fn reconcile_adhoc_turns(&self, sweep: bool) {
-        self.recorder.reconcile_adhoc_turns(sweep);
+    /// Leaves a catch-up of ad hoc turn endings owed to the next
+    /// reconciliation, which may still be waiting for a running one to end.
+    pub(super) fn owe_adhoc_sweep(&self) {
+        lock(&self.recorder.adhoc).sweep_owed = true;
+    }
+
+    /// The work that retries retained unconfirmed ad hoc turn endings and runs
+    /// catch-up when a safety sweep or gap recovery is owed. It reads the
+    /// runtime, writes state and may ask the project's home computer, so the
+    /// run loop hands it to a thread.
+    pub(super) fn adhoc_reconciliation(&self) -> impl FnOnce() + Send + 'static {
+        let recorder = Arc::clone(&self.recorder);
+        move || recorder.reconcile_adhoc_turns()
     }
 }
 

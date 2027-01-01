@@ -597,6 +597,9 @@ fn run(
     // Inbound email responder sweep: bounded single-flight worker running on
     // the runner's sweep cadence when any admitted company enables responders.
     let mut email_responder_sweep = DeferredPass::Idle(());
+    // Ad hoc turn endings left unconfirmed or missed by the watch: bounded
+    // single-flight pass, since it writes state and asks other computers.
+    let mut adhoc_turns = DeferredPass::Idle(());
     let feedback_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     struct StopOnDrop(Arc<std::sync::atomic::AtomicBool>);
     impl Drop for StopOnDrop {
@@ -679,19 +682,6 @@ fn run(
         }
         if let Some(watch) = &quota_watch {
             watch.wake();
-            let sweep_due = admitted
-                .global()
-                .runner_sweep()
-                .ok()
-                .is_some_and(|cadence| {
-                    ticks::sweep_due(
-                        ticks::last_sweep(&state).ok().flatten(),
-                        woke_at,
-                        cadence,
-                        service_start,
-                    )
-                });
-            watch.reconcile_adhoc_turns(sweep_due);
         }
         // An event platform holds the transport it was prepared on: a
         // generation admitting other transport settings prepares it again.
@@ -847,6 +837,7 @@ fn run(
                     curate_feedback(cx, &clock, &feedback_stop, feedback_due, feedback_curation);
                 email_responder_sweep =
                     sweep_email_responders(cx, &admitted, &clock, swept, email_responder_sweep);
+                adhoc_turns = reconcile_adhoc_turns(quota_watch.as_ref(), swept, adhoc_turns);
             }
             Err(error) => {
                 tracing::warn!(event = "runner_wakeup_skipped", %error);
@@ -1296,6 +1287,28 @@ fn sweep_email_responders(
             }
         },
     )
+}
+
+/// Single-flight reconciliation of ad hoc turn endings off the run loop's wake
+/// path. A sweep that finds the last one still running is owed to the next.
+fn reconcile_adhoc_turns(
+    watch: Option<&_capacity_watch::Worker>,
+    swept: bool,
+    pass: DeferredPass<()>,
+) -> DeferredPass<()> {
+    let Some(watch) = watch else {
+        return pass;
+    };
+    if swept {
+        watch.owe_adhoc_sweep();
+    }
+    if let Err(running) = pass.settled("adhoc_turns_thread_ended") {
+        return running;
+    }
+    let reconcile = watch.adhoc_reconciliation();
+    DeferredPass::start("adhoc-turns", "adhoc_turns_unstarted", (), move |()| {
+        reconcile();
+    })
 }
 
 struct EventPlatform {

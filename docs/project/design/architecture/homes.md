@@ -111,7 +111,8 @@ which have no separate todo-execution read — the runner keeps a single
 monotonic coverage floor (`wakeups.adhoc_turns_at`) in `state/instrukt.db` to
 exclude pre-cutover historical turns and runs bounded catch-up and pending-turn
 reconciliation across stream gaps, outages, and safety sweeps through the same
-watch and the runner's wake loop
+watch and a single-flight pass the service starts after a wake, off its wake
+loop
 (`project/instrukt/spec/feature/runtime/adapter`,
 `project/instrukt/spec/feature/runner/fleet-attention`).
 <!-- /planned-change:coordinate-ad-hoc-turn-endings -->

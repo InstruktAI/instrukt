@@ -1107,10 +1107,11 @@ SHA-256 digest of each role's effective choices as the last wake-up read them,
 `project/instrukt/spec/feature/configuration/agent-selection`, A change of a
 role's choices), and `adhoc_turns_at` (added in schema migration 81; nullable
 RFC 3339 UTC timestamp marking the ad hoc turn-ending coverage floor on this
-computer, initialized on first observation so historical turns pre-dating
-activation do not fire on later metadata updates and advanced only once
-observed ad hoc turn endings have been confirmed by their project's home
-computer; `project/instrukt/spec/feature/runner/fleet-attention`).
+computer, initialized to the start of the watch that first observes them so
+historical turns pre-dating activation do not fire on later metadata updates,
+`NULL` while no wake-up has been recorded because only a wake-up creates the
+row, and advanced only once observed ad hoc turn endings have been confirmed by
+their project's home computer; `project/instrukt/spec/feature/runner/fleet-attention`).
 <!-- /planned-change:coordinate-ad-hoc-turn-endings -->
 
 

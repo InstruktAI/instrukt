@@ -150,72 +150,40 @@ pub fn adhoc_turns_at(state: &RunnerState) -> Result<Option<Timestamp>, StateErr
     Ok(last.flatten())
 }
 
-/// Returns the recorded ad hoc turn-ending coverage boundary, initializing it
-/// to `now` when absent so pre-existing historical turns are excluded on first
-/// cutover.
-pub fn init_adhoc_turns_at(state: &RunnerState, now: Timestamp) -> Result<Timestamp, StateError> {
-    state.write(|tx| {
-        let path = state::db_path(tx);
-        let existing: Option<Option<String>> = tx
-            .query_row("SELECT adhoc_turns_at FROM wakeups", [], |row| row.get(0))
-            .optional()
-            .map_err(state::sql(&path))?;
-        match existing {
-            Some(Some(text)) => text
-                .parse::<Timestamp>()
-                .map_err(|e| state::invalid(&path, e)),
-            Some(None) => {
-                let at = now.to_string();
-                tx.execute("UPDATE wakeups SET adhoc_turns_at=?1", [&at])
-                    .map_err(state::sql(&path))?;
-                Ok(now)
-            }
-            None => {
-                let at = now.to_string();
-                tx.execute(
-                    "INSERT INTO wakeups (last_at, adhoc_turns_at) VALUES (?1, ?1)",
-                    [&at],
-                )
-                .map_err(state::sql(&path))?;
-                Ok(now)
-            }
-        }
-    })
+/// Returns the recorded ad hoc turn-ending coverage boundary. When none is
+/// recorded it is `floor`, which is recorded too once the computer's first
+/// wake-up has made the row: only a wake-up makes it, since the row's presence
+/// says that one was recorded.
+pub fn init_adhoc_turns_at(state: &RunnerState, floor: Timestamp) -> Result<Timestamp, StateError> {
+    if let Some(recorded) = adhoc_turns_at(state)? {
+        return Ok(recorded);
+    }
+    record_adhoc_turns_at(state, floor)?;
+    Ok(floor)
 }
 
 /// Monotonically advances the confirmed ad hoc turn-ending coverage boundary
-/// (`wakeups.adhoc_turns_at`) to `at`, preserving every other column.
-pub fn record_adhoc_turns_at(state: &RunnerState, at: Timestamp) -> Result<(), StateError> {
+/// (`wakeups.adhoc_turns_at`) to `at`, preserving every other column. Returns
+/// whether a boundary is recorded: none is before the first wake-up.
+pub fn record_adhoc_turns_at(state: &RunnerState, at: Timestamp) -> Result<bool, StateError> {
     state.write(|tx| {
         let path = state::db_path(tx);
         let existing: Option<Option<String>> = tx
             .query_row("SELECT adhoc_turns_at FROM wakeups", [], |row| row.get(0))
             .optional()
             .map_err(state::sql(&path))?;
-        match existing {
-            Some(Some(text)) => {
-                let current = text
-                    .parse::<Timestamp>()
-                    .map_err(|e| state::invalid(&path, e))?;
-                if at > current {
-                    tx.execute("UPDATE wakeups SET adhoc_turns_at=?1", [at.to_string()])
-                        .map_err(state::sql(&path))?;
-                }
-            }
-            Some(None) => {
-                tx.execute("UPDATE wakeups SET adhoc_turns_at=?1", [at.to_string()])
-                    .map_err(state::sql(&path))?;
-            }
-            None => {
-                let text = at.to_string();
-                tx.execute(
-                    "INSERT INTO wakeups (last_at, adhoc_turns_at) VALUES (?1, ?1)",
-                    [&text],
-                )
+        let Some(recorded) = existing else {
+            return Ok(false);
+        };
+        let current = recorded
+            .map(|text| text.parse::<Timestamp>())
+            .transpose()
+            .map_err(|e| state::invalid(&path, e))?;
+        if current.is_none_or(|current| at > current) {
+            tx.execute("UPDATE wakeups SET adhoc_turns_at=?1", [at.to_string()])
                 .map_err(state::sql(&path))?;
-            }
         }
-        Ok(())
+        Ok(true)
     })
 }
 
@@ -341,13 +309,20 @@ mod tests {
         let t1 = ts("2030-01-10T12:05:00Z");
         let t2 = ts("2030-01-10T12:02:00Z");
 
+        // Before the first wake-up the boundary is used and not recorded, so
+        // nothing reads as a wake-up that never was.
+        assert_eq!(init_adhoc_turns_at(&state, t0)?, t0);
+        assert!(!record_adhoc_turns_at(&state, t0)?);
         assert_eq!(adhoc_turns_at(&state)?, None);
+        assert_eq!(last_wakeup(&state)?, None);
+
+        record_wakeup(&state, t0)?;
         assert_eq!(init_adhoc_turns_at(&state, t0)?, t0);
         assert_eq!(adhoc_turns_at(&state)?, Some(t0));
         // Second init keeps the established boundary.
         assert_eq!(init_adhoc_turns_at(&state, t1)?, t0);
 
-        record_adhoc_turns_at(&state, t1)?;
+        assert!(record_adhoc_turns_at(&state, t1)?);
         assert_eq!(adhoc_turns_at(&state)?, Some(t1));
         // Earlier timestamps never regress the coverage floor.
         record_adhoc_turns_at(&state, t2)?;
