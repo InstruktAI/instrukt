@@ -76,7 +76,8 @@ pub(crate) struct ReflectionState {
     /// The build verdicts whose review is on the pull request, by their
     /// stamps' record order.
     pub reviews: Vec<u64>,
-    /// Whether delivery closed the pull request.
+    /// Whether delivery closed the pull request or, without one, settled that
+    /// none is opened.
     pub pull_closed: bool,
     /// The last reflection failure that left the item pending.
     pub failure: Option<String>,
@@ -123,6 +124,10 @@ pub(crate) enum RefusedTarget {
     Review { verdict: u64 },
     /// One artifact version, by its record order.
     Artifact { name: ArtifactName, sequence: u64 },
+    /// The todo's card: GitHub does not find its issue. Unlike the others it
+    /// is tried again at a sweep, because what GitHub shows this App can
+    /// change there.
+    Card,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

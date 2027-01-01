@@ -62,14 +62,25 @@ It writes private keys only through `instrukt secrets set`, into
 `~/.instrukt/secrets.env` under the owned-files contract. No key or token is
 carried in a configuration report, repo file or assignment brief.
 
+An App is created, and its installation accepted, with every permission its
+operations use. GitHub adds `metadata: read` to each by itself.
+
+| App | Repository permissions | Organization permissions |
+| --- | --- | --- |
+| `project` | `issues: write`, `contents: read`, `pull_requests: read`, `checks: read`, `statuses: read`; also `administration: write` where instrukt creates company repositories, and `pull_requests: write` where it opens knowledge proposals on them as this App, which the `company-agent` role selects as shipped | `organization_projects: write` |
+| `author` | `contents: write`, `pull_requests: write`, `issues: write` | |
+| `reviewer` | `pull_requests: write`, `issues: write`, `contents: read`, `statuses: write` | |
+
 Setup verifies the App installation reaches the project's repository and has
-the permissions required by the operation: issues/artifacts and board
-maintenance (`Operation::Record`: `issues: write`, `contents: read`,
-`pull_requests: read`), code/pull-request authoring and orchestrator mention
-replies (`Operation::Author`: `contents: write`, `pull_requests: write`,
-`issues: write`), or reviews/check observation as applicable. Missing
-installation, permissions (including missing `issues: write` on the author App)
-or an API capability remains an explicit incomplete setup with its repair door.
+the permissions required by the operation: issues and artifacts
+(`Operation::Record`: `issues: write`, `contents: read`,
+`pull_requests: read`), the board (`Operation::Board`:
+`organization_projects: write`, `issues: read`), code/pull-request authoring
+and orchestrator mention replies (`Operation::Author`: `contents: write`,
+`pull_requests: write`, `issues: write`), or reviews/check observation as
+applicable. Missing installation, permissions (including missing
+`issues: write` on the author App) or an API capability remains an explicit
+incomplete setup with its repair door.
 No personal token or `gh` login is silently substituted for the selected App.
 
 ### Installation credentials
@@ -81,8 +92,10 @@ repository, and requests an installation access token with the required
 repository and permission scope. It verifies returned identity, repository
 access, permissions and usable expiry before use. Tokens expire and are
 renewed from the same App identity; renewal is not a switch of actor.
-Account/project board operations use the installation's applicable account
-permissions rather than assuming a repository token grants board access.
+A board operation's credential carries the installation's permission for
+organization projects and, for the one repository whose issues the board shows,
+the right to read them. GitHub answers a credential without that right that a
+private repository's issue does not exist.
 
 Private keys remain protected-file material. Issued tokens are short-lived
 in-memory credentials, never persisted in records, runtime assignment evidence,

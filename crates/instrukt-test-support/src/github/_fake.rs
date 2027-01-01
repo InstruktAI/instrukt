@@ -11,7 +11,10 @@ use serde_json::{Value, json};
 
 use super::_apps::{auth_time, configure_apps_at};
 use super::_front::{Front, Reach, accept, lock_front, serve_requests};
-use super::_model::{Canned, PausedRequest, Pull, Release, ReleaseAssetData, Repo, State, Status};
+use super::_model::{
+    Canned, PausedRequest, Pull, Release, ReleaseAssetData, Repo, State, Status, Token,
+    default_installation_permissions,
+};
 
 use super::{
     CannedResponse, CheckRun, FixtureError, IssueSeed, IssueView, PullSeed, RecordedRequest,
@@ -406,6 +409,19 @@ impl FakeGitHub {
             .unwrap_or_default())
     }
 
+    /// Whether GraphQL answers that issue `number` of `repo` does not exist,
+    /// as it does where the App's sight of it ends.
+    pub fn set_issue_unresolved(&self, repo: &str, number: u64, unresolved: bool) -> Result<()> {
+        let mut guard = self.lock()?;
+        let hidden = &mut guard.repo(repo)?.unresolved;
+        if unresolved {
+            hidden.insert(number);
+        } else {
+            hidden.remove(&number);
+        }
+        Ok(())
+    }
+
     /// Whether `repo` is private; `None` for a repository the fake does not
     /// hold.
     pub fn is_private(&self, repo: &str) -> Result<Option<bool>> {
@@ -438,7 +454,15 @@ impl FakeGitHub {
             .checked_add(jiff::SignedDuration::from_hours(1))
             .map_err(failure("calculate token expiry"))?;
         let token = format!("app-token-{app_id}-{}", guard.tokens.len() + 1);
-        guard.tokens.insert(token.clone(), (app_id, expires, true));
+        guard.tokens.insert(
+            token.clone(),
+            Token {
+                app: app_id,
+                expires,
+                permissions: default_installation_permissions(),
+                repositories: None,
+            },
+        );
         Ok(token)
     }
 

@@ -112,6 +112,8 @@ pub(crate) struct FlushOptions<'a> {
     pub preserve_remote_bidirectional_labels: bool,
     pub sign_off_sync_owed: bool,
     pub native_sync_owed: bool,
+    /// [`pull_request_due`] as the pass found it.
+    pub pull_request_due: bool,
     pub orchestrator_link: Option<&'a str>,
     pub native: super::_native_issue::NativeFlushContext<'a>,
 }
@@ -218,7 +220,7 @@ pub(crate) fn flush(
             "work record reflected"
         );
     }
-    if pull_request_owed(item)
+    if opts.pull_request_due
         && let Some(issue) = item.reflection.issue
     {
         reflect_pull_request(gh, item, issue, root, base)?;
@@ -246,11 +248,27 @@ fn card(record: &TodoRecord, needs_you: bool) -> String {
     }
 }
 
+/// The identity of putting `card` for `issue` on `board`.
+fn card_identity(board: &BoardRef, issue: IssueRef, card: &str) -> String {
+    digest_of(&format!("{}\n{}\n{card}", board_key(board), issue.id))
+        .as_str()
+        .to_owned()
+}
+
 /// Whether `item`'s card on `board` is owed a write: it is not on that
 /// board yet, its last board update failed, or what the record gives differs
-/// from what was last written (`github-record`, the board is a display).
-pub(crate) fn card_owed(item: &LocalItem, board: &BoardRef, needs_you: bool) -> bool {
+/// from what was last written (`github-record`, the board is a display). A
+/// card GitHub answered it cannot find is owed again only at a `sweep`.
+pub(crate) fn card_owed(item: &LocalItem, board: &BoardRef, needs_you: bool, sweep: bool) -> bool {
     let reflection = &item.reflection;
+    if !sweep
+        && reflection.issue.is_some_and(|issue| {
+            let identity = card_identity(board, issue, &card(&item.record, needs_you));
+            refused_before(&reflection.refusals, &RefusedTarget::Card, &identity)
+        })
+    {
+        return false;
+    }
     reflection.board_item.is_none()
         || reflection.board_failure.is_some()
         || reflection.board.as_deref() != Some(board_key(board).as_str())
@@ -258,8 +276,8 @@ pub(crate) fn card_owed(item: &LocalItem, board: &BoardRef, needs_you: bool) -> 
 }
 
 /// Puts the issue on the board with the record's status. A failure is kept
-/// for the next attempt and never blocks the issue or the record; only a
-/// GitHub that stopped answering ends the command's reflection.
+/// for the next attempt ([`card_owed`]) and never blocks the issue or the
+/// record; only a GitHub that stopped answering ends the command's reflection.
 fn reflect_board(
     gh: &GitHub,
     board: &BoardRef,
@@ -279,6 +297,17 @@ fn reflect_board(
         let account = gh.for_role(None, instrukt_core::github::Operation::Board);
         super::_board::reflect(&account, board, &content, status, needs_you)
     })();
+    let refusals = &mut item.reflection.refusals;
+    refusals.retain(|kept| kept.target != RefusedTarget::Card);
+    if let Err(err) = &attempt
+        && err.is_absence()
+    {
+        refusals.push(KeptRefusal {
+            target: RefusedTarget::Card,
+            identity: card_identity(board, issue, &card(&item.record, needs_you)),
+            detail: err.to_string(),
+        });
+    }
     match attempt {
         Ok(board_item) => {
             item.reflection.board_item = Some(board_item);
@@ -304,6 +333,7 @@ fn reflect_board(
                 event = "work_board_pending",
                 todo = %item.record.slug,
                 error = %err,
+                next = if err.is_absence() { "sweep" } else { "pass" },
                 "board reflection failed; it is retried on its own"
             );
             item.reflection.board_failure = Some(err.to_string());
@@ -314,7 +344,8 @@ fn reflect_board(
 
 /// Whether the linked pull request still owes creation, a review or its
 /// closing (`github-record`: "If the branch is not available on GitHub,
-/// creation remains pending").
+/// creation remains pending"). A delivered todo that never had one, and whose
+/// branch is gone, owes none once that was settled.
 pub(crate) fn pull_request_owed(item: &LocalItem) -> bool {
     let record = &item.record;
     if !_envelope::is_repository_work(record.kind)
@@ -324,7 +355,7 @@ pub(crate) fn pull_request_owed(item: &LocalItem) -> bool {
         return false;
     }
     match item.reflection.pull {
-        None => true,
+        None => record.delivery.is_none() || !item.reflection.pull_closed,
         Some(_) => {
             build_verdicts(record)
                 .iter()
@@ -332,6 +363,15 @@ pub(crate) fn pull_request_owed(item: &LocalItem) -> bool {
                 || (record.delivery.is_some() && !item.reflection.pull_closed)
         }
     }
+}
+
+/// Whether this pass asks GitHub about what [`pull_request_owed`] names. Once
+/// delivery closed the pull request, instrukt pushes nothing to it any more: a
+/// review still owed waits for what a person does there, which a `sweep`
+/// finds, or for its findings, which the issue owes first.
+pub(crate) fn pull_request_due(item: &LocalItem, sweep: bool) -> bool {
+    let closed = item.record.delivery.is_some() && item.reflection.pull_closed;
+    pull_request_owed(item) && (sweep || !closed || item.reflection.pending)
 }
 
 /// The item's issue, created when GitHub holds none yet; `None` while
@@ -836,6 +876,22 @@ fn reflect_pull_request(
         } else {
             match gh.read(&format!("/branches/{}", encode(&branch))) {
                 Ok(_) => {}
+                // Delivery ended the publication of the branch, so none comes
+                // back for instrukt to open a pull request from.
+                Err(GitHubError::NotFound { .. }) if item.record.delivery.is_some() => {
+                    item.reflection.pull_closed = true;
+                    item.reflection.pull_outstanding = None;
+                    item.reflection
+                        .refusals
+                        .retain(|kept| kept.target != RefusedTarget::PullCreation);
+                    tracing::info!(
+                        event = "work_pull_request_settled",
+                        todo = %item.record.slug,
+                        branch,
+                        "delivered without a pull request and its branch is gone; none is opened any more"
+                    );
+                    return Ok(());
+                }
                 Err(GitHubError::NotFound { .. }) => {
                     item.reflection.pull_outstanding = Some(format!(
                         "the pull request waits for branch `{branch}` on GitHub"

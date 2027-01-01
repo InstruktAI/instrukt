@@ -372,7 +372,7 @@ to `project/instrukt/spec/feature/work/github-record`.
 | `remote_revision` | The confirmed reflected revision: the latest record revision whose reflection GitHub accepted. |
 | `pending` | Local changes not yet reflected: the pending revision is `todos.revision`. |
 | `failure` | The last failure that left reflection pending. |
-| `refusals` | Requests GitHub refused as invalid, as JSON, at most one per reflected target: the issue, the pull request's creation, one build verdict's review (by its stamp's record order) or one artifact version (by its record order). Each holds the identity of the request sent — what it sent and the branch head it concerned — and GitHub's validation detail. A request to that target with the same identity is not sent again; one with another identity is sent, and the target's refusal is dropped once GitHub accepts it. A refused artifact version or verdict review never changes, so its refusal stays while the todo is kept. |
+| `refusals` | Requests GitHub refused as invalid, as JSON, at most one per reflected target: the issue, the pull request's creation, one build verdict's review (by its stamp's record order), one artifact version (by its record order) or the todo's board card. Each holds the identity of the request sent — what it sent and the branch head it concerned — and GitHub's validation detail. A request to that target with the same identity is not sent again; one with another identity is sent, and the target's refusal is dropped once GitHub accepts it. A refused artifact version or verdict review never changes, so its refusal stays while the todo is kept. The card's refusal is GitHub's answer that the issue does not exist; its identity names the board, the issue and the card's values, and a sweep sends it again. |
 | `pull_number` | The linked pull request. |
 | `published_head` | The work-branch commit the last publication left on the remote; `NULL` before the first. |
 | `publication_outstanding` | Why the work branch's local head is not on the remote — the remote branch moved where the local one cannot fast-forward it, or no remote is tracked — as the last publication found it; `NULL` once a publication leaves the local head there or none is owed. |
@@ -380,7 +380,8 @@ to `project/instrukt/spec/feature/work/github-record`.
 | `events_page`, `events_last` | The page of the issue's events holding the last event read before the first bidirectional-label action still outstanding (the last event read when none is), and that event's identity: the next read starts at that page. When that page no longer holds that event the events are read once in full. |
 | `reviews` | The build verdicts whose review is on the pull request, by their stamps' record order, as JSON. Each verdict is reflected on its own: one not yet reflected, or refused, holds back no other. |
 | `sign_off_reflected` | Whether the last accepted issue update reflected an active irreversibility sign-off wait (`0` or `1`, added with default `0` by schema migration v52), so mid-flight `workflow.irreversible_sign_off` changes flush the issue body and `needs-sign-off` label independently of board state and without bypassing `If-None-Match` conditional reads. |
-| `issue_id`, `pull_outstanding`, `pull_closed`, `board`, `board_item`, `board_status`, `board_failure` | Reflection bookkeeping. |
+| `pull_closed` | Whether delivery closed the linked pull request or, without one, found its branch gone and settled that none is opened. |
+| `issue_id`, `pull_outstanding`, `board`, `board_item`, `board_status`, `board_failure` | Reflection bookkeeping. |
 
 
 GitHub mention and pull-request co-review observation share one compact

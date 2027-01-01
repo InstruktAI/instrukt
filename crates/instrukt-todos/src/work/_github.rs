@@ -817,6 +817,15 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_whose_every_entry_is_not_found_is_an_absence() {
+        let error = failure(
+            json!([{"type": "NOT_FOUND", "message": "Could not resolve to a node"}]),
+            Some("4999"),
+        );
+        assert!(error.is_absence());
+    }
+
+    #[test]
     fn pagination_link_rejects_plaintext_downgrade_and_cross_origin_urls() {
         let base: http::Uri = "https://api.github.com".parse().unwrap();
         assert!(link_admitted(

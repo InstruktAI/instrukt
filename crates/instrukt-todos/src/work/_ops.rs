@@ -3993,6 +3993,50 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_one_off_task_leaves_no_reservation_to_retire() {
+        use instrukt_runner::interfaces::{SessionBindings, TaskTimingBasis};
+
+        let (_dir, work, project, repo_dir, slug, plan) =
+            approved_task_fixture("send-invoice", None);
+        let (_writer, reserved) = complete_task_occurrence(
+            &work,
+            &project,
+            &repo_dir,
+            &slug,
+            plan,
+            TaskTimingBasis::Unscheduled,
+            jiff::Timestamp::from_second(1_800_000_000).unwrap(),
+        );
+        assert!(
+            work.cancel_unsent_task_run(&project, &slug, &reserved.key, "no longer active")
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_finished_occurrence_of_a_recurring_task_leaves_no_reservation_to_retire() {
+        use instrukt_runner::interfaces::{CronExpr, SessionBindings, TaskTimingBasis};
+
+        let (_dir, work, project, repo_dir, slug, plan) = approved_task_fixture(
+            "hourly-check",
+            Some(TaskSchedule::Cron(CronExpr::parse("0 * * * *").unwrap())),
+        );
+        let (_writer, reserved) = complete_task_occurrence(
+            &work,
+            &project,
+            &repo_dir,
+            &slug,
+            plan,
+            TaskTimingBasis::Cron,
+            jiff::Timestamp::from_second(1_800_000_000).unwrap(),
+        );
+        assert!(
+            work.cancel_unsent_task_run(&project, &slug, &reserved.key, "outcome recorded")
+                .unwrap()
+        );
+    }
+
+    #[test]
     fn recurring_task_outcome_keeps_active_and_releases_claim_and_binding() {
         use instrukt_runner::interfaces::{CronExpr, TaskTimingBasis};
 

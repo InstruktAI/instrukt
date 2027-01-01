@@ -55,6 +55,9 @@ pub(super) struct ReflectionSession<'w> {
     reflection_busy: Option<String>,
     /// A cockpit setup failure retained independently of item reflection.
     board_setup_failure: Option<String>,
+    /// Whether this pass is a sweep, which also tries again what GitHub
+    /// answered it cannot find.
+    sweep: bool,
     /// Todos whose inbound `on-hold` or `needs-sign-off` events could not be
     /// fully read or verified during this pass's `pull_inbound`, so
     /// `flush_pass` preserves their remote bidirectional labels rather than
@@ -107,6 +110,7 @@ impl<'w> ReflectionSession<'w> {
             remote: None,
             reflection_busy: None,
             board_setup_failure: None,
+            sweep: false,
             defer_bidirectional_labels: HashSet::new(),
             pending_surface_watermarks: Vec::new(),
             pending_coreview_surfaces: Vec::new(),
@@ -141,6 +145,7 @@ impl<'w> ReflectionSession<'w> {
         standing: &MentionStandingMap,
         scope: &instrukt_runner::interfaces::ReflectionScope,
     ) -> Result<InboundPull, WorkError> {
+        self.sweep = matches!(scope, instrukt_runner::interfaces::ReflectionScope::Sweep);
         self.session.reload()?;
         let live: Vec<usize> = (0..self.session.items.len())
             .filter(|&index| {
@@ -615,9 +620,9 @@ impl<'w> ReflectionSession<'w> {
                 owing = wanted
                     .iter()
                     .filter(|(item, needs_you)| {
-                        known
-                            .as_ref()
-                            .is_none_or(|known| _reflect::card_owed(item, known, *needs_you))
+                        known.as_ref().is_none_or(|known| {
+                            _reflect::card_owed(item, known, *needs_you, self.sweep)
+                        })
                     })
                     .map(|(item, _)| item.record.id.clone())
                     .collect();
@@ -680,7 +685,7 @@ impl<'w> ReflectionSession<'w> {
                     if reflected.reflection.issue.is_some() || reflected.reflection.pending =>
                 {
                     let needs_you = self.needs_you(&reflected, irreversible_sign_off);
-                    (*repaired || _reflect::card_owed(&reflected, board, needs_you))
+                    (*repaired || _reflect::card_owed(&reflected, board, needs_you, self.sweep))
                         .then_some((board, needs_you))
                 }
                 _ => None,
@@ -713,6 +718,7 @@ impl<'w> ReflectionSession<'w> {
             }
             let issue_write_owed =
                 reflected.reflection.pending || sign_off_sync_owed || native_sync_owed;
+            let pull_request_due = _reflect::pull_request_due(&reflected, self.sweep);
             let adopted_delivery_owed = reflected.record.delivery.is_some()
                 && super::intake::adopted_source_for_todo(
                     self.session.work,
@@ -722,10 +728,8 @@ impl<'w> ReflectionSession<'w> {
                 .ok()
                 .flatten()
                 .is_some_and(|src| src.delivery_closed_at.is_none());
-            let owed = issue_write_owed
-                || _reflect::pull_request_owed(&reflected)
-                || card.is_some()
-                || adopted_delivery_owed;
+            let owed =
+                issue_write_owed || pull_request_due || card.is_some() || adopted_delivery_owed;
             if owed {
                 if let Some(reason) = self.down_reason() {
                     reflected.reflection.failure = Some(describe(&reason));
@@ -745,6 +749,7 @@ impl<'w> ReflectionSession<'w> {
                         preserve_remote_bidirectional_labels,
                         sign_off_sync_owed,
                         native_sync_owed,
+                        pull_request_due,
                         orchestrator_link,
                         native: super::_native_issue::NativeFlushContext {
                             catalog: &catalog,

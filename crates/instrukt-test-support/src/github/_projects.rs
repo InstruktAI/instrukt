@@ -584,12 +584,10 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Result<Reply> {
         ));
     }
     if query.contains("createProjectV2(input:") {
-        let has_repo_access = state
-            .active_token
-            .as_deref()
-            .and_then(|t| state.tokens.get(t))
-            .is_none_or(|(_, _, has_repo)| *has_repo);
-        if query.contains("repositoryId") && !has_repo_access {
+        let may_link = state
+            .active_token()
+            .is_none_or(|token| !token.permissions["contents"].is_null());
+        if query.contains("repositoryId") && !may_link {
             return Ok(graphql_error("Resource not accessible by integration"));
         }
         let owner = vars["owner"]
@@ -801,6 +799,15 @@ pub(super) fn graphql(state: &mut State, input: &Value) -> Result<Reply> {
     if query.contains("addProjectV2ItemById") {
         let item_id = format!("PVTI_{}", state.next_id());
         let content = vars["content"].as_str().unwrap_or_default().to_owned();
+        if !state.resolves_issue(&content) {
+            return Ok(Reply::ok(
+                json!({"data": {"addProjectV2ItemById": null}, "errors": [{
+                    "type": "NOT_FOUND",
+                    "path": ["addProjectV2ItemById"],
+                    "message": format!("Could not resolve to a node with the global id of '{content}'."),
+                }]}),
+            ));
+        }
         let Some(project) = state
             .projects
             .iter_mut()

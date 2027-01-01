@@ -181,6 +181,39 @@ fn a_card_write_failure_after_field_recreation_leaves_that_card_owed() {
 }
 
 #[test]
+fn a_card_github_cannot_find_waits_for_a_sweep_or_a_change_of_the_card() {
+    let computer = Computer::new(EVERY_TYPE);
+    let unresolved = |unresolved: bool| {
+        for issue in [1, 2] {
+            computer
+                .github()
+                .set_issue_unresolved(REPOSITORY, issue, unresolved)
+                .unwrap();
+        }
+    };
+    unresolved(true);
+    computer.create("unseen-card", Bug, "GitHub shows it to nobody here.");
+    computer.round();
+    insta::assert_snapshot!(computer.reflection("unseen-card"), @"GitHub refused the board card: GitHub answered POST /graphql with 200: Could not resolve to a node with the global id of 'I_1013'.");
+    computer.create("changing-card", Bug, "Is held later.");
+    computer.round();
+    computer.idle();
+
+    // The App gets to see both issues. Nothing tells this computer.
+    unresolved(false);
+    computer.idle();
+    computer.hold("changing-card");
+    computer.round();
+    insta::assert_snapshot!(status(&computer, "changing-card"), @"held");
+    insta::assert_snapshot!(status(&computer, "unseen-card"), @"");
+
+    computer.sweep();
+    insta::assert_snapshot!(status(&computer, "unseen-card"), @"active");
+    insta::assert_snapshot!(computer.reflection("unseen-card"), @"reflected");
+    computer.idle();
+}
+
+#[test]
 fn setup_failure_after_field_recreation_leaves_every_card_owed() {
     let computer = two_cards_without_their_field();
     computer
