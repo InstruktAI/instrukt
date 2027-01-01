@@ -56,9 +56,12 @@ make.
    it.
 2. Carry out work that falls inside this session's own access and
    responsibility directly. With repository access, update company knowledge
-   under `docs/project/` and `sources/` as needed. Before drafting a company
-   routine, use `company-base/spec/authoring-format` to decide whether the
-   shared routine already covers the work.
+   under `docs/project/` and `sources/` as needed. Before drafting a routine,
+   compare the requested outcome with the available shared procedures using
+   `company-base/spec/authoring-format`. If you cannot check which routines
+   exist or read the relevant steps, hand the comparison and any adaptation
+   to the documented operations agent. Include the outcome and the company's
+   constraints so that agent can check the fit before drafting.
 3. Keep hands off operational configuration files in the repository (such as
    `company.yaml`, `instrukt.yaml`, `AGENTS.md`, and `skills/`). Whenever a
    request asks to change operational settings — setting or changing the

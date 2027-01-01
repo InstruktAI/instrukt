@@ -92,7 +92,14 @@ Company procedures take one of three shapes depending on how they are invoked:
   committed `company.yaml` under `procedures.<key>` (never by writing schedules
   or subscriptions into company Markdown prose or frontmatter) and projected
   into **Company Capabilities** (active and paused routines plus company
-  timezone):
+  timezone).
+
+  **Company Capabilities** shows what is configured. A routine's ID alone
+  cannot tell you what it does, and an unlisted routine may still be
+  available. If you lack the catalog or the relevant instructions, follow
+  `company-base/procedure/route-work` for a handover before choosing or
+  drafting a procedure. With those instructions available, compare the
+  requested outcome with the routine's steps, outputs and recovery.
   - **Use the shared routine directly** when it does the work. If it
     consults company knowledge for a choice such as who receives a report,
     record the company's answer there and keep the shared procedure ID.
