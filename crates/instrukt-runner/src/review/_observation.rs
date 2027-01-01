@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use instrukt_core::ids::ProjectSlug;
 use serde_json::Value;
 
-use crate::ci::{CiError, Fetched, conditional_get};
+use crate::ci::{CiError, Fetched, Pacing, conditional_get};
 use crate::state::RunnerState;
 use crate::validators::{CachedValidator, RequestValidators};
 
@@ -66,15 +66,15 @@ pub(crate) struct OpenPullsRequest<'a> {
 }
 
 /// Every open pull request of `repository`, oldest first, read page by
-/// page until a short page ends the listing. `interval` takes any poll
-/// interval GitHub sent.
+/// page until a short page ends the listing. `pacing` takes what GitHub asked
+/// of later reads.
 ///
 /// Loads cached validators lock-free before HTTP, performs all conditional
 /// GitHub reads outside any database transaction, and saves updated entries
 /// while pruning stale trailing pages in one short WAL transaction afterwards.
 pub(crate) fn open_pulls(
     req: &OpenPullsRequest<'_>,
-    interval: &mut Option<i64>,
+    pacing: &mut Pacing,
 ) -> Result<Vec<Value>, CiError> {
     let OpenPullsRequest {
         state,
@@ -106,8 +106,7 @@ pub(crate) fn open_pulls(
             api_url.trim_end_matches('/')
         );
         let cached = cached_pages.get(&key);
-        let body = match conditional_get(&url, token, cached, gate, interval, Some(meter), caller)?
-        {
+        let body = match conditional_get(&url, token, cached, gate, pacing, Some(meter), caller)? {
             Fetched::Unchanged { body } => body,
             Fetched::Fresh { etag, body } => {
                 updates.insert(

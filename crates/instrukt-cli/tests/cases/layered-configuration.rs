@@ -1721,7 +1721,7 @@ fn events_status_names_projects_whose_github_changes_cannot_arrive_here() {
         &env,
         "no-webhook",
         &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: no-webhook\nmodules: {{todos: false}}\n"
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: no-webhook\ngithub: {{repository: acme/no-webhook}}\nmodules: {{todos: false}}\n"
         ),
     );
     plain.commit("init no-webhook");
@@ -1729,7 +1729,7 @@ fn events_status_names_projects_whose_github_changes_cannot_arrive_here() {
         &env,
         "with-webhook",
         &format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: with-webhook\nmodules: {{todos: false}}\nwebhooks:\n  github:\n    verify: github\n    secret: '${{GH_SECRET}}'\n"
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: with-webhook\ngithub: {{repository: acme/with-webhook}}\nmodules: {{todos: false}}\nwebhooks:\n  github:\n    verify: github\n    secret: '${{GH_SECRET}}'\n"
         ),
     );
     hooked.commit("init with-webhook");
@@ -1741,21 +1741,16 @@ fn events_status_names_projects_whose_github_changes_cannot_arrive_here() {
         .success();
     let status: serde_json::Value =
         serde_json::from_slice(&status_out.get_output().stdout).unwrap();
-    let sweep_only = status["github_sweep_only_projects"].as_array().unwrap();
-    let names: Vec<&str> = sweep_only
-        .iter()
-        .filter_map(|entry| entry["project"].as_str())
-        .collect();
-    assert!(
-        names.contains(&"no-webhook"),
-        "expected no-webhook in github_sweep_only_projects: {status}"
-    );
-    assert!(
-        !names.contains(&"with-webhook"),
-        "with-webhook declares a github webhook and must not be listed: {status}"
-    );
+    insta::assert_json_snapshot!(status["learns_github_by_asking"], @r#"
+[
+  {
+    "project": "no-webhook",
+    "message": "no-webhook learns what changes on GitHub only by asking, because no GitHub webhook is configured for it. While the runner service runs, it notices within about two minutes that the CI of a waiting candidate or of the newest commit on main has finished. Anything else, such as an edited issue or a review comment, can take up to 30 minutes (`runner.sweep`)."
+  }
+]
+"#);
 
-    // Without nats (event platform inactive), both projects learn changes at sweep.
+    // Without nats the event platform does not run, and no event arrives.
     write_global(
         &env,
         &format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\n"),
@@ -1765,16 +1760,18 @@ fn events_status_names_projects_whose_github_changes_cannot_arrive_here() {
         .success();
     let inactive: serde_json::Value =
         serde_json::from_slice(&inactive_out.get_output().stdout).unwrap();
-    let inactive_names: Vec<&str> = inactive["github_sweep_only_projects"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|entry| entry["project"].as_str())
-        .collect();
-    assert!(
-        inactive_names.contains(&"no-webhook") && inactive_names.contains(&"with-webhook"),
-        "expected both projects when event platform is inactive: {inactive}"
-    );
+    insta::assert_json_snapshot!(inactive["learns_github_by_asking"], @r#"
+[
+  {
+    "project": "no-webhook",
+    "message": "no-webhook learns what changes on GitHub only by asking, because events do not run on this computer. While the runner service runs, it notices within about two minutes that the CI of a waiting candidate or of the newest commit on main has finished. Anything else, such as an edited issue or a review comment, can take up to 30 minutes (`runner.sweep`)."
+  },
+  {
+    "project": "with-webhook",
+    "message": "with-webhook learns what changes on GitHub only by asking, because events do not run on this computer. While the runner service runs, it notices within about two minutes that the CI of a waiting candidate or of the newest commit on main has finished. Anything else, such as an edited issue or a review comment, can take up to 30 minutes (`runner.sweep`)."
+  }
+]
+"#);
 }
 
 /// The report reads the computer's files once and hands what they admit to

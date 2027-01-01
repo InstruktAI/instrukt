@@ -25,7 +25,8 @@ use instrukt_core::state_db::rusqlite::{Connection, Transaction};
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead, StoreError};
 
 pub use _read_heads::{
-    ReadSubjectKind, load_read_heads, prune_read_heads, read_heads_need_prune, record_read_heads,
+    ReadSubjectKind, head_first_read, load_read_heads, prune_read_heads, read_heads_need_prune,
+    record_read_heads,
 };
 
 pub(crate) use _wake::{

@@ -30,6 +30,7 @@ pub use _judgment::{Attempted, Extent, Named, Reason, Tried, Unavailable};
 pub use _key::Key;
 pub use _meter::{
     AllowanceMark, CallBucket, CallKey, CallMeter, ChargeRule, MeterSnapshot, format_hour_utc,
+    github_allowance_low_until,
 };
 pub use _report::{Episode, Record, Report};
 

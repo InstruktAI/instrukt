@@ -508,9 +508,10 @@ GitHub CI observation, automatic pull-request review and co-review observation,
 company proposal opening, todo reflection inbound reads, and verdict
 publication no longer poll GitHub for everything every minute. They ask about
 what a next step waits for with requests GitHub does not charge while nothing
-changed, and read the rest when a webhook names it or at a slower safety sweep (`runner.sweep`, default
-`30m`, minimum `1m`) and per-service outside-call accounting (`outside_calls`
-in `instrukt status` and once-per-window `<= 20%` remaining allowance alerts).
+changed, and read the rest when a webhook names it or at a slower safety sweep
+(`runner.sweep`, default `30m`, minimum `1m`). Every call is counted
+(`outside_calls` in `instrukt status`), and an allowance with a fifth or less
+remaining raises one alert per window.
 This release advances `state/instrukt.db` from schema version `54` to `55`
 (adding `outside_call_counts`, `outside_allowance_marks`, `read_heads`,
 `review_publications`, and `wakeups.last_sweep_at`) and global

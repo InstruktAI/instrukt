@@ -11,6 +11,7 @@ use crate::fixtures::documented;
 use crate::fixtures::flavor::{REPOSITORY, Tracked};
 use crate::fixtures::reviewed::Reviewed;
 use crate::fixtures::runtime;
+use crate::fixtures::service::Service;
 use crate::fixtures::webhooks as hooks;
 use crate::fixtures::work;
 use common::{Repo, TestEnv};
@@ -909,4 +910,288 @@ fn watched_integration_branch_wakes_integrator_on_first_appearance_refresh_and_r
         recreated.contains("runner.branch_submitted") && recreated.contains(&third),
         "unexpected recreated delivery:\n{recreated}"
     );
+}
+
+/// Nothing reaches this runner from GitHub, so what it learns it asked for.
+/// The three hours to the next sweep leave room for a credential's one hour.
+// spec: project/instrukt/spec/feature/runner/event-activation UC-EA10
+#[test]
+fn the_service_learns_a_candidates_result_in_the_next_round_and_idles_uncharged() {
+    let (mut project, candidate) = setup_candidate_project(false, Some("3h"));
+    let mut service =
+        Service::start(&mut project.env, "2030-01-10T12:00:00Z".parse().unwrap()).unwrap();
+    let asked = |status: u16| {
+        [
+            format!("/commits/{candidate}/statuses"),
+            format!("/commits/{candidate}/check-runs"),
+            "/branches/main".to_owned(),
+            "/rules/branches/main".to_owned(),
+        ]
+        .map(|path| (path, status))
+    };
+
+    // While the candidate's CI runs, each round asks about it alone: main's
+    // has finished. GitHub answers that nothing changed and charges nothing.
+    assert_eq!(
+        service.round(&project.github, REPOSITORY, 2).unwrap(),
+        asked(304)
+    );
+    assert_eq!(
+        service.round(&project.github, REPOSITORY, 2).unwrap(),
+        asked(304)
+    );
+
+    // A renewed credential has the same questions charged once.
+    assert_eq!(
+        service.round(&project.github, REPOSITORY, 60).unwrap(),
+        asked(200)
+    );
+    assert_eq!(
+        service.round(&project.github, REPOSITORY, 2).unwrap(),
+        asked(304)
+    );
+    assert_eq!(project.rt.started_count(), 0, "{:?}", project.rt.calls());
+
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &candidate,
+            "ci",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
+    let mut finished = asked(304);
+    finished[1].1 = 200;
+    assert_eq!(
+        service.round(&project.github, REPOSITORY, 2).unwrap(),
+        finished
+    );
+
+    // Nothing is awaited any more, and nothing is asked.
+    assert_eq!(service.round(&project.github, REPOSITORY, 2).unwrap(), []);
+    drop(service);
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    assert!(
+        project.rt.opening("s1").contains(&candidate),
+        "{}",
+        project.rt.opening("s1")
+    );
+}
+
+#[test]
+fn the_service_lists_open_pull_requests_once_a_round_and_gives_way_to_other_work() {
+    let mut project = Reviewed::opted_in();
+    let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
+    let global = project.env.instrukt_home().join("instrukt.yaml");
+    let mut cfg: serde_yaml_ng::Value =
+        serde_yaml_ng::from_slice(&std::fs::read(&global).unwrap()).unwrap();
+    cfg["runner"]["sweep"] = "6h".into();
+    std::fs::write(&global, serde_yaml_ng::to_string(&cfg).unwrap()).unwrap();
+    instrukt_core::config::set_secret(&home, "GH_HOOK", hooks::SECRET).unwrap();
+    let layer = project.repo.read("instrukt.yaml");
+    project.repo.write(
+        "instrukt.yaml",
+        &format!("{layer}webhooks:\n  github:\n    verify: github\n    secret: '${{GH_HOOK}}'\n"),
+    );
+    project.repo.commit("config: add github webhook");
+    project.repo.git(["push", "--quiet", "origin", "main"]);
+    sync(&project.env, &project.repo);
+    let main_head = project.repo.head();
+    project
+        .github
+        .set_branch(REPOSITORY, "main", &main_head)
+        .unwrap()
+        .set_status(REPOSITORY, &main_head, "ci", StatusState::Success)
+        .unwrap();
+    let machine = instrukt_core::machine::machine_id(&home)
+        .unwrap()
+        .as_str()
+        .to_owned();
+    let receiver = hooks::Receiver::start_for_env(&project.env, &machine, false);
+    let mut service =
+        Service::start(&mut project.env, "2030-01-10T12:00:00Z".parse().unwrap()).unwrap();
+    let listed = |status: u16| [("/pulls".to_owned(), status)];
+    // GitHub's event about the pull request, taken note of by the service.
+    let name_pull = |env: &TestEnv, action: &str| {
+        let position = || {
+            let out = env
+                .run(env.home(), ["events", "status", "--json"])
+                .success();
+            let status: serde_json::Value =
+                serde_json::from_slice(&out.get_output().stdout).unwrap();
+            status["transport"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|reader| reader["consumer"] == "change-notices")
+                .and_then(|reader| reader["position"].as_u64())
+                .unwrap()
+        };
+        let before = position();
+        send_signed_github_webhook(
+            &receiver,
+            "demo",
+            "pull_request",
+            &serde_json::json!({
+                "action": action,
+                "number": 1,
+                "repository": {"full_name": REPOSITORY},
+                "pull_request": {"number": 1},
+            }),
+        );
+        common::wait_until(
+            "the service to note the event",
+            std::time::Duration::from_secs(30),
+            || position() > before,
+        );
+    };
+
+    assert_eq!(
+        service.round(&project.github, REPOSITORY, 2).unwrap(),
+        listed(304)
+    );
+
+    // A pull request no event names is seen in the next round, and reviewed.
+    project.push("feature", "one.txt");
+    assert_eq!(project.open("feature", false), 1);
+    assert_eq!(
+        service.round(&project.github, REPOSITORY, 2).unwrap(),
+        listed(200)
+    );
+
+    // An event adds no second listing to the round that would list anyway,
+    // whatever else that round reads of the pull request it names.
+    let listings = |mut asked: Vec<(String, u16)>| {
+        asked.retain(|(path, _)| path == "/pulls");
+        asked
+    };
+    name_pull(&project.env, "opened");
+    assert_eq!(
+        listings(service.round(&project.github, REPOSITORY, 2).unwrap()),
+        listed(304)
+    );
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+
+    // With little of the allowance left the service stops asking by itself
+    // until it is whole again, and still reads what an event names.
+    let whole_again = service.now() + jiff::SignedDuration::from_mins(20);
+    project.github.set_allowance(900, whole_again).unwrap();
+    assert_eq!(
+        service.round(&project.github, REPOSITORY, 2).unwrap(),
+        listed(304)
+    );
+    assert_eq!(service.round(&project.github, REPOSITORY, 2).unwrap(), []);
+    name_pull(&project.env, "edited");
+    assert_eq!(
+        listings(service.round(&project.github, REPOSITORY, 2).unwrap()),
+        listed(304)
+    );
+    assert_eq!(service.round(&project.github, REPOSITORY, 2).unwrap(), []);
+    project.github.set_allowance(4900, whole_again).unwrap();
+    assert_eq!(
+        service.round(&project.github, REPOSITORY, 12).unwrap(),
+        listed(304)
+    );
+
+    // What GitHub refuses is not asked again before the next sweep.
+    project
+        .github
+        .respond_once(
+            "GET",
+            "/pulls",
+            common::github::CannedResponse {
+                status: 403,
+                headers: Vec::new(),
+                body: serde_json::json!({"message": "Resource not accessible by integration"}),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        service.round(&project.github, REPOSITORY, 2).unwrap(),
+        listed(403)
+    );
+    assert_eq!(service.round(&project.github, REPOSITORY, 2).unwrap(), []);
+
+    // So with main's CI, asked about while it runs.
+    project.repo.write("main.txt", "one more change\n");
+    let head = project.repo.commit("feat: one more change");
+    project.repo.git(["push", "--quiet", "origin", "main"]);
+    project
+        .github
+        .set_branch(REPOSITORY, "main", &head)
+        .unwrap()
+        .set_check_run(REPOSITORY, &head, "ci", CheckRun::InProgress)
+        .unwrap();
+    let main_asked = |statuses: u16, check_runs: u16| {
+        [
+            (format!("/commits/{head}/statuses"), statuses),
+            (format!("/commits/{head}/check-runs"), check_runs),
+        ]
+    };
+    assert_eq!(
+        service.round(&project.github, REPOSITORY, 2).unwrap(),
+        main_asked(200, 200)
+    );
+    assert_eq!(
+        service.round(&project.github, REPOSITORY, 2).unwrap(),
+        main_asked(304, 304)
+    );
+    project
+        .github
+        .respond_once(
+            "GET",
+            "/check-runs",
+            common::github::CannedResponse {
+                status: 403,
+                headers: Vec::new(),
+                body: serde_json::json!({"message": "Resource not accessible by integration"}),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        service.round(&project.github, REPOSITORY, 2).unwrap(),
+        main_asked(304, 403)
+    );
+    assert_eq!(service.round(&project.github, REPOSITORY, 2).unwrap(), []);
+}
+
+#[test]
+fn events_status_says_since_when_a_candidate_waits_and_when_asking_slows_down() {
+    let (mut project, candidate) = setup_candidate_project(false, None);
+    project.tick_at("2030-01-10T12:00:00Z").success();
+    let waiting = |project: &Tracked, at: &str| {
+        let out = project
+            .env
+            .instrukt(project.env.home())
+            .env("INSTRUKT_NOW", at)
+            .args(["events", "status", "--json"])
+            .assert()
+            .success();
+        let status: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        status["candidates_waiting"]
+            .to_string()
+            .replace(&candidate, "<candidate>")
+            .replace(&candidate[..10], "<short>")
+    };
+    insta::assert_snapshot!(
+        waiting(&project, "2030-01-10T17:59:00Z"),
+        @r#"[{"project":"demo","commit":"<candidate>","since":"2030-01-10T12:00:00Z","message":"The integration candidate <short> of demo has waited for a result since 2030-01-10T12:00:00Z. While an answer from GitHub is missing, the runner service asks for it about once a minute until 2030-01-10T18:00:00Z."}]"#
+    );
+    insta::assert_snapshot!(
+        waiting(&project, "2030-01-10T18:00:00Z"),
+        @r#"[{"project":"demo","commit":"<candidate>","since":"2030-01-10T12:00:00Z","message":"The integration candidate <short> of demo has waited for a result since 2030-01-10T12:00:00Z. GitHub is now asked about it only every 30 minutes and when it reports a change. Most often a check that main requires never started: compare the checks on this commit with the ones main requires."}]"#
+    );
+
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &candidate,
+            "ci",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
+    project.tick_at("2030-01-10T18:30:00Z").success();
+    assert_eq!(waiting(&project, "2030-01-10T18:31:00Z"), "[]");
 }
