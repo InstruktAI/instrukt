@@ -317,6 +317,9 @@ pub(super) const SCHEMA: Schema = Schema {
         // Version 80: a build computer takes a todo without finding out
         // first whether it can do the project's work.
         Migration::Sql("DROP TABLE build_readiness;"),
+        // Version 81: durable coverage floor for ad hoc turn-ending
+        // observation on this computer (`fleet-attention`, `state-database`).
+        Migration::Sql("ALTER TABLE wakeups ADD COLUMN adhoc_turns_at TEXT;"),
     ],
 };
 

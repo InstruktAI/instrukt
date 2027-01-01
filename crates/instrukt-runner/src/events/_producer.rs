@@ -159,6 +159,9 @@ impl Event {
                 ReferenceKind::RepositoryRef,
                 &format!("{project}/refs/heads/{branch}"),
             )?,
+            Self::AttentionAdhocTurnEnded { session, .. } => {
+                EventRef::new(ReferenceKind::Session, &session.to_string())?
+            }
         };
         let Value::Object(mut data) = serde_json::to_value(self)? else {
             return Err(EnvelopeError::Declaration(
@@ -178,6 +181,11 @@ impl Event {
                     .related
                     .push(EventRef::new(ReferenceKind::Todo, todo.as_str())?);
             }
+        }
+        if let Self::AttentionAdhocTurnEnded { computer, .. } = self {
+            producer
+                .related
+                .push(EventRef::new(ReferenceKind::Computer, computer.as_str())?);
         }
         if let Self::WorktreeSubmitted {
             session: Some(session),

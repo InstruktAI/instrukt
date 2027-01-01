@@ -512,7 +512,6 @@ fn run(
         }
         None => None,
     };
-    let work = cx.wiring.work.as_ref().map(|w| Arc::clone(&w.bindings));
     let pressure_watch = adapter.as_ref().and_then(|adapter| {
         _pressure_watch::Worker::start(cx.home, Arc::clone(adapter), Arc::clone(&clock))
             .unwrap_or_else(|error| {
@@ -521,12 +520,17 @@ fn run(
             })
     });
     let quota_watch = adapter.and_then(|adapter| {
-        _capacity_watch::Worker::start(cx.home, adapter, work, Arc::clone(&clock)).unwrap_or_else(
-            |error| {
-                tracing::error!(event = "quota_watch_unstarted", %error);
-                None
-            },
+        _capacity_watch::Worker::start(
+            cx.home,
+            adapter,
+            current.clone(),
+            cx.wiring.clone(),
+            Arc::clone(&clock),
         )
+        .unwrap_or_else(|error| {
+            tracing::error!(event = "quota_watch_unstarted", %error);
+            None
+        })
     });
     let mut platform: Option<EventPlatform> = None;
     // The transport settings the event platform was prepared on.
@@ -673,6 +677,19 @@ fn run(
         }
         if let Some(watch) = &quota_watch {
             watch.wake();
+            let sweep_due = admitted
+                .global()
+                .runner_sweep()
+                .ok()
+                .is_some_and(|cadence| {
+                    ticks::sweep_due(
+                        ticks::last_sweep(&state).ok().flatten(),
+                        woke_at,
+                        cadence,
+                        service_start,
+                    )
+                });
+            watch.reconcile_adhoc_turns(sweep_due);
         }
         // An event platform holds the transport it was prepared on: a
         // generation admitting other transport settings prepares it again.

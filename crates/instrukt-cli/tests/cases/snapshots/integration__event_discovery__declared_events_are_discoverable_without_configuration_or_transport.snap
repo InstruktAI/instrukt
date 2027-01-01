@@ -63,6 +63,8 @@ instrukt.upkeep.self_update.recovered v1 — This computer's automatic self-upda
   instrukt events schema instrukt.upkeep.self_update.recovered
 instrukt.upkeep.self_update.stalled v1 — A stage of this computer's automatic self-update failed. (subject: install, delivery: state)
   instrukt events schema instrukt.upkeep.self_update.stalled
+runner.attention.adhoc_turn_ended v1 — An eligible ad hoc session turn ended in a project. (subject: session, delivery: occurrence)
+  instrukt events schema runner.attention.adhoc_turn_ended
 runner.attention.attempts_failing v1 — A role's attempt on a todo failed where an earlier attempt of that role on that todo already failed. (subject: todo, delivery: occurrence)
   instrukt events schema runner.attention.attempts_failing
 runner.attention.execution_stalled v1 — The session holding a todo's execution claim stopped, failed or is gone and its recovery did not move the work, or no session could be started from the model order available. (subject: todo, delivery: occurrence)

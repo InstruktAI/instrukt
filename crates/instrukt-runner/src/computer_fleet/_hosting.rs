@@ -19,8 +19,9 @@ use crate::active_todos;
 use crate::build_computers::proof;
 use crate::host_resources::disk_admits;
 use crate::interfaces::{
-    HostReply, HostedTodo, Introduction, ListPresence, ListStanding, Offer, OpenOffer,
-    ProjectFetchState, ProjectFetchStatus, ProjectRef, RunnerWiring, UNLIMITED_PLACES,
+    AdhocTurnNotice, AdhocTurnReply, HostReply, HostedTodo, Introduction, ListPresence,
+    ListStanding, Offer, OpenOffer, ProjectFetchState, ProjectFetchStatus, ProjectRef,
+    RunnerWiring, UNLIMITED_PLACES,
 };
 use crate::runtime::{ExecutionRootMode, HostPressure, HostRoom, SessionPlace};
 use crate::sessions::Sessions;
@@ -369,6 +370,22 @@ impl Hosting {
                 HostReply::Pending
             }
         }
+    }
+
+    /// Classifies and records an ad hoc turn ending forwarded by the vouched
+    /// observing computer `from` when this computer serves the project's home.
+    pub(super) fn adhoc_turn_ended(
+        &self,
+        from: &MachineId,
+        notice: &AdhocTurnNotice,
+    ) -> AdhocTurnReply {
+        crate::fleet_attention::record_adhoc_turn_ended(
+            &self.home,
+            from.clone(),
+            notice,
+            &self.wiring,
+            Timestamp::now(),
+        )
     }
 
     fn designated(&self) -> Result<(), Declined> {

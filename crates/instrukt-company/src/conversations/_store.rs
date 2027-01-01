@@ -241,6 +241,18 @@ pub(super) fn role_sessions(state: &RunnerState) -> Result<Vec<RoleSession>, Con
         .collect())
 }
 
+pub(super) fn owns_session(state: &RunnerState, session: &SessionRef) -> Result<bool, StateError> {
+    let owned = state.read(|conn, path| {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM connected_conversations WHERE session = ?1)",
+            [session.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(state::sql(path))
+    })?;
+    Ok(owned.unwrap_or(false))
+}
+
 pub(super) fn reread(
     state: &RunnerState,
     c: &Conversation,

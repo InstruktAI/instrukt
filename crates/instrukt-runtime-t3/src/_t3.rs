@@ -391,6 +391,14 @@ impl RuntimeAdapter for T3 {
         crate::_t3_capacity::outcome(value, session)
     }
 
+    fn ended_turns(
+        &self,
+        session: &SessionRef,
+    ) -> Result<Vec<instrukt_runtime::EndedTurn>, RuntimeError> {
+        let value = self.fetch_projection(session, self.default_read_timeout())?;
+        crate::_t3_capacity_watch::ended_turns_from_projection(&value, session)
+    }
+
     fn capacity_watch(&self) -> Option<Box<dyn instrukt_runtime::CapacityWatch>> {
         Some(Box::new(crate::_t3_capacity_watch::Watch::new(
             self.env.clone(),
