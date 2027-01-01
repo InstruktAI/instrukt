@@ -158,6 +158,7 @@ be absent outside that runtime and does not change runtime selection.
   repository configuration documents (a project layer `instrukt.yaml` and a
   company home's committed `company.yaml`) convert in memory on read, and in a
   commit or checkout writing command.
+<!-- planned-change:exclude-company-procedures-from-unreferenced-notices -->
 - **Published contracts** — `instrukt config get [<path>] [--global]`,
   `instrukt config patch --revision <rev> [--global]`,
   `instrukt config init [--global]`, `instrukt config validate [--global]`,
@@ -190,6 +191,49 @@ be absent outside that runtime and does not change runtime selection.
   publication for company root entrypoint and CI company-skill rendering;
   the runtime selection and adapter caller-identity lookup used by commit
   composition.
+<!-- change:exclude-company-procedures-from-unreferenced-notices -->
+- **Published contracts** — `instrukt config get [<path>] [--global]`,
+  `instrukt config patch --revision <rev> [--global]`,
+  `instrukt config init [--global]`, `instrukt config validate [--global]`,
+  each also addressing a company home with `--company <name>`, and `get` and
+  `patch` addressing the agents file with `--agents`;
+  `instrukt company list [--json]` (operator-scoped local company listing
+  sharing the `company` CLI namespace) and its typed library read
+  (`list_companies` over `company_homes`,
+  `project/instrukt/spec/feature/configuration/company-homes`);
+  the machine-configuration migration the upgrade boundary (`instrukt
+  install`, `instrukt backup restore`) invokes, and the check by which every
+  other entry path refuses an older machine-owned document; the
+  configuration schema type the editor schema of `instrukt.yaml` is generated
+  from (`project/instrukt/spec/feature/publication/editor-schemas`); a
+  read-only offline defaults-only project-layer configuration view constructed
+  from checkout project-layer bytes (global layer absent, in-memory forward
+  schema upcycle only, no machine-local layer, home handle, secrets, or
+  admitted runner state; an absent project layer yields shipped defaults alone,
+  while an unreadable document, non-mapping, company settings document,
+  unknown or newer `schema_version`, or project-layer schema finding is
+  refused), consumed by publication's offline runtime entrypoint budget check;
+  a read-only offline committed company-capabilities projection constructed
+  from committed `company.yaml` bytes and optional expected company key
+  (in-memory forward schema conversion only, no machine-local layer,
+  `agents.yaml`, `secrets.env`, or home handle; refusing absent, unreadable,
+  non-mapping, unknown/unsupported/newer `schema_version`, company-schema
+  findings, missing or mismatched `company`, or invalid `profiles` syntax and
+  returning only the strictly whitelisted non-secret projected connectors and
+  services in deterministic key order, excluding `members`), consumed by
+  publication for company root entrypoint and CI company-skill rendering;
+  a read-only company-repository procedure-references read over a company
+  repository's working-tree `company.yaml` through the typed company-layer
+  loader (in-memory forward schema conversion, fail-closed symlink refusal,
+  company identity and structural validation, returning the declared procedure
+  canonical IDs across `procedures`, `connectors`, `helpdesk`, and
+  `email_responders`, or an empty set when `company.yaml` is absent or fails
+  company-document validation), together with the repository's company key
+  derived from `company_repository: true` and `project: company-<key>`,
+  consumed by docs validation when computing unreferenced-snippet notices;
+  the runtime selection and adapter caller-identity lookup used by commit
+  composition.
+<!-- /planned-change:exclude-company-procedures-from-unreferenced-notices -->
 - **Allowed dependencies** — the company context's connector declarations and
   the runtime context's `RuntimeDeclaration` catalog (`project/instrukt/spec/domain/runtime`),
   each installed once at CLI startup as published data; configuration depends
@@ -668,8 +712,15 @@ This context emits no events.
 
 ## Context map position
 
+<!-- planned-change:exclude-company-procedures-from-unreferenced-notices -->
 - **Docs** — customer / supplier: configuration supplies read-time
   interpolation through the CLI.
+<!-- change:exclude-company-procedures-from-unreferenced-notices -->
+- **Docs** — customer / supplier: configuration supplies read-time
+  interpolation through the CLI, the repository's project and company
+  identity, and the company repository's declared procedure references for
+  unreferenced-snippet notices.
+<!-- /planned-change:exclude-company-procedures-from-unreferenced-notices -->
 - **Publication** — customer / supplier: configuration supplies the project
   slug, runtime choice, the configuration schema type the editor schema of
   `instrukt.yaml` is generated from, the offline defaults-only project-layer
