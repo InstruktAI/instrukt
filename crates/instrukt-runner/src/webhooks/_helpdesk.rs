@@ -8,7 +8,7 @@ use instrukt_core::config::Configuration;
 use instrukt_core::home::Home;
 use jiff::Timestamp;
 
-use super::{
+use super::_sign_in::{
     SIGN_IN_CACHE_CONTROL, SIGN_IN_REFERRER_POLICY, SIGN_IN_X_CONTENT_TYPE_OPTIONS, ingress_origin,
 };
 
