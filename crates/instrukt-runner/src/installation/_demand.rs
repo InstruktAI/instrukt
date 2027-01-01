@@ -276,6 +276,9 @@ pub(super) fn read(
                 if home.opening() == instrukt_core::home::Opening::Diagnostic
                     && current_project.as_ref() != Some(&record.project)
                 {
+                    // The setting alone, on purpose: an inspection reads no other
+                    // project's checkout, and recording keeps the derived
+                    // repository as this setting.
                     anyhow::ensure!(
                         config.github_repository()?.is_some(),
                         "missing recorded GitHub repository; run instrukt install"

@@ -506,6 +506,47 @@ fn a_candidates_approval_and_its_later_hold_are_each_published_once() -> TestRes
 }
 
 #[test]
+fn co_review_reads_the_repository_the_tracked_remote_names() -> TestResult {
+    let reviewed = Reviewed::new()?;
+    let root = &reviewed.project.root;
+    let remote = format!("https://127.0.0.1/{REPOSITORY}.git");
+    repo::git(root, ["remote", "add", "origin", &remote])?;
+    repo::git(root, ["config", "branch.main.remote", "origin"])?;
+    let file = root.join("instrukt.yaml");
+    let setting = format!("github: {{repository: {REPOSITORY}}}\n");
+    let layer = std::fs::read_to_string(&file)?;
+    assert!(layer.contains(&setting), "{layer}");
+    fsx::write(&file, layer.replace(&setting, ""))?;
+    reviewed
+        .github
+        .set_collaborator_permission(REPOSITORY, "alice", "write")?;
+    reviewed.record(Verdict::Approve, 0)?;
+    let comment = reviewed.github.seed_pull_comment(
+        REPOSITORY,
+        reviewed.pull,
+        "alice",
+        "COLLABORATOR",
+        "Please double-check this boundary condition.",
+        None,
+    )?;
+    let now = at(1)?;
+    let pass = reviewed.port(&reviewed.home, 1)?.observe_coreview(
+        &reviewed.project,
+        &[CoreviewObservedPull {
+            pull_request: reviewed.pull,
+            head: reviewed.head.clone(),
+            base: Some(reviewed.base.clone()),
+            target_reviewer: None,
+        }],
+        now,
+        &|| now,
+    )?;
+    let woken: Vec<_> = pass.wakes.iter().map(|wake| &wake.comment_key).collect();
+    assert_eq!(woken, [&format!("pr-review-comment:{comment}")]);
+    Ok(())
+}
+
+#[test]
 fn a_successor_receives_each_new_comment_once_and_none_after_the_merge() -> TestResult {
     const SUCCESSOR: &str = "t3:successor";
     let reviewed = Reviewed::new()?;

@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 
 use instrukt_core::config::{Configuration, TODO_OWNER_ROLE};
+use instrukt_core::github::{self, ResolveError};
 use instrukt_core::ids::{SessionRef, TodoSlug};
 use instrukt_core::publication::EvalFingerprint;
 use instrukt_runner::github_mention::{
@@ -101,11 +102,7 @@ impl Work {
         })?;
 
         let config = Configuration::load(&self.home, Some(&project.root))?;
-        let repository = config.github_repository()?.ok_or_else(|| {
-            WorkError::refused(
-                "this project has no `github.repository` configured; cannot reply on GitHub",
-            )
-        })?;
+        let repository = self.github_repository(project, &config)?;
         let caller = self.acting(&config)?.ok_or_else(|| {
             WorkError::refused(
                 "`instrukt todo reply` requires an active bound `todo-owner` session",
@@ -115,7 +112,7 @@ impl Work {
         let (issue_number, pr_number) = self.read_orchestrator_targets(project, slug, &caller)?;
         let record_gh = self
             .github
-            .record_client(repository, &|| (self.clock)())
+            .record_client(&repository, &|| (self.clock)())
             .map_err(app_err)?;
         let fetched = record_gh
             .fetch_comment_by_key(key, issue_number, pr_number)
@@ -123,7 +120,7 @@ impl Work {
 
         let author_gh = self
             .github
-            .author_client(repository, None, &|| (self.clock)())
+            .author_client(&repository, None, &|| (self.clock)())
             .map_err(app_err)?;
         let posted = match key {
             CommentKey::IssueComment(_) | CommentKey::PrReview(_) => author_gh
@@ -254,11 +251,7 @@ impl Work {
         }
 
         let config = Configuration::load(&self.home, Some(&project.root))?;
-        let repository = config.github_repository()?.ok_or_else(|| {
-            WorkError::refused(
-                "this project has no `github.repository` configured; cannot verify `--github-comment`",
-            )
-        })?;
+        let repository = self.github_repository(project, &config)?;
         let configured_approvers: Vec<String> = config
             .github_approvers()?
             .into_iter()
@@ -345,7 +338,7 @@ impl Work {
         let author_slug = self.github.author_app_slug(None).map_err(app_err)?;
         let record_gh = self
             .github
-            .record_client(repository, &|| (self.clock)())
+            .record_client(&repository, &|| (self.clock)())
             .map_err(app_err)?;
         let mut verify_cx = OwnerVerifyContext {
             gh: &record_gh,
@@ -542,6 +535,17 @@ impl Work {
         })
     }
 
+    /// The project's GitHub repository: its setting, or else the remote its
+    /// default branch tracks.
+    fn github_repository(
+        &self,
+        project: &ProjectRef,
+        config: &Configuration,
+    ) -> Result<String, WorkError> {
+        let api_url = github::api_url(&self.home)?;
+        Ok(github::repository(config, &api_url, &project.root)?)
+    }
+
     /// Live-fetches a retained GitHub mention's current comment text and
     /// complete writer set (author + every editor) outside all database locks
     /// so delayed delivery, replay, and rejection-retry act on current admitted
@@ -559,10 +563,14 @@ impl Work {
             });
         };
         let config = Configuration::load(&self.home, Some(&project.root))?;
-        let Some(repository) = config.github_repository()? else {
-            return Ok(RefreshedMention::Withdrawn {
-                reason: "project has no `github.repository` configured".to_owned(),
-            });
+        let repository = match self.github_repository(project, &config) {
+            Ok(repository) => repository,
+            Err(WorkError::Repository(error @ ResolveError::NoRepository { .. })) => {
+                return Ok(RefreshedMention::Withdrawn {
+                    reason: error.to_string(),
+                });
+            }
+            Err(error) => return Err(error),
         };
         let store = Store::new(&self.home, &project.slug);
         let items = store.items()?;
@@ -591,7 +599,7 @@ impl Work {
                 });
             }
         };
-        let record_gh = match self.github.record_client(repository, &|| now) {
+        let record_gh = match self.github.record_client(&repository, &|| now) {
             Ok(client) => client,
             Err(err) => {
                 return Ok(RefreshedMention::Deferred {
