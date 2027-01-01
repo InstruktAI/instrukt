@@ -1,0 +1,500 @@
+//! What senders get from the loopback receiver over real connections, with a
+//! real `nats-server` behind it.
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use instrukt_core::config::{
+    Admitted, COMPANY_SCHEMA_VERSION, ConversationRouteIdentity, GLOBAL_SCHEMA_VERSION,
+    NatsSettings,
+};
+use instrukt_core::digest::sha256_hex;
+use instrukt_core::fsx;
+use instrukt_core::home::Home;
+use instrukt_core::ids::ProjectSlug;
+use instrukt_core::machine::machine_id;
+use instrukt_outside::CallMeter;
+use instrukt_runner::events::EventEnvelope;
+use instrukt_runner::interfaces::{
+    ConversationIngressRequest, ConversationIntake, ConversationIntakeError,
+    ConversationVerifyOutcome,
+};
+use instrukt_runner::jailed::{
+    HelpdeskStore, MintVerificationOutcome, VisitorChannelInput, mint_verification_token,
+};
+use instrukt_runner::transport::{EventScope, NatsClient};
+use instrukt_runner::webhooks::{
+    HELPDESK_VERIFY_PREFIX, ServeRequest, WebhookError, serve_prepared,
+};
+use instrukt_test_support::nats::NatsServer;
+use instrukt_test_support::wait::wait_until;
+use jiff::{SignedDuration, Timestamp};
+use sha2::Sha256;
+use tokio::sync::watch;
+use tracing::field::Visit;
+
+type Failure = Box<dyn std::error::Error>;
+
+const SIGNED: &str = "/hooks/inbound/company/acme/erp";
+const SIGN_IN: &str = "/hooks/inbound/sign-in/0123456789abcdef0123456789abcdef";
+const SIGNING_KEY: &str = "synthetic-signing-key";
+/// How long a broken receiver may keep a test waiting.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// This receiver declares no conversation route, so nothing reaches it.
+struct NoConversations;
+
+#[async_trait::async_trait]
+impl ConversationIntake for NoConversations {
+    fn kind_supports_handshake(&self, _: &str) -> bool {
+        false
+    }
+    async fn verify_http(
+        &self,
+        _: ConversationIngressRequest<'_>,
+    ) -> Result<ConversationVerifyOutcome, ConversationIntakeError> {
+        Err(ConversationIntakeError::Unavailable("no route".into()))
+    }
+    fn validate_local_acceptance(
+        &self,
+        _: &Home,
+        _: Option<&Admitted>,
+        _: &ConversationRouteIdentity,
+        _: &str,
+        _: &[u8],
+    ) -> Result<(), ConversationIntakeError> {
+        Err(ConversationIntakeError::Unavailable("no route".into()))
+    }
+}
+
+/// A running receiver whose company `acme` declares the signed source `erp`.
+/// Each reading of its clock is one second after the one before.
+struct Receiver {
+    home: Home,
+    port: u16,
+    nats: NatsClient,
+    stop: watch::Sender<bool>,
+    serving: Option<JoinHandle<Result<(), WebhookError>>>,
+    _server: NatsServer,
+    _dir: tempfile::TempDir,
+}
+
+impl Receiver {
+    fn start() -> Result<Self, Failure> {
+        let server = NatsServer::with_jetstream()?;
+        let seed = nkeys::KeyPair::new_user().seed()?;
+        let nats = NatsClient::connect_local(&NatsSettings {
+            local: server.url.clone(),
+            cluster: None,
+            seed: seed.clone(),
+        })?;
+        let dir = fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-receiver-"))?;
+        let home = Home::at_user_home(dir.path().join("this"));
+        // Another computer reacts, so this one needs no runtime.
+        let reacting = machine_id(&Home::at_user_home(dir.path().join("other")))?;
+        let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+        fsx::create_dir_all(home.root())?;
+        fsx::write(
+            home.global_config(),
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\n\
+                 nats: {{local: {{url: '{}'}}, seed: '${{NATS_SEED}}'}}\n\
+                 ingress: {{computer: '{}', reactions: '{reacting}', port: {port}, url: 'https://ingress.example.test'}}\n",
+                server.url,
+                machine_id(&home)?,
+            ),
+        )?;
+        secrets(home.root(), &format!("NATS_SEED={seed}\n"))?;
+        let company = home.root().join("companies/acme");
+        fsx::create_dir_all(&company)?;
+        fsx::write(
+            company.join("company.yaml"),
+            format!(
+                "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\n\
+                 webhooks: {{erp: {{secret: '${{ACME_HOOK}}'}}}}\n"
+            ),
+        )?;
+        secrets(&company, &format!("ACME_HOOK={SIGNING_KEY}\n"))?;
+
+        let (stop, stopped) = watch::channel(false);
+        let serving = std::thread::spawn({
+            let home = home.clone();
+            let readings = AtomicI64::new(0);
+            move || {
+                serve_prepared(ServeRequest {
+                    home: &home,
+                    clock: Arc::new(move || {
+                        let seconds = readings.fetch_add(1, Ordering::SeqCst);
+                        Timestamp::UNIX_EPOCH + SignedDuration::from_secs(1_900_000_000 + seconds)
+                    }),
+                    socket_activation: false,
+                    prepared: None,
+                    conversation_intake: Arc::new(NoConversations),
+                    meter: CallMeter::new(),
+                    shutdown: Some(stopped),
+                })
+            }
+        });
+        wait_until("the receiver", PATIENCE, || {
+            serving.is_finished() || TcpStream::connect(("127.0.0.1", port)).is_ok()
+        })?;
+        Ok(Self {
+            home,
+            port,
+            nats,
+            stop,
+            serving: Some(serving),
+            _server: server,
+            _dir: dir,
+        })
+    }
+
+    fn connect(&self) -> Result<Connection, Failure> {
+        let stream = TcpStream::connect(("127.0.0.1", self.port))?;
+        stream.set_read_timeout(Some(PATIENCE))?;
+        Ok(Connection(BufReader::new(stream)))
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    /// The signed delivery of `body`, as an ordinary client sends it.
+    fn delivery(
+        &self,
+        client: &reqwest::Client,
+        body: &str,
+    ) -> Result<reqwest::RequestBuilder, Failure> {
+        Ok(client
+            .post(self.url(SIGNED))
+            .header("X-Hook-Signature", signature(body)?)
+            .body(body.to_owned()))
+    }
+
+    /// The published events, in the order the stream holds them.
+    fn events(&self) -> Result<Vec<EventEnvelope>, Failure> {
+        let stream = EventScope::Cluster.stream();
+        let held = self
+            .nats
+            .stream_info(stream)?
+            .map_or(0, |info| info.state.messages);
+        (1..=held)
+            .map(|sequence| {
+                let message = self.nats.message(stream, sequence)?.ok_or("no message")?;
+                Ok(EventEnvelope::decode(std::str::from_utf8(
+                    &message.payload,
+                )?)?)
+            })
+            .collect()
+    }
+
+    /// How the receiver ended, once it has.
+    fn ended(&mut self) -> Result<Result<(), WebhookError>, Failure> {
+        let serving = self.serving.take().ok_or("the receiver ended before")?;
+        wait_until("the receiver's end", PATIENCE, || serving.is_finished())?;
+        serving.join().map_err(|_| "the receiver panicked".into())
+    }
+}
+
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        self.stop.send_replace(true);
+        if let Some(serving) = self.serving.take() {
+            serving.join().ok();
+        }
+    }
+}
+
+fn secrets(dir: &std::path::Path, values: &str) -> Result<(), Failure> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let file = dir.join("secrets.env");
+    fsx::write(&file, values)?;
+    fsx::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+/// One connection of a sender that writes its requests itself.
+struct Connection(BufReader<TcpStream>);
+
+struct Answer {
+    status: u16,
+    head: String,
+    body: String,
+}
+
+impl Connection {
+    fn send(&mut self, bytes: impl AsRef<[u8]>) -> Result<(), Failure> {
+        Ok(self.0.get_mut().write_all(bytes.as_ref())?)
+    }
+
+    /// Everything up to the next blank line.
+    fn head(&mut self) -> Result<String, Failure> {
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            if self.0.read_line(&mut head)? == 0 {
+                return Err(format!("the connection ended after {head:?}").into());
+            }
+        }
+        Ok(head.to_ascii_lowercase())
+    }
+
+    fn answer(&mut self) -> Result<Answer, Failure> {
+        let head = self.head()?;
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .map_or(Ok(0), |length| length.trim().parse())?;
+        let mut body = vec![0; length];
+        self.0.read_exact(&mut body)?;
+        Ok(Answer {
+            status: head.split(' ').nth(1).ok_or("no status")?.parse()?,
+            head,
+            body: String::from_utf8(body)?,
+        })
+    }
+
+    /// Sends the head of a delivery of `body` and returns once the receiver
+    /// asks for the body, so it is being handled from then on.
+    fn open_delivery(&mut self, body: &str) -> Result<(), Failure> {
+        self.send(format!(
+            "POST {SIGNED} HTTP/1.1\r\nHost: localhost\r\nX-Hook-Signature: {}\r\nExpect: 100-continue\r\nContent-Length: {}\r\n\r\n",
+            signature(body)?,
+            body.len()
+        ))?;
+        let interim = self.head()?;
+        if !interim.starts_with("http/1.1 100 ") {
+            return Err(format!("the body was not asked for: {interim}").into());
+        }
+        Ok(())
+    }
+}
+
+fn signature(body: &str) -> Result<String, Failure> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(SIGNING_KEY.as_bytes())?;
+    mac.update(body.as_bytes());
+    Ok(format!(
+        "sha256={}",
+        hex::encode(mac.finalize().into_bytes())
+    ))
+}
+
+/// The native document of invoice `number`.
+fn invoice(number: usize) -> String {
+    format!(r#"{{"name":"invoice.paid","payload":{{"invoice":{number}}}}}"#)
+}
+
+/// Sends `requests` at the same moment; their statuses, in no order.
+fn at_once(
+    requests: impl IntoIterator<Item = reqwest::RequestBuilder>,
+) -> Result<Vec<u16>, Failure> {
+    let answers = instrukt_outside::runtime::runtime()?.block_on(async {
+        let sent = requests
+            .into_iter()
+            .map(|request| request.timeout(PATIENCE).send());
+        futures_util::future::join_all(sent).await
+    });
+    let mut statuses = answers
+        .into_iter()
+        .map(|answer| Ok(answer?.status().as_u16()))
+        .collect::<Result<Vec<_>, reqwest::Error>>()?;
+    statuses.sort_unstable();
+    Ok(statuses)
+}
+
+#[test]
+fn a_signature_covers_the_bytes_sent_in_pieces() -> Result<(), Failure> {
+    let receiver = Receiver::start()?;
+    // Spacing and escapes that any re-encoding of the document would change.
+    let body = "{ \"payload\" : {\"note\":\"caf\\u00e9\\/\"},\r\n \"name\":\"note.kept\" }";
+    let (first, rest) = body.split_at(17);
+    let mut sender = receiver.connect()?;
+    sender.send(format!(
+        "POST {SIGNED} HTTP/1.1\r\nHost: localhost\r\nX-Hook-Signature: {}\r\nTransfer-Encoding: chunked\r\n\r\n\
+         {:x}\r\n{first}\r\n{:x}\r\n{rest}\r\n0\r\n\r\n",
+        signature(body)?,
+        first.len(),
+        rest.len()
+    ))?;
+    let answer = sender.answer()?;
+    assert_eq!((answer.status, answer.body.as_str()), (202, "accepted\n"));
+    assert!(
+        answer
+            .head
+            .contains("content-type: text/plain; charset=utf-8\r\n")
+    );
+    assert_eq!(receiver.events()?[0].data["note"], "café/");
+    Ok(())
+}
+
+#[test]
+fn repeats_of_one_delivery_that_arrive_together_are_published_once() -> Result<(), Failure> {
+    let receiver = Receiver::start()?;
+    let client = reqwest::Client::new();
+    let delivery = receiver.delivery(&client, &invoice(1))?;
+    let statuses = at_once((0..12).filter_map(|_| delivery.try_clone()))?;
+    assert_eq!(statuses, [202; 12]);
+    assert_eq!(receiver.events()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn of_returns_for_one_sign_in_that_arrive_together_one_is_kept() -> Result<(), Failure> {
+    let receiver = Receiver::start()?;
+    let client = reqwest::Client::new();
+    let statuses = at_once((0..12).map(|turn| {
+        client.get(receiver.url(&format!("{SIGN_IN}?state=one-state&code=code-{turn}")))
+    }))?;
+    assert_eq!(statuses, [200; 12]);
+    let kept = receiver.nats.stream_info("INSTRUKT_SIGN_IN")?;
+    assert_eq!(kept.map(|info| info.state.last_sequence), Some(1));
+    Ok(())
+}
+
+#[test]
+fn of_confirmations_with_one_link_that_arrive_together_one_verifies() -> Result<(), Failure> {
+    let receiver = Receiver::start()?;
+    let minted = mint_verification_token(
+        &HelpdeskStore::new(&receiver.home),
+        &VisitorChannelInput {
+            company: &ProjectSlug::parse("acme")?,
+            connector: "website",
+            conversation: "conversation-1",
+            sender_id: "visitor-1",
+            sender_display: None,
+            reply_context_json: None,
+        },
+        "visitor@example.test",
+        SignedDuration::from_hours(1),
+        Timestamp::UNIX_EPOCH + SignedDuration::from_secs(1_900_000_000),
+    )?;
+    let MintVerificationOutcome::Issued(challenge) = minted else {
+        return Err("no verification link was issued".into());
+    };
+    let link = receiver.url(&format!("{HELPDESK_VERIFY_PREFIX}{}", challenge.raw_token));
+    let client = reqwest::Client::new();
+    let statuses = at_once((0..8).map(|_| client.post(&link)))?;
+    assert_eq!(statuses, [200, 410, 410, 410, 410, 410, 410, 410]);
+    Ok(())
+}
+
+/// A later state replaces an earlier one by the time the receiver gave it, so
+/// that time and the place in the stream must agree for one source.
+#[test]
+fn deliveries_of_one_source_are_published_in_the_order_of_their_time() -> Result<(), Failure> {
+    let receiver = Receiver::start()?;
+    let client = reqwest::Client::new();
+    let deliveries = (0..24).map(|number| receiver.delivery(&client, &invoice(number)));
+    let statuses = at_once(deliveries.collect::<Result<Vec<_>, _>>()?)?;
+    assert_eq!(statuses, [202; 24]);
+    let events = receiver.events()?;
+    assert_eq!(events.len(), 24);
+    assert!(events.is_sorted_by_key(|event| event.time.timestamp()));
+    Ok(())
+}
+
+#[test]
+fn a_delivery_being_received_is_accepted_before_the_receiver_stops() -> Result<(), Failure> {
+    let mut receiver = Receiver::start()?;
+    let mut sender = receiver.connect()?;
+    sender.open_delivery(&invoice(1))?;
+    receiver.stop.send_replace(true);
+    sender.send(invoice(1))?;
+    assert_eq!(sender.answer()?.status, 202);
+    receiver.ended()??;
+    assert_eq!(receiver.events()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_open_connection_does_not_keep_a_receiver_whose_ingress_moved() -> Result<(), Failure> {
+    let mut receiver = Receiver::start()?;
+    let mut sender = receiver.connect()?;
+    sender.send(format!("PUT {SIGN_IN} HTTP/1.1\r\nHost: localhost\r\n\r\n"))?;
+    assert_eq!(sender.answer()?.status, 405);
+
+    let config = receiver.home.global_config();
+    let here = machine_id(&receiver.home)?;
+    let elsewhere = machine_id(&Home::at_user_home(receiver._dir.path().join("third")))?;
+    let moved = std::fs::read_to_string(&config)?.replace(here.as_str(), elsewhere.as_str());
+    fsx::write(&config, moved)?;
+
+    assert!(matches!(receiver.ended()?, Err(WebhookError::Placement)));
+    Ok(())
+}
+
+/// Every record of instrukt's and what its log admits of the libraries', as
+/// the text of their fields.
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<String>>);
+
+impl Visit for &Logged {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if let Ok(mut text) = self.0.lock() {
+            *text += &format!("{field}={value:?} ");
+        }
+    }
+}
+
+impl tracing::Subscriber for Logged {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target().starts_with("instrukt") || *metadata.level() <= tracing::Level::WARN
+    }
+    fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::Id {
+        span.record(&mut &*self);
+        tracing::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::Id, values: &tracing::span::Record<'_>) {
+        values.record(&mut &*self);
+    }
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut &*self);
+    }
+    fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
+    fn enter(&self, _: &tracing::Id) {}
+    fn exit(&self, _: &tracing::Id) {}
+}
+
+#[test]
+fn no_record_holds_what_a_request_carried() -> Result<(), Failure> {
+    let logged = Logged::default();
+    // The receiver works on several threads, so its records are taken from all.
+    tracing::subscriber::set_global_default(logged.clone())?;
+    let mut receiver = Receiver::start()?;
+    let refused = "state=marker-state&code=marker-code&id_token=marker-token&id_token=again";
+    for request in [
+        format!(
+            "GET {SIGN_IN}?state=marker-state&code=marker-code HTTP/1.1\r\nHost: localhost\r\n\r\n"
+        ),
+        format!("GET {SIGN_IN}?{refused} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+        format!(
+            "POST {SIGN_IN} HTTP/1.1\r\nHost: localhost\r\nOrigin: https://ingress.example.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{refused}",
+            refused.len()
+        ),
+        format!(
+            "POST {HELPDESK_VERIFY_PREFIX}marker-link HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n"
+        ),
+        format!(
+            "POST {SIGNED} HTTP/1.1\r\nHost: localhost\r\nX-Hook-Signature: marker-signature\r\nContent-Length: 11\r\n\r\nmarker-body"
+        ),
+        format!(
+            "POST {SIGNED} HTTP/1.1\r\nHost: localhost\r\nAuthorization: marker-login\r\nTransfer-Encoding: chunked\r\n\r\nmarker-size\r\nmarker-body"
+        ),
+        "marker-line\r\nmarker-header\r\n\r\n".to_owned(),
+    ] {
+        let mut sender = receiver.connect()?;
+        sender.send(request)?;
+        sender.answer()?;
+    }
+    receiver.stop.send_replace(true);
+    receiver.ended()??;
+    let logged = logged.0.lock().map_err(|error| error.to_string())?;
+    assert!(logged.contains("sign_in_return_post_refused"));
+    assert!(!logged.contains("marker-"), "{logged}");
+    assert!(!logged.contains(&sha256_hex(b"marker-state")), "{logged}");
+    Ok(())
+}

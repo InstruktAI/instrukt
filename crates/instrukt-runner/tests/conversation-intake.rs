@@ -487,19 +487,15 @@ impl LocalIngressHarness {
         let srv_clock = Arc::clone(&clock);
         let srv_intake: Arc<dyn ConversationIntake> = Arc::clone(&intake) as _;
         let srv_meter = meter.clone();
-        // The receiver logs where the test that starts it does.
-        let log = tracing::dispatcher::get_default(tracing::Dispatch::clone);
         let server_thread = std::thread::spawn(move || {
-            tracing::dispatcher::with_default(&log, || {
-                serve_prepared(ServeRequest {
-                    home: &srv_home,
-                    clock: srv_clock,
-                    socket_activation: false,
-                    prepared: None,
-                    conversation_intake: srv_intake,
-                    meter: srv_meter,
-                    shutdown: Some(stop_rx),
-                })
+            serve_prepared(ServeRequest {
+                home: &srv_home,
+                clock: srv_clock,
+                socket_activation: false,
+                prepared: None,
+                conversation_intake: srv_intake,
+                meter: srv_meter,
+                shutdown: Some(stop_rx),
             })
         });
 
@@ -1549,8 +1545,9 @@ fn private_answer(response: &reqwest::Response) -> u16 {
 fn a_sign_in_return_is_taken_from_the_ingress_page_alone_and_the_first_one_stays()
 -> Result<(), Box<dyn std::error::Error>> {
     let logged = Logged::default();
-    let mut harness =
-        tracing::subscriber::with_default(logged.clone(), || LocalIngressHarness::start(None))?;
+    // The receiver works on several threads, so its records are taken from all.
+    tracing::subscriber::set_global_default(logged.clone())?;
+    let mut harness = LocalIngressHarness::start(None)?;
     let address = format!(
         "{}/hooks/inbound/sign-in/0123456789abcdef0123456789abcdef",
         harness.base_url
