@@ -4,7 +4,7 @@ use super::TestEnv;
 use instrukt_test_support::github as server;
 pub use server::{
     CannedResponse, CheckRun, Conclusion, FakeGitHub, IssueSeed, PullSeed, ReleaseAssetSeed,
-    ReleaseSeed, StatusState,
+    ReleaseSeed, StatusState, WebhookDeliverySeed, WebhookRedeliveryPayload, WebhookSeed,
 };
 
 pub fn start() -> FakeGitHub {

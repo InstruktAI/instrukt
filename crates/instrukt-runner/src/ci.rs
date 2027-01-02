@@ -760,6 +760,21 @@ pub(crate) fn conditional_get(
     meter: Option<&instrukt_outside::CallMeter>,
     caller: &str,
 ) -> Result<Fetched, CiError> {
+    conditional_get_paged(url, token, cached, gate, pacing, meter, caller)
+        .map(|(fetched, _)| fetched)
+}
+
+/// [`conditional_get`] also returning a same-origin RFC 5988 `rel="next"`
+/// pagination URL from the response `Link` header when present and admitted.
+pub(crate) fn conditional_get_paged(
+    url: &str,
+    token: &str,
+    cached: Option<&CachedValidator>,
+    gate: &instrukt_outside::Gate,
+    pacing: &mut Pacing,
+    meter: Option<&instrukt_outside::CallMeter>,
+    caller: &str,
+) -> Result<(Fetched, Option<String>), CiError> {
     let req_err = |msg: String| CiError::Request {
         url: url.to_owned(),
         message: msg,
@@ -998,9 +1013,12 @@ pub(crate) fn conditional_get(
     if status == 304
         && let Some(cached) = cached
     {
-        return Ok(Fetched::Unchanged {
-            body: cached.body.clone(),
-        });
+        return Ok((
+            Fetched::Unchanged {
+                body: cached.body.clone(),
+            },
+            None,
+        ));
     }
     if !(200..300).contains(&status) {
         return Err(CiError::Status {
@@ -1008,7 +1026,268 @@ pub(crate) fn conditional_get(
             status,
         });
     }
-    Ok(Fetched::Fresh { etag, body })
+    let next = next_link_url(&resp_headers, &uri);
+    Ok((Fetched::Fresh { etag, body }, next))
+}
+
+/// Sends an empty-body authenticated `POST` to a GitHub API `url` under
+/// `token`, executed through [`octocrab::Octocrab`], [`instrukt_outside::Gate`]
+/// and [`instrukt_outside::CallMeter`].
+pub(crate) fn post_no_body(
+    url: &str,
+    token: &str,
+    gate: &instrukt_outside::Gate,
+    pacing: &mut Pacing,
+    meter: Option<&instrukt_outside::CallMeter>,
+    caller: &str,
+) -> Result<u16, CiError> {
+    let req_err = |msg: String| CiError::Request {
+        url: url.to_owned(),
+        message: msg,
+    };
+    let uri: http::Uri = url
+        .parse()
+        .map_err(|e: http::uri::InvalidUri| req_err(e.to_string()))?;
+    let (Some(scheme), Some(authority)) = (uri.scheme_str(), uri.authority()) else {
+        return Err(req_err("GitHub URL is missing scheme or host".to_owned()));
+    };
+    let origin = format!("{scheme}://{authority}");
+    let route = uri
+        .path_and_query()
+        .map_or("/", http::uri::PathAndQuery::as_str)
+        .to_owned();
+    let crab = {
+        let _guard = instrukt_outside::runtime::runtime()
+            .map_err(|e| req_err(e.to_string()))?
+            .enter();
+        let mut builder = octocrab::Octocrab::builder()
+            .base_uri(&origin)
+            .map_err(|e| req_err(e.to_string()))?
+            .add_header(http::header::USER_AGENT, "instrukt".to_owned())
+            .add_header(
+                http::header::ACCEPT,
+                "application/vnd.github+json".to_owned(),
+            );
+        if !token.is_empty() {
+            if http::HeaderValue::from_str(&format!("Bearer {token}")).is_err() {
+                return Err(CiError::Status {
+                    url: url.to_owned(),
+                    status: 401,
+                });
+            }
+            builder = builder.personal_token(token.to_owned());
+        }
+        let client = instrukt_outside::http::shared_no_redirect_client()
+            .map_err(|e| req_err(e.to_string()))?;
+        builder
+            .build_with_reqwest(client)
+            .map_err(|e| req_err(e.to_string()))?
+    };
+    let key = instrukt_outside::Key::new("github-post", [origin.as_str()]).item(route.as_str());
+    let call_key = instrukt_outside::CallKey::new("github", origin.as_str(), caller);
+    let url_owned = url.to_owned();
+    let attempted = instrukt_outside::runtime::block_on(gate.attempt_async(
+        &key,
+        &instrukt_outside::Settings::default(),
+        || {
+            let meter = meter.cloned();
+            let call_key = call_key.clone();
+            let gate_now = gate.now();
+            async move {
+                let meter_inner = meter.clone();
+                let call_key_inner = call_key.clone();
+                let outcome = tokio::time::timeout(REQUEST_TIMEOUT, async move {
+                    let resp = match crab._post(route, Option::<&()>::None).await {
+                        Ok(resp) => resp,
+                        Err(e) => {
+                            if let Some(m) = &meter_inner
+                                && crate::github::octocrab_error_reached_wire(&e)
+                            {
+                                m.record_transport_failure(&call_key_inner, m.now());
+                            }
+                            return instrukt_outside::Tried::Unavailable(
+                                instrukt_outside::Unavailable {
+                                    reason: instrukt_outside::Reason::Unreachable,
+                                    extent: instrukt_outside::Extent::Scope,
+                                    named: None,
+                                },
+                                (
+                                    CiError::Request {
+                                        url: url_owned.clone(),
+                                        message: e.to_string(),
+                                    },
+                                    None,
+                                ),
+                            );
+                        }
+                    };
+                    let now = gate_now;
+                    let status = resp.status().as_u16();
+                    let resp_headers = resp.headers().clone();
+                    if let Some(m) = &meter_inner {
+                        m.record_http_response(
+                            &call_key_inner,
+                            instrukt_outside::ChargeRule::GitHub,
+                            status,
+                            &resp_headers,
+                            m.now(),
+                        );
+                    }
+                    let rate_limited = status == 429
+                        || (status == 403
+                            && (resp_headers.contains_key(http::header::RETRY_AFTER)
+                                || resp_headers
+                                    .get("x-ratelimit-remaining")
+                                    .and_then(|v| v.to_str().ok())
+                                    == Some("0")));
+                    if rate_limited {
+                        let named = instrukt_outside::http::retry_after(&resp_headers, now);
+                        return instrukt_outside::Tried::Unavailable(
+                            instrukt_outside::Unavailable {
+                                reason: instrukt_outside::Reason::RateLimited,
+                                extent: instrukt_outside::Extent::Key,
+                                named,
+                            },
+                            (
+                                CiError::RateLimited {
+                                    url: url_owned.clone(),
+                                    status,
+                                },
+                                Some(resp_headers),
+                            ),
+                        );
+                    }
+                    if status >= 500 {
+                        let named = instrukt_outside::http::retry_after(&resp_headers, now);
+                        return instrukt_outside::Tried::Unavailable(
+                            instrukt_outside::Unavailable {
+                                reason: instrukt_outside::Reason::Unavailable {
+                                    status: Some(status),
+                                },
+                                extent: instrukt_outside::Extent::Scope,
+                                named,
+                            },
+                            (
+                                CiError::Status {
+                                    url: url_owned.clone(),
+                                    status,
+                                },
+                                Some(resp_headers),
+                            ),
+                        );
+                    }
+                    instrukt_outside::Tried::Done((status, resp_headers))
+                })
+                .await;
+                match outcome {
+                    Ok(tried) => tried,
+                    Err(_) => {
+                        if let Some(m) = meter {
+                            m.record_transport_failure(&call_key, m.now());
+                        }
+                        instrukt_outside::Tried::Unavailable(
+                            instrukt_outside::Unavailable {
+                                reason: instrukt_outside::Reason::TimedOut,
+                                extent: instrukt_outside::Extent::Scope,
+                                named: None,
+                            },
+                            (
+                                CiError::Request {
+                                    url: url.to_owned(),
+                                    message: "request timed out".to_owned(),
+                                },
+                                None,
+                            ),
+                        )
+                    }
+                }
+            }
+        },
+    ))
+    .map_err(|e| req_err(e.to_string()))?;
+
+    let now = gate.now();
+    let (status, resp_headers) = match attempted {
+        instrukt_outside::Attempted::Done(answer) => answer,
+        instrukt_outside::Attempted::Defect((err, headers))
+        | instrukt_outside::Attempted::Wait {
+            error: Some((err, headers)),
+            ..
+        } => {
+            if let Some(resp_headers) = headers {
+                pacing.heed(&resp_headers, now);
+            }
+            return Err(err);
+        }
+        instrukt_outside::Attempted::Wait { wait, error: None } => {
+            let secs = (wait.at().as_second() - now.as_second()).max(0);
+            if secs > 0 {
+                pacing.leave(secs);
+            }
+            return Err(if wait.reason() == instrukt_outside::Reason::RateLimited {
+                CiError::RateLimited {
+                    url: url.to_owned(),
+                    status: 429,
+                }
+            } else {
+                CiError::Request {
+                    url: url.to_owned(),
+                    message: wait.to_string(),
+                }
+            });
+        }
+    };
+
+    pacing.heed(&resp_headers, now);
+    if !(200..300).contains(&status) {
+        return Err(CiError::Status {
+            url: url.to_owned(),
+            status,
+        });
+    }
+    Ok(status)
+}
+
+/// Extracts and validates a `rel="next"` pagination link from `headers`
+/// against `base`'s scheme and authority so installation tokens never leave
+/// the configured API origin or downgrade to plaintext HTTP.
+fn next_link_url(headers: &http::HeaderMap, base: &http::Uri) -> Option<String> {
+    let raw = headers.get(http::header::LINK)?.to_str().ok()?;
+    for part in raw.split(',') {
+        let mut segments = part.split(';');
+        let target = segments
+            .next()?
+            .trim()
+            .strip_prefix('<')?
+            .strip_suffix('>')?;
+        let is_next = segments.any(|param| {
+            let trimmed = param.trim();
+            trimmed == r#"rel="next""# || trimmed == "rel=next"
+        });
+        if !is_next {
+            continue;
+        }
+        let next: http::Uri = target.parse().ok()?;
+        return match (next.scheme_str(), next.authority()) {
+            (None, None) if next.path().starts_with('/') && !next.path().starts_with("//") => {
+                let scheme = base.scheme_str()?;
+                let authority = base.authority()?.as_str();
+                Some(format!(
+                    "{scheme}://{authority}{}",
+                    next.path_and_query()?.as_str()
+                ))
+            }
+            (Some(scheme), Some(authority))
+                if base.scheme_str() == Some(scheme)
+                    && base.authority().map(http::uri::Authority::as_str)
+                        == Some(authority.as_str()) =>
+            {
+                Some(target.to_owned())
+            }
+            _ => None,
+        };
+    }
+    None
 }
 
 fn parse<T: serde::de::DeserializeOwned>(url: &str, body: &str) -> Result<T, CiError> {
@@ -1521,6 +1800,20 @@ mod tests {
                         }),
                     ),
                     (
+                        "webhook:hooks".into(),
+                        Some(CachedValidator {
+                            etag: "\"wh-etag\"".into(),
+                            body: "{}".into(),
+                        }),
+                    ),
+                    (
+                        "webhook:deliveries".into(),
+                        Some(CachedValidator {
+                            etag: "\"wd-etag\"".into(),
+                            body: "[]".into(),
+                        }),
+                    ),
+                    (
                         format!("{api}/repos/{repo}/branches/main"),
                         Some(CachedValidator {
                             etag: "\"br-etag\"".into(),
@@ -1593,6 +1886,13 @@ mod tests {
         assert!(
             validators
                 .get(&project, "review:pulls:page:1")
+                .unwrap()
+                .is_some()
+        );
+        assert!(validators.get(&project, "webhook:hooks").unwrap().is_some());
+        assert!(
+            validators
+                .get(&project, "webhook:deliveries")
                 .unwrap()
                 .is_some()
         );

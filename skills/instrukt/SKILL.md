@@ -68,8 +68,11 @@ Guide the human's request from the observed state:
   `instrukt docs get --domain sdlc` reaches the agent whole, matching the size
   its first line states.
 - **Reconfigure:** read current settings and revision, patch the owning layer,
-  and validate. For account profiles, role candidates, classes, capabilities and GitHub
-  Apps, read the configuration skill at
+  and validate. For account profiles, role candidates, classes, capabilities,
+  GitHub Apps, and connecting a project to GitHub webhooks (project App
+  webhook permission, cluster ingress agreement, source declaration, repository
+  webhook creation, and delivery/refusal checks), read the configuration skill
+  at
   `https://raw.githubusercontent.com/InstruktAI/instrukt/<ref>/skills/instrukt-configure/SKILL.md`,
   using `v<version>` from the installed stable binary in `instrukt status --json`
   (or `main` when running `edge` or a development build).

@@ -80,6 +80,13 @@ impl Service {
         self.now
     }
 
+    /// Releases the dispatch lock without advancing the clock so the live
+    /// service finishes its current round and rests in its wait loop while
+    /// the test clock stays frozen.
+    pub fn unpark(&mut self) {
+        drop(self.parked.take());
+    }
+
     /// Waits for the round at `now` to begin and holds the service before the
     /// next one. It admits its files before it asks for the lock, so a later
     /// admission says that this round is over.

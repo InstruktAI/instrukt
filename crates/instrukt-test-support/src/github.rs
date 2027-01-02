@@ -64,7 +64,8 @@ pub use _apps::{configure_apps_at, sync_auth_clock};
 pub use _fake::FakeGitHub;
 pub use _types::{
     CannedResponse, CheckRun, Conclusion, IssueSeed, IssueView, PullSeed, RecordedRequest,
-    ReleaseAssetSeed, ReleaseSeed, RequestPause, StatusState,
+    ReleaseAssetSeed, ReleaseSeed, RequestPause, StatusState, WebhookDeliverySeed,
+    WebhookRedeliveryPayload, WebhookSeed,
 };
 
 /// Issue node and the field/option pairs visible on its project card.

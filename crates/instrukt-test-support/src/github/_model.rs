@@ -26,7 +26,7 @@ pub(super) const REVIEW_BODY_LIMIT: usize = 65_536;
 /// What an installation of each App may do on a repository unless a test set
 /// otherwise.
 pub(super) fn default_installation_permissions() -> Value {
-    json!({"issues":"write","contents":"write","pull_requests":"write","checks":"read","statuses":"read","metadata":"read","organization_projects":"write"})
+    json!({"issues":"write","contents":"write","pull_requests":"write","checks":"read","statuses":"read","metadata":"read","organization_projects":"write","repository_hooks":"write"})
 }
 
 /// An installation token as GitHub issued it.
@@ -370,6 +370,8 @@ pub(super) struct Repo {
     statuses: BTreeMap<String, Vec<Status>>,
     pub(super) check_runs: BTreeMap<String, Vec<(String, u64, CheckRun)>>,
     pub(super) releases: BTreeMap<String, Release>,
+    /// Seeded repository webhooks keyed by hook id.
+    pub(super) hooks: BTreeMap<u64, RepoWebhook>,
     /// Native issue type names configured for this repository's organization.
     /// Empty by default so unconfigured repositories exercise label fallback.
     pub(super) supported_issue_types: BTreeSet<String>,
@@ -391,6 +393,50 @@ pub(super) struct Release {
     pub(super) prerelease: bool,
     pub(super) html_url: String,
     pub(super) assets: Vec<ReleaseAssetData>,
+}
+
+pub(super) struct RepoWebhook {
+    pub(super) id: u64,
+    pub(super) active: bool,
+    pub(super) url: String,
+    pub(super) events: Vec<String>,
+    /// Newest first, matching GitHub's deliveries listing.
+    pub(super) deliveries: Vec<super::WebhookDeliverySeed>,
+    /// Status code recorded on newly triggered redelivery attempts (default 202).
+    pub(super) redelivery_status: u16,
+    /// Delivery IDs requested via `POST .../attempts`, in call order.
+    pub(super) redelivered_ids: Vec<u64>,
+}
+
+impl RepoWebhook {
+    pub(super) fn json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "active": self.active,
+            "events": self.events,
+            "config": {
+                "url": self.url,
+                "content_type": "json",
+            }
+        })
+    }
+
+    pub(super) fn deliveries_json(&self) -> Vec<Value> {
+        self.deliveries
+            .iter()
+            .map(|d| {
+                json!({
+                    "id": d.id,
+                    "guid": d.guid,
+                    "delivered_at": d.delivered_at,
+                    "redelivery": d.redelivery,
+                    "status": if (200..=299).contains(&d.status_code) { "OK" } else { "Invalid HTTP Response" },
+                    "status_code": d.status_code,
+                    "event": d.event,
+                })
+            })
+            .collect()
+    }
 }
 
 impl Release {
@@ -595,6 +641,7 @@ impl Repo {
             statuses: BTreeMap::new(),
             check_runs: BTreeMap::new(),
             releases: BTreeMap::new(),
+            hooks: BTreeMap::new(),
             supported_issue_types: BTreeSet::new(),
             refuse_unsupported_issue_types: false,
         }

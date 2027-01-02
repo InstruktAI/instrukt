@@ -288,6 +288,71 @@ pub(super) fn route(
             Some(release) => Reply::ok(release.json(&base, &full)),
             None => Reply::not_found(),
         },
+        ("GET", ["hooks"]) => {
+            let items = state
+                .repo(&full)?
+                .hooks
+                .values()
+                .map(super::_model::RepoWebhook::json)
+                .collect();
+            paginate(&base, path, query, items)
+        }
+        ("GET", ["hooks", hook_id, "deliveries"]) => {
+            let Some(hook_id) = number(hook_id) else {
+                return Ok(Reply::not_found());
+            };
+            let Some(hook) = state.repo(&full)?.hooks.get(&hook_id) else {
+                return Ok(Reply::not_found());
+            };
+            let items = hook.deliveries_json();
+            paginate(&base, path, query, items)
+        }
+        ("POST", ["hooks", hook_id, "deliveries", delivery_id, "attempts"]) => {
+            let (Some(hook_id), Some(delivery_id)) = (number(hook_id), number(delivery_id)) else {
+                return Ok(Reply::not_found());
+            };
+            let next_id = state.next_id();
+            let now = state.now();
+            let Some(hook) = state.repo(&full)?.hooks.get_mut(&hook_id) else {
+                return Ok(Reply::not_found());
+            };
+            let Some(original) = hook
+                .deliveries
+                .iter()
+                .find(|d| d.id == delivery_id)
+                .cloned()
+            else {
+                return Ok(Reply::not_found());
+            };
+            hook.redelivered_ids.push(delivery_id);
+            let status_code = hook.redelivery_status;
+            hook.deliveries.insert(
+                0,
+                super::WebhookDeliverySeed {
+                    id: next_id,
+                    guid: original.guid,
+                    delivered_at: now,
+                    redelivery: true,
+                    status_code,
+                    event: original.event,
+                    replay: None,
+                },
+            );
+            if (200..=299).contains(&status_code)
+                && let Some(replay) = original.replay
+            {
+                std::thread::spawn(move || {
+                    use std::io::{Read as _, Write as _};
+                    if let Ok(mut stream) = std::net::TcpStream::connect(&replay.target_addr) {
+                        let _ = stream.write_all(&replay.raw_http_request);
+                        let _ = stream.flush();
+                        let mut sink = [0u8; 256];
+                        let _ = stream.read(&mut sink);
+                    }
+                });
+            }
+            Reply::json(202, json!({}))
+        }
         ("PATCH", []) => {
             if let Some(branch) = input["default_branch"].as_str() {
                 state.repo(&full)?.default_branch = branch.to_owned();

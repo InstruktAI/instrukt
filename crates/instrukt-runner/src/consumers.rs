@@ -66,9 +66,9 @@ pub(crate) fn runner_consumers(
     let mut list = vec![
         activation_consumer(home, state, wakeup.clone())?,
         review_delivery_consumer(state, wakeup.clone())?,
-        agents_reconfigured_consumer(home, state, wakeup, work, company.clone())?,
+        agents_reconfigured_consumer(home, state, wakeup.clone(), work, company.clone())?,
         operator_alert_consumer(home, alert_delivery)?,
-        change_notices_consumer(home, notices)?,
+        change_notices_consumer(home, notices, wakeup)?,
     ];
     if include_hosted_connectors {
         list.push(website_chat_reply_consumer(home, company)?);

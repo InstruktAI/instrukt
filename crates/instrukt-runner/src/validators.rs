@@ -35,6 +35,18 @@ pub const SURFACE_REVIEW_PREFIX: &str = "surface:review:";
 /// validators from CI polling validators in `request_validators`.
 pub const REVIEW_PREFIX: &str = "review:";
 
+/// Key prefix isolating repository webhook connection proof and delivery-list
+/// conditional validators from CI polling validators in `request_validators`.
+pub const WEBHOOK_PREFIX: &str = "webhook:";
+
+/// Validator key holding a project's reduced GitHub webhook connection proof
+/// and conditional ETag (`webhook:hooks`).
+pub const WEBHOOK_HOOKS_KEY: &str = "webhook:hooks";
+
+/// Validator key holding the reacting computer's conditional ETag for a
+/// project's GitHub webhook delivery list (`webhook:deliveries`).
+pub const WEBHOOK_DELIVERIES_KEY: &str = "webhook:deliveries";
+
 /// Validator key for one todo mention surface.
 pub fn surface_mention_key(todo_id: &str, surface_kind: &str, target_number: u64) -> String {
     format!("{SURFACE_PREFIX}mention:{todo_id}:{surface_kind}:{target_number}")

@@ -115,6 +115,35 @@ pub struct ReleaseSeed {
     pub assets: Vec<ReleaseAssetSeed>,
 }
 
+/// One repository webhook seeded on [`super::FakeGitHub`].
+#[derive(Debug, Clone)]
+pub struct WebhookSeed {
+    pub id: u64,
+    pub active: bool,
+    pub url: String,
+    pub events: Vec<String>,
+}
+
+/// Optional loopback HTTP delivery replay fired when `POST .../attempts`
+/// redelivers a seeded failed webhook delivery.
+#[derive(Debug, Clone)]
+pub struct WebhookRedeliveryPayload {
+    pub target_addr: String,
+    pub raw_http_request: Vec<u8>,
+}
+
+/// One repository webhook delivery entry seeded on [`super::FakeGitHub`].
+#[derive(Debug, Clone)]
+pub struct WebhookDeliverySeed {
+    pub id: u64,
+    pub guid: String,
+    pub delivered_at: String,
+    pub redelivery: bool,
+    pub status_code: u16,
+    pub event: String,
+    pub replay: Option<WebhookRedeliveryPayload>,
+}
+
 /// How a pull request is seeded.
 #[derive(Debug, Clone, Default)]
 pub struct PullSeed {

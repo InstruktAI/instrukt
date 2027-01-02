@@ -34,6 +34,17 @@ use crate::transport::{EventScope, EventTransport, TransportError};
 /// How long `instrukt run` waits for a tick in progress to finish.
 const RUN_LOCK_WAIT: Duration = Duration::from_secs(120);
 
+/// Fixed batch window after the first urgent GitHub change notice before an
+/// early round begins, coalescing bursts without resetting on later notices.
+const NOTICE_COALESCE_WINDOW: Duration = Duration::from_secs(5);
+
+/// Minimum spacing between consecutive early notice-driven rounds.
+const NOTICE_MIN_EARLY_GAP: Duration = Duration::from_secs(15);
+
+/// Pause before retrying an early notice-driven round when the dispatch lock
+/// is held by another invocation.
+const NOTICE_LOCK_RETRY: Duration = Duration::from_millis(500);
+
 mod _awaited;
 pub(crate) use _awaited::CANDIDATE_BOUND;
 mod _command;
@@ -45,6 +56,10 @@ mod _capacity_watch;
 mod _holder;
 mod _pressure_watch;
 mod _readiness;
+mod _webhook_recovery;
+pub(crate) use _webhook_recovery::{
+    ConnectionStanding, DeliveryRecoveryState, connection_standing as webhook_connection_standing,
+};
 
 /// Live connection diagnostic published per hosted connector inside
 /// `state/runner-hosts.json` (replacing the retired `connector_states` SQLite
@@ -626,6 +641,8 @@ fn run(
     let mut service_start = true;
     // Transient in-process owed GitHub reads retained across wakes in `run`.
     let owed = OwedSources::default();
+    // Monotonic start instant of the most recent early notice-driven round.
+    let mut last_early_round: Option<std::time::Instant> = None;
     // Ephemeral rotating cursor for obsolete feedback start retirement across sweeps.
     let mut feedback_retirement_cursor: Option<(String, String)> = None;
     loop {
@@ -770,9 +787,8 @@ fn run(
                 Err(error) => tracing::error!(event = "event_platform_unprepared", %error),
             }
         }
-        let enabled_platform = platform.as_ref().filter(|_| {
-            events_enabled && !handover_pending && platform_transport == transport_settings
-        });
+        let platform_enabled =
+            events_enabled && !handover_pending && platform_transport == transport_settings;
         // A dispatch lock held past its wait skips this wake; the relay,
         // connections, readers and history go on in their own threads.
         match crate::keyed::RuntimeInvocation::acquire(cx.home, RUN_LOCK_WAIT)
@@ -792,7 +808,7 @@ fn run(
                     &admitted,
                     &considered,
                     &outside_gate,
-                    enabled_platform,
+                    platform.as_ref().filter(|_| platform_enabled),
                     WakeMode {
                         drain: false,
                         service_start,
@@ -896,10 +912,12 @@ fn run(
             );
         }
         // Wait for the interval (in real time, or on a file-overridden clock),
-        // an activation wake-up, or a supervised worker's end.
+        // an activation wake-up, an early notice-driven round, or a supervised
+        // worker's end.
         enum WaitEvent {
             Wake,
             Deliver,
+            NoticeWake,
             Supervise,
             ClockCheck,
             SelfUpdateRestart,
@@ -912,12 +930,31 @@ fn run(
             .get("INSTRUKT_NOW")
             .is_some_and(|value| value.starts_with('@'));
         let mut wakeups_open = platform.is_some();
+        let mut early_retry_at: Option<std::time::Instant> = None;
         while clock().duration_since(woke_at) < interval_on_clock
             && tokio::time::Instant::now() < deadline
         {
+            let early_deadline = platform
+                .as_ref()
+                .filter(|_| platform_enabled)
+                .and_then(|platform| {
+                    early_round_deadline(
+                        platform.notices.urgent_since(),
+                        last_early_round,
+                        early_retry_at,
+                    )
+                })
+                .map(tokio::time::Instant::from_std)
+                .filter(|target| *target < deadline);
             let event = rt.block_on(async {
                 tokio::select! {
                     () = tokio::time::sleep_until(deadline) => WaitEvent::Wake,
+                    () = async {
+                        match early_deadline {
+                            Some(target) => tokio::time::sleep_until(target).await,
+                            None => std::future::pending().await,
+                        }
+                    }, if early_deadline.is_some() => WaitEvent::NoticeWake,
                     Some(()) = supervision.recv() => WaitEvent::Supervise,
                     Some(()) = self_update_restart_rx.recv() => WaitEvent::SelfUpdateRestart,
                     woken = async {
@@ -939,8 +976,9 @@ fn run(
             });
             match event {
                 WaitEvent::Wake => break,
-                // An accepted activation is handed over at once; the round
-                // waits for its minute.
+                // An accepted activation is handed over at once; an urgent
+                // GitHub change notice schedules a coalesced early round via
+                // `early_deadline` above.
                 // A held dispatch lock leaves it to the round: the loop never
                 // waits on it here.
                 WaitEvent::Deliver => match crate::keyed::RuntimeInvocation::try_acquire(cx.home)
@@ -955,6 +993,59 @@ fn run(
                     Ok(None) => tracing::debug!(event = "runner_delivery_deferred"),
                     Err(error) => tracing::warn!(event = "runner_delivery_skipped", %error),
                 },
+                WaitEvent::NoticeWake => {
+                    match crate::keyed::RuntimeInvocation::try_acquire(cx.home).map(|opt| {
+                        opt.map(|inv| inv.with_attribution(cx.wiring.session_attribution.clone()))
+                    }) {
+                        Ok(Some(invocation)) => {
+                            early_retry_at = None;
+                            last_early_round = Some(std::time::Instant::now());
+                            if let Err(err) = wake(
+                                cx,
+                                &state,
+                                clock(),
+                                &*clock,
+                                &admitted,
+                                &considered,
+                                &outside_gate,
+                                platform.as_ref().filter(|_| platform_enabled),
+                                WakeMode {
+                                    drain: false,
+                                    service_start: false,
+                                    owed: &owed,
+                                    host_admission,
+                                },
+                                &invocation,
+                            ) {
+                                tracing::error!(event = "runner_early_wakeup_failed", error = %err);
+                            }
+                            drop(invocation);
+                            if !cx.meter.is_empty() {
+                                let flush_now = clock();
+                                crate::outside_calls::record_handover(
+                                    cx.home,
+                                    cx.meter.drain(),
+                                    flush_now,
+                                );
+                                crate::outside_calls::notify_nearing_allowances(
+                                    cx.home,
+                                    admitted.global(),
+                                    cx.env,
+                                    cx.wiring.company.as_deref(),
+                                    flush_now,
+                                );
+                            }
+                        }
+                        Ok(None) => {
+                            tracing::debug!(event = "runner_early_wakeup_deferred");
+                            early_retry_at = Some(std::time::Instant::now() + NOTICE_LOCK_RETRY);
+                        }
+                        Err(error) => {
+                            tracing::warn!(event = "runner_early_wakeup_skipped", %error);
+                            early_retry_at = Some(std::time::Instant::now() + NOTICE_LOCK_RETRY);
+                        }
+                    }
+                }
                 WaitEvent::Supervise => {
                     conv_consumer.check_connectors(&current.get(), connections.as_mut());
                 }
@@ -1416,6 +1507,11 @@ pub(crate) struct ProjectOwedSources {
     pub(crate) ci_refused: bool,
     /// As `ci_refused`, for the open pull-request listing.
     pub(crate) listing_refused: bool,
+    /// Pending `github.ping` hook-proof refresh retained if a round could not
+    /// observe `main`.
+    pub(crate) ping: bool,
+    /// Ephemeral webhook lost-delivery recovery state for this project.
+    pub(crate) webhook_recovery: DeliveryRecoveryState,
 }
 
 impl ProjectOwedSources {
@@ -1429,6 +1525,8 @@ impl ProjectOwedSources {
             && !self.review_readiness_unmet
             && !self.ci_refused
             && !self.listing_refused
+            && !self.ping
+            && self.webhook_recovery.is_empty()
     }
 
     /// Notes a CI read that failed. A refusal stands until the next sweep:
@@ -1497,6 +1595,7 @@ impl ProjectOwedSources {
         if !notices.pull_requests.is_empty() {
             self.dependency_listing = true;
         }
+        self.ping |= notices.ping;
         self.retain_review_notices(notices, sweep);
     }
 }
@@ -1783,6 +1882,17 @@ fn wake(
                 .sum::<usize>(),
         );
     }
+    let agreed_ingress = admitted.global().agreed_ingress();
+    let ingress_url = agreed_ingress
+        .as_ref()
+        .and_then(|agreed| agreed.url.clone());
+    let this_computer = instrukt_core::machine::existing_machine_id(cx.home)
+        .ok()
+        .flatten();
+    let is_reacting_computer = agreed_ingress
+        .as_ref()
+        .is_some_and(|agreed| this_computer.as_ref() == Some(&agreed.reacting));
+    let events_admitted = admitted.events_admitted();
     std::thread::scope(|threads| -> Result<(), RunnerError> {
         let events = threads.spawn(|| {
             EventWake {
@@ -1796,6 +1906,9 @@ fn wake(
                 platform,
                 drain,
                 sweep,
+                events_admitted,
+                ingress_url: ingress_url.as_deref(),
+                is_reacting_computer,
                 notices: &round_notices,
                 owed,
             }
@@ -2039,6 +2152,9 @@ struct EventWake<'a, 'cx> {
     platform: Option<&'a EventPlatform>,
     drain: bool,
     sweep: bool,
+    events_admitted: bool,
+    ingress_url: Option<&'a str>,
+    is_reacting_computer: bool,
     notices:
         &'a std::collections::BTreeMap<instrukt_core::ids::ProjectSlug, consumers::ProjectNotices>,
     owed: &'a OwedSources,
@@ -2130,6 +2246,9 @@ impl EventWake<'_, '_> {
                     log,
                     gate: self.outside_gate,
                     clock: self.clock,
+                    events_admitted: self.events_admitted,
+                    ingress_url: self.ingress_url,
+                    is_reacting_computer: self.is_reacting_computer,
                 },
                 considered,
                 _github_pass::CandidateObservation {
@@ -2288,5 +2407,53 @@ fn read_upstream(
         Err(err) => {
             tracing::warn!(event = "events_watch_unreadable", project = %project.slug, error = %err)
         }
+    }
+}
+
+/// Computes the monotonic deadline for an early notice-driven round:
+/// `NOTICE_COALESCE_WINDOW` after `urgent_since`, at least
+/// `NOTICE_MIN_EARLY_GAP` after `last_early`, and no earlier than `retry_at`
+/// when a previous non-blocking lock attempt deferred.
+fn early_round_deadline(
+    urgent_since: Option<std::time::Instant>,
+    last_early: Option<std::time::Instant>,
+    retry_at: Option<std::time::Instant>,
+) -> Option<std::time::Instant> {
+    let since = urgent_since?;
+    let mut target = since + NOTICE_COALESCE_WINDOW;
+    if let Some(prev) = last_early {
+        target = target.max(prev + NOTICE_MIN_EARLY_GAP);
+    }
+    if let Some(retry) = retry_at {
+        target = target.max(retry);
+    }
+    Some(target)
+}
+
+#[cfg(test)]
+mod early_round_tests {
+    use super::*;
+
+    #[test]
+    fn early_round_deadline_coalesces_spaces_and_respects_lock_retry() {
+        let base = std::time::Instant::now();
+        assert_eq!(early_round_deadline(None, None, None), None);
+        assert_eq!(
+            early_round_deadline(Some(base), None, None),
+            Some(base + NOTICE_COALESCE_WINDOW)
+        );
+        // When an early round ran 2 seconds earlier, enforce the 15s minimum gap.
+        let prev = base;
+        let urgent = base + Duration::from_secs(2);
+        assert_eq!(
+            early_round_deadline(Some(urgent), Some(prev), None),
+            Some(prev + NOTICE_MIN_EARLY_GAP)
+        );
+        // A lock-busy retry pushes the deadline forward when later than both.
+        let retry = prev + Duration::from_secs(20);
+        assert_eq!(
+            early_round_deadline(Some(urgent), Some(prev), Some(retry)),
+            Some(retry)
+        );
     }
 }

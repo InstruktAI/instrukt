@@ -2270,6 +2270,7 @@ files as errors rather than healthy state.
 
 ### Change notices and the sweep
 
+<!-- planned-change:github-messages-acted-on-at-once -->
 The change-notice reader is one of the runner's retained consumers on every
 computer whose event platform runs. It selects the external facts of
 projects from the cluster stream on every computer, not only on the reacting
@@ -2285,6 +2286,39 @@ not finish stays owed in the runner process and is made at a later round,
 after any wait the outside gate set. An owed read that a process ending
 loses is caught by the next sweep. For a subject Git observation found, it is
 caught by that subject's unrecorded head instead.
+<!-- change:github-messages-acted-on-at-once -->
+The change-notice reader is one of the runner's retained consumers on every
+computer whose event platform runs. It selects the external facts of
+projects from the cluster stream on every computer, not only on the reacting
+one, and interprets those a GitHub-verified source relayed through the shared
+GitHub normalization. For each it notes the subject the document names, for
+the project's sources on this computer
+(`project/instrukt/spec/feature/runner/event-activation`), and wakes the
+long-lived runner service through the shared wake-up channel whenever an
+actionable change or `ping` arrives. The runner service coalesces bursts over
+a short fixed batch window with a minimum gap between early rounds and runs
+an early wake without blocking on another invocation's dispatch lock. The
+reader itself reads nothing from GitHub and starts nothing. A source takes
+the notices of its subjects at its round and reads each subject once. The
+reader runs on the shared consumer runtime
+(`project/instrukt/spec/feature/runner/event-consumers`) and acknowledges each
+notice once it has noted the subject. A read a round could not finish stays
+owed in the runner process and is made at a later round, after any wait the
+outside gate set. An owed read that a process ending loses is caught by the
+next sweep. For a subject Git observation found, it is caught by that
+subject's unrecorded head instead.
+
+On a project declaring a GitHub webhook source with `ingress.url` configured,
+the runner verifies at service start, at each sweep, and on `github.ping`
+that an active repository webhook at GitHub targets this project's address
+and events under `Operation::Webhooks`, keeping only the matched hook's
+minimal metadata and conditional ETag under `webhook:` (`WEBHOOK_PREFIX`) in
+`request_validators`. While confirmed connected, the project skips minute
+awaited reads and, on the reacting computer alone, the runner service checks
+GitHub's conditional delivery list every five minutes (or every round while
+draining a backlog, backing off on failing probes) and triggers redelivery
+for failed deliveries grouped by `guid`.
+<!-- /planned-change:github-messages-acted-on-at-once -->
 
 A subject the runner's own Git observation turns into a GitHub read is found
 new when Git shows it at a head other than the one its read heads record
@@ -2903,6 +2937,7 @@ For home backup of living workspaces, workspace supplies the durable
 (`project/instrukt/spec/domain/context-map`,
 `project/instrukt/spec/domain/workspace`).
 
+<!-- planned-change:github-messages-acted-on-at-once -->
 For GitHub todo mentions, workflow supplies `WorkflowMentionStanding` over
 local state so reflection and dispatch distinguish non-waking states from
 todos in their orchestrator's hands; runner publishes its unified
@@ -2926,6 +2961,33 @@ with both the active-turn provenance query (`read_state_within` +
 (including earlier-cited mentions without a separate receipt table) and
 `Human statement in a session` blocking during GitHub-mention turns
 (`project/instrukt/spec/domain/context-map`).
+<!-- change:github-messages-acted-on-at-once -->
+For GitHub todo mentions, workflow supplies `WorkflowMentionStanding` over
+local state so reflection and dispatch distinguish non-waking states from
+todos in their orchestrator's hands; runner publishes its unified
+conditional-request validator contract (`RequestValidators` over
+`request_validators`, isolating `surface:` (`SURFACE_PREFIX`, covering
+both mention and co-review surface reads under disjoint consumer scopes),
+`review:` (`REVIEW_PREFIX`), and `webhook:` (`WEBHOOK_PREFIX`, covering
+repository webhook connection proof and delivery-list conditional validators)
+namespaces from CI polling via literal prefix
+exclusion) for work's per-surface mention ETags, lifecycle pruning, and review
+observation/recognition conditional responses; work hands
+admitted, HTML-stripped and safety-screened mentions to runner during the tick;
+runner wakes or rolls over a bound orchestrator waiting at
+`waiting_for_human_approval` when needed and delivers each mention alone in its
+own runtime turn through `runtime_inputs` (`kind = 'github_mention'`,
+`[Instrukt GitHub Context]` + `[GitHub Mention]` envelopes under a recorded
+`dispatch_command_id` reused across uncertain-send retries and freshly minted
+with a rotated envelope boundary on interrupted-turn replays or
+previously-rejected command receipts); and runner supplies `instrukt todo stamp`
+with both the active-turn provenance query (`read_state_within` +
+`active_turn.input_id`) and the lock-free handover-existence check
+(`is_mention_handed_over` over `runtime_inputs`, `kind = 'github_mention' AND (state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL)`) for owner-only GitHub gate admission
+(including earlier-cited mentions without a separate receipt table) and
+`Human statement in a session` blocking during GitHub-mention turns
+(`project/instrukt/spec/domain/context-map`).
+<!-- /planned-change:github-messages-acted-on-at-once -->
 
 For channel-gated self-update, configuration supplies the computer's resolved
 global-only `channel` (`edge` | `stable`, defaulting to `stable`), global

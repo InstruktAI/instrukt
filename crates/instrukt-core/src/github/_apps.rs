@@ -100,6 +100,10 @@ pub enum Operation {
     /// identity the `company-agent` role selects (`github-apps`, Company
     /// repositories).
     ProposalOpen,
+    /// Confirming repository webhooks and reading or redelivering failed
+    /// webhook deliveries, under the project identity (`github-apps`,
+    /// `event-activation`).
+    Webhooks,
 }
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AppError {

@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use instrukt_core::config::{AdmittedProject, Candidate, WebhookProtocol};
+use instrukt_core::config::{AdmittedProject, Candidate};
 use instrukt_core::github;
 use instrukt_core::home::Home;
 use instrukt_core::state_db::rusqlite::{OptionalExtension as _, params};
@@ -13,20 +13,28 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use crate::events::Event;
-use crate::runner::CANDIDATE_BOUND;
+use crate::runner::{CANDIDATE_BOUND, ConnectionStanding, webhook_connection_standing};
 use crate::state::{self, ReadSubjectKind, RunnerState, StateError, head_first_read};
 
-/// Each project that no GitHub event reaches here, why, and how long a change
-/// can take to be noticed.
+/// Each project that no confirmed active GitHub webhook drives here, why, and
+/// how long a change can take to be noticed.
 pub(super) fn learned_by_asking(home: &Home, candidate: &Candidate, sweep: Duration) -> Vec<Value> {
+    let state = RunnerState::new(home);
     let events_run = candidate.generation.events_admitted();
+    let ingress_url = candidate
+        .generation
+        .global()
+        .agreed_ingress()
+        .and_then(|agreed| agreed.url);
     on_github(home, candidate)
         .filter_map(|project| {
-            let why = if !events_run {
-                "events do not run on this computer"
-            } else if !receives_github_events(project) {
-                "no GitHub webhook is configured for it"
-            } else {
+            let ConnectionStanding::NotConnected { reason: why } = webhook_connection_standing(
+                &state,
+                &project.slug,
+                &project.config,
+                events_run,
+                ingress_url.as_deref(),
+            ) else {
                 return None;
             };
             let name = project.slug.as_str();
@@ -59,6 +67,12 @@ pub(super) fn candidates_waiting(
     now: Timestamp,
 ) -> Result<Vec<Value>, StateError> {
     let state = RunnerState::new(home);
+    let events_run = candidate.generation.events_admitted();
+    let ingress_url = candidate
+        .generation
+        .global()
+        .agreed_ingress()
+        .and_then(|agreed| agreed.url);
     let mut waiting = Vec::new();
     for project in on_github(home, candidate) {
         let Some((commit, since)) =
@@ -70,8 +84,21 @@ pub(super) fn candidates_waiting(
             continue;
         }
         let name = project.slug.as_str();
+        let connected = webhook_connection_standing(
+            &state,
+            &project.slug,
+            &project.config,
+            events_run,
+            ingress_url.as_deref(),
+        )
+        .is_connected();
         let until = since.saturating_add(CANDIDATE_BOUND).unwrap_or(since);
-        let asked = if now < until {
+        let asked = if connected {
+            format!(
+                "GitHub's webhook delivers changes for it, and the runner also checks every {}.",
+                in_words(sweep)
+            )
+        } else if now < until {
             format!(
                 "While an answer from GitHub is missing, the runner service asks for it about \
                  once a minute until {until}."
@@ -117,14 +144,6 @@ fn on_github<'a>(
                 )
             })
         })
-}
-
-fn receives_github_events(project: &AdmittedProject) -> bool {
-    project.config.webhooks().is_ok_and(|sources| {
-        sources
-            .values()
-            .any(|source| source.protocol().ok() == Some(WebhookProtocol::Github))
-    })
 }
 
 fn has_result(state: &RunnerState, project: &str, commit: &str) -> Result<bool, StateError> {

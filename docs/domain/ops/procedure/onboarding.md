@@ -142,11 +142,23 @@ onboarded company runs step 12, then step 7, then step 11.
      this computer is missing for it. Correct it through platform onboarding,
      or carry it to step 11 as open.
 
+<!-- planned-change:github-messages-acted-on-at-once -->
    Where the repository was created and the company's GitHub administrator
    is not a member of the owning organisation, GitHub has sent them an
    invitation. Lead them to accept it: one action, from GitHub's email or
    their GitHub notifications for `company-<key>`; their part is done when the
    repository opens for them. Run `instrukt config validate --company <key>`.
+<!-- change:github-messages-acted-on-at-once -->
+   Where the repository was created and the company's GitHub administrator
+   is not a member of the owning organisation, GitHub has sent them an
+   invitation. Lead them to accept it: one action, from GitHub's email or
+   their GitHub notifications for `company-<key>`; their part is done when the
+   repository opens for them. Run `instrukt config validate --company <key>`.
+   When this installation has a public ingress, connect the company repository
+   (and any software repository added in step 12) to GitHub webhooks by
+   following the `instrukt-configure` skill's **Connect a project to GitHub**
+   steps.
+<!-- /planned-change:github-messages-acted-on-at-once -->
 3. **Write the company's knowledge.** Work on a branch in a separate
    worktree of the company repository, keeping the serving home on its reviewed
    default branch (`general/policy/commits`). Use the ordinary project position,

@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use instrukt_core::config::Admitted;
 use instrukt_core::github;
@@ -38,6 +39,9 @@ pub(crate) struct ProjectNotices {
     pub review_pulls: BTreeSet<u64>,
     /// Issue or pull-request numbers named by `issues` or `issue_comment`.
     pub issues: BTreeSet<u64>,
+    /// A verified `github.ping` event arrived for this project's repository,
+    /// triggering a one-shot repository webhook proof refresh.
+    pub ping: bool,
 }
 
 impl ProjectNotices {
@@ -46,6 +50,7 @@ impl ProjectNotices {
             && self.pull_requests.is_empty()
             && self.review_pulls.is_empty()
             && self.issues.is_empty()
+            && !self.ping
     }
 
     pub(crate) fn merge(&mut self, other: Self) {
@@ -53,7 +58,14 @@ impl ProjectNotices {
         self.pull_requests.extend(other.pull_requests);
         self.review_pulls.extend(other.review_pulls);
         self.issues.extend(other.issues);
+        self.ping |= other.ping;
     }
+}
+
+#[derive(Debug, Default)]
+struct NoticeState {
+    pending: BTreeMap<ProjectSlug, ProjectNotices>,
+    urgent_since: Option<Instant>,
 }
 
 /// Thread-safe in-memory mailbox of coalesced GitHub change notices keyed per
@@ -61,12 +73,15 @@ impl ProjectNotices {
 /// rounds.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ChangeNoticeBox {
-    inner: Arc<Mutex<BTreeMap<ProjectSlug, ProjectNotices>>>,
+    inner: Arc<Mutex<NoticeState>>,
 }
 
 impl ChangeNoticeBox {
-    /// Merge `notices` for `project` into the pending set.
-    pub(crate) fn record(&self, project: ProjectSlug, notices: ProjectNotices) {
+    /// Merge `notices` for `project` into the pending set. When `urgent` is
+    /// true, records the monotonic arrival instant of the first urgent notice
+    /// in the current batch so the run loop can schedule an early coalesced
+    /// round without resetting on subsequent arrivals.
+    pub(crate) fn record(&self, project: ProjectSlug, notices: ProjectNotices, urgent: bool) {
         if notices.is_empty() {
             return;
         }
@@ -74,7 +89,19 @@ impl ChangeNoticeBox {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.entry(project).or_default().merge(notices);
+        guard.pending.entry(project).or_default().merge(notices);
+        if urgent && guard.urgent_since.is_none() {
+            guard.urgent_since = Some(Instant::now());
+        }
+    }
+
+    /// Monotonic instant when the earliest unconsumed urgent notice arrived,
+    /// if any.
+    pub(crate) fn urgent_since(&self) -> Option<Instant> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .urgent_since
     }
 
     /// Take and clear all coalesced notices for `project`.
@@ -84,7 +111,11 @@ impl ChangeNoticeBox {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.remove(project).unwrap_or_default()
+        let taken = guard.pending.remove(project).unwrap_or_default();
+        if guard.pending.is_empty() {
+            guard.urgent_since = None;
+        }
+        taken
     }
 
     /// Take and clear all coalesced notices across every project at round start.
@@ -93,7 +124,8 @@ impl ChangeNoticeBox {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::mem::take(&mut *guard)
+        guard.urgent_since = None;
+        std::mem::take(&mut guard.pending)
     }
 }
 
@@ -113,6 +145,7 @@ fn failure(error: &dyn std::fmt::Display) -> ReactionError {
 pub(crate) fn consumer(
     home: &Home,
     notices: ChangeNoticeBox,
+    wakeup: tokio::sync::mpsc::Sender<()>,
 ) -> Result<Consumer, crate::events::TypePatternError> {
     let home = home.clone();
     Ok(Consumer {
@@ -125,13 +158,14 @@ pub(crate) fn consumer(
             home_kinds: vec![HomeKind::Project],
         },
         scopes: vec![EventScope::Cluster],
-        reaction: Arc::new(move |event, _now| react(&home, &notices, event)),
+        reaction: Arc::new(move |event, _now| react(&home, &notices, &wakeup, event)),
     })
 }
 
 fn react(
     home: &Home,
     notices: &ChangeNoticeBox,
+    wakeup: &tokio::sync::mpsc::Sender<()>,
     event: &EventEnvelope,
 ) -> Result<Value, ReactionError> {
     let EventHome::Project(project) = &event.home else {
@@ -143,7 +177,10 @@ fn react(
     let Some(expected_repo) = resolve_project_repo(home, project)? else {
         return Ok(json!({"noted": 0}));
     };
-    let noted = note_for_repo(notices, project, &expected_repo, &view);
+    let (noted, urgent) = note_for_repo(notices, project, &expected_repo, &view);
+    if urgent {
+        super::signal_wakeup(wakeup, CHANGE_NOTICES_CONSUMER);
+    }
     Ok(json!({"noted": usize::from(noted)}))
 }
 
@@ -192,9 +229,9 @@ fn note_for_repo(
     project: &ProjectSlug,
     expected_repo: &str,
     view: &GithubView,
-) -> bool {
+) -> (bool, bool) {
     let Some(repo) = view.properties.get("repo").and_then(Value::as_str) else {
-        return false;
+        return (false, false);
     };
     if !repo.eq_ignore_ascii_case(expected_repo) {
         tracing::debug!(
@@ -204,23 +241,69 @@ fn note_for_repo(
             actual = repo,
             github_event = %view.r#type
         );
-        return false;
+        return (false, false);
     }
     let mapped = map_github_view(view);
     if mapped.is_empty() {
-        return false;
+        return (false, false);
     }
+    let urgent = is_urgent_github_view(view);
     tracing::debug!(
         event = "change_notice_recorded",
         project = %project,
         github_event = %view.r#type,
+        urgent,
         commits = mapped.commits.len(),
         pull_requests = mapped.pull_requests.len(),
         review_pulls = mapped.review_pulls.len(),
-        issues = mapped.issues.len()
+        issues = mapped.issues.len(),
+        ping = mapped.ping
     );
-    notices.record(project.clone(), mapped);
-    true
+    notices.record(project.clone(), mapped, urgent);
+    (true, urgent)
+}
+
+/// Whether `view` warrants waking the runner service early instead of waiting
+/// for the next minute round (`event-activation`).
+///
+/// Intermediate in-progress check runs/suites and pending commit statuses are
+/// still noted in [`ChangeNoticeBox`] (so a rerun clears stale cached results
+/// on the next round), but do not trigger an early round on their own.
+pub(crate) fn is_urgent_github_view(view: &GithubView) -> bool {
+    let payload = &view.payload;
+    match view.r#type.as_str() {
+        "check_run" => !is_in_progress_check_status(
+            payload
+                .get("check_run")
+                .and_then(|v| v.get("status"))
+                .and_then(Value::as_str),
+        ),
+        "check_suite" => !is_in_progress_check_status(
+            payload
+                .get("check_suite")
+                .and_then(|v| v.get("status"))
+                .and_then(Value::as_str),
+        ),
+        "status" => !matches!(
+            payload.get("state").and_then(Value::as_str),
+            Some("pending")
+        ),
+        "pull_request"
+        | "pull_request_review"
+        | "pull_request_review_comment"
+        | "pull_request_review_thread"
+        | "issues"
+        | "issue_comment"
+        | "ping" => true,
+        _ => false,
+    }
+}
+
+fn is_in_progress_check_status(status: Option<&str>) -> bool {
+    matches!(
+        status,
+        Some("queued" | "in_progress" | "waiting" | "pending" | "requested")
+    )
 }
 
 /// Maps one verified GitHub webhook view to the runner subjects it names
@@ -291,6 +374,9 @@ pub(crate) fn map_github_view(view: &GithubView) -> ProjectNotices {
                     out.review_pulls.insert(number);
                 }
             }
+        }
+        "ping" => {
+            out.ping = true;
         }
         _ => {}
     }
@@ -474,12 +560,83 @@ mod tests {
             "status",
             json!({"repository": {"full_name": "acme/demo"}, "sha": commit.as_str()}),
         )?;
-        assert!(note_for_repo(&box_, &project, "acme/demo", &v1));
-        assert!(note_for_repo(&box_, &project, "acme/demo", &v2));
+        assert_eq!(
+            note_for_repo(&box_, &project, "acme/demo", &v1),
+            (true, true)
+        );
+        assert_eq!(
+            note_for_repo(&box_, &project, "acme/demo", &v2),
+            (true, true)
+        );
 
         let taken = box_.take(&project);
         assert_eq!(taken.commits, BTreeSet::from([commit]));
         assert!(box_.take(&project).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn in_progress_check_run_is_noted_but_not_urgent() -> Result<(), Box<dyn std::error::Error>> {
+        let project = ProjectSlug::parse("demo")?;
+        let box_ = ChangeNoticeBox::default();
+        let commit = sha('b')?;
+
+        let queued = view_for(
+            "check_run",
+            json!({
+                "action": "created",
+                "repository": {"full_name": "acme/demo"},
+                "check_run": {"head_sha": commit.as_str(), "status": "queued"}
+            }),
+        )?;
+        assert_eq!(
+            note_for_repo(&box_, &project, "acme/demo", &queued),
+            (true, false)
+        );
+        assert!(box_.urgent_since().is_none());
+
+        let pending_status = view_for(
+            "status",
+            json!({
+                "repository": {"full_name": "acme/demo"},
+                "sha": commit.as_str(),
+                "state": "pending"
+            }),
+        )?;
+        assert_eq!(
+            note_for_repo(&box_, &project, "acme/demo", &pending_status),
+            (true, false)
+        );
+        assert!(box_.urgent_since().is_none());
+
+        // An App can create a check_run that is already completed: judge status, not action.
+        let already_completed = view_for(
+            "check_run",
+            json!({
+                "action": "created",
+                "repository": {"full_name": "acme/demo"},
+                "check_run": {"head_sha": commit.as_str(), "status": "completed"}
+            }),
+        )?;
+        assert_eq!(
+            note_for_repo(&box_, &project, "acme/demo", &already_completed),
+            (true, true)
+        );
+        let first_urgent = box_.urgent_since();
+        assert!(first_urgent.is_some());
+
+        // Subsequent urgent notice keeps the first arrival timestamp (fixed batch window).
+        let ping = view_for("ping", json!({"repository": {"full_name": "acme/demo"}}))?;
+        assert_eq!(
+            note_for_repo(&box_, &project, "acme/demo", &ping),
+            (true, true)
+        );
+        assert_eq!(box_.urgent_since(), first_urgent);
+
+        let all = box_.take_all();
+        assert!(box_.urgent_since().is_none());
+        assert!(all[&project].ping);
+        assert_eq!(all[&project].commits, BTreeSet::from([commit]));
         Ok(())
     }
 
@@ -491,7 +648,10 @@ mod tests {
             "push",
             json!({"repository": {"full_name": "acme/demo"}, "ref": "refs/heads/main"}),
         )?;
-        assert!(!note_for_repo(&box_, &project, "acme/demo", &view));
+        assert_eq!(
+            note_for_repo(&box_, &project, "acme/demo", &view),
+            (false, false)
+        );
         assert!(box_.take(&project).is_empty());
         Ok(())
     }
@@ -504,7 +664,10 @@ mod tests {
             "pull_request",
             json!({"repository": {"full_name": "evil/other"}, "pull_request": {"number": 99}}),
         )?;
-        assert!(!note_for_repo(&box_, &project, "acme/demo", &foreign));
+        assert_eq!(
+            note_for_repo(&box_, &project, "acme/demo", &foreign),
+            (false, false)
+        );
         assert!(box_.take(&project).is_empty());
         Ok(())
     }

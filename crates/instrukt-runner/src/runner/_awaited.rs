@@ -52,6 +52,7 @@ pub(super) fn ask_awaited(
         log,
         gate,
         clock,
+        ..
     } = *runtime;
     let project = target.project;
     let now = log.now();

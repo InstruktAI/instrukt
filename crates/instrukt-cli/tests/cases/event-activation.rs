@@ -6,7 +6,9 @@
 #![allow(clippy::unwrap_used, reason = "test: a failed step fails the test")]
 
 use crate::common;
-use crate::common::github::{CheckRun, Conclusion, StatusState};
+use crate::common::github::{
+    CheckRun, Conclusion, StatusState, WebhookDeliverySeed, WebhookRedeliveryPayload, WebhookSeed,
+};
 use crate::fixtures::documented;
 use crate::fixtures::flavor::{REPOSITORY, Tracked};
 use crate::fixtures::reviewed::Reviewed;
@@ -285,7 +287,6 @@ fn send_signed_github_webhook(
     assert_eq!(status, 202, "webhook rejected ({status}): {body}");
 }
 
-// spec: project/instrukt/spec/feature/runner/event-activation UC-EA4
 #[test]
 fn integrator_learns_candidate_ci_completion_when_github_sends_change_event() {
     let (mut project, candidate) = setup_candidate_project(true, None);
@@ -1238,4 +1239,361 @@ fn events_status_says_since_when_a_candidate_waits_and_when_asking_slows_down() 
         .unwrap();
     db.pragma_update(None, "user_version", current - 1).unwrap();
     assert_eq!(waiting(&project, "2030-01-10T17:59:00Z"), "null");
+}
+
+fn required_webhook_events() -> Vec<String> {
+    [
+        "check_run",
+        "check_suite",
+        "status",
+        "pull_request",
+        "pull_request_review",
+        "pull_request_review_comment",
+        "pull_request_review_thread",
+        "issues",
+        "issue_comment",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+fn signed_github_http_request(
+    project: &str,
+    event: &str,
+    delivery_id: &str,
+    payload: &serde_json::Value,
+) -> Vec<u8> {
+    let body = serde_json::to_vec(payload).unwrap();
+    let sig = hooks::signature(&body, hooks::SECRET);
+    let head = format!(
+        "POST /hooks/inbound/project/{project}/github HTTP/1.1\r\n\
+         Host: 127.0.0.1\r\n\
+         Content-Type: application/json\r\n\
+         X-GitHub-Event: {event}\r\n\
+         X-GitHub-Delivery: {delivery_id}\r\n\
+         X-Hub-Signature-256: {sig}\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    let mut raw = head.into_bytes();
+    raw.extend_from_slice(&body);
+    raw
+}
+
+/// A connected project makes zero awaited reads on minute rounds, reacts to
+/// GitHub messages within seconds without waiting for the next minute round,
+/// and coalesces bursts of check-run messages into one CI reading.
+// spec: project/instrukt/spec/feature/runner/event-activation UC-EA4
+#[test]
+fn a_connected_project_acts_on_github_messages_at_once_and_skips_awaited_reads() {
+    let (mut project, candidate) = setup_candidate_project(true, Some("3h"));
+    let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
+    let machine = instrukt_core::machine::machine_id(&home)
+        .unwrap()
+        .as_str()
+        .to_owned();
+    let receiver = hooks::Receiver::start_for_env(&project.env, &machine, true);
+    let hook_url = format!("{}/hooks/inbound/project/demo/github", receiver.url());
+    project
+        .github
+        .seed_webhook(
+            REPOSITORY,
+            WebhookSeed {
+                id: 77,
+                active: true,
+                url: hook_url,
+                events: required_webhook_events(),
+            },
+        )
+        .unwrap();
+
+    let mut service =
+        Service::start(&mut project.env, "2030-01-10T12:00:00Z".parse().unwrap()).unwrap();
+
+    // `events status` reports the project connected and does not claim
+    // minute-by-minute polling for the waiting candidate.
+    let status_out = project
+        .env
+        .run(project.env.home(), ["events", "status", "--json"])
+        .success();
+    let status: serde_json::Value =
+        serde_json::from_slice(&status_out.get_output().stdout).unwrap();
+    assert_eq!(status["learns_github_by_asking"], serde_json::json!([]));
+    let waiting_msg = status["candidates_waiting"][0]["message"].as_str().unwrap();
+    assert!(
+        waiting_msg.contains("GitHub's webhook delivers changes for it"),
+        "unexpected connected waiting message: {waiting_msg}"
+    );
+
+    // Minute rounds between sweeps make zero awaited CI or PR reads.
+    assert_eq!(service.round(&project.github, REPOSITORY, 2).unwrap(), []);
+    assert_eq!(service.round(&project.github, REPOSITORY, 2).unwrap(), []);
+    assert_eq!(project.rt.started_count(), 0, "{:?}", project.rt.calls());
+
+    // Unpark the service so it finishes its parked round and rests in its
+    // 60-second wait loop with the file clock frozen.
+    service.unpark();
+    let expected_wakeup = service.now() + jiff::SignedDuration::from_mins(1);
+    let state = instrukt_runner::state::RunnerState::new(&home);
+    common::wait_until(
+        "the service to finish its parked round and rest",
+        std::time::Duration::from_secs(30),
+        || instrukt_runner::ticks::last_wakeup(&state).is_ok_and(|at| at == Some(expected_wakeup)),
+    );
+
+    let before_burst = project.github.requests().unwrap().len();
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &candidate,
+            "ci",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
+
+    // Send a burst: an in-progress creation notice followed by two completed
+    // notices. The runner must wake within seconds while the clock stays frozen
+    // and coalesce the burst into a single CI read.
+    send_signed_github_webhook(
+        &receiver,
+        "demo",
+        "check_run",
+        &serde_json::json!({
+            "action": "created",
+            "repository": {"full_name": REPOSITORY},
+            "check_run": {"head_sha": candidate, "status": "queued"}
+        }),
+    );
+    send_signed_github_webhook(
+        &receiver,
+        "demo",
+        "check_run",
+        &serde_json::json!({
+            "action": "completed",
+            "repository": {"full_name": REPOSITORY},
+            "check_run": {"head_sha": candidate, "status": "completed"}
+        }),
+    );
+    send_signed_github_webhook(
+        &receiver,
+        "demo",
+        "check_run",
+        &serde_json::json!({
+            "action": "completed",
+            "repository": {"full_name": REPOSITORY},
+            "check_run": {"head_sha": candidate, "status": "completed"}
+        }),
+    );
+
+    let started = std::time::Instant::now();
+    common::wait_until(
+        "the integrator to receive runner.ci_completed from the early round",
+        std::time::Duration::from_secs(30),
+        || project.rt.started_count() == 1,
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "early round should not wait for the 60s minute interval: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        project.rt.opening("s1").contains(&candidate),
+        "{}",
+        project.rt.opening("s1")
+    );
+    let check_run_reads = project.github.requests().unwrap()[before_burst..]
+        .iter()
+        .filter(|req| {
+            req.path
+                .ends_with(&format!("/commits/{candidate}/check-runs"))
+        })
+        .count();
+    assert_eq!(
+        check_run_reads, 1,
+        "coalesced burst should perform one check-runs read"
+    );
+    drop(service);
+}
+
+/// Lost deliveries during an ingress outage are recovered from GitHub's
+/// delivery list on the reacting computer, idle checks return 304 uncharged,
+/// already-succeeded and 413 deliveries are skipped, and a deleted webhook
+/// falls back immediately to minute awaited reads.
+// spec: project/instrukt/spec/feature/runner/event-activation UC-EA11
+#[test]
+fn a_connected_project_recovers_lost_github_deliveries_and_falls_back_on_missing_hook() {
+    let (mut project, candidate) = setup_candidate_project(true, Some("3h"));
+    let home = instrukt_core::home::Home::at_user_home(project.env.home().to_path_buf());
+    let machine = instrukt_core::machine::machine_id(&home)
+        .unwrap()
+        .as_str()
+        .to_owned();
+    let receiver = hooks::Receiver::start_for_env(&project.env, &machine, true);
+    let hook_url = format!("{}/hooks/inbound/project/demo/github", receiver.url());
+    project
+        .github
+        .seed_webhook(
+            REPOSITORY,
+            WebhookSeed {
+                id: 88,
+                active: true,
+                url: hook_url,
+                events: required_webhook_events(),
+            },
+        )
+        .unwrap();
+
+    // Start the service so the initial sweep confirms the webhook and sees
+    // empty deliveries while the candidate's CI is still running.
+    let mut service =
+        Service::start(&mut project.env, "2030-01-10T12:00:00Z".parse().unwrap()).unwrap();
+
+    // Simulate an hour-long ingress outage: candidate CI completed, its webhook
+    // failed with 502; meanwhile an older guid already succeeded on redelivery
+    // and another delivery failed permanently with 413.
+    project
+        .github
+        .set_check_run(
+            REPOSITORY,
+            &candidate,
+            "ci",
+            CheckRun::Completed(Conclusion::Success),
+        )
+        .unwrap();
+    let replay_http = signed_github_http_request(
+        "demo",
+        "check_run",
+        "lost-delivery-guid-1",
+        &serde_json::json!({
+            "action": "completed",
+            "repository": {"full_name": REPOSITORY},
+            "check_run": {"head_sha": candidate, "status": "completed"}
+        }),
+    );
+    project
+        .github
+        .set_webhook_deliveries(
+            REPOSITORY,
+            88,
+            vec![
+                WebhookDeliverySeed {
+                    id: 503,
+                    guid: "oversized-guid".into(),
+                    delivered_at: "2030-01-10T12:55:00Z".into(),
+                    redelivery: false,
+                    status_code: 413,
+                    event: "check_run".into(),
+                    replay: None,
+                },
+                WebhookDeliverySeed {
+                    id: 502,
+                    guid: "lost-delivery-guid-1".into(),
+                    delivered_at: "2030-01-10T12:30:00Z".into(),
+                    redelivery: false,
+                    status_code: 502,
+                    event: "check_run".into(),
+                    replay: Some(WebhookRedeliveryPayload {
+                        target_addr: format!("127.0.0.1:{}", receiver.port()),
+                        raw_http_request: replay_http,
+                    }),
+                },
+                WebhookDeliverySeed {
+                    id: 501,
+                    guid: "already-ok-guid".into(),
+                    delivered_at: "2030-01-10T12:15:00Z".into(),
+                    redelivery: true,
+                    status_code: 202,
+                    event: "check_run".into(),
+                    replay: None,
+                },
+                WebhookDeliverySeed {
+                    id: 500,
+                    guid: "already-ok-guid".into(),
+                    delivered_at: "2030-01-10T12:10:00Z".into(),
+                    redelivery: false,
+                    status_code: 502,
+                    event: "check_run".into(),
+                    replay: None,
+                },
+            ],
+        )
+        .unwrap();
+
+    // Advance 60 minutes (well before the 3h sweep): the reacting computer
+    // checks the delivery list, redelivers ONLY id 502 (skipping already-ok
+    // and 413), which posts to the live loopback receiver!
+    let round_calls = service.round(&project.github, REPOSITORY, 60).unwrap();
+    assert!(
+        round_calls
+            .iter()
+            .any(|(path, status)| path == "/hooks/88/deliveries" && *status == 200),
+        "expected delivery-list read: {round_calls:?}"
+    );
+    assert_eq!(
+        project
+            .github
+            .redelivered_webhook_ids(REPOSITORY, 88)
+            .unwrap(),
+        vec![502]
+    );
+
+    // Wait for the replayed webhook to pass through the loopback receiver and
+    // cluster consumer, then run the next round to deliver runner.ci_completed.
+    common::wait_until(
+        "change-notices consumer to note the redelivered webhook",
+        std::time::Duration::from_secs(30),
+        || {
+            let out = project
+                .env
+                .run(project.env.home(), ["events", "status", "--json"])
+                .success();
+            let status: serde_json::Value =
+                serde_json::from_slice(&out.get_output().stdout).unwrap();
+            status["transport"]
+                .as_array()
+                .and_then(|arr| arr.iter().find(|r| r["consumer"] == "change-notices"))
+                .and_then(|r| r["position"].as_u64())
+                .is_some_and(|pos| pos >= 1)
+        },
+    );
+    let _ = service.round(&project.github, REPOSITORY, 1).unwrap();
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    assert!(
+        project.rt.opening("s1").contains(&candidate),
+        "{}",
+        project.rt.opening("s1")
+    );
+
+    // Five minutes later with an unchanged delivery list: conditional 304 (0 charged).
+    let idle_calls = service.round(&project.github, REPOSITORY, 5).unwrap();
+    assert_eq!(
+        idle_calls,
+        vec![("/hooks/88/deliveries".to_owned(), 304)],
+        "idle delivery check should return 304 uncharged"
+    );
+
+    // Deleting the webhook causes the next recovery check to see 404, drop
+    // connection proof immediately, and resume awaited reads on the next round.
+    project.github.remove_webhook(REPOSITORY, 88).unwrap();
+    let dropped_calls = service.round(&project.github, REPOSITORY, 5).unwrap();
+    assert!(
+        dropped_calls
+            .iter()
+            .any(|(path, status)| path == "/hooks/88/deliveries" && *status == 404),
+        "expected 404 after hook removal: {dropped_calls:?}"
+    );
+    let status_after = project
+        .env
+        .run(project.env.home(), ["events", "status", "--json"])
+        .success();
+    let status_json: serde_json::Value =
+        serde_json::from_slice(&status_after.get_output().stdout).unwrap();
+    assert_eq!(
+        status_json["learns_github_by_asking"][0]["project"],
+        serde_json::json!("demo")
+    );
+    drop(service);
 }

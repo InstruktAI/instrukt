@@ -9,6 +9,7 @@ use jiff::Timestamp;
 
 use super::_awaited::{Awaited, ask_awaited};
 use super::_dependency_updates::{self, PullsAsked, PullsFetch};
+use super::_webhook_recovery;
 use super::{Considered, ProjectOwedSources, RunnerContext};
 use crate::ci::{self, CiClient, CiRead};
 use crate::consumers::ProjectNotices;
@@ -144,6 +145,9 @@ pub(super) struct PassRuntime<'a> {
     pub(super) log: &'a DbEventLog,
     pub(super) gate: &'a instrukt_outside::Gate,
     pub(super) clock: &'a dyn Fn() -> Timestamp,
+    pub(super) events_admitted: bool,
+    pub(super) ingress_url: Option<&'a str>,
+    pub(super) is_reacting_computer: bool,
 }
 
 /// The project's GitHub pass: canonical, candidate and dependency heads read
@@ -162,6 +166,9 @@ pub(super) fn github_pass(
         log,
         gate,
         clock,
+        events_admitted,
+        ingress_url,
+        is_reacting_computer,
     } = *runtime;
     let now = log.now();
     let observed = candidate_obs.observed;
@@ -210,6 +217,27 @@ pub(super) fn github_pass(
     if !has_dependencies {
         trigger.owed.dependency_listing = false;
     }
+    let webhook_standing = _webhook_recovery::step(
+        &_webhook_recovery::WebhookStepContext {
+            cx,
+            state,
+            gate,
+            clock,
+            project: &project.slug,
+            project_config: &considered.config,
+            api_url: &api_url,
+            repository: &repository,
+            events_admitted,
+            ingress_url,
+            is_reacting_computer,
+            service: trigger.service,
+            sweep: trigger.sweep,
+            ping_received: trigger.notices.ping || std::mem::take(&mut trigger.owed.ping),
+            now,
+        },
+        &mut trigger.owed.webhook_recovery,
+    );
+
     let dep_target = _dependency_updates::DependencyPullsTarget {
         project: &project.slug,
         api_url: &api_url,
@@ -218,15 +246,19 @@ pub(super) fn github_pass(
     let Awaited {
         commits: awaited,
         listed,
-    } = ask_awaited(
-        cx,
-        runtime,
-        considered,
-        &candidate_obs,
-        &dep_target,
-        dependencies.as_deref().unwrap_or_default(),
-        trigger,
-    );
+    } = if webhook_standing.is_connected() && !trigger.sweep {
+        Awaited::default()
+    } else {
+        ask_awaited(
+            cx,
+            runtime,
+            considered,
+            &candidate_obs,
+            &dep_target,
+            dependencies.as_deref().unwrap_or_default(),
+            trigger,
+        )
+    };
 
     // Single-owner local planners built once before `port.readiness` and
     // consumed directly by `ci_read` and `review::pass`.

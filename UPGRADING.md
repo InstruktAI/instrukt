@@ -2,6 +2,32 @@
 
 ## 0.1.0
 
+### Immediate GitHub webhook reactions and lost-delivery recovery
+
+Projects connected to GitHub by a confirmed active repository webhook now act
+on incoming GitHub messages within seconds (coalescing bursts), recover failed
+deliveries from GitHub's own delivery list every few minutes using uncharged
+conditional requests, and stop making minute awaited reads. Unconnected
+projects keep their minute awaited reads unchanged, and the half-hour safety
+sweep remains active.
+
+1. **Grant the project GitHub App the Webhooks permission.** Open your project
+   App's permissions page
+   (`https://github.com/organizations/<org>/settings/apps/<app-slug>/permissions`
+   or `https://github.com/settings/apps/<app-slug>/permissions`), set
+   **Repository permissions → Webhooks** to **Read and write**, save, and
+   accept the updated permission on each organization or account where the App
+   is installed. GitHub requires this permission to list and redeliver webhook
+   deliveries (and because GitHub offers no narrower write scope, it also
+   allows creating and modifying repository webhooks). Until it is granted and
+   accepted, projects keep their minute awaited reads without failing CI
+   observation.
+2. **Connect projects and align ingress settings across computers.** Follow
+   **Connect a project to GitHub** in `skills/instrukt-configure/SKILL.md` so
+   every participating computer agrees on `ingress.computer`,
+   `ingress.reactions`, and `ingress.url` before declaring `webhooks.github`,
+   then confirm both GitHub's `ping` delivery and a false-signature refusal.
+
 ### Webhooks are verified on the computer that holds their project or company
 
 The ingress now stores every webhook delivery unread, and the computer that

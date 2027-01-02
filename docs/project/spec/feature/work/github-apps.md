@@ -65,6 +65,7 @@ carried in a configuration report, repo file or assignment brief.
 An App is created, and its installation accepted, with every permission its
 operations use. GitHub adds `metadata: read` to each by itself.
 
+<!-- planned-change:github-messages-acted-on-at-once -->
 | App | Repository permissions | Organization permissions |
 | --- | --- | --- |
 | `project` | `issues: write`, `contents: read`, `pull_requests: read`, `checks: read`, `statuses: read`; also `administration: write` where instrukt creates company repositories, and `pull_requests: write` where it opens knowledge proposals on them as this App, which the `company-agent` role selects as shipped | `organization_projects: write` |
@@ -81,6 +82,27 @@ and orchestrator mention replies (`Operation::Author`: `contents: write`,
 applicable. Missing installation, permissions (including missing
 `issues: write` on the author App) or an API capability remains an explicit
 incomplete setup with its repair door.
+<!-- change:github-messages-acted-on-at-once -->
+| App | Repository permissions | Organization permissions |
+| --- | --- | --- |
+| `project` | `issues: write`, `contents: read`, `pull_requests: read`, `checks: read`, `statuses: read`, `repository_hooks: write` (labeled **Webhooks: Read and write** in GitHub App settings, for confirming repository webhooks and redelivering failed webhook deliveries; GitHub offers no narrower write scope, so this permission also allows creating and editing repository webhooks); also `administration: write` where instrukt creates company repositories, and `pull_requests: write` where it opens knowledge proposals on them as this App, which the `company-agent` role selects as shipped | `organization_projects: write` |
+| `author` | `contents: write`, `pull_requests: write`, `issues: write` | |
+| `reviewer` | `pull_requests: write`, `issues: write`, `contents: read`, `statuses: write` | |
+
+Setup verifies the App installation reaches the project's repository and has
+the permissions required by the operation: issues and artifacts
+(`Operation::Record`: `issues: write`, `contents: read`,
+`pull_requests: read`), the board (`Operation::Board`:
+`organization_projects: write`, `issues: read`), webhook connection proof and
+failed-delivery recovery (`Operation::Webhooks`: `repository_hooks: write`,
+kept separate from `Operation::Observe` so projects without this grant still
+observe CI and fall back to awaited reads), code/pull-request authoring
+and orchestrator mention replies (`Operation::Author`: `contents: write`,
+`pull_requests: write`, `issues: write`), or reviews/check observation as
+applicable. Missing installation, permissions (including missing
+`issues: write` on the author App) or an API capability remains an explicit
+incomplete setup with its repair door.
+<!-- /planned-change:github-messages-acted-on-at-once -->
 No personal token or `gh` login is silently substituted for the selected App.
 
 ### Installation credentials

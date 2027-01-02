@@ -422,6 +422,7 @@ fn permissions_list(operation: Operation) -> &'static [(&'static str, &'static s
         ],
         Operation::CompanyRepository => &[("administration", "write")],
         Operation::ProposalOpen => &[("pull_requests", "write"), ("contents", "read")],
+        Operation::Webhooks => &[("repository_hooks", "write")],
     }
 }
 

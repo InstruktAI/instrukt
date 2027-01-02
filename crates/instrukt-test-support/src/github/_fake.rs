@@ -862,6 +862,77 @@ impl FakeGitHub {
         Ok(self)
     }
 
+    /// Seeds (or replaces) a repository webhook on `repo`.
+    pub fn seed_webhook(&self, repo: &str, hook: super::WebhookSeed) -> Result<&Self> {
+        let mut guard = self.lock()?;
+        guard.repo(repo)?.hooks.insert(
+            hook.id,
+            super::_model::RepoWebhook {
+                id: hook.id,
+                active: hook.active,
+                url: hook.url,
+                events: hook.events,
+                deliveries: Vec::new(),
+                redelivery_status: 202,
+                redelivered_ids: Vec::new(),
+            },
+        );
+        Ok(self)
+    }
+
+    /// Removes a seeded repository webhook from `repo`.
+    pub fn remove_webhook(&self, repo: &str, hook_id: u64) -> Result<&Self> {
+        let mut guard = self.lock()?;
+        guard.repo(repo)?.hooks.remove(&hook_id);
+        Ok(self)
+    }
+
+    /// Replaces the newest-first deliveries list on `repo`'s `hook_id`.
+    pub fn set_webhook_deliveries(
+        &self,
+        repo: &str,
+        hook_id: u64,
+        deliveries: Vec<super::WebhookDeliverySeed>,
+    ) -> Result<&Self> {
+        let mut guard = self.lock()?;
+        let hook = guard
+            .repo(repo)?
+            .hooks
+            .get_mut(&hook_id)
+            .ok_or(FixtureError::Invalid("missing seeded webhook"))?;
+        hook.deliveries = deliveries;
+        Ok(self)
+    }
+
+    /// Sets the HTTP status recorded when `POST .../attempts` redelivers a
+    /// delivery on `repo`'s `hook_id` (default `202`).
+    pub fn set_webhook_redelivery_status(
+        &self,
+        repo: &str,
+        hook_id: u64,
+        status: u16,
+    ) -> Result<&Self> {
+        let mut guard = self.lock()?;
+        let hook = guard
+            .repo(repo)?
+            .hooks
+            .get_mut(&hook_id)
+            .ok_or(FixtureError::Invalid("missing seeded webhook"))?;
+        hook.redelivery_status = status;
+        Ok(self)
+    }
+
+    /// Returns the delivery IDs requested for redelivery on `repo`'s `hook_id`.
+    pub fn redelivered_webhook_ids(&self, repo: &str, hook_id: u64) -> Result<Vec<u64>> {
+        let mut guard = self.lock()?;
+        let hook = guard
+            .repo(repo)?
+            .hooks
+            .get(&hook_id)
+            .ok_or(FixtureError::Invalid("missing seeded webhook"))?;
+        Ok(hook.redelivered_ids.clone())
+    }
+
     /// Answers the next request with `method` whose path ends with
     /// `path_suffix` with `response` instead of serving it.
     pub fn respond_once(

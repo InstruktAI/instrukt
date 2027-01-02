@@ -131,7 +131,11 @@ different Apps. Preserve the role's other capabilities and model choices.
 Create each App with the permissions its work needs:
 
 - Project App: on repositories, read and write issues, and read contents, pull
-  requests, checks and commit statuses; on the organization, read and write
+  requests, checks and commit statuses; on repositories where projects connect
+  to GitHub webhooks, also read and write **Webhooks** (`repository_hooks:
+  write`, which lets instrukt confirm active webhooks and redeliver failed
+  deliveries, and also allows creating and changing repository webhooks because
+  GitHub offers no narrower write scope); on the organization, read and write
   projects. Where instrukt creates company repositories, also read and write
   repository administration. Where a company's agent proposes knowledge through
   pull requests, the App its role selects, this one as shipped, also reads and
@@ -155,6 +159,65 @@ missing command/API capabilities or credentials as incomplete setup with their
 repair door; verification remains pending until observed. Board setup and repair
 run automatically with reflection, including when a project has no `board`
 reference yet. Preserve unrelated project fields and existing matching resources.
+
+## Connect a project to GitHub
+
+Follow these steps in order whenever an installation has a public ingress and
+connects a GitHub-backed project (or company repository) so GitHub's webhook
+messages drive instrukt immediately, failed deliveries are recovered from
+GitHub's delivery list, and minute awaited reads stop for that project:
+
+1. **Grant the project App repository Webhooks permission (the one step that
+   requires a person).** Open the project App's permissions page
+   (`https://github.com/organizations/<org>/settings/apps/<app-slug>/permissions`
+   for an organization-owned App, or
+   `https://github.com/settings/apps/<app-slug>/permissions` for a user-owned
+   App). Under **Repository permissions**, set **Webhooks** to **Read and
+   write**, save, and accept the updated permission on every organization or
+   account where the App is installed. Tell the person what it allows:
+   instrukt uses it to verify the repository webhook, list recent deliveries,
+   and redeliver failed ones; because GitHub offers no narrower scope, it also
+   allows creating and modifying repository webhooks. Until this permission is
+   granted and accepted, instrukt keeps its minute awaited reads for the
+   project.
+2. **Name the same ingress and reacting computer on every participating
+   computer first.** Before committing a project's `webhooks:` declaration,
+   ensure every computer that adopts or syncs that project agrees on
+   `ingress.computer`, `ingress.reactions` (when another computer reacts), and
+   `ingress.url` in its global `~/.instrukt/instrukt.yaml` (`ingress.port` is
+   configured on the ingress computer only). A participating computer without
+   `ingress.computer` fails `instrukt install` once any project it adopts
+   declares a webhook source. Verify agreement by comparing
+   `instrukt events status` across computers.
+3. **Create the secret, declare the source, and create the repository
+   webhook.**
+   - On the reacting computer, generate and store a dedicated secret in
+     `~/.instrukt/secrets.env` via `instrukt secrets generate <SECRET_NAME>`
+     (or `instrukt secrets set <SECRET_NAME>`). Keep secret values out of
+     repository files, briefs, and reports.
+   - In the project's `instrukt.yaml`, declare the GitHub source with
+     `instrukt config patch` (e.g. `webhooks: { github: { verify: github,
+     secret: '${<SECRET_NAME>}' } }`), validate with `instrukt config validate`,
+     commit/integrate the change, and run `instrukt install` and
+     `instrukt install --check` on participating computers.
+   - In the repository's GitHub settings (**Settings → Webhooks → Add webhook**,
+     or via the GitHub API), create an active webhook pointing to
+     `<ingress.url>/hooks/inbound/project/<slug>/github` with content type
+     `application/json`, the matching secret from `<SECRET_NAME>`, and the nine
+     events instrukt reads: `check_run`, `check_suite`, `status`,
+     `pull_request`, `pull_request_review`, `pull_request_review_comment`,
+     `pull_request_review_thread`, `issues`, and `issue_comment`.
+4. **Confirm delivery and refusal end to end.**
+   - Trigger or inspect GitHub's `ping` test delivery for the new webhook and
+     confirm on the reacting computer that it became a `github.ping` event,
+     that `webhooks` in `instrukt events status` shows zero waiting deliveries
+     and zero new refusals, and that the project is no longer listed under
+     `learns_github_by_asking`.
+   - Send one delivery with a false signature to the exact webhook URL. The
+     ingress answers `202` (storing unread without disclosing homes or
+     secrets), and the reacting computer refuses it: confirm no event was
+     published and `webhooks.refused` in `instrukt events status` records
+     `unauthenticated` for that address.
 
 ## Route the work
 

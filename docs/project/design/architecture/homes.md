@@ -51,9 +51,15 @@ ordinary event stream
 
 ### Homes
 
+<!-- planned-change:github-messages-acted-on-at-once -->
 | Concern | Home | Specified in |
 |---|---|---|
 | Learning a fact from an outside system | The runner's sources. A change arrives as an event published from a verified webhook; the runner's change-notice reader turns it into the subject it names, and the source that owns that subject reads it at its next round. A subject the runner's own Git observation finds new is read once when it is found. What a next step waits for is also asked about at each round of the service, uncharged while unchanged. A sweep, at the runner service's start and at the sweep cadence, reads state that can be asked for with conditional requests and catches a missed event; an installation without an ingress may declare a faster one. | `project/instrukt/spec/feature/runner/event-activation`, `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`, `project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`, `sdlc/policy/outside-call-cost` |
+<!-- change:github-messages-acted-on-at-once -->
+| Concern | Home | Specified in |
+|---|---|---|
+| Learning a fact from an outside system | The runner's sources. A change arrives as an event published from a verified webhook; the runner's change-notice reader turns it into the subject it names and wakes the runner service to read it immediately (coalescing bursts). A subject the runner's own Git observation finds new is read once when it is found. For a project connected to GitHub by a confirmed active webhook, the reacting computer recovers failed deliveries from GitHub's delivery list on a conditional cadence and makes no minute awaited reads; an unconnected project keeps awaited reads at each round of the service, uncharged while unchanged. A sweep, at the runner service's start and at the sweep cadence, reads state that can be asked for with conditional requests and catches a missed event; an installation without an ingress may declare a faster one. | `project/instrukt/spec/feature/runner/event-activation`, `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`, `project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`, `sdlc/policy/outside-call-cost` |
+<!-- /planned-change:github-messages-acted-on-at-once -->
 | Showing instrukt's own state on an outside system | The owning context's reflection: for recurring reflection, it writes where its own record differs from what it last wrote there (or where a source's read shows external change) and reads back only to confirm a write or settle an uncertain write; for rare or one-shot event-driven transitions, bounded live reconciliation is permitted when maintaining a persistent local cache would add disproportionate state or recovery complexity (`sdlc/policy/outside-call-cost`). | `project/instrukt/spec/feature/work/github-record` |
 | Recording that something happened, for others to react to | An event of a declared type, appended to the event log in the transaction that records the fact. | `project/instrukt/spec/feature/runner/event-envelope`, `project/instrukt/spec/feature/runner/event-transport` |
 | Getting an event to whoever wants it, retrying, and setting aside what keeps failing | NATS JetStream on the two messaging endpoints owns delivery: keeping a message until it is acknowledged, offering it again, dropping a repeat of its occurrence ID, counting attempts, setting aside what keeps failing in a dead-letter stream, and each reader's position. instrukt keeps the event log with each fact's publication state, published by the recording command at once and again by the runner's round until accepted, and the retained consumers' one matcher. | `project/instrukt/spec/feature/runner/event-transport`, `project/instrukt/spec/feature/runner/event-consumers` |
@@ -194,6 +200,7 @@ A change that needs one of these returns it to its dispatcher as an architecture
   is permitted when maintaining a persistent local cache would add
   disproportionate state or recovery complexity (`sdlc/policy/outside-call-cost`,
   `sdlc/policy/code-quality`).
+<!-- planned-change:github-messages-acted-on-at-once -->
 - What others changed in an outside system reaches instrukt as an event
   published from a verified webhook, and the source that reads the named
   thing reads it at its next round. A sweep at the runner service's start
@@ -206,6 +213,24 @@ A change that needs one of these returns it to its dispatcher as an architecture
   ingress may declare a faster sweep for everything else.
   Remote main and watched upstream refs are observed with Git on each
   round.
+<!-- change:github-messages-acted-on-at-once -->
+- What others changed in an outside system reaches instrukt as an event
+  published from a verified webhook; the runner service wakes immediately
+  (with bounded burst coalescing) to read the named subject. For a project
+  connected to GitHub by a confirmed active webhook, the reacting computer
+  checks GitHub's webhook delivery list on a conditional cadence to redeliver
+  failed messages, and the service makes no minute awaited reads. A sweep at
+  the runner service's start and at the sweep cadence makes the sources'
+  conditional reads and catches a missed event; between sweeps a round reads
+  only what an event named, what its own Git observation found new, the
+  delivery list of a connected project on the reacting computer and, for
+  projects without a confirmed webhook connection, the few subjects a next
+  step is waiting for
+  (`project/instrukt/spec/feature/runner/event-activation`, Awaited reads).
+  An installation without an ingress may declare a faster sweep for
+  everything else. Remote main and watched upstream refs are observed with
+  Git on each round.
+<!-- /planned-change:github-messages-acted-on-at-once -->
 - Every call to an outside service is counted where it leaves, per caller,
   charged and uncharged apart (`sdlc/policy/outside-call-cost`).
 - No round checks an outside system for damage to what instrukt set up

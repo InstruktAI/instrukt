@@ -1746,6 +1746,53 @@ fn events_status_names_projects_whose_github_changes_cannot_arrive_here() {
   {
     "project": "no-webhook",
     "message": "no-webhook learns what changes on GitHub only by asking, because no GitHub webhook is configured for it. While the runner service runs, it notices within about two minutes that the CI of a waiting candidate or of the newest commit on main has finished. Anything else, such as an edited issue or a review comment, can take up to 30 minutes (`runner.sweep`)."
+  },
+  {
+    "project": "with-webhook",
+    "message": "with-webhook learns what changes on GitHub only by asking, because no `ingress.url` is configured in the global layer. While the runner service runs, it notices within about two minutes that the CI of a waiting candidate or of the newest commit on main has finished. Anything else, such as an edited issue or a review comment, can take up to 30 minutes (`runner.sweep`)."
+  }
+]
+"#);
+
+    // Once `ingress.url` is configured and a matching active webhook is confirmed
+    // in `request_validators`, `with-webhook` drops out of `learns_github_by_asking`.
+    let machine_id = instrukt_core::machine::machine_id(&home).unwrap();
+    write_global(
+        &env,
+        &format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\ningress: {{computer: '{machine_id}', port: 8787, url: 'https://in.example'}}\nnats:\n  local: {{url: 'nats://127.0.0.1:4222', owned: true}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n"
+        ),
+    );
+    let validators = instrukt_runner::validators::RequestValidators::for_home(&home);
+    let with_webhook_slug = instrukt_core::ids::ProjectSlug::parse("with-webhook").unwrap();
+    validators
+        .save(
+            &with_webhook_slug,
+            &std::collections::BTreeMap::from([(
+                instrukt_runner::validators::WEBHOOK_HOOKS_KEY.to_owned(),
+                Some(instrukt_runner::validators::CachedValidator {
+                    etag: "\"h1\"".into(),
+                    body: serde_json::json!({
+                        "status": "connected",
+                        "hook_id": 7,
+                        "url": "https://in.example/hooks/inbound/project/with-webhook/github",
+                        "events": ["*"],
+                    })
+                    .to_string(),
+                }),
+            )]),
+        )
+        .unwrap();
+    let connected_out = env
+        .run(env.home(), ["events", "status", "--json"])
+        .success();
+    let connected: serde_json::Value =
+        serde_json::from_slice(&connected_out.get_output().stdout).unwrap();
+    insta::assert_json_snapshot!(connected["learns_github_by_asking"], @r#"
+[
+  {
+    "project": "no-webhook",
+    "message": "no-webhook learns what changes on GitHub only by asking, because no GitHub webhook is configured for it. While the runner service runs, it notices within about two minutes that the CI of a waiting candidate or of the newest commit on main has finished. Anything else, such as an edited issue or a review comment, can take up to 30 minutes (`runner.sweep`)."
   }
 ]
 "#);

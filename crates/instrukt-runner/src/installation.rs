@@ -1002,7 +1002,7 @@ fn receiver(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyh
     let agreed = global.agreed_ingress();
     anyhow::ensure!(
         agreed.is_some() || demand.sources.is_empty(),
-        "webhook sources need an ingress; set `ingress.computer` and `ingress.port` in the global layer"
+        "webhook sources need an ingress; set `ingress.computer` (and `ingress.reactions` when another computer reacts, `ingress.url` for webhook confirmation, and `ingress.port` on the ingress computer) in the global layer"
     );
     if let Some(agreed) = agreed
         && require_recorded_machine_id(request.home)? == agreed.computer
