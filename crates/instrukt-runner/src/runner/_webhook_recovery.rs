@@ -1522,223 +1522,26 @@ mod tests {
     }
 
     #[test]
-    fn recover_deliveries_drains_125_item_multi_page_backlog_past_successful_first_page() {
-        use std::collections::BTreeSet;
-
-        use instrukt_core::config::Env;
-        use instrukt_core::home::Home;
-        use instrukt_test_support::github::{FakeGitHub, WebhookDeliverySeed, WebhookSeed};
-        use jiff::tz::TimeZone;
-
-        use crate::interfaces::{GitHubCredentials, RunnerWiring};
-
-        struct FakeCreds(String);
-        impl GitHubCredentials for FakeCreds {
-            fn credential(
-                &self,
-                _repository: &str,
-                _operation: github::Operation,
-                now: Timestamp,
-            ) -> Result<Arc<github::Credential>, github::AppError> {
-                let expires = now
-                    .checked_add(SignedDuration::from_hours(1))
-                    .unwrap_or(now);
-                Ok(Arc::new(github::Credential::new(
-                    self.0.clone(),
-                    github::Bot {
-                        id: 1,
-                        node_id: "MDQ6VXNlcjE=".into(),
-                        login: "instrukt[bot]".into(),
-                    },
-                    expires,
-                )))
-            }
-
-            fn observe_http_status(
-                &self,
-                _repository: &str,
-                _operation: github::Operation,
-                _status: u16,
-                _rate_limited: bool,
-            ) {
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        let state = RunnerState::new(&home);
-        let project = ProjectSlug::parse("demo").unwrap();
-        let project_config = Configuration::load_global(&home).unwrap();
-        let env = Env::default();
-        let tz = TimeZone::UTC;
-        let gh = FakeGitHub::start(|error| panic!("fake github error: {error}")).unwrap();
-        let api_url = gh.url();
-        gh.add_repo("acme/demo").unwrap();
-        let token = gh.issue_token(1).unwrap();
-        let wiring = RunnerWiring {
-            github_credentials: Some(Arc::new(FakeCreds(token))),
-            ..RunnerWiring::default()
-        };
-        let reports = crate::review::ProposalReports::default();
-        let meter = instrukt_outside::CallMeter::new();
-        let cx = RunnerContext {
-            home: &home,
-            env: &env,
-            tz: &tz,
-            wiring: &wiring,
-            reports: &reports,
-            meter: &meter,
-        };
-        gh.seed_webhook(
-            "acme/demo",
-            WebhookSeed {
-                id: 88,
-                active: true,
-                url: "https://in.example/hooks/inbound/project/demo/github".into(),
-                events: REQUIRED_GITHUB_EVENTS
-                    .iter()
-                    .map(|s| (*s).to_owned())
-                    .collect(),
-            },
-        )
-        .unwrap();
-
-        let clock_cell = Arc::new(std::sync::Mutex::new(ts("2030-01-10T12:00:00Z")));
-        let clock_for_gate = Arc::clone(&clock_cell);
-        let gate_clock: Arc<dyn Fn() -> Timestamp + Send + Sync> =
-            Arc::new(move || *clock_for_gate.lock().unwrap());
-        let gate = instrukt_outside::Gate::new(
-            gate_clock,
-            Arc::new(std::time::Instant::now),
-            instrukt_outside::Report::log(),
-        );
-
-        let mut recovery = DeliveryRecoveryState::default();
-        let run_at = |now_str: &str, recovery: &mut DeliveryRecoveryState| {
-            let now = ts(now_str);
-            *clock_cell.lock().unwrap() = now;
-            let clock_fn = || now;
-            let ctx = WebhookStepContext {
-                cx: &cx,
-                state: &state,
-                gate: &gate,
-                clock: &clock_fn,
-                project: &project,
-                project_config: &project_config,
-                api_url: &api_url,
-                repository: "acme/demo",
-                events_admitted: true,
-                ingress_url: Some("https://in.example"),
-                is_reacting_computer: true,
-                service: true,
-                sweep: false,
-                ping_received: false,
-                now,
-            };
-            assert!(recover_deliveries(&ctx, 88, recovery));
-        };
-
-        // Initial empty delivery history leaves `clean_watermark == None`.
-        run_at("2030-01-10T12:00:00Z", &mut recovery);
-        assert_eq!(recovery.clean_watermark, None);
-
-        // Seed 125 distinct failed deliveries (1001..=1125), one already
-        // recovered guid (998/999), and one newest permanent 413 control (1126).
-        let mut seeded = Vec::with_capacity(128);
-        seeded.push(WebhookDeliverySeed {
-            id: 1126,
-            guid: "oversized-413".into(),
-            delivered_at: "2030-01-10T12:04:55Z".into(),
-            redelivery: false,
-            status_code: 413,
-            event: "check_run".into(),
-            replay: None,
-        });
-        for i in (1u64..=125).rev() {
-            let secs = (i * 2) as i64;
-            let at = ts("2030-01-10T12:00:10Z")
-                .checked_add(SignedDuration::from_secs(secs))
-                .unwrap()
-                .to_string();
-            seeded.push(WebhookDeliverySeed {
-                id: 1000 + i,
-                guid: format!("lost-guid-{i:03}"),
-                delivered_at: at,
-                redelivery: false,
-                status_code: 502,
-                event: "check_run".into(),
-                replay: None,
-            });
-        }
-        seeded.push(WebhookDeliverySeed {
-            id: 999,
-            guid: "already-ok".into(),
-            delivered_at: "2030-01-10T12:00:05Z".into(),
-            redelivery: true,
-            status_code: 202,
-            event: "check_run".into(),
-            replay: None,
-        });
-        seeded.push(WebhookDeliverySeed {
-            id: 998,
-            guid: "already-ok".into(),
-            delivered_at: "2030-01-10T12:00:02Z".into(),
-            redelivery: false,
-            status_code: 502,
-            event: "check_run".into(),
-            replay: None,
-        });
-        gh.set_webhook_deliveries("acme/demo", 88, seeded).unwrap();
-
-        // Round 1 (12:05): probe 1 oldest delivery (1001).
-        run_at("2030-01-10T12:05:00Z", &mut recovery);
-        assert_eq!(
-            gh.redelivered_webhook_ids("acme/demo", 88).unwrap().len(),
-            1
-        );
-
-        // Round 2 (12:06): probe succeeded -> drain next 50 (total 51).
-        run_at("2030-01-10T12:06:00Z", &mut recovery);
-        assert_eq!(
-            gh.redelivered_webhook_ids("acme/demo", 88).unwrap().len(),
-            51
-        );
-
-        // Round 3 (12:07): drain next 50 (total 101). Page 1 is now 100% 202 successes!
-        run_at("2030-01-10T12:07:00Z", &mut recovery);
-        assert_eq!(
-            gh.redelivered_webhook_ids("acme/demo", 88).unwrap().len(),
-            101
-        );
-
-        // Round 4 (12:08): MUST still paginate past the all-success first page
-        // and drain all remaining 24 failures (1102..=1125 -> total 125).
-        run_at("2030-01-10T12:08:00Z", &mut recovery);
-        let redelivered = gh.redelivered_webhook_ids("acme/demo", 88).unwrap();
-        let expected: BTreeSet<u64> = (1001..=1125).collect();
-        let actual: BTreeSet<u64> = redelivered.iter().copied().collect();
-        assert_eq!(redelivered.len(), 125, "each failed guid retried once");
-        assert_eq!(actual, expected, "every failed id 1001..=1125 recovered");
-
-        // Round 5 (12:09): all 125 succeeded -> settles clean watermark.
-        run_at("2030-01-10T12:09:00Z", &mut recovery);
-        assert!(recovery.clean_watermark.is_some());
-        assert!(!recovery.active_recovery);
-        assert_eq!(
-            gh.redelivered_webhook_ids("acme/demo", 88).unwrap().len(),
-            125
-        );
-
-        // Round 6 (12:14): idle check returns 304 Not Modified with zero POSTs.
-        let before_idle = gh.requests().unwrap().len();
-        run_at("2030-01-10T12:14:00Z", &mut recovery);
-        let idle_reqs: Vec<(String, u16)> = gh.requests().unwrap()[before_idle..]
-            .iter()
-            .map(|r| (r.path.clone(), r.status))
-            .collect();
-        assert_eq!(
-            idle_reqs,
-            vec![("/repos/acme/demo/hooks/88/deliveries".to_owned(), 304)]
-        );
+    fn pagination_continues_past_all_success_first_page_until_watermark_horizon_or_cap() {
+        // Full first page without a clean watermark must keep paging even when
+        // every entry on page 1 succeeded (e.g., mid-drain after 100+ retries).
+        assert!(should_fetch_next_delivery_page(1, 100, false, false));
+        assert!(should_fetch_next_delivery_page(
+            MAX_DELIVERY_PAGES - 1,
+            100,
+            false,
+            false
+        ));
+        // Stop once the page cap, a short final page, the clean watermark, or
+        // the 72-hour horizon is reached.
+        assert!(!should_fetch_next_delivery_page(
+            MAX_DELIVERY_PAGES,
+            100,
+            false,
+            false
+        ));
+        assert!(!should_fetch_next_delivery_page(1, 99, false, false));
+        assert!(!should_fetch_next_delivery_page(1, 100, true, false));
+        assert!(!should_fetch_next_delivery_page(1, 100, false, true));
     }
 }

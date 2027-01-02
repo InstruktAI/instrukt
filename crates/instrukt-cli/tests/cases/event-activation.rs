@@ -1462,9 +1462,10 @@ fn a_connected_project_recovers_lost_github_deliveries_and_falls_back_on_missing
     let mut service =
         Service::start(&mut project.env, "2030-01-10T12:00:00Z".parse().unwrap()).unwrap();
 
-    // Simulate an hour-long ingress outage: two failed deliveries (502 older,
-    // 503 newer carrying the candidate CI completion replay), plus an older
-    // guid that already succeeded on redelivery and one permanent 413 failure.
+    // Simulate an hour-long ingress outage with a 125-delivery multi-page
+    // backlog (502..=626, where 503 carries the candidate CI completion replay),
+    // plus an older guid that already succeeded on redelivery (500/501) and a
+    // newest permanent 413 control (627).
     project
         .github
         .set_check_run(
@@ -1477,69 +1478,65 @@ fn a_connected_project_recovers_lost_github_deliveries_and_falls_back_on_missing
     let replay_http = signed_github_http_request(
         "demo",
         "check_run",
-        "lost-delivery-guid-2",
+        "lost-delivery-guid-002",
         &serde_json::json!({
             "action": "completed",
             "repository": {"full_name": REPOSITORY},
             "check_run": {"head_sha": candidate, "status": "completed"}
         }),
     );
+    let mut seeded = Vec::with_capacity(128);
+    seeded.push(WebhookDeliverySeed {
+        id: 627,
+        guid: "oversized-guid".into(),
+        delivered_at: "2030-01-10T12:55:00Z".into(),
+        redelivery: false,
+        status_code: 413,
+        event: "check_run".into(),
+        replay: None,
+    });
+    let base_outage: jiff::Timestamp = "2030-01-10T12:20:00Z".parse().unwrap();
+    for i in (1u64..=125).rev() {
+        let id = 501 + i;
+        let at = base_outage
+            .checked_add(jiff::SignedDuration::from_secs((i * 2) as i64))
+            .unwrap()
+            .to_string();
+        let replay = (id == 503).then(|| WebhookRedeliveryPayload {
+            target_addr: format!("127.0.0.1:{}", receiver.port()),
+            raw_http_request: replay_http.clone(),
+        });
+        seeded.push(WebhookDeliverySeed {
+            id,
+            guid: format!("lost-delivery-guid-{i:03}"),
+            delivered_at: at,
+            redelivery: false,
+            status_code: 502,
+            event: "check_run".into(),
+            replay,
+        });
+    }
+    seeded.push(WebhookDeliverySeed {
+        id: 501,
+        guid: "already-ok-guid".into(),
+        delivered_at: "2030-01-10T12:15:00Z".into(),
+        redelivery: true,
+        status_code: 202,
+        event: "check_run".into(),
+        replay: None,
+    });
+    seeded.push(WebhookDeliverySeed {
+        id: 500,
+        guid: "already-ok-guid".into(),
+        delivered_at: "2030-01-10T12:10:00Z".into(),
+        redelivery: false,
+        status_code: 502,
+        event: "check_run".into(),
+        replay: None,
+    });
     project
         .github
-        .set_webhook_deliveries(
-            REPOSITORY,
-            88,
-            vec![
-                WebhookDeliverySeed {
-                    id: 504,
-                    guid: "oversized-guid".into(),
-                    delivered_at: "2030-01-10T12:55:00Z".into(),
-                    redelivery: false,
-                    status_code: 413,
-                    event: "check_run".into(),
-                    replay: None,
-                },
-                WebhookDeliverySeed {
-                    id: 503,
-                    guid: "lost-delivery-guid-2".into(),
-                    delivered_at: "2030-01-10T12:40:00Z".into(),
-                    redelivery: false,
-                    status_code: 502,
-                    event: "check_run".into(),
-                    replay: Some(WebhookRedeliveryPayload {
-                        target_addr: format!("127.0.0.1:{}", receiver.port()),
-                        raw_http_request: replay_http,
-                    }),
-                },
-                WebhookDeliverySeed {
-                    id: 502,
-                    guid: "lost-delivery-guid-1".into(),
-                    delivered_at: "2030-01-10T12:30:00Z".into(),
-                    redelivery: false,
-                    status_code: 502,
-                    event: "check_run".into(),
-                    replay: None,
-                },
-                WebhookDeliverySeed {
-                    id: 501,
-                    guid: "already-ok-guid".into(),
-                    delivered_at: "2030-01-10T12:15:00Z".into(),
-                    redelivery: true,
-                    status_code: 202,
-                    event: "check_run".into(),
-                    replay: None,
-                },
-                WebhookDeliverySeed {
-                    id: 500,
-                    guid: "already-ok-guid".into(),
-                    delivered_at: "2030-01-10T12:10:00Z".into(),
-                    redelivery: false,
-                    status_code: 502,
-                    event: "check_run".into(),
-                    replay: None,
-                },
-            ],
-        )
+        .set_webhook_deliveries(REPOSITORY, 88, seeded)
         .unwrap();
 
     // First probe happens while the ingress is still down (502): only the
@@ -1563,13 +1560,15 @@ fn a_connected_project_recovers_lost_github_deliveries_and_falls_back_on_missing
         vec![502]
     );
 
-    // One minute later, the runner sees the failed probe (505) and doubles
-    // backoff from 5m to 10m without sending another redelivery.
+    // One minute later, the runner sees the failed probe and doubles backoff
+    // from 5m to 10m without sending another redelivery.
     let observe_fail_calls = service.round(&project.github, REPOSITORY, 1).unwrap();
-    assert_eq!(
-        observe_fail_calls,
-        vec![("/hooks/88/deliveries".to_owned(), 200)],
-        "failed probe must trigger backoff without immediate retry"
+    assert!(
+        !observe_fail_calls.is_empty()
+            && observe_fail_calls
+                .iter()
+                .all(|(path, status)| path == "/hooks/88/deliveries" && *status == 200),
+        "failed probe must trigger backoff without immediate retry: {observe_fail_calls:?}"
     );
     assert_eq!(
         project
@@ -1610,9 +1609,12 @@ fn a_connected_project_recovers_lost_github_deliveries_and_falls_back_on_missing
     );
 
     // Wait for the replayed webhook (503) to pass through the loopback receiver
-    // and cluster consumer, then run the next round: the runner confirms probe
-    // 503 succeeded, drains the remaining backlog (guid-1's latest failed id
-    // 505), and delivers runner.ci_completed to the integrator.
+    // and cluster consumer, then run the drain rounds:
+    // - batch 1 confirms probe 503 and drains 50 oldest (total 52 POSTs)
+    // - batch 2 drains 50 more (total 102 POSTs -> page 1 is now 100% 202!)
+    //   and delivers runner.ci_completed to the integrator
+    // - batch 3 MUST paginate past the all-success first page and drain all
+    //   remaining 24 failures (total 126 POSTs = 1 failed probe + 125 recoveries)
     common::wait_until(
         "change-notices consumer to note the redelivered webhook",
         std::time::Duration::from_secs(30),
@@ -1631,19 +1633,17 @@ fn a_connected_project_recovers_lost_github_deliveries_and_falls_back_on_missing
         },
     );
     let _ = service.round(&project.github, REPOSITORY, 1).unwrap();
-    let redelivered = project
-        .github
-        .redelivered_webhook_ids(REPOSITORY, 88)
-        .unwrap();
-    assert_eq!(redelivered.len(), 3, "{redelivered:?}");
-    assert_eq!(&redelivered[..2], &[502, 503]);
-    assert!(
-        redelivered[2] > 504,
-        "expected drain of guid-1's newer failed probe delivery: {redelivered:?}"
+    assert_eq!(
+        project
+            .github
+            .redelivered_webhook_ids(REPOSITORY, 88)
+            .unwrap()
+            .len(),
+        52
     );
 
     // Wait for the background `procedure-activation` consumer to accept
-    // `runner.ci_completed` before the settle round executes `deliver()`,
+    // `runner.ci_completed` before the next round executes `deliver()`,
     // avoiding any thread-scheduling race with `Service::round`'s dispatch lock.
     common::wait_until(
         "procedure-activation consumer to accept runner.ci_completed",
@@ -1661,19 +1661,59 @@ fn a_connected_project_recovers_lost_github_deliveries_and_falls_back_on_missing
         },
     );
 
-    // One minute later, the drained delivery has succeeded, recovery settles,
-    // and any pending activation is delivered before the round finishes.
-    let settle_calls = service.round(&project.github, REPOSITORY, 1).unwrap();
+    let _ = service.round(&project.github, REPOSITORY, 1).unwrap();
     assert_eq!(
-        settle_calls,
-        vec![("/hooks/88/deliveries".to_owned(), 200)],
-        "expected settle read after draining remaining backlog"
+        project
+            .github
+            .redelivered_webhook_ids(REPOSITORY, 88)
+            .unwrap()
+            .len(),
+        102
     );
     assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
     assert!(
         project.rt.opening("s1").contains(&candidate),
         "{}",
         project.rt.opening("s1")
+    );
+
+    // Page 1 now holds 100 successful redeliveries; the next round must keep
+    // paginating past it and drain the remaining 24 failures (603..=626).
+    let _ = service.round(&project.github, REPOSITORY, 1).unwrap();
+    let redelivered = project
+        .github
+        .redelivered_webhook_ids(REPOSITORY, 88)
+        .unwrap();
+    assert_eq!(redelivered.len(), 126, "{redelivered:?}");
+    assert_eq!(&redelivered[..2], &[502, 503]);
+    assert!(
+        redelivered[2] > 627,
+        "expected drain of guid-001's newer failed probe delivery: {redelivered:?}"
+    );
+    let expected_tail: Vec<u64> = (504..=626).collect();
+    assert_eq!(
+        &redelivered[3..],
+        expected_tail.as_slice(),
+        "every remaining failed delivery 504..=626 must be drained oldest-first without retrying controls"
+    );
+
+    // One minute later, all 125 recovered deliveries have succeeded and
+    // recovery settles its clean watermark with zero additional POSTs.
+    let settle_calls = service.round(&project.github, REPOSITORY, 1).unwrap();
+    assert!(
+        !settle_calls.is_empty()
+            && settle_calls
+                .iter()
+                .all(|(path, status)| path == "/hooks/88/deliveries" && *status == 200),
+        "expected settle delivery-list read with zero POSTs: {settle_calls:?}"
+    );
+    assert_eq!(
+        project
+            .github
+            .redelivered_webhook_ids(REPOSITORY, 88)
+            .unwrap()
+            .len(),
+        126
     );
 
     // Five minutes later with an unchanged delivery list: conditional 304 (0 charged).
