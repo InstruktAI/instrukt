@@ -1332,16 +1332,9 @@ fn a_connected_project_acts_on_github_messages_at_once_and_skips_awaited_reads()
     assert_eq!(service.round(&project.github, REPOSITORY, 2).unwrap(), []);
     assert_eq!(project.rt.started_count(), 0, "{:?}", project.rt.calls());
 
-    // Unpark the service so it finishes its parked round and rests in its
-    // 60-second wait loop with the file clock frozen.
-    service.unpark();
-    let expected_wakeup = service.now() + jiff::SignedDuration::from_mins(1);
-    let state = instrukt_runner::state::RunnerState::new(&home);
-    common::wait_until(
-        "the service to finish its parked round and rest",
-        std::time::Duration::from_secs(30),
-        || instrukt_runner::ticks::last_wakeup(&state).is_ok_and(|at| at == Some(expected_wakeup)),
-    );
+    // Release the parked service so it finishes its parked round and rests in
+    // its 60-second wait loop with the test clock synced at `woke_at`.
+    service.rest();
 
     let before_burst = project.github.requests().unwrap().len();
     project
@@ -1355,8 +1348,8 @@ fn a_connected_project_acts_on_github_messages_at_once_and_skips_awaited_reads()
         .unwrap();
 
     // Send a burst: an in-progress creation notice followed by two completed
-    // notices. The runner must wake within seconds while the clock stays frozen
-    // and coalesce the burst into a single CI read.
+    // notices while the clock stays at `woke_at`. Wait until all three notices
+    // are consumed by `change-notices` — zero real-time sleep.
     send_signed_github_webhook(
         &receiver,
         "demo",
@@ -1364,7 +1357,7 @@ fn a_connected_project_acts_on_github_messages_at_once_and_skips_awaited_reads()
         &serde_json::json!({
             "action": "created",
             "repository": {"full_name": REPOSITORY},
-            "check_run": {"head_sha": candidate, "status": "queued"}
+            "check_run": {"name": "ci-linux", "head_sha": candidate, "status": "queued"}
         }),
     );
     send_signed_github_webhook(
@@ -1374,7 +1367,7 @@ fn a_connected_project_acts_on_github_messages_at_once_and_skips_awaited_reads()
         &serde_json::json!({
             "action": "completed",
             "repository": {"full_name": REPOSITORY},
-            "check_run": {"head_sha": candidate, "status": "completed"}
+            "check_run": {"name": "ci-linux", "head_sha": candidate, "status": "completed"}
         }),
     );
     send_signed_github_webhook(
@@ -1384,20 +1377,38 @@ fn a_connected_project_acts_on_github_messages_at_once_and_skips_awaited_reads()
         &serde_json::json!({
             "action": "completed",
             "repository": {"full_name": REPOSITORY},
-            "check_run": {"head_sha": candidate, "status": "completed"}
+            "check_run": {"name": "ci-macos", "head_sha": candidate, "status": "completed"}
         }),
     );
 
-    let started = std::time::Instant::now();
+    common::wait_until(
+        "change-notices consumer to note all three burst webhooks",
+        std::time::Duration::from_secs(30),
+        || {
+            let out = project
+                .env
+                .run(project.env.home(), ["events", "status", "--json"])
+                .success();
+            let status: serde_json::Value =
+                serde_json::from_slice(&out.get_output().stdout).unwrap();
+            status["transport"]
+                .as_array()
+                .and_then(|arr| arr.iter().find(|r| r["consumer"] == "change-notices"))
+                .and_then(|r| r["position"].as_u64())
+                .is_some_and(|pos| pos >= 3)
+        },
+    );
+    // While still inside the 5-second batch window, no early round has fired.
+    assert_eq!(project.rt.started_count(), 0, "{:?}", project.rt.calls());
+
+    // Advance the test clock by 5 seconds (still 55 seconds before the next
+    // minute round): the service wakes immediately and coalesces the burst
+    // into one CI read.
+    service.advance_secs(5).unwrap();
     common::wait_until(
         "the integrator to receive runner.ci_completed from the early round",
         std::time::Duration::from_secs(30),
         || project.rt.started_count() == 1,
-    );
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(30),
-        "early round should not wait for the 60s minute interval: {:?}",
-        started.elapsed()
     );
     assert!(
         project.rt.opening("s1").contains(&candidate),

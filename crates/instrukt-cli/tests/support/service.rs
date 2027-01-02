@@ -80,11 +80,26 @@ impl Service {
         self.now
     }
 
-    /// Releases the dispatch lock without advancing the clock so the live
-    /// service finishes its current round and rests in its wait loop while
-    /// the test clock stays frozen.
-    pub fn unpark(&mut self) {
+    /// Releases the dispatch lock so the live service finishes its parked round
+    /// (at `now + 1m`) and rests in its wait loop with the test clock synced.
+    pub fn rest(&mut self) {
+        self.now += SignedDuration::from_mins(1);
         drop(self.parked.take());
+        let state = RunnerState::new(&self.home);
+        let expected = self.now;
+        wait_until(
+            "the service to finish its parked round and rest",
+            ROUND,
+            || ticks::last_wakeup(&state).is_ok_and(|at| at == Some(expected)),
+        );
+    }
+
+    /// Moves the service's test clock forward by `secs` seconds without
+    /// waiting in real time.
+    pub fn advance_secs(&mut self, secs: i64) -> anyhow::Result<()> {
+        self.now += SignedDuration::from_secs(secs);
+        set(&self.clock, self.now)?;
+        Ok(())
     }
 
     /// Waits for the round at `now` to begin and holds the service before the

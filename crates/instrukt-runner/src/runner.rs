@@ -36,14 +36,17 @@ const RUN_LOCK_WAIT: Duration = Duration::from_secs(120);
 
 /// Fixed batch window after the first urgent GitHub change notice before an
 /// early round begins, coalescing bursts without resetting on later notices.
-const NOTICE_COALESCE_WINDOW: Duration = Duration::from_secs(5);
+const NOTICE_COALESCE_WINDOW: jiff::SignedDuration = jiff::SignedDuration::from_secs(5);
 
 /// Minimum spacing between consecutive early notice-driven rounds.
-const NOTICE_MIN_EARLY_GAP: Duration = Duration::from_secs(15);
+const NOTICE_MIN_EARLY_GAP: jiff::SignedDuration = jiff::SignedDuration::from_secs(15);
 
 /// Pause before retrying an early notice-driven round when the dispatch lock
 /// is held by another invocation.
 const NOTICE_LOCK_RETRY: Duration = Duration::from_millis(500);
+
+/// Polling cadence when waiting on a file-backed test clock (`INSTRUKT_NOW=@...`).
+const FILE_CLOCK_POLL: Duration = Duration::from_millis(50);
 
 mod _awaited;
 pub(crate) use _awaited::CANDIDATE_BOUND;
@@ -635,8 +638,8 @@ fn run(
     let mut service_start = true;
     // Transient in-process owed GitHub reads retained across wakes in `run`.
     let owed = OwedSources::default();
-    // Monotonic start instant of the most recent early notice-driven round.
-    let mut last_early_round: Option<std::time::Instant> = None;
+    // Clock timestamp of the most recent early notice-driven round.
+    let mut last_early_round: Option<Timestamp> = None;
     loop {
         // The interval on the operator's clock runs from when this wake
         // began, however long its work takes.
@@ -913,21 +916,40 @@ fn run(
             .is_some_and(|value| value.starts_with('@'));
         let mut wakeups_open = platform.is_some();
         let mut early_retry_at: Option<std::time::Instant> = None;
-        while clock().duration_since(woke_at) < interval_on_clock
-            && tokio::time::Instant::now() < deadline
-        {
-            let early_deadline = platform
+        loop {
+            let now = clock();
+            if now.duration_since(woke_at) >= interval_on_clock
+                || tokio::time::Instant::now() >= deadline
+            {
+                break;
+            }
+            let early_due = platform
                 .as_ref()
                 .filter(|_| platform_enabled)
                 .and_then(|platform| {
-                    early_round_deadline(
-                        platform.notices.urgent_since(),
-                        last_early_round,
-                        early_retry_at,
-                    )
+                    early_round_due(platform.notices.urgent_since(), last_early_round, now)
                 })
-                .map(tokio::time::Instant::from_std)
-                .filter(|target| *target < deadline);
+                .filter(|due| due.duration_since(woke_at) < interval_on_clock);
+            let early_deadline = early_due.and_then(|due| {
+                if let Some(retry) = early_retry_at {
+                    return Some(tokio::time::Instant::from_std(retry))
+                        .filter(|target| *target < deadline);
+                }
+                if due <= now {
+                    return Some(tokio::time::Instant::now());
+                }
+                if file_clock {
+                    // Under a file-backed clock, wait until the clock itself
+                    // reaches `due` instead of sleeping on wall-clock time.
+                    return None;
+                }
+                let remaining = Duration::try_from(due.duration_since(now))
+                    .unwrap_or(Duration::ZERO)
+                    .min(Duration::from_secs(
+                        NOTICE_MIN_EARLY_GAP.as_secs().unsigned_abs(),
+                    ));
+                Some(tokio::time::Instant::now() + remaining).filter(|target| *target < deadline)
+            });
             let event = rt.block_on(async {
                 tokio::select! {
                     () = tokio::time::sleep_until(deadline) => WaitEvent::Wake,
@@ -951,7 +973,7 @@ fn run(
                             WaitEvent::ClockCheck
                         }
                     },
-                    () = tokio::time::sleep(Duration::from_secs(1)), if file_clock => {
+                    () = tokio::time::sleep(FILE_CLOCK_POLL), if file_clock => {
                         WaitEvent::ClockCheck
                     }
                 }
@@ -981,7 +1003,7 @@ fn run(
                     }) {
                         Ok(Some(invocation)) => {
                             early_retry_at = None;
-                            last_early_round = Some(std::time::Instant::now());
+                            last_early_round = Some(clock());
                             if let Err(err) = execute_early_round(
                                 EarlyRoundContext {
                                     cx,
@@ -2505,22 +2527,25 @@ fn read_upstream(
     }
 }
 
-/// Computes the monotonic deadline for an early notice-driven round:
-/// `NOTICE_COALESCE_WINDOW` after `urgent_since`, at least
-/// `NOTICE_MIN_EARLY_GAP` after `last_early`, and no earlier than `retry_at`
-/// when a previous non-blocking lock attempt deferred.
-fn early_round_deadline(
-    urgent_since: Option<std::time::Instant>,
-    last_early: Option<std::time::Instant>,
-    retry_at: Option<std::time::Instant>,
-) -> Option<std::time::Instant> {
+/// Computes the earliest clock timestamp for an early notice-driven round:
+/// `NOTICE_COALESCE_WINDOW` after `urgent_since` and at least
+/// `NOTICE_MIN_EARLY_GAP` after `last_early`. Guards against backwards clock
+/// steps so an NTP adjustment never stalls pending notices.
+fn early_round_due(
+    urgent_since: Option<Timestamp>,
+    last_early: Option<Timestamp>,
+    now: Timestamp,
+) -> Option<Timestamp> {
     let since = urgent_since?;
-    let mut target = since + NOTICE_COALESCE_WINDOW;
-    if let Some(prev) = last_early {
-        target = target.max(prev + NOTICE_MIN_EARLY_GAP);
+    if now < since {
+        return Some(now);
     }
-    if let Some(retry) = retry_at {
-        target = target.max(retry);
+    let mut target = since.checked_add(NOTICE_COALESCE_WINDOW).unwrap_or(now);
+    if let Some(prev) = last_early.filter(|prev| *prev <= now)
+        && let Ok(gap) = prev.checked_add(NOTICE_MIN_EARLY_GAP)
+        && gap > target
+    {
+        target = gap;
     }
     Some(target)
 }
@@ -2530,25 +2555,32 @@ mod early_round_tests {
     use super::*;
 
     #[test]
-    fn early_round_deadline_coalesces_spaces_and_respects_lock_retry() {
-        let base = std::time::Instant::now();
-        assert_eq!(early_round_deadline(None, None, None), None);
+    fn early_round_due_coalesces_spaces_and_handles_clock_step_back() {
+        let base: Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+        assert_eq!(early_round_due(None, None, base), None);
         assert_eq!(
-            early_round_deadline(Some(base), None, None),
-            Some(base + NOTICE_COALESCE_WINDOW)
+            early_round_due(Some(base), None, base),
+            Some("2030-01-10T12:00:05Z".parse().unwrap())
         );
         // When an early round ran 2 seconds earlier, enforce the 15s minimum gap.
-        let prev = base;
-        let urgent = base + Duration::from_secs(2);
+        let urgent: Timestamp = "2030-01-10T12:00:02Z".parse().unwrap();
         assert_eq!(
-            early_round_deadline(Some(urgent), Some(prev), None),
-            Some(prev + NOTICE_MIN_EARLY_GAP)
+            early_round_due(Some(urgent), Some(base), urgent),
+            Some("2030-01-10T12:00:15Z".parse().unwrap())
         );
-        // A lock-busy retry pushes the deadline forward when later than both.
-        let retry = prev + Duration::from_secs(20);
+        // A backwards clock step behind `urgent_since` fires immediately rather
+        // than stalling until the clock catches up.
+        let stepped_back: Timestamp = "2030-01-10T11:59:50Z".parse().unwrap();
         assert_eq!(
-            early_round_deadline(Some(urgent), Some(prev), Some(retry)),
-            Some(retry)
+            early_round_due(Some(urgent), Some(base), stepped_back),
+            Some(stepped_back)
+        );
+        // A `last_early` left ahead of `now` by a backwards clock step does not
+        // hold back a newer urgent notice.
+        let future_last: Timestamp = "2030-01-10T12:10:00Z".parse().unwrap();
+        assert_eq!(
+            early_round_due(Some(base), Some(future_last), base),
+            Some("2030-01-10T12:00:05Z".parse().unwrap())
         );
     }
 

@@ -11,12 +11,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use instrukt_core::config::Admitted;
 use instrukt_core::github;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug};
+use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::{Consumer, Interest, ReactionError};
@@ -65,7 +65,7 @@ impl ProjectNotices {
 #[derive(Debug, Default)]
 struct NoticeState {
     pending: BTreeMap<ProjectSlug, ProjectNotices>,
-    urgent_since: Option<Instant>,
+    urgent_since: Option<Timestamp>,
 }
 
 /// Thread-safe in-memory mailbox of coalesced GitHub change notices keyed per
@@ -78,10 +78,16 @@ pub(crate) struct ChangeNoticeBox {
 
 impl ChangeNoticeBox {
     /// Merge `notices` for `project` into the pending set. When `urgent` is
-    /// true, records the monotonic arrival instant of the first urgent notice
-    /// in the current batch so the run loop can schedule an early coalesced
-    /// round without resetting on subsequent arrivals.
-    pub(crate) fn record(&self, project: ProjectSlug, notices: ProjectNotices, urgent: bool) {
+    /// true, records the clock timestamp of the first urgent notice in the
+    /// current batch so the run loop can schedule an early coalesced round
+    /// without resetting on subsequent arrivals.
+    pub(crate) fn record(
+        &self,
+        project: ProjectSlug,
+        notices: ProjectNotices,
+        urgent: bool,
+        now: Timestamp,
+    ) {
         if notices.is_empty() {
             return;
         }
@@ -91,13 +97,13 @@ impl ChangeNoticeBox {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.pending.entry(project).or_default().merge(notices);
         if urgent && guard.urgent_since.is_none() {
-            guard.urgent_since = Some(Instant::now());
+            guard.urgent_since = Some(now);
         }
     }
 
-    /// Monotonic instant when the earliest unconsumed urgent notice arrived,
+    /// Clock timestamp when the earliest unconsumed urgent notice arrived,
     /// if any.
-    pub(crate) fn urgent_since(&self) -> Option<Instant> {
+    pub(crate) fn urgent_since(&self) -> Option<Timestamp> {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -158,7 +164,7 @@ pub(crate) fn consumer(
             home_kinds: vec![HomeKind::Project],
         },
         scopes: vec![EventScope::Cluster],
-        reaction: Arc::new(move |event, _now| react(&home, &notices, &wakeup, event)),
+        reaction: Arc::new(move |event, now| react(&home, &notices, &wakeup, event, now)),
     })
 }
 
@@ -167,6 +173,7 @@ fn react(
     notices: &ChangeNoticeBox,
     wakeup: &tokio::sync::mpsc::Sender<()>,
     event: &EventEnvelope,
+    now: Timestamp,
 ) -> Result<Value, ReactionError> {
     let EventHome::Project(project) = &event.home else {
         return Ok(json!({"noted": 0}));
@@ -177,7 +184,7 @@ fn react(
     let Some(expected_repo) = resolve_project_repo(home, project)? else {
         return Ok(json!({"noted": 0}));
     };
-    let (noted, urgent) = note_for_repo(notices, project, &expected_repo, &view);
+    let (noted, urgent) = note_for_repo(notices, project, &expected_repo, &view, now);
     if urgent {
         super::signal_wakeup(wakeup, CHANGE_NOTICES_CONSUMER);
     }
@@ -229,6 +236,7 @@ fn note_for_repo(
     project: &ProjectSlug,
     expected_repo: &str,
     view: &GithubView,
+    now: Timestamp,
 ) -> (bool, bool) {
     let Some(repo) = view.properties.get("repo").and_then(Value::as_str) else {
         return (false, false);
@@ -259,7 +267,7 @@ fn note_for_repo(
         issues = mapped.issues.len(),
         ping = mapped.ping
     );
-    notices.record(project.clone(), mapped, urgent);
+    notices.record(project.clone(), mapped, urgent, now);
     (true, urgent)
 }
 
@@ -560,12 +568,13 @@ mod tests {
             "status",
             json!({"repository": {"full_name": "acme/demo"}, "sha": commit.as_str()}),
         )?;
+        let t0: Timestamp = "2030-01-10T12:00:00Z".parse()?;
         assert_eq!(
-            note_for_repo(&box_, &project, "acme/demo", &v1),
+            note_for_repo(&box_, &project, "acme/demo", &v1, t0),
             (true, true)
         );
         assert_eq!(
-            note_for_repo(&box_, &project, "acme/demo", &v2),
+            note_for_repo(&box_, &project, "acme/demo", &v2, t0),
             (true, true)
         );
 
@@ -580,6 +589,8 @@ mod tests {
         let project = ProjectSlug::parse("demo")?;
         let box_ = ChangeNoticeBox::default();
         let commit = sha('b')?;
+        let t0: Timestamp = "2030-01-10T12:00:00Z".parse()?;
+        let t1: Timestamp = "2030-01-10T12:00:02Z".parse()?;
 
         let queued = view_for(
             "check_run",
@@ -590,7 +601,7 @@ mod tests {
             }),
         )?;
         assert_eq!(
-            note_for_repo(&box_, &project, "acme/demo", &queued),
+            note_for_repo(&box_, &project, "acme/demo", &queued, t0),
             (true, false)
         );
         assert!(box_.urgent_since().is_none());
@@ -604,7 +615,7 @@ mod tests {
             }),
         )?;
         assert_eq!(
-            note_for_repo(&box_, &project, "acme/demo", &pending_status),
+            note_for_repo(&box_, &project, "acme/demo", &pending_status, t0),
             (true, false)
         );
         assert!(box_.urgent_since().is_none());
@@ -619,19 +630,18 @@ mod tests {
             }),
         )?;
         assert_eq!(
-            note_for_repo(&box_, &project, "acme/demo", &already_completed),
+            note_for_repo(&box_, &project, "acme/demo", &already_completed, t0),
             (true, true)
         );
-        let first_urgent = box_.urgent_since();
-        assert!(first_urgent.is_some());
+        assert_eq!(box_.urgent_since(), Some(t0));
 
         // Subsequent urgent notice keeps the first arrival timestamp (fixed batch window).
         let ping = view_for("ping", json!({"repository": {"full_name": "acme/demo"}}))?;
         assert_eq!(
-            note_for_repo(&box_, &project, "acme/demo", &ping),
+            note_for_repo(&box_, &project, "acme/demo", &ping, t1),
             (true, true)
         );
-        assert_eq!(box_.urgent_since(), first_urgent);
+        assert_eq!(box_.urgent_since(), Some(t0));
 
         let all = box_.take_all();
         assert!(box_.urgent_since().is_none());
@@ -644,12 +654,13 @@ mod tests {
     fn unrecognized_github_event_produces_no_notice() -> Result<(), Box<dyn std::error::Error>> {
         let project = ProjectSlug::parse("demo")?;
         let box_ = ChangeNoticeBox::default();
+        let t0: Timestamp = "2030-01-10T12:00:00Z".parse()?;
         let view = view_for(
             "push",
             json!({"repository": {"full_name": "acme/demo"}, "ref": "refs/heads/main"}),
         )?;
         assert_eq!(
-            note_for_repo(&box_, &project, "acme/demo", &view),
+            note_for_repo(&box_, &project, "acme/demo", &view, t0),
             (false, false)
         );
         assert!(box_.take(&project).is_empty());
@@ -660,12 +671,13 @@ mod tests {
     fn foreign_repository_payload_is_ignored() -> Result<(), Box<dyn std::error::Error>> {
         let project = ProjectSlug::parse("demo")?;
         let box_ = ChangeNoticeBox::default();
+        let t0: Timestamp = "2030-01-10T12:00:00Z".parse()?;
         let foreign = view_for(
             "pull_request",
             json!({"repository": {"full_name": "evil/other"}, "pull_request": {"number": 99}}),
         )?;
         assert_eq!(
-            note_for_repo(&box_, &project, "acme/demo", &foreign),
+            note_for_repo(&box_, &project, "acme/demo", &foreign, t0),
             (false, false)
         );
         assert!(box_.take(&project).is_empty());
