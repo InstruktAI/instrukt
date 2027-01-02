@@ -1631,12 +1631,6 @@ fn a_connected_project_recovers_lost_github_deliveries_and_falls_back_on_missing
         },
     );
     let _ = service.round(&project.github, REPOSITORY, 1).unwrap();
-    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
-    assert!(
-        project.rt.opening("s1").contains(&candidate),
-        "{}",
-        project.rt.opening("s1")
-    );
     let redelivered = project
         .github
         .redelivered_webhook_ids(REPOSITORY, 88)
@@ -1648,12 +1642,38 @@ fn a_connected_project_recovers_lost_github_deliveries_and_falls_back_on_missing
         "expected drain of guid-1's newer failed probe delivery: {redelivered:?}"
     );
 
-    // One minute later, the drained delivery has succeeded and recovery settles.
+    // Wait for the background `procedure-activation` consumer to accept
+    // `runner.ci_completed` before the settle round executes `deliver()`,
+    // avoiding any thread-scheduling race with `Service::round`'s dispatch lock.
+    common::wait_until(
+        "procedure-activation consumer to accept runner.ci_completed",
+        std::time::Duration::from_secs(30),
+        || {
+            let Ok(db) = instrukt_core::state_db::rusqlite::Connection::open(
+                project.env.instrukt_home().join("state/instrukt.db"),
+            ) else {
+                return false;
+            };
+            db.query_row("SELECT COUNT(*) FROM procedure_activations", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .is_ok_and(|count| count >= 1)
+        },
+    );
+
+    // One minute later, the drained delivery has succeeded, recovery settles,
+    // and any pending activation is delivered before the round finishes.
     let settle_calls = service.round(&project.github, REPOSITORY, 1).unwrap();
     assert_eq!(
         settle_calls,
         vec![("/hooks/88/deliveries".to_owned(), 200)],
         "expected settle read after draining remaining backlog"
+    );
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    assert!(
+        project.rt.opening("s1").contains(&candidate),
+        "{}",
+        project.rt.opening("s1")
     );
 
     // Five minutes later with an unchanged delivery list: conditional 304 (0 charged).
