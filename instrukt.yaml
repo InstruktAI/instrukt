@@ -5,6 +5,10 @@ github:
   repository: InstruktAI/instrukt
 modules:
   todos: true
+webhooks:
+  github:
+    verify: github
+    secret: ${INSTRUKT_GITHUB_WEBHOOK_SECRET}
 ci:
   dependency_branch_prefixes: [renovate/]
 regenerable:
