@@ -2433,9 +2433,9 @@ dependencies = [
 
 [[package]]
 name = "instrukt-ai-logging"
-version = "0.10.5"
+version = "0.10.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60280994c83cd3c976c60d7899ae9d138a0cea7f5cc4cd410d3fe55104efcf27"
+checksum = "e13494812fd1c992056838f8bf9c6ccdf805032c2604d8167531aff7a34aa438"
 dependencies = [
  "libc",
  "memchr",
