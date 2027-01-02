@@ -2329,6 +2329,7 @@ for a company knowledge proposal, its opening or an unmet readiness check —
 has finished. A bounded tick therefore reads nothing again that an earlier
 tick already read.
 
+<!-- planned-change:github-messages-acted-on-at-once -->
 What the runner service asks about at every round while a next step waits for
 it, and when that ends, is declared in
 `project/instrukt/spec/feature/runner/event-activation` (Awaited reads). Its
@@ -2336,6 +2337,16 @@ plan is made from records that exist: the cached answers say whether a
 subject still waits, and its read-heads row says since when. What GitHub's
 answers say of waiting and of the allowance holds those reads back through
 the outside gate, per repository owner.
+<!-- change:github-messages-acted-on-at-once -->
+For an unconnected project, what the runner service asks about at every round
+while a next step waits for it, and when that ends, is declared in
+`project/instrukt/spec/feature/runner/event-activation` (Awaited reads); a
+connected project skips those awaited reads between sweeps. Its plan is made
+from records that exist: the cached answers say whether a subject still
+waits, and its read-heads row says since when. What GitHub's answers say of
+waiting and of the allowance holds those reads back through the outside gate,
+per repository owner.
+<!-- /planned-change:github-messages-acted-on-at-once -->
 
 | Aspect | Declaration |
 | --- | --- |

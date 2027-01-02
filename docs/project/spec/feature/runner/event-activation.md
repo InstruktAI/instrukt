@@ -109,6 +109,7 @@ selected dependency branches exist, the listing uses read-only
 unauthorized or fails, dependency-branch CI failure detection still proceeds. The source needs no webhook or separate
 failure delivery service.
 
+<!-- planned-change:github-messages-acted-on-at-once -->
 On a project that opted in to automatic review, the same conditional reads
 cover the repository's open pull requests, every page, with a credential
 scoped to that read, at every round of the runner service (Awaited reads),
@@ -123,6 +124,25 @@ the reviewer bot's review status is not a CI result: the candidate, canonical
 and dependency-update CI sources leave it out
 (`project/instrukt/spec/feature/workflow/integration-gate`). On a project that
 has not opted in, these sources read every status and check run as before.
+<!-- change:github-messages-acted-on-at-once -->
+On a project that opted in to automatic review, the same conditional reads
+cover the repository's open pull requests, every page, with a credential
+scoped to that read, at every round of the runner service while the project
+is not connected by its webhook (Awaited reads), when a GitHub change names
+a pull request of the repository and at the sweep. Connected projects skip
+minute awaited open-pull-request reads between sweeps and rely on their
+GitHub webhook and lost-delivery recovery. Where the pages and their
+validators are kept is owned by
+`project/instrukt/spec/feature/runner/pull-request-review` (Observation
+validators). An owed head produces `runner.review_needed` for the procedure
+subscribed to it; which heads are owed, how a request is repeated and where
+the pages are kept are owned by
+`project/instrukt/spec/feature/runner/pull-request-review`. On such a project
+the reviewer bot's review status is not a CI result: the candidate, canonical
+and dependency-update CI sources leave it out
+(`project/instrukt/spec/feature/workflow/integration-gate`). On a project that
+has not opted in, these sources read every status and check run as before.
+<!-- /planned-change:github-messages-acted-on-at-once -->
 
 
 <!-- planned-change:github-messages-acted-on-at-once -->
@@ -179,6 +199,7 @@ Any other event, and an event of a repository other than the project's,
 names no subject. A computer reads only the subjects its own sources own:
 todo reflection reads only the todos in this computer's record.
 
+<!-- planned-change:github-messages-acted-on-at-once -->
 A subject the runner's own Git observation finds new — an integrate
 candidate, a new head of remote canonical main or of a selected
 dependency-update branch, a company home's knowledge-proposal head not yet
@@ -191,6 +212,21 @@ finish stays owed to a later round of the same runner process, after any
 wait the outside gate set. A Git-found subject whose head is not yet recorded
 is read again by any later round. An owed read lost when its process ends is
 caught by the next sweep.
+<!-- change:github-messages-acted-on-at-once -->
+A subject the runner's own Git observation finds new — an integrate
+candidate, a new head of remote canonical main or of a selected
+dependency-update branch, a company home's knowledge-proposal head not yet
+opened — is read once when it is found, in a long-lived service and across
+bounded ticks alike, because the runner records the head it last read for
+each such subject (`project/instrukt/spec/domain/runner`, Change notices and
+the sweep). Its later changes arrive as events (acted on immediately with
+lost-delivery recovery for a connected project), while on an unconnected
+project the ones a next step waits for are also asked about at every round
+(Awaited reads). A read a round could not finish stays owed to a later round
+of the same runner process, after any wait the outside gate set. A Git-found
+subject whose head is not yet recorded is read again by any later round. An
+owed read lost when its process ends is caught by the next sweep.
+<!-- /planned-change:github-messages-acted-on-at-once -->
 
 <!-- planned:github-messages-acted-on-at-once -->
 #### Connected projects and lost-delivery recovery
