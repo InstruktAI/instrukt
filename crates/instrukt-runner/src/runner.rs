@@ -606,15 +606,9 @@ fn run(
     let mut retention = DeferredPass::Idle(crate::thread_retention::Reported::default());
     // Runtime-activity capture: bounded background pass off the command path.
     let mut activity_capture = DeferredPass::Idle(());
-    // Nightly product feedback curation: bounded single-flight worker off the
-    // service wake loop so screening/broker/runtime waits never stall wakes.
-    let mut feedback_curation = DeferredPass::Idle(());
-    // Inbound email responder sweep: bounded single-flight worker running on
-    // the runner's sweep cadence when any admitted company enables responders.
-    let mut email_responder_sweep = DeferredPass::Idle(());
-    // Ad hoc turn endings left unconfirmed or missed by the watch: bounded
-    // single-flight pass, since it writes state and asks other computers.
-    let mut adhoc_turns = DeferredPass::Idle(());
+    // Sweep- and nightly-tied background work shared between minute rounds and
+    // early notice-driven rounds so whichever round consumes a cadence starts it.
+    let mut scheduled_work = ScheduledWakeWork::new();
     let feedback_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     struct StopOnDrop(Arc<std::sync::atomic::AtomicBool>);
     impl Drop for StopOnDrop {
@@ -643,8 +637,6 @@ fn run(
     let owed = OwedSources::default();
     // Monotonic start instant of the most recent early notice-driven round.
     let mut last_early_round: Option<std::time::Instant> = None;
-    // Ephemeral rotating cursor for obsolete feedback start retirement across sweeps.
-    let mut feedback_retirement_cursor: Option<(String, String)> = None;
     loop {
         // The interval on the operator's clock runs from when this wake
         // began, however long its work takes.
@@ -798,9 +790,7 @@ fn run(
                 if std::mem::take(&mut skipped) {
                     crate::state::skipped_wake(cx.home, None);
                 }
-                let mut feedback_due = false;
-                let mut swept = false;
-                match wake(
+                let outcome = match wake(
                     cx,
                     &state,
                     clock(),
@@ -819,25 +809,14 @@ fn run(
                 ) {
                     Ok(outcome) => {
                         service_start = false;
-                        feedback_due = outcome.feedback_due;
-                        swept = outcome.sweep;
+                        outcome
                     }
                     Err(err) => {
                         tracing::error!(event = "runner_wakeup_failed", error = %err);
+                        WakeOutcome::default()
                     }
-                }
+                };
                 drop(invocation);
-                if swept {
-                    crate::keyed::maintain_obsolete_feedback_starts(
-                        cx.home,
-                        cx.env,
-                        &cx.wiring.runtimes,
-                        clock(),
-                        crate::keyed::FeedbackRetirementSeek::Cursor(
-                            &mut feedback_retirement_cursor,
-                        ),
-                    );
-                }
                 deferred = reclaim(
                     cx,
                     &admitted,
@@ -849,11 +828,14 @@ fn run(
                 activity_capture =
                     capture_activity(cx.home, cx.env, &admitted, cx.wiring, activity_capture);
                 retention = retain(cx.home, cx.env, &admitted, cx.wiring, &clock, retention);
-                feedback_curation =
-                    curate_feedback(cx, &clock, &feedback_stop, feedback_due, feedback_curation);
-                email_responder_sweep =
-                    sweep_email_responders(cx, &admitted, &clock, swept, email_responder_sweep);
-                adhoc_turns = reconcile_adhoc_turns(quota_watch.as_ref(), swept, adhoc_turns);
+                scheduled_work.apply(
+                    cx,
+                    &admitted,
+                    &clock,
+                    &feedback_stop,
+                    quota_watch.as_ref(),
+                    outcome,
+                );
             }
             Err(error) => {
                 tracing::warn!(event = "runner_wakeup_skipped", %error);
@@ -1000,40 +982,25 @@ fn run(
                         Ok(Some(invocation)) => {
                             early_retry_at = None;
                             last_early_round = Some(std::time::Instant::now());
-                            if let Err(err) = wake(
-                                cx,
-                                &state,
-                                clock(),
-                                &*clock,
-                                &admitted,
-                                &considered,
-                                &outside_gate,
-                                platform.as_ref().filter(|_| platform_enabled),
-                                WakeMode {
-                                    drain: false,
-                                    service_start: false,
+                            if let Err(err) = execute_early_round(
+                                EarlyRoundContext {
+                                    cx,
+                                    state: &state,
+                                    clock: &clock,
+                                    admitted: &admitted,
+                                    considered: &considered,
+                                    outside_gate: &outside_gate,
+                                    platform: platform.as_ref().filter(|_| platform_enabled),
                                     owed: &owed,
                                     host_admission,
+                                    feedback_stop: &feedback_stop,
+                                    quota_watch: quota_watch.as_ref(),
                                 },
-                                &invocation,
+                                invocation,
+                                &mut service_start,
+                                &mut scheduled_work,
                             ) {
                                 tracing::error!(event = "runner_early_wakeup_failed", error = %err);
-                            }
-                            drop(invocation);
-                            if !cx.meter.is_empty() {
-                                let flush_now = clock();
-                                crate::outside_calls::record_handover(
-                                    cx.home,
-                                    cx.meter.drain(),
-                                    flush_now,
-                                );
-                                crate::outside_calls::notify_nearing_allowances(
-                                    cx.home,
-                                    admitted.global(),
-                                    cx.env,
-                                    cx.wiring.company.as_deref(),
-                                    flush_now,
-                                );
                             }
                         }
                         Ok(None) => {
@@ -1278,10 +1245,138 @@ fn retain(
     )
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct WakeOutcome {
     feedback_due: bool,
     sweep: bool,
+}
+
+/// Sweep- and nightly-tied work owned by the run loop. Shared between minute
+/// rounds and early notice-driven rounds so whichever round consumes a due
+/// sweep or nightly occurrence starts the work tied to it.
+struct ScheduledWakeWork {
+    feedback_retirement_cursor: Option<(String, String)>,
+    feedback_curation: DeferredPass<()>,
+    email_responder_sweep: DeferredPass<()>,
+    adhoc_turns: DeferredPass<()>,
+}
+
+impl ScheduledWakeWork {
+    fn new() -> Self {
+        Self {
+            feedback_retirement_cursor: None,
+            feedback_curation: DeferredPass::Idle(()),
+            email_responder_sweep: DeferredPass::Idle(()),
+            adhoc_turns: DeferredPass::Idle(()),
+        }
+    }
+
+    fn apply(
+        &mut self,
+        cx: &RunnerContext<'_>,
+        admitted: &Arc<Admitted>,
+        clock: &Arc<dyn Fn() -> Timestamp + Send + Sync>,
+        feedback_stop: &Arc<std::sync::atomic::AtomicBool>,
+        quota_watch: Option<&_capacity_watch::Worker>,
+        outcome: WakeOutcome,
+    ) {
+        if outcome.sweep {
+            crate::keyed::maintain_obsolete_feedback_starts(
+                cx.home,
+                cx.env,
+                &cx.wiring.runtimes,
+                clock(),
+                crate::keyed::FeedbackRetirementSeek::Cursor(&mut self.feedback_retirement_cursor),
+            );
+        }
+        let curation = std::mem::replace(&mut self.feedback_curation, DeferredPass::Idle(()));
+        self.feedback_curation =
+            curate_feedback(cx, clock, feedback_stop, outcome.feedback_due, curation);
+        let email = std::mem::replace(&mut self.email_responder_sweep, DeferredPass::Idle(()));
+        self.email_responder_sweep =
+            sweep_email_responders(cx, admitted, clock, outcome.sweep, email);
+        let adhoc = std::mem::replace(&mut self.adhoc_turns, DeferredPass::Idle(()));
+        self.adhoc_turns = reconcile_adhoc_turns(quota_watch, outcome.sweep, adhoc);
+    }
+}
+
+struct EarlyRoundContext<'a> {
+    cx: &'a RunnerContext<'a>,
+    state: &'a RunnerState,
+    clock: &'a Arc<dyn Fn() -> Timestamp + Send + Sync>,
+    admitted: &'a Arc<Admitted>,
+    considered: &'a [Considered],
+    outside_gate: &'a instrukt_outside::Gate,
+    platform: Option<&'a EventPlatform>,
+    owed: &'a OwedSources,
+    host_admission: crate::host_resources::HostResourceAdmission,
+    feedback_stop: &'a Arc<std::sync::atomic::AtomicBool>,
+    quota_watch: Option<&'a _capacity_watch::Worker>,
+}
+
+/// Executes an early notice-driven round and dispatches any sweep- or
+/// nightly-tied work consumed by its `WakeOutcome`.
+fn execute_early_round(
+    early: EarlyRoundContext<'_>,
+    invocation: crate::keyed::RuntimeInvocation,
+    service_start: &mut bool,
+    scheduled_work: &mut ScheduledWakeWork,
+) -> Result<WakeOutcome, RunnerError> {
+    let result = wake(
+        early.cx,
+        early.state,
+        (early.clock)(),
+        early.clock.as_ref(),
+        early.admitted,
+        early.considered,
+        early.outside_gate,
+        early.platform,
+        WakeMode {
+            drain: false,
+            service_start: *service_start,
+            owed: early.owed,
+            host_admission: early.host_admission,
+        },
+        &invocation,
+    );
+    drop(invocation);
+    let outcome = match result {
+        Ok(outcome) => {
+            *service_start = false;
+            scheduled_work.apply(
+                early.cx,
+                early.admitted,
+                early.clock,
+                early.feedback_stop,
+                early.quota_watch,
+                outcome,
+            );
+            Ok(outcome)
+        }
+        Err(err) => {
+            scheduled_work.apply(
+                early.cx,
+                early.admitted,
+                early.clock,
+                early.feedback_stop,
+                early.quota_watch,
+                WakeOutcome::default(),
+            );
+            Err(err)
+        }
+    };
+    if !early.cx.meter.is_empty() {
+        let flush_now = (early.clock)();
+        crate::outside_calls::record_handover(early.cx.home, early.cx.meter.drain(), flush_now);
+        crate::outside_calls::notify_nearing_allowances(
+            early.cx.home,
+            early.admitted.global(),
+            early.cx.env,
+            early.cx.wiring.company.as_deref(),
+            flush_now,
+        );
+    }
+    outcome
 }
 
 /// Single-flight nightly product feedback curation pass off the run loop's
@@ -2455,5 +2550,279 @@ mod early_round_tests {
             early_round_deadline(Some(urgent), Some(prev), Some(retry)),
             Some(retry)
         );
+    }
+
+    #[test]
+    fn early_round_consumes_and_dispatches_due_sweep_and_nightly_work_once() {
+        use std::path::Path;
+
+        use instrukt_core::config::AgentSelection;
+        use instrukt_core::ids::SessionRef;
+        use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
+        use instrukt_runtime::{
+            Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
+            InputObservation, InputState, RuntimeAdapter, RuntimeError, RuntimeFactory,
+            RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence, Thread, TurnFile,
+        };
+
+        struct NoopRuntime;
+        impl CallerIdentityLookup for NoopRuntime {
+            fn lookup_caller(&self, _env: &Env) -> Option<CallerIdentity> {
+                None
+            }
+            fn caller_variables(&self) -> &'static [&'static str] {
+                &[]
+            }
+        }
+        impl RuntimeAdapter for NoopRuntime {
+            fn runtime_name(&self) -> &'static str {
+                "t3"
+            }
+            fn provider_snapshot(
+                &self,
+                _home: &Home,
+            ) -> Result<instrukt_runtime::ProviderSnapshot, RuntimeError> {
+                Err(RuntimeError::Refused("unused".into()))
+            }
+            fn selection_realization(&self, _operation: SelectionOperation) -> String {
+                String::new()
+            }
+            fn native_selection(&self, selection: &AgentSelection) -> AgentSelection {
+                selection.clone()
+            }
+            fn launch_scope(&self, _home: &Home) -> String {
+                String::new()
+            }
+            fn resolve_launch(
+                &self,
+                request: &RuntimeStart,
+                _existing: Option<&SessionRef>,
+            ) -> Result<RuntimeStart, RuntimeError> {
+                Ok(request.clone())
+            }
+            fn accepted_start(&self, _request: &RuntimeStart) -> Result<bool, RuntimeError> {
+                Ok(false)
+            }
+            fn create_thread(
+                &self,
+                _request: &RuntimeStart,
+                _files: &[TurnFile],
+            ) -> Result<SessionRef, RuntimeError> {
+                Err(RuntimeError::Refused("unused".into()))
+            }
+            fn verify_start(
+                &self,
+                _request: &RuntimeStart,
+                _thread: &Thread,
+            ) -> Result<(), RuntimeError> {
+                Ok(())
+            }
+            fn verify_placement(
+                &self,
+                _request: &RuntimeStart,
+                _thread: &Thread,
+            ) -> Result<(), RuntimeError> {
+                Ok(())
+            }
+            fn verify_thread_project(
+                &self,
+                _checkout: &Path,
+                _thread: &Thread,
+                _key: Option<&str>,
+            ) -> Result<(), RuntimeError> {
+                Ok(())
+            }
+            fn execution_root(
+                &self,
+                _root: &Path,
+                _mode: ExecutionRootMode,
+            ) -> Result<ExecutionRootStatus, RuntimeError> {
+                Ok(ExecutionRootStatus {
+                    project_id: None,
+                    created: false,
+                })
+            }
+            fn delivery_realization(&self) -> DeliveryRealization {
+                DeliveryRealization::Queued
+            }
+            fn supports(&self, _capability: Capability) -> bool {
+                false
+            }
+            fn observe_send(
+                &self,
+                _session: &SessionRef,
+                _text: &str,
+                _command_id: Option<&str>,
+            ) -> Result<SendEvidence, RuntimeError> {
+                Ok(SendEvidence::Unresolved)
+            }
+            fn observe_input(
+                &self,
+                _session: &SessionRef,
+                _text: &str,
+                now: Timestamp,
+            ) -> Result<InputObservation, RuntimeError> {
+                Ok(InputObservation {
+                    state: InputState::Unknown,
+                    reference: None,
+                    source: "noop".into(),
+                    observed_at: now,
+                })
+            }
+            fn list(&self, _checkout: &Path) -> Result<Vec<Thread>, RuntimeError> {
+                Ok(Vec::new())
+            }
+            fn dispatch_send(
+                &self,
+                _session: &SessionRef,
+                _command_id: &str,
+                _text: &str,
+                _files: &[TurnFile],
+                _before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
+            ) -> Result<(), DispatchError> {
+                Ok(())
+            }
+            fn send(&self, _session: &SessionRef, _text: &str) -> Result<(), RuntimeError> {
+                Ok(())
+            }
+            fn read_state(&self, _session: &SessionRef) -> Result<Thread, RuntimeError> {
+                Err(RuntimeError::Refused("unused".into()))
+            }
+        }
+        impl RuntimeFactory for NoopRuntime {
+            fn runtime_name(&self) -> &'static str {
+                "t3"
+            }
+            fn create(&self, _env: &Env) -> Arc<dyn RuntimeAdapter> {
+                Arc::new(NoopRuntime)
+            }
+        }
+
+        crate::history::install_test_runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let state = RunnerState::new(&home);
+        // Seed prior wake-up and sweep right before both the 30-minute sweep
+        // cadence and the 03:15 UTC nightly feedback curation boundary.
+        let prev_wake: Timestamp = "2030-01-10T03:14:30Z".parse().unwrap();
+        let prev_sweep: Timestamp = "2030-01-10T02:44:30Z".parse().unwrap();
+        ticks::record_wakeup_with_events(&state, prev_wake, &[], None, None).unwrap();
+        ticks::record_sweep(&state, prev_sweep).unwrap();
+
+        let admitted = Arc::new(Admitted::load(&home).unwrap().generation);
+        let env = Env::default();
+        let wiring = RunnerWiring {
+            runtimes: RuntimeRegistry::new().with(Arc::new(NoopRuntime)),
+            ..RunnerWiring::default()
+        };
+        let reports = crate::review::ProposalReports::default();
+        let meter = instrukt_outside::CallMeter::new();
+        let tz = TimeZone::UTC;
+        let cx = RunnerContext {
+            home: &home,
+            env: &env,
+            tz: &tz,
+            wiring: &wiring,
+            reports: &reports,
+            meter: &meter,
+        };
+        let early_now: Timestamp = "2030-01-10T03:15:05Z".parse().unwrap();
+        let current_time = Arc::new(std::sync::Mutex::new(early_now));
+        let clock_cell = Arc::clone(&current_time);
+        let clock: Arc<dyn Fn() -> Timestamp + Send + Sync> =
+            Arc::new(move || *clock_cell.lock().unwrap());
+        let outside_gate = instrukt_outside::Gate::new(
+            Arc::clone(&clock),
+            Arc::new(std::time::Instant::now),
+            instrukt_outside::Report::log(),
+        );
+        let owed = OwedSources::default();
+        let feedback_stop = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let mut service_start = false;
+        let mut scheduled_work = ScheduledWakeWork::new();
+
+        // Early round crosses both the sweep cadence and 03:15 nightly boundary.
+        let invocation = crate::keyed::RuntimeInvocation::try_acquire(&home)
+            .unwrap()
+            .expect("dispatch lock free");
+        let early_outcome = execute_early_round(
+            EarlyRoundContext {
+                cx: &cx,
+                state: &state,
+                clock: &clock,
+                admitted: &admitted,
+                considered: &[],
+                outside_gate: &outside_gate,
+                platform: None,
+                owed: &owed,
+                host_admission: crate::host_resources::HostResourceAdmission::Permit,
+                feedback_stop: &feedback_stop,
+                quota_watch: None,
+            },
+            invocation,
+            &mut service_start,
+            &mut scheduled_work,
+        )
+        .unwrap();
+        assert_eq!(
+            early_outcome,
+            WakeOutcome {
+                feedback_due: true,
+                sweep: true,
+            }
+        );
+        assert!(
+            matches!(scheduled_work.feedback_curation, DeferredPass::Running(_)),
+            "early round must start nightly feedback curation when it consumes the 03:15 boundary"
+        );
+        // Wait for the spawned curation thread to finish cleanly before the
+        // following minute round.
+        if let DeferredPass::Running(handle) = std::mem::replace(
+            &mut scheduled_work.feedback_curation,
+            DeferredPass::Idle(()),
+        ) {
+            handle.join().unwrap();
+        }
+        assert_eq!(ticks::last_sweep(&state).unwrap(), Some(early_now));
+        assert_eq!(ticks::last_wakeup(&state).unwrap(), Some(early_now));
+
+        // Subsequent minute round sees both boundaries already consumed and
+        // does not double-run sweep or nightly curation.
+        let minute_now: Timestamp = "2030-01-10T03:15:30Z".parse().unwrap();
+        *current_time.lock().unwrap() = minute_now;
+        let invocation = crate::keyed::RuntimeInvocation::try_acquire(&home)
+            .unwrap()
+            .expect("dispatch lock free");
+        let minute_outcome = wake(
+            &cx,
+            &state,
+            minute_now,
+            clock.as_ref(),
+            &admitted,
+            &[],
+            &outside_gate,
+            None,
+            WakeMode {
+                drain: false,
+                service_start,
+                owed: &owed,
+                host_admission: crate::host_resources::HostResourceAdmission::Permit,
+            },
+            &invocation,
+        )
+        .unwrap();
+        drop(invocation);
+        scheduled_work.apply(&cx, &admitted, &clock, &feedback_stop, None, minute_outcome);
+        assert_eq!(
+            minute_outcome,
+            WakeOutcome {
+                feedback_due: false,
+                sweep: false,
+            }
+        );
+        assert!(matches!(
+            scheduled_work.feedback_curation,
+            DeferredPass::Idle(())
+        ));
     }
 }
