@@ -548,11 +548,12 @@ pub(crate) fn plan_recovery(
     }
 
     let newest_succeeded = deliveries.first().is_some_and(DeliverySummary::succeeded);
-    let confirmed_healthy = newest_succeeded || probe_succeeded || unresolved.len() == 1;
+    let confirmed_healthy = newest_succeeded || probe_succeeded;
 
     if !confirmed_healthy {
         // Send a single probe (fewest failures, then oldest) to confirm ingress
-        // reachability before draining a multi-delivery failure backlog.
+        // reachability before draining a failure backlog and to enforce
+        // exponential backoff even when only one delivery failed.
         unresolved.sort_by(|a, b| {
             a.failure_count
                 .cmp(&b.failure_count)
@@ -579,7 +580,7 @@ pub(crate) fn plan_recovery(
         };
     }
 
-    // Ingress is accepting (or only a single failure exists): drain oldest-first.
+    // Ingress is confirmed accepting: drain oldest-first.
     unresolved.sort_by(|a, b| {
         a.earliest_at
             .cmp(&b.earliest_at)
@@ -1369,5 +1370,47 @@ mod tests {
         // 3 minutes later (past grace, still no new attempt): eligible again.
         let p3 = plan_recovery(&deliveries, &mut state, ts("2030-01-10T12:03:00Z"));
         assert_eq!(p3.redeliver, vec![("g-one".into(), 30)]);
+    }
+
+    #[test]
+    fn single_failing_delivery_backs_off_exponentially_over_hour_outage() {
+        let mut state = DeliveryRecoveryState::default();
+        let start = ts("2030-01-10T12:00:00Z");
+        let mut next_id = 40u64;
+        let mut deliveries = vec![delivery(
+            next_id,
+            "g-single",
+            "2030-01-10T11:59:00Z",
+            502,
+            false,
+        )];
+        let mut list_reads = 0usize;
+        let mut redeliveries = 0usize;
+
+        for minute in 0..60i64 {
+            let now = start
+                .checked_add(SignedDuration::from_mins(minute))
+                .unwrap();
+            if !should_check_deliveries(&state, now, false) {
+                continue;
+            }
+            list_reads += 1;
+            let plan = plan_recovery(&deliveries, &mut state, now);
+            for (guid, _) in plan.redeliver {
+                redeliveries += 1;
+                next_id += 1;
+                // Simulate the ingress still rejecting with 502 right after the POST.
+                let failed_at = now
+                    .checked_add(SignedDuration::from_secs(10))
+                    .unwrap()
+                    .to_string();
+                deliveries.insert(0, delivery(next_id, &guid, &failed_at, 502, true));
+            }
+        }
+
+        assert_eq!(redeliveries, 3, "expected 5m -> 10m -> 20m backoff probes");
+        assert_eq!(list_reads, 6, "list reads must stay well below 12/hour");
+        assert_eq!(state.probe_backoff, Some(SignedDuration::from_mins(30)));
+        assert_eq!(state.next_check_at, Some(ts("2030-01-10T13:03:00Z")));
     }
 }
