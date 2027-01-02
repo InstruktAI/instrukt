@@ -2270,23 +2270,6 @@ files as errors rather than healthy state.
 
 ### Change notices and the sweep
 
-<!-- planned-change:github-messages-acted-on-at-once -->
-The change-notice reader is one of the runner's retained consumers on every
-computer whose event platform runs. It selects the external facts of
-projects from the cluster stream on every computer, not only on the reacting
-one, and interprets those a GitHub-verified source relayed through the shared
-GitHub normalization. For each it notes the subject the document names, for
-the project's sources on this computer
-(`project/instrukt/spec/feature/runner/event-activation`). It reads nothing
-from GitHub and starts nothing. A source takes the notices of its subjects at
-its next round and reads each subject once. The reader runs on the shared
-consumer runtime (`project/instrukt/spec/feature/runner/event-consumers`) and
-acknowledges each notice once it has noted the subject. A read a round could
-not finish stays owed in the runner process and is made at a later round,
-after any wait the outside gate set. An owed read that a process ending
-loses is caught by the next sweep. For a subject Git observation found, it is
-caught by that subject's unrecorded head instead.
-<!-- change:github-messages-acted-on-at-once -->
 The change-notice reader is one of the runner's retained consumers on every
 computer whose event platform runs. It selects the external facts of
 projects from the cluster stream on every computer, not only on the reacting
@@ -2318,7 +2301,6 @@ awaited reads and, on the reacting computer alone, the runner service checks
 GitHub's conditional delivery list every five minutes (or every round while
 draining a backlog, backing off on failing probes) and triggers redelivery
 for failed deliveries grouped by `guid`.
-<!-- /planned-change:github-messages-acted-on-at-once -->
 
 A subject the runner's own Git observation turns into a GitHub read is found
 new when Git shows it at a head other than the one its read heads record
@@ -2329,15 +2311,6 @@ for a company knowledge proposal, its opening or an unmet readiness check —
 has finished. A bounded tick therefore reads nothing again that an earlier
 tick already read.
 
-<!-- planned-change:github-messages-acted-on-at-once -->
-What the runner service asks about at every round while a next step waits for
-it, and when that ends, is declared in
-`project/instrukt/spec/feature/runner/event-activation` (Awaited reads). Its
-plan is made from records that exist: the cached answers say whether a
-subject still waits, and its read-heads row says since when. What GitHub's
-answers say of waiting and of the allowance holds those reads back through
-the outside gate, per repository owner.
-<!-- change:github-messages-acted-on-at-once -->
 For an unconnected project, what the runner service asks about at every round
 while a next step waits for it, and when that ends, is declared in
 `project/instrukt/spec/feature/runner/event-activation` (Awaited reads); a
@@ -2346,7 +2319,6 @@ from records that exist: the cached answers say whether a subject still
 waits, and its read-heads row says since when. What GitHub's answers say of
 waiting and of the allowance holds those reads back through the outside gate,
 per repository owner.
-<!-- /planned-change:github-messages-acted-on-at-once -->
 
 | Aspect | Declaration |
 | --- | --- |
@@ -2948,31 +2920,6 @@ For home backup of living workspaces, workspace supplies the durable
 (`project/instrukt/spec/domain/context-map`,
 `project/instrukt/spec/domain/workspace`).
 
-<!-- planned-change:github-messages-acted-on-at-once -->
-For GitHub todo mentions, workflow supplies `WorkflowMentionStanding` over
-local state so reflection and dispatch distinguish non-waking states from
-todos in their orchestrator's hands; runner publishes its unified
-conditional-request validator contract (`RequestValidators` over
-`request_validators`, isolating both `surface:` (`SURFACE_PREFIX`, covering
-both mention and co-review surface reads under disjoint consumer scopes) and
-`review:` (`REVIEW_PREFIX`) namespaces from CI polling via literal prefix
-exclusion) for work's per-surface mention ETags, lifecycle pruning, and review
-observation/recognition conditional responses; work hands
-admitted, HTML-stripped and safety-screened mentions to runner during the tick;
-runner wakes or rolls over a bound orchestrator waiting at
-`waiting_for_human_approval` when needed and delivers each mention alone in its
-own runtime turn through `runtime_inputs` (`kind = 'github_mention'`,
-`[Instrukt GitHub Context]` + `[GitHub Mention]` envelopes under a recorded
-`dispatch_command_id` reused across uncertain-send retries and freshly minted
-with a rotated envelope boundary on interrupted-turn replays or
-previously-rejected command receipts); and runner supplies `instrukt todo stamp`
-with both the active-turn provenance query (`read_state_within` +
-`active_turn.input_id`) and the lock-free handover-existence check
-(`is_mention_handed_over` over `runtime_inputs`, `kind = 'github_mention' AND (state IN ('accepted', 'entered') OR accepted_at IS NOT NULL OR entered_run IS NOT NULL)`) for owner-only GitHub gate admission
-(including earlier-cited mentions without a separate receipt table) and
-`Human statement in a session` blocking during GitHub-mention turns
-(`project/instrukt/spec/domain/context-map`).
-<!-- change:github-messages-acted-on-at-once -->
 For GitHub todo mentions, workflow supplies `WorkflowMentionStanding` over
 local state so reflection and dispatch distinguish non-waking states from
 todos in their orchestrator's hands; runner publishes its unified
@@ -2998,7 +2945,6 @@ with both the active-turn provenance query (`read_state_within` +
 (including earlier-cited mentions without a separate receipt table) and
 `Human statement in a session` blocking during GitHub-mention turns
 (`project/instrukt/spec/domain/context-map`).
-<!-- /planned-change:github-messages-acted-on-at-once -->
 
 For channel-gated self-update, configuration supplies the computer's resolved
 global-only `channel` (`edge` | `stable`, defaulting to `stable`), global

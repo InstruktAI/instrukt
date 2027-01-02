@@ -350,11 +350,7 @@ And none of the requests publishes an event
 
 - UC-SIT-9's WhatsApp delivery is outside this port; its ID is not reused.
 - Ingress is a single intake point. Cluster availability and the intake queue's bounds limit recovery. An entry that reaches the queue's age bound is removed without becoming an event.
-<!-- planned-change:github-messages-acted-on-at-once -->
-- A flood from many senders at once can pass the edge's limit per sender and fill the queue. Real deliveries then receive a transient failure until the reacting computer has made room. GitHub's changes are still found by the awaited reads and the sweep (`project/instrukt/spec/feature/runner/event-activation`); other senders depend on their own retries.
-<!-- change:github-messages-acted-on-at-once -->
 - A flood from many senders at once can pass the edge's limit per sender and fill the queue. Real deliveries then receive a transient failure until the reacting computer has made room. GitHub's failed deliveries are recovered from GitHub's delivery list on connected projects (and caught by awaited reads on unconnected projects and the sweep on all projects, `project/instrukt/spec/feature/runner/event-activation`); other senders depend on their own retries.
-<!-- /planned-change:github-messages-acted-on-at-once -->
 - A static bearer credential rests in the cluster server's storage until its delivery settles. Every computer with access to the cluster endpoint could read it there.
 - Socket queuing survives receiver restart only within the provider timeout and an admitted service manager's support; it supplies no outage store-and-forward.
 - GitHub's delivery ID and event-type headers are not signed body fields. Source-scoped claim deduplication is bounded replay suppression, not independent authentication of those headers.

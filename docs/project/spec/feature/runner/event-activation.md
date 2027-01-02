@@ -109,22 +109,6 @@ selected dependency branches exist, the listing uses read-only
 unauthorized or fails, dependency-branch CI failure detection still proceeds. The source needs no webhook or separate
 failure delivery service.
 
-<!-- planned-change:github-messages-acted-on-at-once -->
-On a project that opted in to automatic review, the same conditional reads
-cover the repository's open pull requests, every page, with a credential
-scoped to that read, at every round of the runner service (Awaited reads),
-when a GitHub change names a pull request of the repository and at the
-sweep. Where the pages and their validators are kept is
-owned by `project/instrukt/spec/feature/runner/pull-request-review`
-(Observation validators). An owed head produces `runner.review_needed`
-for the procedure subscribed to it; which heads are owed, how a request is
-repeated and where the pages are kept are owned by
-`project/instrukt/spec/feature/runner/pull-request-review`. On such a project
-the reviewer bot's review status is not a CI result: the candidate, canonical
-and dependency-update CI sources leave it out
-(`project/instrukt/spec/feature/workflow/integration-gate`). On a project that
-has not opted in, these sources read every status and check run as before.
-<!-- change:github-messages-acted-on-at-once -->
 On a project that opted in to automatic review, the same conditional reads
 cover the repository's open pull requests, every page, with a credential
 scoped to that read, at every round of the runner service while the project
@@ -142,26 +126,8 @@ the reviewer bot's review status is not a CI result: the candidate, canonical
 and dependency-update CI sources leave it out
 (`project/instrukt/spec/feature/workflow/integration-gate`). On a project that
 has not opted in, these sources read every status and check run as before.
-<!-- /planned-change:github-messages-acted-on-at-once -->
 
 
-<!-- planned-change:github-messages-acted-on-at-once -->
-A change on GitHub reaches the runner as a signed event through the ingress
-receiver. The ingress stores the delivery, and the reacting computer verifies it
-against the project's declared native or GitHub source and publishes a cluster
-event; the project's repository webhook delivers GitHub's changes to its GitHub
-address. On every computer that runs the project's sources, the
-runner's change-notice reader takes the event as a notice of the subject it
-names, and the source that owns that subject reads the subject's current
-state at its next round; several notices of one subject before that round
-make one read. The event only says where to look: what is read is the
-subject's current state on GitHub, so a repeated, reordered or stale delivery
-changes nothing. The request remains an event fact in its own right for the
-procedures subscribed to it. External events carry the ingress computer as
-source. They activate matching procedures only on the reacting computer,
-which is the ingress unless `ingress.reactions` names another computer, and a
-home missing there is a visible failure.
-<!-- change:github-messages-acted-on-at-once -->
 A change on GitHub reaches the runner as a signed event through the ingress
 receiver. The ingress stores the delivery, and the reacting computer verifies it
 against the project's declared native or GitHub source and publishes a cluster
@@ -185,7 +151,6 @@ to it. External events carry the ingress computer as source. They activate
 matching procedures only on the reacting computer, which is the ingress unless
 `ingress.reactions` names another computer, and a home missing there is a
 visible failure.
-<!-- /planned-change:github-messages-acted-on-at-once -->
 
 
 | GitHub event | Subject it names | Sources that read it |
@@ -199,20 +164,6 @@ Any other event, and an event of a repository other than the project's,
 names no subject. A computer reads only the subjects its own sources own:
 todo reflection reads only the todos in this computer's record.
 
-<!-- planned-change:github-messages-acted-on-at-once -->
-A subject the runner's own Git observation finds new — an integrate
-candidate, a new head of remote canonical main or of a selected
-dependency-update branch, a company home's knowledge-proposal head not yet
-opened — is read once when it is found, in a long-lived service and across
-bounded ticks alike, because the runner records the head it last read for
-each such subject (`project/instrukt/spec/domain/runner`, Change notices and
-the sweep). Its later changes arrive as events, and the ones a next step
-waits for are also asked about (Awaited reads). A read a round could not
-finish stays owed to a later round of the same runner process, after any
-wait the outside gate set. A Git-found subject whose head is not yet recorded
-is read again by any later round. An owed read lost when its process ends is
-caught by the next sweep.
-<!-- change:github-messages-acted-on-at-once -->
 A subject the runner's own Git observation finds new — an integrate
 candidate, a new head of remote canonical main or of a selected
 dependency-update branch, a company home's knowledge-proposal head not yet
@@ -226,9 +177,7 @@ project the ones a next step waits for are also asked about at every round
 of the same runner process, after any wait the outside gate set. A Git-found
 subject whose head is not yet recorded is read again by any later round. An
 owed read lost when its process ends is caught by the next sweep.
-<!-- /planned-change:github-messages-acted-on-at-once -->
 
-<!-- planned:github-messages-acted-on-at-once -->
 #### Connected projects and lost-delivery recovery
 
 A project is treated as **connected** to GitHub by its webhook on a computer
@@ -272,22 +221,15 @@ deliveries remain harmless because publication claims deduplicate on
 `X-GitHub-Delivery` for seven days. When the reacting computer itself is
 switched off, deliveries queue in `INSTRUKT_INBOUND` until it returns and
 other computers learn changes at the half-hour sweep.
-<!-- /planned:github-messages-acted-on-at-once -->
 
 #### Awaited reads
 
-<!-- planned-change:github-messages-acted-on-at-once -->
-At every round, about once a minute, the runner service also asks GitHub for
-what a next step is waiting for, whether or not GitHub's events can arrive
-here. It asks about these three subjects and no others:
-<!-- change:github-messages-acted-on-at-once -->
 For any project that is not connected to GitHub by a confirmed active webhook
 (above), the runner service asks GitHub at every round, about once a minute,
 for what a next step is waiting for. A connected project makes no awaited
 reads at its minute rounds; the regular minute round itself continues for
 non-GitHub work such as Git observation, task timing, and todo pickup. For
 unconnected projects, it asks about these three subjects and no others:
-<!-- /planned-change:github-messages-acted-on-at-once -->
 
 | Awaited | Asked about while | Until at most |
 | --- | --- | --- |
@@ -320,25 +262,6 @@ other work:
   so each of its reads would be charged. A `tick` leaves awaited subjects to
   the notices, its Git observation and the sweep.
 
-<!-- planned-change:github-messages-acted-on-at-once -->
-A sweep is the safety net for a missed delivery
-(`sdlc/policy/outside-call-cost`). It runs when the runner service starts and
-once the sweep cadence has passed since the last sweep, and reads the current
-state of every active subject of every source, so it depends on no delivery
-guarantee: a missed event is caught by the next sweep. The cadence is the
-installation's `runner.sweep`
-(`project/instrukt/spec/feature/configuration/layered-configuration`); an
-installation without an ingress may declare a shorter one. Between sweeps a
-round reads GitHub for these sources only for what a notice named, what Git
-observation found new and what is awaited. A project whose GitHub changes
-cannot arrive here — it declares no GitHub source, or this computer's event
-platform does not run — learns them only by asking: the awaited subjects at
-the next round of the runner service, and everything else, such as an edited
-issue or a review comment, at the sweep. `instrukt events status` names each
-such project in a sentence a person understands, with the reason and how long
-a change of either kind can take to be noticed. Watched upstream refs and remote main are
-observed with Git on each tick and consume no API quota.
-<!-- change:github-messages-acted-on-at-once -->
 A sweep is the safety net for a missed delivery
 (`sdlc/policy/outside-call-cost`). It runs when the runner service starts and
 once the sweep cadence has passed since the last sweep, and reads the current
@@ -362,7 +285,6 @@ kind can take to be noticed, and reports waiting candidates according to
 whether their project is connected (driven by webhooks and the sweep) or
 polled every minute. Watched upstream refs and remote main are
 observed with Git on each tick and consume no API quota.
-<!-- /planned-change:github-messages-acted-on-at-once -->
 
 An event's read and the sweep cover only active subjects: a waiting integrate
 candidate, remote canonical main's head commit, dependency-update heads, local
@@ -386,15 +308,6 @@ cost under `sdlc/policy/outside-call-cost`, where *p* is the number of
 check-run pages of a commit and a read is charged only where GitHub answers
 other than `304 Not Modified`:
 
-<!-- planned-change:github-messages-acted-on-at-once -->
-| Source | While nothing changes | Per change | At a sweep, and growth |
-| --- | --- | --- | --- |
-| Candidate CI | no call once it has its result; while awaited, the reads of its next column each round, uncharged | the candidate's status and check-run pages, one canonical branch read, every page of active rules for that branch and one lookup per distinct App needed to verify a required status's source | the same reads for the one active candidate, with branch requirements and each needed App read once per round |
-| Canonical CI | no call once its checks have finished; while awaited, the reads of its next column each round, uncharged | status pages and *p* check-run pages for the canonical head | the same reads for that one commit |
-| Dependency-update observation | the shared open pull-request listing each round, uncharged | status pages and *p* check-run pages for the named dependency-update head, plus the shared conditional open pull-request listing (1 request per 100 open PRs, shared with automatic review when enabled and skipped when no selected dependency branch exists) | the same reads for each selected dependency-update head (linear in their number) plus one shared conditional open pull-request listing (ceil(open PRs / 100)) |
-| Automatic review's open pull requests | the shared open pull-request listing each round, uncharged | as `project/instrukt/spec/feature/runner/pull-request-review` (Observation) states | as there |
-| Todo reflection | no call | as `project/instrukt/spec/feature/work/github-record` (Reading GitHub) states | as there |
-<!-- change:github-messages-acted-on-at-once -->
 | Source | While nothing changes | Per change | At a sweep, and growth |
 | --- | --- | --- | --- |
 | Candidate CI | no call on a connected project; on an unconnected project, no call once it has its result and uncharged while awaited | the candidate's status and check-run pages, one canonical branch read, every page of active rules for that branch and one lookup per distinct App needed to verify a required status's source | the same reads for the one active candidate, with branch requirements and each needed App read once per round |
@@ -403,7 +316,6 @@ other than `304 Not Modified`:
 | Automatic review's open pull requests | no call on a connected project; on an unconnected project, the shared open pull-request listing each round, uncharged | as `project/instrukt/spec/feature/runner/pull-request-review` (Observation) states | as there |
 | Webhook connection & recovery (`runner.webhooks`) | on the reacting computer, one conditional delivery-list check every five minutes (uncharged `304`, charged once on hourly credential renewal; cold start before a clean watermark walks up to 10 pages of 100 deliveries back to the 72-hour horizon, with follow-on pages uncached and charged); on other computers, no call between sweeps | on the reacting computer, 1 to 10 delivery-list pages (100 deliveries per page, stopping at the clean watermark or 72-hour horizon; follow-on pages 2–10 uncached and charged) whenever deliveries changed since the previous five-minute check, or once per minute while actively probing or draining a multi-batch backlog (up to 50 redeliveries per round), plus one `POST` per failed delivery redelivered (exponentially backed off from 5 to 30 minutes while probes fail) | one conditional repository hook listing per project declaring a GitHub webhook source (plus the delivery-list check on the reacting computer); linear in connected projects, outage backlog depth (capped at 10 pages per scan), and failed deliveries |
 | Todo reflection | no call | as `project/instrukt/spec/feature/work/github-record` (Reading GitHub) states | as there |
-<!-- /planned-change:github-messages-acted-on-at-once -->
 
 Reading the canonical branch's rules requires repository metadata read
 access on the CI observation credential. The candidate's status listing
@@ -505,16 +417,6 @@ When that event is recorded for the repository
 Then the runner activates and delivers the event to the subscribed standing agent without requiring a separate events toggle
 ```
 
-<!-- planned-change:github-messages-acted-on-at-once -->
-### UC-EA4: A developer's integrator learns of a GitHub change when GitHub sends it
-
-```gherkin
-Given a developer's project receives GitHub's changes through the ingress
-And their integrator subscribes to the completion of a candidate's CI
-When the candidate's CI completes on GitHub and GitHub sends that change
-Then their integrator receives the completed result without waiting for the next sweep
-```
-<!-- change:github-messages-acted-on-at-once -->
 ### UC-EA4: A developer's integrator learns of a GitHub change when GitHub sends it
 
 ```gherkin
@@ -526,7 +428,6 @@ When the candidate's CI completes on GitHub and GitHub sends that change
 Then their integrator receives the completed result within seconds without waiting for the next minute round or sweep
 And bursts of check-run messages arriving together are coalesced into bounded readings
 ```
-<!-- /planned-change:github-messages-acted-on-at-once -->
 
 ### UC-EA5: An operator's GitHub allowance is not spent while nothing changes
 
@@ -593,7 +494,6 @@ When the candidate's CI completes on GitHub
 Then their integrator receives the completed result at the next round without waiting for the next sweep
 ```
 
-<!-- planned:github-messages-acted-on-at-once -->
 ### UC-EA11: A connected project recovers GitHub messages lost while the ingress was unreachable
 
 ```gherkin
@@ -603,7 +503,6 @@ When the ingress becomes reachable again and the reacting computer checks GitHub
 Then failed deliveries are redelivered without the developer intervening and without charging requests while the delivery list is unchanged
 And already-succeeded deliveries and permanently oversized deliveries are not redelivered
 ```
-<!-- /planned:github-messages-acted-on-at-once -->
 
 ## Known caveats
 
