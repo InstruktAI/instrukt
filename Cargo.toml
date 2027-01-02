@@ -51,7 +51,7 @@ instrukt-outside = { path = "crates/instrukt-outside", version = "0.1.0" }
 instrukt-platform-docs = { path = "crates/instrukt-platform-docs", version = "0.1.0" }
 instrukt-screening = { path = "crates/instrukt-screening", version = "0.1.0" }
 teams-protocol = { path = "crates/teams-protocol", version = "0.1.0" }
-instrukt-ai-logging = "=0.10.4"
+instrukt-ai-logging = "=0.10.5"
 
 anyhow = "=1.0.105"
 async-nats = { version = "=0.53.0", default-features = false, features = ["jetstream", "kv", "nkeys", "nuid", "aws-lc-rs", "server_2_10"] }
