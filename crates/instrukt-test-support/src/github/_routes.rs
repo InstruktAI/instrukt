@@ -312,7 +312,6 @@ pub(super) fn route(
                 return Ok(Reply::not_found());
             };
             let next_id = state.next_id();
-            let now = state.now();
             let Some(hook) = state.repo(&full)?.hooks.get_mut(&hook_id) else {
                 return Ok(Reply::not_found());
             };
@@ -331,7 +330,7 @@ pub(super) fn route(
                 super::WebhookDeliverySeed {
                     id: next_id,
                     guid: original.guid,
-                    delivered_at: now,
+                    delivered_at: original.delivered_at,
                     redelivery: true,
                     status_code,
                     event: original.event,

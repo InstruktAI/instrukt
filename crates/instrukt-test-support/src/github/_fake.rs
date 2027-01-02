@@ -895,12 +895,14 @@ impl FakeGitHub {
         deliveries: Vec<super::WebhookDeliverySeed>,
     ) -> Result<&Self> {
         let mut guard = self.lock()?;
+        let max_id = deliveries.iter().map(|d| d.id).max().unwrap_or(0);
         let hook = guard
             .repo(repo)?
             .hooks
             .get_mut(&hook_id)
             .ok_or(FixtureError::Invalid("missing seeded webhook"))?;
         hook.deliveries = deliveries;
+        guard.bump_ids(max_id);
         Ok(self)
     }
 

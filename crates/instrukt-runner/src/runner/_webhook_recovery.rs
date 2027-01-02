@@ -371,6 +371,12 @@ pub(crate) struct DeliveryRecoveryState {
     pub(crate) in_flight: BTreeMap<String, (u64, Timestamp)>,
     /// True while a backlog or probe requires minute-cadence follow-up.
     pub(crate) active_recovery: bool,
+    /// Last parsed delivery scan corresponding to the stored conditional ETag.
+    /// `None` until this process has fetched a fresh delivery list, ensuring a
+    /// restart never skips pending failures behind a stale `304`, and retained
+    /// while failures remain so a `304` on a quiet repository still drives
+    /// probe retries and backoff.
+    pub(crate) cached_deliveries: Option<Vec<DeliverySummary>>,
 }
 
 impl DeliveryRecoveryState {
@@ -381,6 +387,7 @@ impl DeliveryRecoveryState {
             && self.probe_backoff.is_none()
             && self.in_flight.is_empty()
             && !self.active_recovery
+            && self.cached_deliveries.is_none()
     }
 
     fn reset(&mut self) {
@@ -390,6 +397,7 @@ impl DeliveryRecoveryState {
         self.probe_backoff = None;
         self.in_flight.clear();
         self.active_recovery = false;
+        self.cached_deliveries = None;
     }
 }
 
@@ -904,11 +912,16 @@ fn recover_deliveries(
     };
 
     let validators = RequestValidators::new(ctx.state.clone());
-    let cached = validators
-        .get(ctx.project, WEBHOOK_DELIVERIES_KEY)
-        .ok()
-        .flatten()
-        .filter(|entry| !entry.etag.is_empty());
+    // Only send `If-None-Match` once this process holds the corresponding
+    // delivery summaries in memory; otherwise a `304` after a restart or reset
+    // would hide unresolved failures.
+    let cached = recovery.cached_deliveries.as_ref().and_then(|_| {
+        validators
+            .get(ctx.project, WEBHOOK_DELIVERIES_KEY)
+            .ok()
+            .flatten()
+            .filter(|entry| !entry.etag.is_empty())
+    });
 
     let first_url = format!(
         "{}/repos/{}/hooks/{hook_id}/deliveries?per_page=100",
@@ -948,107 +961,11 @@ fn recover_deliveries(
     };
     pacing.hold(ctx.gate, ctx.project, ctx.repository, ctx.now);
 
-    let (page_one_etag, first_body) = match first_fetched {
-        Fetched::Unchanged { .. } => {
-            let interval = if recovery.active_recovery {
-                ACTIVE_RECOVERY_INTERVAL
-            } else {
-                RECOVERY_INTERVAL
-            };
-            recovery.next_check_at = ctx.now.checked_add(interval).ok();
-            return true;
-        }
-        Fetched::Fresh { etag, body } => (etag, body),
-    };
-
-    if let Some(etag) = page_one_etag {
-        let entry = CachedValidator {
-            etag,
-            body: String::new(),
-        };
-        if let Err(error) = validators.save(
-            ctx.project,
-            &BTreeMap::from([(WEBHOOK_DELIVERIES_KEY.to_owned(), Some(entry))]),
-        ) {
-            tracing::warn!(
-                event = "webhook_deliveries_etag_save_failed",
-                project = %ctx.project,
-                error = %error
-            );
-        }
-    }
-
-    let first_page: Vec<DeliverySummary> = match serde_json::from_str(&first_body) {
-        Ok(items) => items,
-        Err(error) => {
-            tracing::warn!(
-                event = "webhook_deliveries_parse_failed",
-                project = %ctx.project,
-                hook_id,
-                error = %error
-            );
-            return true;
-        }
-    };
-
-    let horizon_cutoff = ctx
-        .now
-        .checked_sub(RECOVERY_HORIZON)
-        .unwrap_or(Timestamp::UNIX_EPOCH);
-    let mut all_deliveries = first_page;
-    let mut last_page_len = all_deliveries.len();
-    let mut last_page_had_failure = all_deliveries.iter().any(|d| !d.succeeded());
-    let mut reached_watermark = recovery
-        .clean_watermark
-        .is_some_and(|mark| all_deliveries.iter().any(|d| d.id <= mark));
-    let mut past_horizon = all_deliveries
-        .last()
-        .and_then(DeliverySummary::delivered_at_ts)
-        .is_some_and(|ts| ts < horizon_cutoff);
-
-    let mut pages = 1usize;
-    while let Some(url) = next_url.take() {
-        let should_continue = pages < MAX_DELIVERY_PAGES
-            && last_page_len >= 100
-            && !reached_watermark
-            && !past_horizon
-            && (recovery.clean_watermark.is_some() || last_page_had_failure);
-        if !should_continue {
-            break;
-        }
-        pages += 1;
-        let mut page_pacing = Pacing::default();
-        let (fetched, next) = match ci::conditional_get_paged(
-            &url,
-            credential.token(),
-            None,
-            ctx.gate,
-            &mut page_pacing,
-            Some(ctx.cx.meter),
-            WEBHOOKS_CALLER,
-        ) {
-            Ok(answer) => answer,
-            Err(err) => {
-                handle_webhook_http_error(ctx, &err, false);
-                page_pacing.hold(ctx.gate, ctx.project, ctx.repository, ctx.now);
-                break;
-            }
-        };
-        page_pacing.hold(ctx.gate, ctx.project, ctx.repository, ctx.now);
-        if let Fetched::Fresh { body, .. } = fetched {
-            match serde_json::from_str::<Vec<DeliverySummary>>(&body) {
-                Ok(page) => {
-                    last_page_len = page.len();
-                    last_page_had_failure = page.iter().any(|d| !d.succeeded());
-                    reached_watermark = recovery
-                        .clean_watermark
-                        .is_some_and(|mark| page.iter().any(|d| d.id <= mark));
-                    past_horizon = page
-                        .last()
-                        .and_then(DeliverySummary::delivered_at_ts)
-                        .is_some_and(|ts| ts < horizon_cutoff);
-                    all_deliveries.extend(page);
-                }
+    let all_deliveries = match first_fetched {
+        Fetched::Unchanged { .. } => recovery.cached_deliveries.clone().unwrap_or_default(),
+        Fetched::Fresh { etag, body } => {
+            let first_page: Vec<DeliverySummary> = match serde_json::from_str(&body) {
+                Ok(items) => items,
                 Err(error) => {
                     tracing::warn!(
                         event = "webhook_deliveries_parse_failed",
@@ -1056,20 +973,120 @@ fn recover_deliveries(
                         hook_id,
                         error = %error
                     );
+                    return true;
+                }
+            };
+
+            let horizon_cutoff = ctx
+                .now
+                .checked_sub(RECOVERY_HORIZON)
+                .unwrap_or(Timestamp::UNIX_EPOCH);
+            let mut all_deliveries = first_page;
+            let mut last_page_len = all_deliveries.len();
+            let mut last_page_had_failure = all_deliveries.iter().any(|d| !d.succeeded());
+            let mut reached_watermark = recovery
+                .clean_watermark
+                .is_some_and(|mark| all_deliveries.iter().any(|d| d.id <= mark));
+            let mut past_horizon = all_deliveries
+                .last()
+                .and_then(DeliverySummary::delivered_at_ts)
+                .is_some_and(|ts| ts < horizon_cutoff);
+
+            let mut pages = 1usize;
+            let mut pagination_complete = true;
+            while let Some(url) = next_url.take() {
+                let should_continue = pages < MAX_DELIVERY_PAGES
+                    && last_page_len >= 100
+                    && !reached_watermark
+                    && !past_horizon
+                    && (recovery.clean_watermark.is_some() || last_page_had_failure);
+                if !should_continue {
                     break;
                 }
+                pages += 1;
+                let mut page_pacing = Pacing::default();
+                let (fetched, next) = match ci::conditional_get_paged(
+                    &url,
+                    credential.token(),
+                    None,
+                    ctx.gate,
+                    &mut page_pacing,
+                    Some(ctx.cx.meter),
+                    WEBHOOKS_CALLER,
+                ) {
+                    Ok(answer) => answer,
+                    Err(err) => {
+                        handle_webhook_http_error(ctx, &err, false);
+                        page_pacing.hold(ctx.gate, ctx.project, ctx.repository, ctx.now);
+                        pagination_complete = false;
+                        break;
+                    }
+                };
+                page_pacing.hold(ctx.gate, ctx.project, ctx.repository, ctx.now);
+                if let Fetched::Fresh { body, .. } = fetched {
+                    match serde_json::from_str::<Vec<DeliverySummary>>(&body) {
+                        Ok(page) => {
+                            last_page_len = page.len();
+                            last_page_had_failure = page.iter().any(|d| !d.succeeded());
+                            reached_watermark = recovery
+                                .clean_watermark
+                                .is_some_and(|mark| page.iter().any(|d| d.id <= mark));
+                            past_horizon = page
+                                .last()
+                                .and_then(DeliverySummary::delivered_at_ts)
+                                .is_some_and(|ts| ts < horizon_cutoff);
+                            all_deliveries.extend(page);
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                event = "webhook_deliveries_parse_failed",
+                                project = %ctx.project,
+                                hook_id,
+                                error = %error
+                            );
+                            pagination_complete = false;
+                            break;
+                        }
+                    }
+                }
+                next_url = next;
             }
+
+            if pagination_complete && let Some(etag) = etag {
+                let entry = CachedValidator {
+                    etag,
+                    body: String::new(),
+                };
+                if let Err(error) = validators.save(
+                    ctx.project,
+                    &BTreeMap::from([(WEBHOOK_DELIVERIES_KEY.to_owned(), Some(entry))]),
+                ) {
+                    tracing::warn!(
+                        event = "webhook_deliveries_etag_save_failed",
+                        project = %ctx.project,
+                        error = %error
+                    );
+                }
+            }
+            all_deliveries
         }
-        next_url = next;
-    }
+    };
 
     let plan = plan_recovery(&all_deliveries, recovery, ctx.now);
+    let clean = plan.redeliver.is_empty()
+        && recovery.probe.is_none()
+        && recovery.in_flight.is_empty()
+        && !recovery.active_recovery
+        && recovery.probe_backoff.is_none();
+    recovery.cached_deliveries = Some(if clean { Vec::new() } else { all_deliveries });
+
     if plan.redeliver.is_empty() {
         return true;
     }
 
     let mut sent = 0usize;
-    for (guid, delivery_id) in plan.redeliver {
+    let mut planned = plan.redeliver.into_iter();
+    while let Some((guid, delivery_id)) = planned.next() {
         let attempt_url = format!(
             "{}/repos/{}/hooks/{hook_id}/deliveries/{delivery_id}/attempts",
             ctx.api_url.trim_end_matches('/'),
@@ -1095,8 +1112,9 @@ fn recover_deliveries(
                 return false;
             }
             Err(err) => {
-                // Remove unsent entry from in-flight so it retries cleanly next round.
-                recovery.in_flight.remove(&guid);
+                // Roll back the failed and any remaining unsent entries so the
+                // next due check retries them even if GitHub answers 304.
+                rollback_unsent_redeliveries(recovery, &guid, planned, ctx.now);
                 let invalidated = handle_webhook_http_error(ctx, &err, true);
                 post_pacing.hold(ctx.gate, ctx.project, ctx.repository, ctx.now);
                 if invalidated {
@@ -1117,6 +1135,26 @@ fn recover_deliveries(
         );
     }
     true
+}
+
+/// Removes the failed redelivery and any subsequent unattempted entries from
+/// `in_flight` and clears an unsent active probe so the next due check retries
+/// cleanly even on a `304 Not Modified` delivery-list answer.
+fn rollback_unsent_redeliveries(
+    recovery: &mut DeliveryRecoveryState,
+    failed_guid: &str,
+    remaining: impl IntoIterator<Item = (String, u64)>,
+    now: Timestamp,
+) {
+    recovery.in_flight.remove(failed_guid);
+    for (rem_guid, _) in remaining {
+        recovery.in_flight.remove(&rem_guid);
+    }
+    if let Some(probe) = recovery.probe.take_if(|p| p.guid == failed_guid) {
+        recovery.probe_backoff = Some(probe.backoff);
+        recovery.active_recovery = false;
+        recovery.next_check_at = now.checked_add(probe.backoff).ok();
+    }
 }
 
 /// Reports a webhook HTTP failure against the credential cache and returns
@@ -1412,5 +1450,51 @@ mod tests {
         assert_eq!(list_reads, 6, "list reads must stay well below 12/hour");
         assert_eq!(state.probe_backoff, Some(SignedDuration::from_mins(30)));
         assert_eq!(state.next_check_at, Some(ts("2030-01-10T13:03:00Z")));
+    }
+
+    #[test]
+    fn rollback_unsent_redeliveries_clears_probe_and_remaining_batch_for_retry() {
+        let mut state = DeliveryRecoveryState::default();
+        let t0 = ts("2030-01-10T12:00:00Z");
+        let deliveries = vec![
+            delivery(51, "g-b", "2030-01-10T11:55:00Z", 502, false),
+            delivery(50, "g-a", "2030-01-10T11:50:00Z", 502, false),
+        ];
+
+        // Probe POST fails before reaching GitHub: rollback must clear probe
+        // and in-flight while preserving the backoff interval so the next due
+        // check retries cleanly on the unchanged delivery list.
+        let probe = plan_recovery(&deliveries, &mut state, t0);
+        assert_eq!(probe.redeliver, vec![("g-a".into(), 50)]);
+        rollback_unsent_redeliveries(&mut state, "g-a", std::iter::empty(), t0);
+        assert!(state.probe.is_none());
+        assert!(state.in_flight.is_empty());
+        assert_eq!(state.next_check_at, Some(ts("2030-01-10T12:05:00Z")));
+
+        let retry = plan_recovery(&deliveries, &mut state, ts("2030-01-10T12:05:00Z"));
+        assert_eq!(retry.redeliver, vec![("g-a".into(), 50)]);
+
+        // Drain POST fails on the first item of a multi-item batch: both the
+        // failed entry and remaining unattempted entries leave in_flight.
+        let mut drain_state = DeliveryRecoveryState::default();
+        let healthy = vec![
+            delivery(52, "g-ok", "2030-01-10T11:56:00Z", 202, false),
+            delivery(51, "g-b", "2030-01-10T11:55:00Z", 502, false),
+            delivery(50, "g-a", "2030-01-10T11:50:00Z", 502, false),
+        ];
+        let drain = plan_recovery(&healthy, &mut drain_state, t0);
+        assert_eq!(
+            drain.redeliver,
+            vec![("g-a".into(), 50), ("g-b".into(), 51)]
+        );
+        let mut iter = drain.redeliver.into_iter();
+        let (first_guid, _) = iter.next().unwrap();
+        rollback_unsent_redeliveries(&mut drain_state, &first_guid, iter, t0);
+        assert!(drain_state.in_flight.is_empty());
+        let retry_drain = plan_recovery(&healthy, &mut drain_state, ts("2030-01-10T12:01:00Z"));
+        assert_eq!(
+            retry_drain.redeliver,
+            vec![("g-a".into(), 50), ("g-b".into(), 51)]
+        );
     }
 }

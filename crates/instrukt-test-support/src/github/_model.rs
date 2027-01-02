@@ -174,6 +174,12 @@ impl State {
         self.ids
     }
 
+    pub(super) fn bump_ids(&mut self, min_id: u64) {
+        if self.ids < min_id {
+            self.ids = min_id;
+        }
+    }
+
     /// A strictly increasing timestamp, one second per call.
     pub(super) fn now(&mut self) -> String {
         self.clock += 1;
